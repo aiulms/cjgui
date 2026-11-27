@@ -758,6 +758,11 @@ struct CjguiWindowsRendererSession {
     /* 最近一次 FOCUS 事件的目标；Tab/Shift+Tab 从它继续。 */
     uint64_t focusTraversalNodeId;
     uint8_t *proxyValueUtf8;
+    /* 手写整值编辑器只从 WM_CHAR 收到单个 UTF-16 单元；代理对必须跨两条消息
+       合并，否则每个半元都会被 WideCharToMultiByte 写成 U+FFFD。owned 会话已有
+       同类缓冲，这里补上 plain 路径的同一语义。 */
+    uint16_t plainPendingHighSurrogate;
+    uint64_t plainPendingHighSurrogateGeneration;
     /* Pure paint state: no owner transaction, input ticket or binding mutation. */
     uint64_t selectionPaintDesiredKey;
     uint64_t selectionPaintStartedNs;
@@ -3019,6 +3024,13 @@ static int windows_mouse_gate_check(const CjguiWindowsRendererSession *s,
         else if (cur->isInteractive != fro->isInteractive) { reject = 5u; oldV = fro->isInteractive; newV = cur->isInteractive; }
         else if (cur->isReadOnly != fro->isReadOnly) { reject = 6u; oldV = fro->isReadOnly; newV = cur->isReadOnly; }
         else if (cur->acceptedBindingEpoch != fro->acceptedBindingEpoch) { reject = 7u; oldV = fro->acceptedBindingEpoch; newV = cur->acceptedBindingEpoch; }
+        else if (cur->nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SPLIT_DIVIDER) {
+            /* A split handle may move and change its accepted clip as its own
+               drag resizes the panes. Identity/resource/kind/binding were
+               checked above; a repaint's moved rectangle or fresh layout
+               lease must not cancel this gesture. */
+            ok = 1;
+        }
         else if (cur->x != fro->x) { reject = 8u; oldV = windows_dbl_bits(fro->x); newV = windows_dbl_bits(cur->x); }
         else if (cur->y != fro->y) { reject = 8u; oldV = windows_dbl_bits(fro->y); newV = windows_dbl_bits(cur->y); }
         else if (cur->width != fro->width) { reject = 8u; oldV = windows_dbl_bits(fro->width); newV = windows_dbl_bits(cur->width); }
@@ -3272,6 +3284,20 @@ static void windows_handle_mouse_down(CjguiWindowsRendererSession *s, LPARAM lPa
     s->contractMouseDiag[6] = entry ? (int64_t)entry->node.nodeId : 0;
 #endif
     if (!entry) return;
+    /* Generated single-line fields are plain accepted text controls, not the
+       window-owned multiline document session. The Cangjie window still owns
+       the document text session; the native bridge must not route WM_CHAR into
+       that session when the pointer focuses a different plain input. Clicking
+       the owned input again reactivates the same bound session. */
+    if (s->ownedTextSessionNodeId &&
+        (entry->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT ||
+         entry->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_INTEGER_INPUT) &&
+        entry->node.nodeId != s->ownedTextSessionNodeId) {
+        s->ownedTextSessionEnabled = 0u;
+    } else if (s->ownedTextSessionNodeId &&
+        entry->node.nodeId == s->ownedTextSessionNodeId) {
+        s->ownedTextSessionEnabled = 1u;
+    }
     s->dbgSceneDown = s->acceptedScene.version;
     s->dbgDownPushMark = s->dbgPushCount;
     s->dbgUpStage = 1u;
@@ -3284,7 +3310,8 @@ static void windows_handle_mouse_down(CjguiWindowsRendererSession *s, LPARAM lPa
     s->dbgUpFlags = 0u;
     s->dbgSceneUp = 0u;
     s->dbgUpEntryMark = 0u;
-    if (entry->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SLIDER) {
+    if (entry->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SLIDER ||
+        entry->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SPLIT_DIVIDER) {
         if (!windows_event_room(s, 2u, 0u) || s->mouseNextGestureEpoch == UINT64_MAX ||
             !windows_freeze_mouse_target(s, index, entry, x, y)) return;
         s->mouseGestureEpoch = ++s->mouseNextGestureEpoch;
@@ -3907,6 +3934,15 @@ static void dispatch_raw_message(CjguiWindowsRendererSession *s, uint32_t messag
                 (unsigned)s->compositionState, (unsigned)s->compositionActive,
                 (unsigned long long)s->focusedNodeId, (unsigned)s->focusedNodeKind,
                 (long long)s->focusedResourceId, (void *)GetFocus(), (void *)hwnd);
+            /* Escape aborts an in-flight captured pointer gesture before it
+               can be reinterpreted as a layer/window command. The CANCEL event
+               and ReleaseCapture go through the existing cancel path so a
+               later MOVE/UP cannot keep resizing the binding. */
+            if (wParam == VK_ESCAPE &&
+                (s->mouseCaptureActive || s->mousePressActive || s->mouseSelectionActive)) {
+                windows_cancel_mouse_gesture(s);
+                break;
+            }
             /* Tab/Shift+Tab 在系统组合之外走接受场景的焦点遍历；Space 激活
                已聚焦的按钮/开关/页签，文本输入仍落到整值编辑器。 */
             if (wParam == VK_TAB &&
@@ -4043,6 +4079,56 @@ static BOOL CALLBACK register_window_class(PINIT_ONCE once, PVOID parameter,
     return TRUE;
 }
 
+/* Diagnostic only: query the actual device's adapter, never select a backend.
+   Each successful COM query owns one reference; all paths release it here. */
+static void windows_trace_device_identity(CjguiWindowsRendererSession *s, D3D_FEATURE_LEVEL actual) {
+    IDXGIDevice *dxgiDevice = NULL;
+    IDXGIAdapter *adapter = NULL;
+    DXGI_ADAPTER_DESC desc;
+    HRESULT queryHr, adapterHr = E_PENDING, descHr = E_PENDING;
+    DWORD descriptionError = 0;
+    char description[512] = "unavailable";
+    memset(&desc, 0, sizeof(desc));
+    queryHr = ID3D11Device_QueryInterface(s->device, &IID_IDXGIDevice, (void **)&dxgiDevice);
+    if (SUCCEEDED(queryHr) && !dxgiDevice) queryHr = E_UNEXPECTED;
+    if (SUCCEEDED(queryHr)) {
+        adapterHr = IDXGIDevice_GetAdapter(dxgiDevice, &adapter);
+        if (SUCCEEDED(adapterHr) && !adapter) adapterHr = E_UNEXPECTED;
+        if (SUCCEEDED(adapterHr)) {
+            descHr = IDXGIAdapter_GetDesc(adapter, &desc);
+            if (SUCCEEDED(descHr)) {
+                if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, desc.Description, -1,
+                                         description, (int)sizeof(description), NULL, NULL)) {
+                    descriptionError = GetLastError();
+                    strcpy(description, "unavailable");
+                }
+                for (char *p = description; *p; ++p) {
+                    if (*p == '\r' || *p == '\n' || *p == '"') *p = ' ';
+                }
+            }
+        }
+    }
+    fprintf(stderr, "CJGUI_WINDOWS_DEVICE_ID pid=%lu tid=%lu session=%llu generation=%llu "
+            "dpi=%u feature_level=0x%04x query_hr=0x%08lx adapter_hr=0x%08lx desc_hr=0x%08lx "
+            "description_error=%lu description=\"%s\"",
+            (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId(),
+            (unsigned long long)s->token, (unsigned long long)s->deviceGeneration,
+            (unsigned)GetDpiForWindow(s->hwnd), (unsigned)actual,
+            (unsigned long)(uint32_t)queryHr, (unsigned long)(uint32_t)adapterHr,
+            (unsigned long)(uint32_t)descHr, (unsigned long)descriptionError, description);
+    if (SUCCEEDED(descHr)) {
+        fprintf(stderr, " vendor_id=0x%04x device_id=0x%04x luid=0x%08lx%08lx\n",
+                (unsigned)desc.VendorId, (unsigned)desc.DeviceId,
+                (unsigned long)(uint32_t)desc.AdapterLuid.HighPart,
+                (unsigned long)desc.AdapterLuid.LowPart);
+    } else {
+        fprintf(stderr, " vendor_id=unavailable device_id=unavailable luid=unavailable\n");
+    }
+    fflush(stderr);
+    if (adapter) IDXGIAdapter_Release(adapter);
+    if (dxgiDevice) IDXGIDevice_Release(dxgiDevice);
+}
+
 static CjguiInternalRendererStatus create_device_for_window(CjguiWindowsRendererSession *s,
     uint32_t clientWidth, uint32_t clientHeight) {
     DXGI_SWAP_CHAIN_DESC scd;
@@ -4098,6 +4184,7 @@ static CjguiInternalRendererStatus create_device_for_window(CjguiWindowsRenderer
         return status;
     }
     ++s->deviceGeneration;
+    if (s->traceEnabled) windows_trace_device_identity(s, actual);
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -4925,7 +5012,8 @@ static int windows_text_node_kind(uint32_t kind) {
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT ||
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_INTEGER_INPUT ||
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BOOLEAN_INPUT ||
-        kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT;
+        kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT ||
+        kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TAB_TITLE;
 }
 
 static CjguiInternalRendererStatus clone_scene_node(CjguiWindowsSceneNode *out,
@@ -5389,7 +5477,9 @@ static CjguiInternalRendererStatus prepare_scene_node_text(CjguiWindowsRendererS
         node->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BOOLEAN_INPUT ||
         node->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT;
     const char *body = node->value ? node->value : "";
-    if (node->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON && node->label && node->label[0]) body = node->label;
+    if ((node->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON ||
+         node->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TAB_TITLE) && node->label && node->label[0])
+        body = node->label;
     uint64_t prepareAt=s->traceEnabled?cjgui_internal_renderer_owner_clock_ns():0;
     uint64_t layoutKey = windows_text_layout_input_key(s, node, body);
     if (nodeIndex < scene->count) {
@@ -9192,6 +9282,14 @@ static void windows_test_probe_tick_locked(CjguiWindowsRendererSession *s) {
     unsigned long long clickId = 0ull;
     int matchedClick = sscanf(request, "CLICK_NODE %llu", &clickId);
     int matchedMouseDiag = (strcmp(request, "MOUSE_DIAG") == 0);
+    unsigned long long wheelNode = 0ull;
+    int wheelDeltaArgument = 0;
+    int matchedWheelNode = sscanf(request, "WHEEL_NODE %llu %d", &wheelNode, &wheelDeltaArgument);
+    double wheelCssX = 0.0, wheelCssY = 0.0;
+    int wheelAtDelta = 0;
+    int matchedWheelAt = sscanf(request, "WHEEL_AT %lf %lf %d", &wheelCssX, &wheelCssY, &wheelAtDelta);
+    unsigned long long stateNode = 0ull;
+    int matchedScrollState = sscanf(request, "SCROLL_STATE %llu", &stateNode);
     if (strcmp(request, "TRACE") == 0) {
         char outputPath[1024];_snprintf(outputPath,sizeof(outputPath),"%s.out",path);
         FILE *output=fopen(outputPath,"wb");
@@ -9281,7 +9379,94 @@ static void windows_test_probe_tick_locked(CjguiWindowsRendererSession *s) {
     unsigned long long upId = 0ull;
     int matchedUp = sscanf(request, "UP_NODE %llu", &upId);
     if (matchedRect != 1 && matchedClick != 1 && !matchedMouseDiag && !matchedHittest &&
-        matchedDown != 1 && matchedUp != 1) return;
+        matchedDown != 1 && matchedUp != 1 && matchedWheelNode != 2 && matchedWheelAt != 3 &&
+        matchedScrollState != 1) return;
+    if (matchedScrollState == 1) {
+        /* 测试探针：报告一条已接受节点的正文内部滚动状态（多行正文的私有视口）。
+           仅诊断用，不修改 owner、选区或布局。 */
+        CjguiWindowsSceneNode *stateEntry = scene_node_by_id(&s->acceptedScene, stateNode);
+        char statePath[1024];
+        _snprintf(statePath, sizeof(statePath), "%s.out", path);
+        FILE *stateOut = fopen(statePath, "wb");
+        if (!stateOut) return;
+        if (!stateEntry || !stateEntry->hasNode) {
+            fprintf(stateOut, "SCROLL_STATE node=%llu missing scene=%llu\n",
+                stateNode, (unsigned long long)s->acceptedScene.version);
+            fclose(stateOut);
+            return;
+        }
+        double layoutHeight = -1.0;
+        if (stateEntry->textLayout) {
+            DWRITE_TEXT_METRICS metrics = {0};
+            if (SUCCEEDED(IDWriteTextLayout_GetMetrics(stateEntry->textLayout, &metrics)))
+                layoutHeight = metrics.height;
+        }
+        fprintf(stateOut,
+            "SCROLL_STATE node=%llu kind=%d scene=%llu height=%.2f scrollY=%.2f layoutHeight=%.2f canvas=%.2f top=%.2f\n",
+            (unsigned long long)stateEntry->node.nodeId, (int)stateEntry->node.nodeKind,
+            (unsigned long long)s->acceptedScene.version, (double)stateEntry->node.height,
+            stateEntry->multilineScrollY, layoutHeight,
+            (double)stateEntry->node.height + stateEntry->multilineScrollY,
+            (double)stateEntry->node.y + stateEntry->geometry.translateY - stateEntry->multilineScrollY);
+        fclose(stateOut);
+        return;
+    }
+    if (matchedWheelNode == 2 || matchedWheelAt == 3) {
+        /* 测试探针：以真实 WM_MOUSEWHEEL 消息（同名 WndProc 路径）注入滚轮。
+           与物理滚轮的区别仅在来源；命中、路由、滚动状态和投影仍走同一条链路。 */
+        double cssX = wheelCssX;
+        double cssY = wheelCssY;
+        int delta = (matchedWheelNode == 2) ? wheelDeltaArgument : wheelAtDelta;
+        unsigned long long resolvedNode = 0ull;
+        int resolvedKind = -1;
+        if (matchedWheelNode == 2) {
+            CjguiWindowsSceneNode *wheelEntry = scene_node_by_id(&s->acceptedScene, wheelNode);
+            if (!wheelEntry || !wheelEntry->hasNode) {
+                char missPath[1024];
+                _snprintf(missPath, sizeof(missPath), "%s.out", path);
+                FILE *missOut = fopen(missPath, "wb");
+                if (missOut) {
+                    fprintf(missOut, "WHEEL_RESULT node=%llu missing\n", wheelNode);
+                    fclose(missOut);
+                }
+                return;
+            }
+            cssX = (double)wheelEntry->node.x + (double)wheelEntry->node.width / 2.0;
+            cssY = (double)wheelEntry->node.y + (double)wheelEntry->node.height / 2.0;
+            resolvedNode = (unsigned long long)wheelEntry->node.nodeId;
+            resolvedKind = (int)wheelEntry->node.nodeKind;
+        } else {
+            resolvedNode = 0ull;
+            resolvedKind = -1;
+        }
+        if (!delta) delta = -WHEEL_DELTA;
+        double scale = (double)(s->dpi ? s->dpi : 96u) / 96.0;
+        POINT wheelPoint = {(LONG)(cssX * scale), (LONG)(cssY * scale)};
+        if (!ClientToScreen(s->hwnd, &wheelPoint)) {
+            char failPath[1024];
+            _snprintf(failPath, sizeof(failPath), "%s.out", path);
+            FILE *failOut = fopen(failPath, "wb");
+            if (failOut) {
+                fprintf(failOut, "WHEEL_RESULT client_to_screen_failed css=%.1f,%.1f\n", cssX, cssY);
+                fclose(failOut);
+            }
+            return;
+        }
+        WPARAM wheelWParam = MAKEWPARAM(0, (WORD)(SHORT)delta);
+        LPARAM wheelLParam = MAKELPARAM(wheelPoint.x, wheelPoint.y);
+        SendMessageW(s->hwnd, WM_MOUSEWHEEL, wheelWParam, wheelLParam);
+        char wheelPath[1024];
+        _snprintf(wheelPath, sizeof(wheelPath), "%s.out", path);
+        FILE *wheelOut = fopen(wheelPath, "wb");
+        if (wheelOut) {
+            fprintf(wheelOut,
+                "WHEEL_RESULT node=%llu kind=%d css=%.1f,%.1f screen=%ld,%ld delta=%d scene=%llu\n",
+                resolvedNode, resolvedKind, cssX, cssY, (long)wheelPoint.x, (long)wheelPoint.y, delta,
+                (unsigned long long)s->acceptedScene.version);
+            fclose(wheelOut);
+        }
+        return;
+    }
     if (matchedClick == 1 && clickId != 0ull) {
         // 进程内测试点击：owner 线程直接向自己的窗口发送真实鼠标消息，
         // 复用与物理点击相同的 WndProc/命中/事件路径；仅测试探针门控。
@@ -17355,6 +17540,47 @@ static int windows_plain_text_insert(CjguiWindowsRendererSession *s, const WCHAR
             entry ? 1 : 0, units ? 1u : 0u, count);
         return 0;
     }
+    /* A surrogate pair arrives as two WM_CHAR messages. Hold the high half
+       until its low half arrives, join them into one scalar, and commit an
+       isolated high half as U+FFFD when some other character interrupts it.
+       Without this the plain editor renders one non-BMP character as two
+       replacement characters, unlike the owned text session. */
+    if (count == 1u) {
+        WCHAR unit = units[0];
+        int pending = s->plainPendingHighSurrogate != 0u &&
+            s->plainPendingHighSurrogateGeneration == s->sessionGeneration;
+        if (unit >= 0xd800u && unit <= 0xdbffu) {
+            if (pending) {
+                WCHAR replacement = 0xfffdu;
+                s->plainPendingHighSurrogate = 0u;
+                (void)windows_plain_text_insert(s, &replacement, 1u);
+            }
+            s->plainPendingHighSurrogate = unit;
+            s->plainPendingHighSurrogateGeneration = s->sessionGeneration;
+            win_input_trace("plain_hold_high unit=%u", (unsigned)unit);
+            return 1;
+        }
+        if (unit >= 0xdc00u && unit <= 0xdfffu) {
+            WCHAR joined[2];
+            if (pending) {
+                joined[0] = (WCHAR)s->plainPendingHighSurrogate;
+                joined[1] = unit;
+                s->plainPendingHighSurrogate = 0u;
+                win_input_trace("plain_join_surrogate high=%u low=%u",
+                    (unsigned)joined[0], (unsigned)unit);
+                return windows_plain_text_insert(s, joined, 2u);
+            }
+            joined[0] = 0xfffdu;
+            win_input_trace("plain_lone_low unit=%u", (unsigned)unit);
+            return windows_plain_text_insert(s, joined, 1u);
+        }
+        if (pending) {
+            WCHAR replacement = 0xfffdu;
+            s->plainPendingHighSurrogate = 0u;
+            win_input_trace("plain_flush_high next=%u", (unsigned)unit);
+            (void)windows_plain_text_insert(s, &replacement, 1u);
+        }
+    }
     /* Ctrl+A/C/X/V are routed by windows_plain_text_key, but the system still
        posts their WM_CHAR echoes (0x01/0x16/0x03/0x18). A tab is a character
        only for the editor that declares tabInsertsText, and a line break only
@@ -17443,6 +17669,12 @@ static int windows_plain_text_delete(CjguiWindowsRendererSession *s, int forward
     uint32_t index = UINT32_MAX;
     CjguiWindowsSceneNode *entry = windows_plain_text_entry(s, &index);
     if (!entry) return 0;
+    if (s->plainPendingHighSurrogate) {
+        WCHAR replacement = 0xfffdu;
+        s->plainPendingHighSurrogate = 0u;
+        (void)windows_plain_text_insert(s, &replacement, 1u);
+    }
+
     uint32_t length = 0u;
     WCHAR *wide = windows_plain_text_wide(s->proxyValueUtf8, &length);
     if (!wide && length) return 0;
@@ -17505,6 +17737,12 @@ static uint32_t windows_plain_text_step(const WCHAR *wide, uint32_t length, uint
 static int windows_plain_text_select(CjguiWindowsRendererSession *s, uint32_t index,
     CjguiWindowsSceneNode *entry, uint32_t caret, uint32_t anchor) {
     if (!s || !entry) return 0;
+    if (s->plainPendingHighSurrogate) {
+        WCHAR replacement = 0xfffdu;
+        s->plainPendingHighSurrogate = 0u;
+        (void)windows_plain_text_insert(s, &replacement, 1u);
+    }
+
     s->plainCaret16 = caret;
     s->plainAnchor16 = anchor;
     s->plainCaretValid = 1u;
@@ -17610,6 +17848,50 @@ static int windows_plain_text_key(CjguiWindowsRendererSession *s, WPARAM key,
     return 0;
 }
 
+/* Rebase one UTF-16 offset across a programmatic body replacement. Offsets
+   before the changed window stay, offsets after it shift by the length delta,
+   and offsets inside the replaced window clamp to its start. */
+static uint32_t windows_plain_rebase_offset(uint32_t offset, uint32_t oldLength,
+    uint32_t newLength, uint32_t prefix, uint32_t oldChangedEnd) {
+    if (offset <= prefix) return offset;
+    if (offset >= oldChangedEnd) {
+        int64_t shifted = (int64_t)offset + ((int64_t)newLength - (int64_t)oldLength);
+        if (shifted < (int64_t)prefix) shifted = (int64_t)prefix;
+        if (shifted > (int64_t)newLength) shifted = (int64_t)newLength;
+        return (uint32_t)shifted;
+    }
+    return prefix;
+}
+
+static int windows_plain_is_high_surrogate(WCHAR unit) {
+    return unit >= 0xD800 && unit <= 0xDBFF;
+}
+
+/* Shared prefix/suffix of two UTF-16 bodies, kept on surrogate boundaries so a
+   rebased caret never lands inside a pair. */
+static void windows_plain_changed_window(const WCHAR *oldWide, uint32_t oldLength,
+    const WCHAR *newWide, uint32_t newLength, uint32_t *outPrefix, uint32_t *outSuffix) {
+    uint32_t prefix = 0u;
+    uint32_t limit = oldLength < newLength ? oldLength : newLength;
+    while (prefix < limit && oldWide[prefix] == newWide[prefix]) prefix++;
+    if (prefix > 0u && prefix < oldLength && prefix < newLength &&
+        windows_plain_is_high_surrogate(oldWide[prefix - 1u])) {
+        prefix--;
+    }
+    uint32_t suffix = 0u;
+    uint32_t suffixLimit = limit - prefix;
+    while (suffix < suffixLimit &&
+        oldWide[oldLength - 1u - suffix] == newWide[newLength - 1u - suffix]) {
+        suffix++;
+    }
+    if (suffix > 0u && suffix < oldLength - prefix &&
+        oldWide[oldLength - suffix] >= 0xDC00 && oldWide[oldLength - suffix] <= 0xDFFF) {
+        suffix--;
+    }
+    *outPrefix = prefix;
+    *outSuffix = suffix;
+}
+
 /* An accepted scene is the authority for the body the bridge edits next. */
 static void windows_plain_text_refresh(CjguiWindowsRendererSession *s) {
     if (!s || s->ownedTextSessionEnabled || !s->focusedNodeId) return;
@@ -17625,22 +17907,55 @@ static void windows_plain_text_refresh(CjguiWindowsRendererSession *s) {
         entry->node.nodeKind != s->focusedNodeKind) return;
     const char *value = entry->value ? entry->value : "";
     CjguiInternalRendererStatus copyStatus = CJGUI_INTERNAL_RENDERER_OK;
+    s->plainPendingHighSurrogate = 0u;
     uint8_t *next = (uint8_t *)copy_valid_utf8(value, strlen(value), NULL, &copyStatus);
     if (!next) return;
+    WCHAR *oldWide = NULL;
+    uint32_t oldLength16 = 0u;
+    int bodyChanged = 0;
     if (s->proxyValueUtf8 && strcmp((const char *)s->proxyValueUtf8, (const char *)next) == 0) {
         free(next);
     } else {
+        // The accepted body replaced what the human was editing (external
+        // write, document switch or an owner-driven undo). The bridge owns its
+        // UTF-16 caret/anchor, so rebase them onto the new body instead of
+        // leaving a stale offset that the next keystroke would use.
+        bodyChanged = 1;
+        if (s->proxyValueUtf8) {
+            oldWide = windows_plain_text_wide(s->proxyValueUtf8, &oldLength16);
+        }
         free(s->proxyValueUtf8);
         s->proxyValueUtf8 = next;
     }
     uint32_t length16 = 0u;
     if (windows_utf16_length(value, &length16)) {
+        if (bodyChanged && oldWide) {
+            uint32_t newLength16 = 0u;
+            WCHAR *newWide = windows_plain_text_wide((const uint8_t *)value, &newLength16);
+            if (newWide) {
+                uint32_t prefix = 0u;
+                uint32_t suffix = 0u;
+                windows_plain_changed_window(oldWide, oldLength16, newWide, newLength16, &prefix, &suffix);
+                uint32_t oldChangedEnd = oldLength16 - suffix;
+                s->plainCaret16 = windows_plain_rebase_offset(s->plainCaret16, oldLength16,
+                    newLength16, prefix, oldChangedEnd);
+                s->plainAnchor16 = windows_plain_rebase_offset(s->plainAnchor16, oldLength16,
+                    newLength16, prefix, oldChangedEnd);
+                s->selectionStart16 = windows_plain_rebase_offset(s->selectionStart16, oldLength16,
+                    newLength16, prefix, oldChangedEnd);
+                s->selectionEnd16 = windows_plain_rebase_offset(s->selectionEnd16, oldLength16,
+                    newLength16, prefix, oldChangedEnd);
+                free(newWide);
+            }
+        }
         if (s->selectionStart16 > length16) s->selectionStart16 = length16;
         if (s->selectionEnd16 > length16) s->selectionEnd16 = length16;
         if (s->plainCaret16 > length16) s->plainCaret16 = length16;
         if (s->plainAnchor16 > length16) s->plainAnchor16 = length16;
     }
+    if (oldWide) free(oldWide);
 }
+
 
 /* Tab traversal follows the same accepted-scene rule the macOS bridge uses:
    one stop per interactive control in the current input scope, one stop per
@@ -18885,6 +19200,7 @@ static CjguiInternalRendererStatus focus_composable_node_impl(
     }
     free(s->proxyValueUtf8);
     s->proxyValueUtf8 = next;
+    s->plainPendingHighSurrogate = 0u;
     s->focusedNodeId = nodeId;
     s->focusedResourceId = node->node.resourceId;
     s->focusedNodeKind = node->node.nodeKind;

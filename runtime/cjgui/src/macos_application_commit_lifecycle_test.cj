@@ -73,7 +73,7 @@ private class CommitLifecycleDecision <: CjguiMacosApplicationExitDecisionProvid
 }
 
 private func runCommitLifecycle(mode: Int64): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let provider = CommitLifecycleDecision(mode)
         let app = CjguiMacosApplication(maximumWindowCount: 4, exitDecisionProvider: Some(provider))
         provider.app = Some(app)

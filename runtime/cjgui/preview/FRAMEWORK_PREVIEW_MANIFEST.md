@@ -71,6 +71,23 @@ public Python clients as well as Cangjie sources, and each entry records its
 delivery `category`, its raw `source_sha256` and its exported `sha256`
 (`origin` distinguishes byte-identical copies from export-time rewrites).
 
+**Verifying a delivered package — two hash layers, do not mix them.** The
+source-lock records *author-side input* hashes; the manifest's `files[]`
+records the *unpacked output*: `path` is export-relative, `sha256`/`size` are
+the exported bytes, `source_sha256` is the corresponding input hash. A
+`rewritten` entry with `source_sha256 != sha256` is expected (intentional
+export-time rewrite, e.g. link relocation), not lock corruption; comparing
+lock input hashes directly against unpacked files misreports those documents
+as tampered. Real tampering is any unpacked file deviating from its recorded
+output `sha256`/`size`, or a missing file, and must fail verification. Do not
+regenerate the input lock to silence rewritten entries, and do not modify
+already-delivered packages. The quick start includes a stdlib-only
+`verify_sdk_hashes.py` example that checks every unpacked file against the
+manifest, pins the lock file itself via `source_lock.sha256`, cross-checks
+each `source_sha256` against the lock inputs, and optionally verifies the
+author checkout input-by-input with `--source-root`; any mismatch exits
+non-zero and names the file.
+
 **First-version support subset.** Supported: macOS Apple Silicon (arm64), Cangjie
 1.1.3 cjnative, the generated/composite interface protocol 2 surface the catalog
 publishes (`SURFACE`/`COMPONENT`/`COMPOSITE`/`ELEMENT`/`FIELD`/`ACTION`/`SUPPORT`/

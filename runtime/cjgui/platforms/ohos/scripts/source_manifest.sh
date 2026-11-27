@@ -16,7 +16,7 @@ source "$HERE/env.sh"
 CORE_PROFILE="${CJGUI_CORE_PROFILE:-snapshot}"
 case "$CORE_PROFILE" in
   main|snapshot) ;;
-  *) echo "未知核心 profile: $CORE_PROFILE（只接受 main/snapshot）" >&2; exit 1 ;;
+  *) echo "未知核心 profile: ${CORE_PROFILE}（只接受 main/snapshot）" >&2; exit 1 ;;
 esac
 if [ "$CORE_PROFILE" = "main" ]; then
   CORE_SRC="$PLATFORM/main_core/src"
@@ -24,7 +24,7 @@ if [ "$CORE_PROFILE" = "main" ]; then
   CORE_HEADER="$PLATFORM/main_core/cjgui_internal_renderer.h"
   HOST_SRC="$PLATFORM/host_main"
   (cd "$PLATFORM/main_core" && shasum -a 256 -c MANIFEST.sha256 > /dev/null) || {
-    echo "冻结主树核心清单校验失败: $CORE_MANIFEST（拒绝生成清单）" >&2; exit 1; }
+    echo "冻结主树核心清单校验失败: ${CORE_MANIFEST}（拒绝生成清单）" >&2; exit 1; }
   CORE_MANIFEST_SHA="$(shasum -a 256 "$CORE_MANIFEST" | awk '{print $1}')"
   CORE_SOURCE_REVISION="$(head -1 "$PLATFORM/main_core/SOURCE_REVISION.txt")"
 else
@@ -61,7 +61,7 @@ fi
   echo "clang=$("$DEVECO_OH_NATIVE_HOME/llvm/bin/clang++" --version 2>/dev/null | head -1)"
   echo "hdc=$HDC"
   echo
-  echo "## 框架侧构建输入（平台目录；host_source=$HOST_SRC）"
+  echo "## 框架侧构建输入（平台目录；host_source=${HOST_SRC}）"
   # E.3：逐项安全枚举（find -print0），含空格路径不再按空白拆分。
   find "$HOST_SRC" "$PLATFORM/scripts" -type f -print0 | sort -z | while IFS= read -r -d '' f; do
     shasum -a 256 "$f"

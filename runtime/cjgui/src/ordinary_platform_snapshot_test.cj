@@ -20,7 +20,7 @@ private class OrdinaryPlatformSnapshotController <: CjguiComposableUiController 
 @When[os == "macOS"]
 @Test
 func ordinaryPlatformVisibilityConsumesPublishedFactsInBothHosts(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let app = CjguiMacosApplication()
         try {
             let opened = app.openWindow(OrdinaryPlatformSnapshotController(), configuration:

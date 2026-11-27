@@ -26,6 +26,42 @@ private class ReceiptLifecycleController <: CjguiComposableUiController {
     }
 }
 
+private class LegacyTextTransferProvider <: CjguiComposableUiDataTransferProvider {
+    public func dataTransferDeclarations(): ArrayList<CjguiComposableUiDataTransferDeclaration> {
+        return ArrayList<CjguiComposableUiDataTransferDeclaration>()
+    }
+    public func applyDataTransfer(event: CjguiComposableUiDataTransferEvent): CjguiComposableUiDispatchResult {
+        return CjguiComposableUiDispatchResult(event.offer.payload == "existing offer")
+    }
+}
+
+@Test
+func transferReceiptUsesTextFormatAndLeavesLegacyOffersAvailable(): Unit {
+    let window = CjguiComposableUiWindow(ReceiptLifecycleController())
+    @Assert(window.start(), true)
+    let session = window.windowProgress().sessionIdentity
+    let target = CjguiComposableUiLayoutNode.missing()
+    let provider: CjguiComposableUiDataTransferProvider = LegacyTextTransferProvider()
+    let format = CjguiSharedOperationTransferFormat.utf8Text()
+    let accepted = CjguiSharedOperationTransferOffer.create("COPY", "provider", "legacy", 0,
+        format, "existing offer").getOrThrow()
+    @Assert(provider.dataTransferOwnerVersion(target), -1)
+    let offer = provider.textTransferOffer(target, accepted).getOrThrow()
+    @Assert(offer.offerIdentity, accepted.offerIdentity)
+    let dispatched = provider.applyDataTransfer(CjguiComposableUiDataTransferEvent(target,
+        CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_PASTE, offer, format, 1))
+    @Assert(dispatched.didApply, true)
+    @Assert(dispatched.transferResult.isNone(), true)
+    @Assert(window.beginTransferReceipt(session, 1u64, 1u64, 49, target, 1u64,
+        "external_pasteboard", -1, "queued", format: format.identifier), "admitted")
+    window.settleTransferReceipt(session, 1u64, "owner_result_unavailable", "owner_result_unavailable", "", None)
+    let receipt = window.transferReceipt(session, 1u64).receipt.getOrThrow()
+    @Assert(receipt.format, "text/utf-8")
+    @Assert(receipt.state, "owner_result_unavailable")
+    @Assert(receipt.ownerAttempted, false)
+    window.close()
+}
+
 @Test
 func transferReceiptSessionRestartKeepsIndependentEventOne(): Unit {
     let window = CjguiComposableUiWindow(ReceiptLifecycleController())

@@ -1488,6 +1488,440 @@ func makeClaimSession(owner: FakeClaimOwner, nodeId!: Int64 = 1001): CjguiTextSe
     return session
 }
 
+// A bounded consumer is the sole holder after the synchronous handoff. These
+// tests exercise the real session; the receiver only records transferred data.
+class CompositionRecoveryTestReceiver <: CjguiTextSessionCompositionRecoveryReceiver {
+    let drafts = ArrayList<CjguiTextSessionRecoveryDraft>()
+    var available: Bool = true
+    public func reserveCompositionRecovery(): ?CjguiTextSessionCompositionRecoveryReservation {
+        if (!available) { return None }
+        return Some(CjguiTextSessionCompositionRecoveryReservation({ draft =>
+            if (let Some(value) <- draft) { drafts.add(value) }
+        }))
+    }
+}
+
+class CompositionRecoveryReentrantReserveReceiver <: CjguiTextSessionCompositionRecoveryReceiver {
+    var session: ?CjguiTextSession = None
+    var calls: Int64 = 0
+    var nestedAccepted: Bool = false
+    var nestedReason: String = ""
+    var nestedTicket: Int64 = -2
+    var nestedRequiresRecovery: Bool = true
+    let released = ArrayList<Int64>()
+
+    public func reserveCompositionRecovery(): ?CjguiTextSessionCompositionRecoveryReservation {
+        calls += 1
+        let slot = calls
+        if (slot == 1) {
+            if (let Some(value) <- session) {
+                let nested = value.updateComposition("inner", 0, 0, 0, 5, 5, compositionId: 2)
+                nestedAccepted = nested.accepted
+                nestedReason = nested.reason
+                nestedTicket = nested.ticket
+                nestedRequiresRecovery = nested.proxyRecoveryRequired
+            }
+        }
+        return Some(CjguiTextSessionCompositionRecoveryReservation({ _ => released.add(slot) }))
+    }
+}
+
+@Test
+func testCompositionRecoveryReserveRejectsSameSessionReentry(): Unit {
+    let owner = FakeClaimOwner("abc")
+    let receiver = CompositionRecoveryReentrantReserveReceiver()
+    let session = CjguiTextSession(CjguiRangeTextWindow(1001, "plain", owner, owner),
+        compositionRecoveryReceiver: Some(receiver))
+    receiver.session = Some(session)
+    session.bind()
+    let outer = session.updateComposition("outer", 0, 0, 0, 5, 5, compositionId: 1)
+    @Assert(outer.accepted)
+    @Assert(!receiver.nestedAccepted)
+    @Assert(receiver.nestedReason, "composition_recovery_reentrant")
+    @Assert(receiver.nestedTicket, -1)
+    @Assert(!receiver.nestedRequiresRecovery)
+    @Assert(session.pendingCount(), 0)
+    @Assert(!session.awaitingCalibration())
+    @Assert(receiver.calls, 1)
+    session.cancelComposition(compositionId: 1)
+    @Assert(receiver.released.size, 1)
+    @Assert(receiver.released[0], 1)
+    @Assert(session.recoveryDraftsValue().size, 0)
+}
+
+class CompositionRecoveryReentrantSettlementReceiver <: CjguiTextSessionCompositionRecoveryReceiver {
+    var session: ?CjguiTextSession = None
+    let drafts = ArrayList<CjguiTextSessionRecoveryDraft>()
+    var settlementCount: Int64 = 0
+
+    public func reserveCompositionRecovery(): ?CjguiTextSessionCompositionRecoveryReservation {
+        return Some(CjguiTextSessionCompositionRecoveryReservation({ draft =>
+            settlementCount += 1
+            if (let Some(value) <- draft) { drafts.add(value) }
+            if (let Some(value) <- session) { value.invalidate() }
+        }))
+    }
+}
+
+@Test
+func testCompositionRecoverySettlementDoesNotDuplicateOnInvalidateReentry(): Unit {
+    let owner = FakeClaimOwner("abc")
+    let receiver = CompositionRecoveryReentrantSettlementReceiver()
+    let session = CjguiTextSession(CjguiRangeTextWindow(1001, "plain", owner, owner),
+        compositionRecoveryReceiver: Some(receiver))
+    receiver.session = Some(session)
+    session.bind()
+    @Assert(session.updateComposition("hao", 0, 0, 0, 3, 3, compositionId: 1).accepted)
+    owner.externalWrite(3, 3, "X")
+    let _ = session.disruptComposition(1, "composition_reanchor_unavailable", "native_context_lost")
+    @Assert(receiver.settlementCount, 1)
+    @Assert(receiver.drafts.size, 1)
+    @Assert(receiver.drafts[0].content, "hao")
+    @Assert(session.recoveryDraftsValue().size, 0)
+    @Assert(session.isBound())
+    session.invalidate()
+    @Assert(receiver.settlementCount, 1)
+    @Assert(receiver.drafts.size, 1)
+}
+
+class CompositionRecoverySharedPool {
+    let pending = ArrayList<String>(["kept"])
+    var reserved: Int64 = 0
+}
+
+class CompositionRecoverySharedReceiver <: CjguiTextSessionCompositionRecoveryReceiver {
+    let pool: CompositionRecoverySharedPool
+    init(pool: CompositionRecoverySharedPool) { this.pool = pool }
+    public func reserveCompositionRecovery(): ?CjguiTextSessionCompositionRecoveryReservation {
+        if (pool.pending.size + pool.reserved >= 2) { return None }
+        pool.reserved += 1
+        return Some(CjguiTextSessionCompositionRecoveryReservation({ draft =>
+            pool.reserved -= 1
+            if (let Some(value) <- draft) { pool.pending.add(value.content) }
+        }))
+    }
+}
+
+@Test
+func testCompositionRecoverySharedLastSlotCannotBeAdmittedTwice(): Unit {
+    let pool = CompositionRecoverySharedPool()
+    let firstOwner = FakeClaimOwner("abc")
+    let secondOwner = FakeClaimOwner("xyz")
+    let first = CjguiTextSession(CjguiRangeTextWindow(1001, "first", firstOwner, firstOwner))
+    let second = CjguiTextSession(CjguiRangeTextWindow(1002, "second", secondOwner, secondOwner))
+    first.setCompositionRecoveryReceiver(Some(CompositionRecoverySharedReceiver(pool)))
+    second.setCompositionRecoveryReceiver(Some(CompositionRecoverySharedReceiver(pool)))
+    first.bind()
+    second.bind()
+    @Assert(first.updateComposition("first", 0, 0, 0, 5, 5, compositionId: 1).accepted)
+    @Assert(pool.pending.size, 1)
+    @Assert(pool.reserved, 1)
+    @Assert(pool.pending[0], "kept")
+    let refused = second.updateComposition("second", 0, 0, 0, 6, 6, compositionId: 2)
+    @Assert(!refused.accepted)
+    @Assert(refused.reason, "recovery_draft_capacity")
+    @Assert(pool.pending.size, 1)
+    @Assert(pool.reserved, 1)
+    @Assert(pool.pending[0], "kept")
+    firstOwner.externalWrite(3, 3, "!")
+    let _ = first.disruptComposition(1, "composition_reanchor_unavailable", "native_context_lost")
+    @Assert(pool.pending.size, 2)
+    @Assert(pool.reserved, 0)
+    @Assert(pool.pending[1], "first")
+    first.cancelComposition(compositionId: 1)
+    first.invalidate()
+    @Assert(pool.pending.size, 2)
+    @Assert(pool.reserved, 0)
+}
+
+@Test
+func testCompositionRecoveryReservationReturnsOnCommitAndCancel(): Unit {
+    let pool = CompositionRecoverySharedPool()
+    let a = FakeClaimOwner("abc")
+    let b = FakeClaimOwner("xyz")
+    let first = CjguiTextSession(CjguiRangeTextWindow(1001, "first", a, a),
+        compositionRecoveryReceiver: Some(CompositionRecoverySharedReceiver(pool)))
+    let second = CjguiTextSession(CjguiRangeTextWindow(1002, "second", b, b),
+        compositionRecoveryReceiver: Some(CompositionRecoverySharedReceiver(pool)))
+    first.bind()
+    second.bind()
+    @Assert(first.updateComposition("a", 0, 0, 0, 1, 1, compositionId: 1).accepted)
+    @Assert(pool.reserved, 1)
+    @Assert(first.commitComposition(finalText: "A", compositionId: 1).accepted)
+    @Assert(pool.reserved, 0)
+    @Assert(pool.pending.size, 1)
+    @Assert(second.updateComposition("b", 0, 0, 0, 1, 1, compositionId: 2).accepted)
+    @Assert(pool.reserved, 1)
+    second.cancelComposition(compositionId: 2)
+    second.cancelComposition(compositionId: 2)
+    @Assert(pool.reserved, 0)
+    @Assert(pool.pending[0], "kept")
+}
+
+@Test
+func testCompositionRecoveryReservationReturnsOnRejectedBeginAndEmptyDraft(): Unit {
+    let pool = CompositionRecoverySharedPool()
+    let a = FakeClaimOwner("abc")
+    let bad = CjguiTextSession(CjguiRangeTextWindow(1001, "bad", a, a),
+        compositionRecoveryReceiver: Some(CompositionRecoverySharedReceiver(pool)))
+    bad.bind()
+    let invalid = bad.updateComposition("x", 0, 0, 0, 2, 2, compositionId: 1)
+    @Assert(!invalid.accepted)
+    @Assert(invalid.reason, "composition_inner_range_invalid")
+    @Assert(pool.reserved, 0)
+    let b = FakeClaimOwner("xyz")
+    let empty = CjguiTextSession(CjguiRangeTextWindow(1002, "empty", b, b),
+        compositionRecoveryReceiver: Some(CompositionRecoverySharedReceiver(pool)))
+    empty.bind()
+    @Assert(empty.updateComposition("", 0, 0, 0, 0, 0, compositionId: 2).accepted)
+    @Assert(pool.reserved, 1)
+    b.externalWrite(3, 3, "!")
+    let _ = empty.disruptComposition(2, "composition_base_stale", "owner_version_advanced")
+    @Assert(pool.reserved, 0)
+    @Assert(pool.pending.size, 1)
+    @Assert(pool.pending[0], "kept")
+}
+
+@Test
+func testCompositionRecoveryPresentationReservationReturnsOnRefusalAndCancel(): Unit {
+    let pool = CompositionRecoverySharedPool()
+    let owner = FakeClaimOwner("abc")
+    let session = makeClaimSession(owner)
+    session.setCompositionRecoveryReceiver(Some(CompositionRecoverySharedReceiver(pool)))
+    let mirror = session.mirrorSnapshot()
+    let invalid = session.beginPresentationComposition(mirror.sourceVersion, 0, 1,
+        mirror.contextEpoch, mirror.mirrorRevision, 1, firstPreedit: "x",
+        firstInnerAnchor16: 2, firstInnerFocus16: 2)
+    @Assert(!invalid.accepted)
+    @Assert(invalid.reason, "composition_inner_range_invalid")
+    @Assert(pool.reserved, 0)
+    owner.claimToken = 9
+    let blocked = session.beginPresentationComposition(mirror.sourceVersion, 0, 1,
+        mirror.contextEpoch, mirror.mirrorRevision, 3, firstPreedit: "x",
+        firstInnerAnchor16: 1, firstInnerFocus16: 1)
+    @Assert(!blocked.accepted)
+    @Assert(pool.reserved, 0)
+    @Assert(owner.claimToken, 9)
+    owner.claimToken = -1
+    let began = session.beginPresentationComposition(mirror.sourceVersion, 0, 1,
+        mirror.contextEpoch, mirror.mirrorRevision, 2, firstPreedit: "x",
+        firstInnerAnchor16: 1, firstInnerFocus16: 1)
+    @Assert(began.accepted)
+    @Assert(pool.reserved, 1)
+    session.cancelPresentationComposition(compositionId: 1)
+    @Assert(pool.reserved, 1)
+    session.cancelPresentationComposition(compositionId: 2)
+    @Assert(pool.reserved, 0)
+    @Assert(pool.pending.size, 1)
+    let noChange = session.beginPresentationComposition(mirror.sourceVersion, 0, 0,
+        mirror.contextEpoch, mirror.mirrorRevision, 4)
+    @Assert(noChange.accepted)
+    @Assert(pool.reserved, 1)
+    let done = session.commitPresentationComposition("", 4)
+    @Assert(done.accepted)
+    @Assert(done.reason, CJGUI_RANGE_TEXT_REASON_COMPOSITION_NO_CHANGE)
+    @Assert(pool.reserved, 0)
+    @Assert(pool.pending.size, 1)
+}
+
+@Test
+func testCompositionRecoveryReservationSettlesOnBindingRetirement(): Unit {
+    let pool = CompositionRecoverySharedPool()
+    let owner = FakeClaimOwner("abc")
+    let session = CjguiTextSession(CjguiRangeTextWindow(1001, "plain", owner, owner),
+        compositionRecoveryReceiver: Some(CompositionRecoverySharedReceiver(pool)))
+    session.bind()
+    @Assert(session.updateComposition("x", 0, 0, 0, 1, 1, compositionId: 1).accepted)
+    session.bind()
+    @Assert(pool.reserved, 0)
+    @Assert(pool.pending.size, 1)
+    @Assert(session.updateComposition("y", 0, 0, 0, 1, 1, compositionId: 2).accepted)
+    owner.externalWrite(3, 3, "!")
+    session.bind()
+    @Assert(pool.reserved, 0)
+    @Assert(pool.pending.size, 2)
+    @Assert(pool.pending[1], "y")
+    session.invalidate()
+    @Assert(pool.pending.size, 2)
+}
+
+@Test
+func testCompositionRecoveryReservationTransfersOnOwnerTerminalRefusal(): Unit {
+    let pool = CompositionRecoverySharedPool()
+    let owner = FakeTextOwner("abc")
+    let session = CjguiTextSession(CjguiRangeTextWindow(1001, "plain", owner, owner),
+        compositionRecoveryReceiver: Some(CompositionRecoverySharedReceiver(pool)))
+    session.bind()
+    @Assert(session.updateComposition("hao", 0, 0, 0, 3, 3, compositionId: 1).accepted)
+    owner.rejectAll = true
+    let refused = session.commitComposition(finalText: "好", compositionId: 1)
+    @Assert(!refused.accepted)
+    @Assert(refused.reason, "forced_reject")
+    @Assert(pool.reserved, 0)
+    @Assert(pool.pending.size, 2)
+    @Assert(pool.pending[1], "hao")
+    session.cancelComposition(compositionId: 1)
+    session.invalidate()
+    @Assert(pool.pending.size, 2)
+    @Assert(pool.reserved, 0)
+}
+
+class CompositionRecoveryReusedReservationReceiver <: CjguiTextSessionCompositionRecoveryReceiver {
+    let reservation: CjguiTextSessionCompositionRecoveryReservation
+    init(reservation: CjguiTextSessionCompositionRecoveryReservation) { this.reservation = reservation }
+    public func reserveCompositionRecovery(): ?CjguiTextSessionCompositionRecoveryReservation {
+        return Some(reservation)
+    }
+}
+
+class CompositionRecoverySettlementCount { var value: Int64 = 0 }
+
+@Test
+func testCompositionRecoveryReusedReservationCannotReleaseAnotherSession(): Unit {
+    let count = CompositionRecoverySettlementCount()
+    let slot = CjguiTextSessionCompositionRecoveryReservation({ _ => count.value += 1 })
+    let a = FakeClaimOwner("abc")
+    let b = FakeClaimOwner("xyz")
+    let first = CjguiTextSession(CjguiRangeTextWindow(1001, "first", a, a),
+        compositionRecoveryReceiver: Some(CompositionRecoveryReusedReservationReceiver(slot)))
+    let second = CjguiTextSession(CjguiRangeTextWindow(1002, "second", b, b),
+        compositionRecoveryReceiver: Some(CompositionRecoveryReusedReservationReceiver(slot)))
+    first.bind()
+    second.bind()
+    @Assert(first.updateComposition("a", 0, 0, 0, 1, 1, compositionId: 1).accepted)
+    let refused = second.updateComposition("b", 0, 0, 0, 1, 1, compositionId: 2)
+    @Assert(!refused.accepted)
+    @Assert(refused.reason, "recovery_draft_capacity")
+    second.invalidate()
+    @Assert(count.value, 0)
+    first.cancelComposition(compositionId: 1)
+    first.invalidate()
+    @Assert(count.value, 1)
+    let c = FakeClaimOwner("def")
+    let third = CjguiTextSession(CjguiRangeTextWindow(1003, "third", c, c),
+        compositionRecoveryReceiver: Some(CompositionRecoveryReusedReservationReceiver(slot)))
+    third.bind()
+    @Assert(!third.updateComposition("c", 0, 0, 0, 1, 1, compositionId: 3).accepted)
+    @Assert(count.value, 1)
+}
+
+@Test
+func testCompositionRecoveryReceiverOwnsInterruptedDraftExactlyOnce(): Unit {
+    let owner = FakeClaimOwner("abc")
+    let session = CjguiTextSession(CjguiRangeTextWindow(1001, "plain-text", owner, owner))
+    let receiver = CompositionRecoveryTestReceiver()
+    session.setCompositionRecoveryReceiver(Some(receiver))
+    session.bind()
+    session.setSelection16(1, 2)
+    @Assert(session.updateComposition("hao", 1, 1, 1, 3, 3, compositionId: 7).accepted)
+    owner.externalWrite(3, 3, "X")
+    let interrupted = session.disruptComposition(7, "composition_reanchor_unavailable", "native_context_lost")
+    @Assert(!interrupted.accepted)
+    @Assert(receiver.drafts.size, 1)
+    @Assert(receiver.drafts[0].content, "hao")
+    @Assert(receiver.drafts[0].sourceStartByte, 1)
+    @Assert(receiver.drafts[0].sourceEndByte, 2)
+    @Assert(receiver.drafts[0].sourceVersion, 1)
+    @Assert(receiver.drafts[0].compositionId, 7)
+    @Assert(receiver.drafts[0].token, -1)
+    @Assert(session.recoveryDraftsValue().size, 0)
+    session.cancelComposition(compositionId: 7)
+    session.invalidate()
+    @Assert(receiver.drafts.size, 1)
+    @Assert(receiver.drafts[0].content, "hao")
+}
+
+@Test
+func testCompositionRecoveryReceiverRetainsStaleActiveOnInvalidation(): Unit {
+    let owner = FakeClaimOwner("abc")
+    let session = CjguiTextSession(CjguiRangeTextWindow(1001, "plain-text", owner, owner))
+    let receiver = CompositionRecoveryTestReceiver()
+    session.setCompositionRecoveryReceiver(Some(receiver))
+    session.bind()
+    @Assert(session.updateComposition("ni", 0, 0, 0, 2, 2, compositionId: 8).accepted)
+    owner.externalWrite(3, 3, "X")
+    session.invalidate()
+    @Assert(receiver.drafts.size, 1)
+    @Assert(receiver.drafts[0].content, "ni")
+    @Assert(receiver.drafts[0].compositionId, 8)
+    session.cancelComposition(compositionId: 8)
+    session.invalidate()
+    @Assert(receiver.drafts.size, 1)
+}
+
+@Test
+func testCompositionRecoveryReceiverKeepsPreeditWhenTheOldOwnerIsRetired(): Unit {
+    let owner = FakeClaimOwner("abc")
+    let session = CjguiTextSession(CjguiRangeTextWindow(1001, "plain-text", owner, owner))
+    let receiver = CompositionRecoveryTestReceiver()
+    session.setCompositionRecoveryReceiver(Some(receiver))
+    session.bind()
+    @Assert(session.updateComposition("ni", 0, 0, 0, 2, 2, compositionId: 8).accepted)
+    // An accepted context mutation can retire the generated owner before
+    // the window receives the native cancel phase.
+    owner.ver = -1
+    session.invalidate()
+    @Assert(receiver.drafts.size, 1)
+    @Assert(receiver.drafts[0].content, "ni")
+    @Assert(receiver.drafts[0].reason, "composition_binding_retired")
+    @Assert(receiver.drafts[0].sourceVersion, 1)
+}
+
+@Test
+func testCompositionRecoveryReceiverPreservesPresentationClaimIdentity(): Unit {
+    let owner = FakeClaimOwner("abc")
+    let session = makeClaimSession(owner)
+    let receiver = CompositionRecoveryTestReceiver()
+    session.setCompositionRecoveryReceiver(Some(receiver))
+    let mirror = session.mirrorSnapshot()
+    let began = session.beginPresentationComposition(mirror.sourceVersion, 1, 2,
+        mirror.contextEpoch, mirror.mirrorRevision, 10, firstPreedit: "hao",
+        firstInnerAnchor16: 3, firstInnerFocus16: 3)
+    @Assert(began.accepted)
+    owner.externalWrite(3, 3, "X")
+    let _ = session.disruptComposition(10, "composition_reanchor_unavailable", "native_context_lost")
+    @Assert(receiver.drafts.size, 1)
+    @Assert(receiver.drafts[0].surface, 1)
+    @Assert(receiver.drafts[0].content, "hao")
+    @Assert(receiver.drafts[0].sourceStartByte, 1)
+    @Assert(receiver.drafts[0].sourceEndByte, 2)
+    @Assert(receiver.drafts[0].token, 1)
+    @Assert(owner.cancelCalls, 1)
+    @Assert(session.recoveryDraftsValue().size, 0)
+}
+
+@Test
+func testCompositionRecoveryReceiverCapacityGuardsBothSurfaces(): Unit {
+    let owner = FakeClaimOwner("abc")
+    let session = makeClaimSession(owner)
+    let receiver = CompositionRecoveryTestReceiver()
+    receiver.available = false
+    session.setCompositionRecoveryReceiver(Some(receiver))
+    let ordinary = session.updateComposition("a", 0, 0, 0, 1, 1, compositionId: 1)
+    @Assert(!ordinary.accepted)
+    @Assert(ordinary.reason, "recovery_draft_capacity")
+    let mirror = session.mirrorSnapshot()
+    let presentation = session.beginPresentationComposition(mirror.sourceVersion, 0, 0,
+        mirror.contextEpoch, mirror.mirrorRevision, 2, firstPreedit: "a", firstInnerAnchor16: 1,
+        firstInnerFocus16: 1)
+    @Assert(!presentation.accepted)
+    @Assert(presentation.reason, "recovery_draft_capacity")
+    @Assert(owner.beginCalls, 0)
+    @Assert(receiver.drafts.size, 0)
+}
+
+@Test
+func testCompositionRecoveryWithoutReceiverKeepsSessionDraft(): Unit {
+    let owner = FakeClaimOwner("abc")
+    let session = CjguiTextSession(CjguiRangeTextWindow(1001, "plain-text", owner, owner))
+    session.bind()
+    @Assert(session.updateComposition("hao", 0, 0, 0, 3, 3, compositionId: 9).accepted)
+    owner.externalWrite(3, 3, "X")
+    let _ = session.disruptComposition(9, "composition_reanchor_unavailable", "native_context_lost")
+    @Assert(session.recoveryDraftsValue().size, 1)
+    @Assert(session.recoveryDraftsValue()[0].content, "hao")
+}
+
 @Test
 func testArbitratedCompositionRegistersTheClaimAndCommitsThroughTheCredential(): Unit {
     let owner = FakeClaimOwner("abc")

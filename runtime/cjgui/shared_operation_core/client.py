@@ -15,6 +15,7 @@ import math
 import os
 import re
 import socket
+import stat
 import sys
 import time
 from pathlib import Path
@@ -30,6 +31,16 @@ IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 # equality; framework instance nonces are hexadecimal, so their first character
 # may be a digit and IDENTIFIER would reject the value the endpoint published.
 OPAQUE_IDENTITY = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# Matches the target token accepted by the generated-UI transport.
+GENERATED_TARGET_TOKEN = re.compile(r"[A-Za-z0-9_:-]{1,160}")
+GENERATED_READ_HELP = {
+    "capabilities": "query the runtime-generated-UI capability catalog",
+    "structure": "read the accepted generated structure and its version",
+    "instances": "read accepted generated instances by declared key",
+    "snapshot": "read one atomic generated-UI snapshot",
+    "candidate": "read the state of one submission attempt",
+    "fields": "read field projections (draft/applied/validation/focus/selection)",
+}
 # Lease tokens use the same framing invariant with the transport's 256-byte
 # bound, so a token is longer than an IDENTIFIER and may begin with a digit.
 LEASE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
@@ -105,6 +116,106 @@ def require_private_file(path: Path) -> None:
         fail("descriptor is not private (expected mode 0600)")
 
 
+
+def _windows_sid_is_trusted(sid, user_sid, trusted_sids, equal_sid) -> bool:
+    return any(equal_sid(sid, allowed) for allowed in (user_sid, *trusted_sids))
+
+
+def _require_private_windows_handle(file_descriptor: int) -> None:
+    """Fail closed unless the open file has a trusted owner and a private DACL.
+
+    Inspect the actual handle subsequently read, not POSIX mode bits. Conservative:
+    unknown ACE forms and grants to other principals are rejected, even if an explicit deny might make a grant ineffective.
+    """
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    ptr = ctypes.c_void_p
+    adv.GetSecurityInfo.argtypes = [ptr, wintypes.DWORD, wintypes.DWORD,
+                                   ctypes.POINTER(ptr), ptr, ctypes.POINTER(ptr), ptr,
+                                   ctypes.POINTER(ptr)]
+    adv.GetSecurityInfo.restype = wintypes.DWORD
+    adv.OpenProcessToken.argtypes = [ptr, wintypes.DWORD, ctypes.POINTER(ptr)]
+    adv.OpenProcessToken.restype = wintypes.BOOL
+    adv.GetTokenInformation.argtypes = [ptr, wintypes.DWORD, ptr, wintypes.DWORD,
+                                        ctypes.POINTER(wintypes.DWORD)]
+    adv.GetTokenInformation.restype = wintypes.BOOL
+    adv.EqualSid.argtypes = [ptr, ptr]
+    adv.EqualSid.restype = wintypes.BOOL
+    adv.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ptr)]
+    adv.ConvertStringSidToSidW.restype = wintypes.BOOL
+    adv.GetAce.argtypes = [ptr, wintypes.DWORD, ctypes.POINTER(ptr)]
+    adv.GetAce.restype = wintypes.BOOL
+    kernel.GetCurrentProcess.restype = ptr
+    kernel.CloseHandle.argtypes = [ptr]
+    kernel.LocalFree.argtypes = [ptr]
+    kernel.LocalFree.restype = ptr
+
+    class ACL(ctypes.Structure):
+        _fields_ = [("revision", ctypes.c_ubyte), ("sbz1", ctypes.c_ubyte),
+                    ("size", wintypes.WORD), ("count", wintypes.WORD), ("sbz2", wintypes.WORD)]
+
+    class ACE(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_ubyte), ("flags", ctypes.c_ubyte),
+                    ("size", wintypes.WORD), ("mask", wintypes.DWORD), ("sid", wintypes.DWORD)]
+
+    security, owner, dacl, token = ptr(), ptr(), ptr(), ptr()
+    trusted = []
+    try:
+        # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        error = adv.GetSecurityInfo(ptr(msvcrt.get_osfhandle(file_descriptor)), 1, 5,
+                                    ctypes.byref(owner), None, ctypes.byref(dacl), None,
+                                    ctypes.byref(security))
+        if error or not owner.value or not dacl.value:
+            fail("descriptor security information unavailable or DACL is null")
+        if not adv.OpenProcessToken(kernel.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+            fail("cannot inspect current Windows user")
+        required = wintypes.DWORD()
+        adv.GetTokenInformation(token, 1, None, 0, ctypes.byref(required))
+        if not required.value:
+            fail("cannot inspect current Windows user")
+        user = ctypes.create_string_buffer(required.value)
+        if not adv.GetTokenInformation(token, 1, user, required, ctypes.byref(required)):
+            fail("cannot inspect current Windows user")
+        user_sid = ctypes.cast(user, ctypes.POINTER(ptr))[0]
+        for sid_text in ("S-1-5-18", "S-1-5-32-544"):
+            sid = ptr()
+            if not adv.ConvertStringSidToSidW(sid_text, ctypes.byref(sid)):
+                fail("cannot construct trusted Windows SID")
+            trusted.append(sid)
+        if not _windows_sid_is_trusted(owner, user_sid, trusted, adv.EqualSid):
+            fail("descriptor owner is not a trusted Windows principal")
+        # OWNER RIGHTS represents this object's owner, already checked above;
+        # it is valid for ACEs but must never establish owner trust itself.
+        owner_rights = ptr()
+        if not adv.ConvertStringSidToSidW("S-1-3-4", ctypes.byref(owner_rights)):
+            fail("cannot construct Windows owner rights SID")
+        trusted.append(owner_rights)
+        for index in range(ctypes.cast(dacl, ctypes.POINTER(ACL)).contents.count):
+            ace_ptr = ptr()
+            if not adv.GetAce(dacl, index, ctypes.byref(ace_ptr)):
+                fail("cannot inspect descriptor DACL")
+            ace = ctypes.cast(ace_ptr, ctypes.POINTER(ACE)).contents
+            if ace.flags & 0x08:  # INHERIT_ONLY_ACE does not apply to this file.
+                continue
+            if ace.type == 1:  # ACCESS_DENIED_ACE
+                continue
+            if ace.type != 0 or ace.size < 12:
+                fail("descriptor DACL contains unsupported ACE")
+            sid_address = ptr(ace_ptr.value + ACE.sid.offset)
+            if not _windows_sid_is_trusted(sid_address, user_sid, trusted, adv.EqualSid):
+                fail("descriptor DACL grants access to another principal")
+    finally:
+        for sid in trusted:
+            kernel.LocalFree(sid)
+        if token.value:
+            kernel.CloseHandle(token)
+        if security.value:
+            kernel.LocalFree(security)
+
 def decode_text_line(parts: list[str], label: str) -> str:
     if len(parts) != 3 or parts[0] != label:
         fail(f"invalid {label} descriptor line")
@@ -119,8 +230,17 @@ def decode_text_line(parts: list[str], label: str) -> str:
 
 
 def parse_descriptor(path: Path) -> dict[str, object]:
-    require_private_file(path)
-    lines = path.read_text(encoding="utf-8").splitlines()
+    if os.name == "nt":
+        # Check and read the same open object, avoiding a path replacement between
+        # ACL validation and credential read.
+        with path.open("r", encoding="utf-8") as descriptor_file:
+            if not stat.S_ISREG(os.fstat(descriptor_file.fileno()).st_mode):
+                fail("descriptor is not a regular file")
+            _require_private_windows_handle(descriptor_file.fileno())
+            lines = descriptor_file.read().splitlines()
+    else:
+        require_private_file(path)
+        lines = path.read_text(encoding="utf-8").splitlines()
     if len(lines) < 5 or lines[0] != f"PROTOCOL {PROTOCOL}" or lines[-1] != "END":
         fail("unsupported or malformed descriptor")
     socket_path = decode_text_line(lines[1].split(" "), "SOCKET_PATH_UTF8_HEX")
@@ -234,13 +354,20 @@ def exchange(
         if effective_timeout <= 0:
             raise TimeoutError("socket exchange deadline expired")
         deadline_monotonic = time.monotonic() + effective_timeout
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+    if socket_path.startswith("tcp:"):
+        match = re.fullmatch(r"tcp://127\.0\.0\.1:([1-9][0-9]{0,4})", socket_path)
+        if not match or int(match.group(1)) > 65535:
+            fail("invalid loopback TCP endpoint")
+        family, address = socket.AF_INET, ("127.0.0.1", int(match.group(1)))
+    else:
+        family, address = socket.AF_UNIX, socket_path
+    with socket.socket(family, socket.SOCK_STREAM) as connection:
         # A single settimeout would let connect, every send and every recv each
         # spend the full budget again. Instead the same absolute deadline is
         # re-armed before each blocking operation, and an expired budget raises
         # without starting I/O.
         connection.settimeout(_remaining_budget(deadline_monotonic))
-        connection.connect(socket_path)
+        connection.connect(address)
         if fragment_bytes > 0:
             fragments = (
                 request[start : start + fragment_bytes]
@@ -355,6 +482,172 @@ class SharedOperationResponse:
                 item["text"] = self.text(name)
             entries.append(item)
         return {"protocol": self.protocol, "kind": self.kind, "entries": entries}
+
+
+UI_STRUCTURE_TEXT_FIELDS = (
+    "semantic_id", "label", "value", "field_id", "action_name",
+    "operation_action_name", "display_value_role",
+)
+UI_STRUCTURE_INT_FIELDS = (
+    "node_id", "kind", "parent_index", "operation_resource_id", "resource_id",
+    "gap", "padding", "x", "y", "width", "height", "enabled", "read_only",
+)
+
+
+@dataclass(frozen=True)
+class UIStructureNode:
+    node_id: int
+    kind: int
+    parent_index: int
+    operation_resource_id: int
+    resource_id: int
+    gap: int
+    padding: int
+    x: int
+    y: int
+    width: int
+    height: int
+    enabled: bool
+    read_only: bool
+    semantic_id: str
+    label: str
+    value: str
+    field_id: str
+    action_name: str
+    operation_action_name: str
+    display_value_role: str
+
+    def as_json(self) -> dict[str, object]:
+        return {name: getattr(self, name) for name in (*UI_STRUCTURE_INT_FIELDS, *UI_STRUCTURE_TEXT_FIELDS)}
+
+
+@dataclass(frozen=True)
+class UIStructure:
+    scene_version: int
+    scene_valid: bool
+    count: int
+    total_count: int
+    truncated: bool
+    nodes: tuple[UIStructureNode, ...]
+    kind: str = "UI_STRUCTURE"
+    format: str = "1 UTF8_HEX"
+
+    def as_json(self) -> dict[str, object]:
+        return {
+            "kind": self.kind, "format": self.format,
+            "scene_version": self.scene_version, "scene_valid": self.scene_valid,
+            "count": self.count, "total_count": self.total_count,
+            "truncated": self.truncated, "nodes": [node.as_json() for node in self.nodes],
+        }
+
+
+@dataclass(frozen=True)
+class LegacyUIStructure:
+    count: int
+    truncated: bool
+    raw_rows: tuple[str, ...]
+    kind: str = "UI_STRUCTURE"
+    format: str = "legacy_pipe_rows"
+    lossless: bool = False
+
+    def as_json(self) -> dict[str, object]:
+        return {
+            "kind": self.kind, "format": self.format, "lossless": self.lossless,
+            "count": self.count, "truncated": self.truncated,
+            "raw_rows": list(self.raw_rows),
+        }
+
+
+def _ui_int(value: str, field: str) -> int:
+    if len(value) > 20 or not re.fullmatch(r"-?(0|[1-9][0-9]*)", value):
+        fail(f"UI_STRUCTURE {field} is not an Int64")
+    number = int(value)
+    if number < -(1 << 63) or number > (1 << 63) - 1:
+        fail(f"UI_STRUCTURE {field} is outside Int64")
+    return number
+
+
+def _ui_text(byte_count: str, encoded: str, field: str) -> str:
+    size = _ui_int(byte_count, field)
+    if size < 0:
+        fail(f"UI_STRUCTURE {field} byte count is invalid")
+    if byte_count == "0" and encoded == "-":
+        return ""
+    if size == 0 or len(encoded) != size * 2 or not re.fullmatch(r"[0-9A-Fa-f]+", encoded):
+        fail(f"UI_STRUCTURE {field} must use a non-empty UTF-8 hex value")
+    # Reuse the established descriptor UTF-8 byte-count decoder after applying
+    # the UI_STRUCTURE v1 spelling rules for empty and hex tokens.
+    return decode_text_line([field, byte_count, encoded], field)
+
+
+def parse_ui_structure_response(response: SharedOperationResponse) -> UIStructure | SharedOperationResponse:
+    if response.kind == "ERROR":
+        return response
+    if response.kind != "UI_STRUCTURE":
+        fail("response kind is not UI_STRUCTURE")
+
+    def one(name: str, width: int = 1) -> tuple[str, ...]:
+        values = response.values(name)
+        if len(values) != 1 or len(values[0]) != width:
+            fail(f"UI_STRUCTURE must contain exactly one {name} row")
+        return values[0]
+
+    if one("FORMAT", 2) != ("1", "UTF8_HEX"):
+        fail("unsupported UI_STRUCTURE format")
+    version = _ui_int(one("SCENE_VERSION")[0], "SCENE_VERSION")
+    valid_token = one("SCENE_VALID")[0]
+    if version < 0 or valid_token not in ("0", "1"):
+        fail("invalid UI_STRUCTURE scene metadata")
+    count = _ui_int(one("COUNT")[0], "COUNT")
+    total = _ui_int(one("TOTAL_COUNT")[0], "TOTAL_COUNT")
+    truncated_rows = response.values("TRUNCATED")
+    if len(truncated_rows) > 1 or (truncated_rows and truncated_rows[0] != ("1",)):
+        fail("invalid UI_STRUCTURE TRUNCATED row")
+    truncated = bool(truncated_rows)
+    if count < 0 or count > 4096 or total < count or truncated != (count < total):
+        fail("invalid UI_STRUCTURE node counts")
+    if count != len(response.values("NODE")):
+        fail("UI_STRUCTURE COUNT does not match NODE rows")
+    allowed = {"FORMAT", "SCENE_VERSION", "SCENE_VALID", "COUNT", "TOTAL_COUNT", "TRUNCATED", "NODE"}
+    if any(name not in allowed for name, _ in response.entries):
+        fail("UI_STRUCTURE contains an unknown row")
+
+    nodes: list[UIStructureNode] = []
+    for index, values in enumerate(response.values("NODE")):
+        if len(values) != 27:  # 13 scalar fields + seven (byte count, hex) pairs.
+            fail("UI_STRUCTURE NODE has an invalid field count")
+        integers = [_ui_int(value, UI_STRUCTURE_INT_FIELDS[i]) for i, value in enumerate(values[:13])]
+        if integers[12] not in (0, 1) or integers[11] not in (0, 1):
+            fail("UI_STRUCTURE NODE flags must be 0 or 1")
+        parent = integers[2]
+        if parent != -1 and not (0 <= parent < index):
+            fail("UI_STRUCTURE NODE parent is not an earlier preorder index")
+        strings = [
+            _ui_text(values[13 + 2 * field_index], values[14 + 2 * field_index],
+                     f"NODE {index} {field_name}")
+            for field_index, field_name in enumerate(UI_STRUCTURE_TEXT_FIELDS)
+        ]
+        nodes.append(UIStructureNode(*integers[:11], bool(integers[11]), bool(integers[12]), *strings))
+    return UIStructure(version, valid_token == "1", count, total, truncated, tuple(nodes))
+
+
+def parse_legacy_ui_structure(response: SharedOperationResponse) -> LegacyUIStructure | SharedOperationResponse:
+    if response.kind == "ERROR":
+        return response
+    if response.kind != "UI_STRUCTURE":
+        fail("response is not a legacy UI_STRUCTURE dump")
+    counts = response.values("COUNT")
+    truncated = response.values("TRUNCATED")
+    if (len(counts) != 1 or len(counts[0]) != 1 or truncated not in ((), (("1",),))
+            or any(name not in ("COUNT", "TRUNCATED", "NODE") for name, _ in response.entries)):
+        fail("legacy UI_STRUCTURE metadata is malformed")
+    count = _ui_int(counts[0][0], "COUNT")
+    rows = tuple(" ".join(values) for values in response.values("NODE"))
+    if count < 0 or count > 4096 or count != len(rows):
+        fail("legacy UI_STRUCTURE COUNT does not match NODE rows")
+    if any(len(row.split("|")) != 14 for row in rows):
+        fail("legacy UI_STRUCTURE row has ambiguous field boundaries")
+    return LegacyUIStructure(count, bool(truncated), tuple(f"NODE {row}" for row in rows))
 
 
 @dataclass(frozen=True)
@@ -670,6 +963,23 @@ class SharedOperationClient:
             )
         )
 
+    def get_ui_structure(
+        self, *, legacy: bool = False, timeout_seconds: float | None = None,
+        deadline_monotonic: float | None = None,
+    ) -> UIStructure | LegacyUIStructure | SharedOperationResponse:
+        """Read the accepted hand-written UI scene in the lossless v1 format.
+
+        ``legacy=True`` explicitly requests the old pipe-delimited dump and
+        exposes its original rows as non-lossless raw text. There is no fallback.
+        """
+        command = "GET_UI_STRUCTURE" if legacy else "GET_UI_STRUCTURE 1"
+        payload = "\n".join((f"PROTOCOL {PROTOCOL}", f"AUTH {self.descriptor['capability']}", command))
+        response = self.request(
+            payload,
+            timeout_seconds=timeout_seconds, deadline_monotonic=deadline_monotonic,
+        )
+        return parse_legacy_ui_structure(response) if legacy else parse_ui_structure_response(response)
+
     def get_context(
         self, targets: Sequence[int] = (), *, timeout_seconds: float | None = None,
         deadline_monotonic: float | None = None,
@@ -774,6 +1084,29 @@ class SharedOperationClient:
                     f"PROTOCOL {PROTOCOL}",
                     f"AUTH {self.descriptor['capability']}",
                     "GET_WINDOW_TARGETS",
+                ]
+            ),
+            timeout_seconds=timeout_seconds,
+            deadline_monotonic=deadline_monotonic,
+        )
+
+    def get_generated_ui_targets(
+        self, *, timeout_seconds: float | None = None,
+        deadline_monotonic: float | None = None,
+    ) -> SharedOperationResponse:
+        """Enumerate targeted generated-UI region/binding tokens (GET_GENERATED_UI_TARGETS).
+
+        The authorization follows GET_GENERATED_UI: a legacy-only connection
+        answers ``targeted_generated_ui_unavailable`` by name instead of
+        pretending there are no targets. These region/binding tokens are
+        distinct from window tokens (window-targets) and business owner ids.
+        """
+        return self.request(
+            "\n".join(
+                [
+                    f"PROTOCOL {PROTOCOL}",
+                    f"AUTH {self.descriptor['capability']}",
+                    "GET_GENERATED_UI_TARGETS",
                 ]
             ),
             timeout_seconds=timeout_seconds,
@@ -1411,40 +1744,32 @@ def cli_action_arguments(args: argparse.Namespace) -> list[str]:
 
 def request_payload(args: argparse.Namespace, descriptor: dict[str, object]) -> str:
     header = [f"PROTOCOL {PROTOCOL}", f"AUTH {descriptor['capability']}"]
-    if args.command == "get":
+    if args.command == "get" or args.command == "context-summary":
         targets = args.target or []
         header.append(f"GET_CONTEXT {len(targets)}")
         header.extend(f"ID {resource_id}" for resource_id in targets)
         return "\n".join(header)
-    if args.command == "generated-capabilities":
-        header.append("GET_GENERATED_UI_CAPABILITIES")
-        return "\n".join(header)
-    if args.command == "generated-structure":
-        header.append("GET_GENERATED_UI_STRUCTURE")
-        return "\n".join(header)
-    if args.command == "generated-fields":
-        if args.instance:
-            # Instance keys use the transport identifier rule (a hyphen is
-            # legal after the first character); Python's isidentifier is
-            # stricter and refuses a valid `rule-1` style key.
-            if not IDENTIFIER.fullmatch(args.instance):
-                fail("instance key is not a protocol identifier")
-            header.append(f"GET_GENERATED_UI_FIELDS INSTANCE {args.instance}")
-        elif args.owner >= 0:
-            header.append(f"GET_GENERATED_UI_FIELDS OWNER {args.owner}")
-        else:
-            header.append("GET_GENERATED_UI_FIELDS")
-        return "\n".join(header)
-    if args.command == "generated-instances":
-        header.append("GET_GENERATED_UI_INSTANCES")
-        return "\n".join(header)
-    if args.command == "generated-snapshot":
-        header.append("GET_GENERATED_UI_SNAPSHOT")
-        return "\n".join(header)
-    if args.command == "generated-candidate":
-        if args.token <= 0:
-            fail("candidate token must be positive")
-        header.append(f"GET_GENERATED_UI_CANDIDATE {args.token}")
+    generated_read = args.command.removeprefix("generated-")
+    if generated_read in GENERATED_READ_HELP:
+        operation = generated_read.upper()
+        target = getattr(args, "target", None)
+        command = f"GET_GENERATED_UI_{operation}"
+        if target is not None:
+            if not GENERATED_TARGET_TOKEN.fullmatch(target):
+                fail("generated UI target must be a bounded ASCII token from generated-targets")
+            command = f"GET_GENERATED_UI_TARGET_{operation} {target}"
+        if generated_read == "fields":
+            if args.instance:
+                if not IDENTIFIER.fullmatch(args.instance):
+                    fail("instance key is not a protocol identifier")
+                command += f" INSTANCE {args.instance}"
+            elif args.owner >= 0:
+                command += f" OWNER {args.owner}"
+        elif generated_read == "candidate":
+            if args.token <= 0:
+                fail("candidate token must be positive")
+            command += f" {args.token}"
+        header.append(command)
         return "\n".join(header)
     if args.command == "tree-selection":
         header.append("GET_TREE_SELECTION")
@@ -1501,6 +1826,9 @@ def request_payload(args: argparse.Namespace, descriptor: dict[str, object]) -> 
     if args.command == "window-targets":
         header.append("GET_WINDOW_TARGETS")
         return "\n".join(header)
+    if args.command == "generated-targets":
+        header.append("GET_GENERATED_UI_TARGETS")
+        return "\n".join(header)
     if args.command == "window-context":
         if not IDENTIFIER.fullmatch(args.target):
             fail("window target is not an identifier")
@@ -1551,6 +1879,10 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--json", action="store_true", help="emit a structured response without consumer-specific parsing")
     commands = result.add_subparsers(dest="command", required=True)
     commands.add_parser("describe", help="print the issued descriptor without interpreting consumer actions")
+    summary = commands.add_parser(
+        "context-summary",
+        help="read a short page overview from GET_CONTEXT without dumping the full authorization scope list")
+    summary.add_argument("--target", type=int, action="append")
     get = commands.add_parser("get", help="read all authorized resources or an explicit target set")
     get.add_argument("--target", type=int, action="append")
     changes = commands.add_parser("changes", help="read bounded authorized changes after a context version; reuse STREAM_ID from the prior response")
@@ -1567,6 +1899,15 @@ def parser() -> argparse.ArgumentParser:
     )
     window_progress.add_argument("target", nargs="?", help="exact window target; omit for legacy single-window reads")
     commands.add_parser("window-targets", help="enumerate currently live opaque window targets")
+    ui_structure = commands.add_parser(
+        "ui-structure", help="read the accepted window scene as lossless v1 JSON")
+    ui_structure.add_argument(
+        "--legacy", action="store_true",
+        help="explicitly request the old ambiguous pipe-row dump; no automatic fallback")
+    commands.add_parser(
+        "generated-targets",
+        help="enumerate targeted generated-UI region/binding tokens (GET_GENERATED_UI_TARGETS); "
+             "distinct from window tokens and business owner ids - read each with explicit --target")
     window_context = commands.add_parser("window-context", help="read one exact live window projection")
     window_context.add_argument("target")
     read_range = commands.add_parser("read-range", help="read one authorized UTF-8 byte range at an exact document version")
@@ -1574,6 +1915,41 @@ def parser() -> argparse.ArgumentParser:
     read_range.add_argument("start", type=int)
     read_range.add_argument("end", type=int)
     read_range.add_argument("expected_version", type=int)
+    collection_index = commands.add_parser(
+        "collection-index",
+        help="page one declared collection catalog through READ_RANGE: stable keys, names, the acting "
+             "owner of each row, and which rows have no materialized window node",
+        description="Page one declared collection catalog through READ_RANGE without selecting, "
+                    "editing or scrolling anything. context-summary collection_indexes supplies the "
+                    "resource id, declared version and the read_catalog / read_first_segment hints. "
+                    "For a virtualized list, WINDOW_COLLECTION links by matching the catalog's "
+                    "COLLECTION name to the window collection semantic id. A separately published "
+                    "windowTarget (with entity, region, or materialization when declared) appears as "
+                    "collection_indexes[].window_location; when GET_WINDOW_CONTEXT is available, "
+                    "the summary gives an exact window-context command without requiring "
+                    "GET_WINDOW_TARGETS. Missing identity is never inferred from a name, and the "
+                    "direct read still follows its own available/unknown/unavailable permission "
+                    "state. Serving a catalog requires the "
+                    "app to scope READ_RANGE to this resource AND call "
+                    "connection.enableRangeReads(provider) before start/attach: with only one of the "
+                    "two the whole authorization is judged unsafe and the app publishes no "
+                    "descriptor at all. The --max-bytes budget counts catalog content bytes and is "
+                    "enforced before each READ_RANGE is issued: served bytes never exceed it, and a "
+                    "read that stops with content left is outcome limited with has_more and a "
+                    "continuable next_read, never complete. The catalog version covers every "
+                    "serialized fact (rows, names, order, materialized interval, selection, focus), "
+                    "not just the business revision: scrolling or filtering that changes the bytes "
+                    "issues a new catalog version, and continuing at an older version is a named "
+                    "version_conflict with re-discovery from offset 0. The catalog version is not the "
+                    "business expected_version used by invoke; actions keep the owner version from "
+                    "the public context.")
+    collection_index.add_argument("resource_id", type=int)
+    collection_index.add_argument("--version", type=int, default=None,
+                                  help="pin an exact declared version; omit to read the current one")
+    collection_index.add_argument("--segment-bytes", type=int, default=4096)
+    collection_index.add_argument("--max-bytes", type=int, default=262144)
+    collection_index.add_argument("--raw-text", action="store_true",
+                                  help="also include the reassembled catalog text")
     snapshot_acquire = commands.add_parser(
         "snapshot-acquire",
         help="acquire one fixed-snapshot lease at an exact frozen version",
@@ -1591,25 +1967,16 @@ def parser() -> argparse.ArgumentParser:
     snapshot_read.add_argument("end", type=int)
     snapshot_release = commands.add_parser("snapshot-release", help="release one lease explicitly; releasing twice is idempotent")
     snapshot_release.add_argument("token")
-    commands.add_parser("generated-capabilities",
-                        help="query the application's runtime-generated-UI capability catalog")
-    commands.add_parser("generated-structure",
-                        help="read the currently accepted generated structure and its version")
-    commands.add_parser("generated-instances",
-                        help="print the accepted generated instances addressed by declared key")
-    commands.add_parser("generated-snapshot",
-                        help="read ONE atomic generated-UI snapshot (cursor, owner/scene facts and sections)")
-    generated_candidate = commands.add_parser("generated-candidate",
-                                              help="read the terminal state of ONE submission attempt")
-    generated_candidate.add_argument("--token", type=int, required=True,
-                                     help="the attempt token reported by generated-submit")
-    generated_fields = commands.add_parser("generated-fields",
-                                           help="read live field projections (draft/applied/validation/focus/selection)")
-    # Scoped reads use the SAME transport command with an INSTANCE or OWNER
-    # selector; these flags only choose it. Unknown or unauthorized scopes are
-    # still refused by the endpoint by name.
-    generated_fields.add_argument("--instance", default="")
-    generated_fields.add_argument("--owner", type=int, default=-1)
+    for operation, description in GENERATED_READ_HELP.items():
+        read = commands.add_parser(f"generated-{operation}", help=description)
+        read.add_argument("--target", help="exact region/binding token from generated-targets; "
+                                          "omit for a legacy generated-UI connection")
+        if operation == "candidate":
+            read.add_argument("--token", type=int, required=True,
+                              help="the attempt token reported by the submission")
+        elif operation == "fields":
+            read.add_argument("--instance", default="", help="read the form of one declared instance")
+            read.add_argument("--owner", type=int, default=-1, help="read one numeric business owner")
     commands.add_parser("tree-selection",
                         help="read the shared tree/collection selection snapshot (keys/focus/anchor/versions)")
     tree_select = commands.add_parser("tree-select",
@@ -1627,8 +1994,12 @@ def parser() -> argparse.ArgumentParser:
     invoke = commands.add_parser("invoke", help="invoke a dynamically named action")
     invoke.add_argument("expected_version", type=int)
     invoke.add_argument("action")
-    invoke.add_argument("--target", type=int, action="append", required=True)
-    invoke.add_argument("--arg", action="append")
+    # An action's declared target_count may be 0..0 (for example a collection
+    # select keyed by an argument); requiring --target would make those publicly
+    # declared actions unreachable.
+    invoke.add_argument("--target", type=int, action="append", default=[])
+    invoke.add_argument("--arg", action="append", metavar="NAME=TYPE:VALUE",
+                        help="one named BOOLEAN, INTEGER, or STRING argument")
     invoke.add_argument("--arg-file", action="append", metavar="NAME=PATH", help="read one UTF-8 STRING argument from a file")
     invoke.add_argument("--arg-replacements-file", action="append", metavar="NAME=PATH", help="read one JSON TEXT_REPLACEMENTS argument from a UTF-8 file")
     invoke.add_argument("--arg-stdin", action="append", metavar="NAME", help="read one UTF-8 STRING argument from standard input")
@@ -1645,6 +2016,897 @@ def parser() -> argparse.ArgumentParser:
     observe.add_argument("--interval-ms", type=int, default=100)
     observe.add_argument("--timeout-ms", type=int, default=2_000)
     return result
+
+
+def _hex_text(raw: str) -> str | None:
+    """Decode a protocol UTF-8 hex value; "-" is the reserved empty value."""
+    if raw == "-":
+        return ""
+    try:
+        return bytes.fromhex(raw).decode("utf-8")
+    except (ValueError, UnicodeError):
+        return None
+
+
+def _refusal_class(reason: str | None) -> tuple[str, str, list[str]]:
+    """Name what a refusal means and where the caller can read next."""
+    if reason is None:
+        return ("other", "the app refused without a named reason", ["get"])
+    if reason.startswith("unauthorized_") or reason == "authorization_revoked":
+        return ("unauthorized",
+                "this caller is not granted the action or resource; the app may still implement it",
+                ["get (AUTH_SCOPES / AUTH_SCOPE_RESOURCE_ID rows)", "generated-capabilities"])
+    if reason.startswith("unknown_") or reason in ("ambiguous_target", "endpoint_replaced"):
+        return ("unknown_or_retired",
+                "the requested identity is not registered or no longer live; re-read current identities",
+                ["get", "window-targets", "generated-capabilities"])
+    if reason.endswith("_unavailable"):
+        return ("capability_unavailable",
+                "the app has not wired this capability for the current state; it is not an empty result",
+                ["generated-capabilities", "get"])
+    if reason.endswith("_too_large") or reason.endswith("_capacity") or reason == "snapshot_over_budget":
+        return ("capacity",
+                "the response exceeded a bounded frame; narrow the request instead of assuming no content",
+                ["read-range", "window-context --target <id>", "get"])
+    if reason.startswith("invalid_"):
+        return ("invalid_request",
+                "the request shape or argument was rejected; read the declared parameters",
+                ["get (ACTION / PARAMETER rows)"])
+    if reason in ("server_busy", "request_cancelled"):
+        return ("transient", "the app was busy or the request was cancelled; retry after a fresh read",
+                ["get"])
+    return ("other", f"named refusal {reason}", ["get", "generated-capabilities"])
+
+
+COLLECTION_INDEX_ENCODING = "CJGUI_COLLECTION_INDEX/1"
+
+
+def _first_value(response: "SharedOperationResponse", name: str) -> str | None:
+    """One scalar entry value; `values()` yields rows, not the value itself."""
+    rows = response.values(name)
+    return rows[0][0] if rows and rows[0] else None
+
+
+def collection_index_unescape(value: str) -> str:
+    """Reverse the catalog's per-byte percent escaping in one pass, never twice."""
+    out = bytearray()
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char != "%":
+            out.extend(char.encode("utf-8"))
+            index += 1
+            continue
+        code = value[index + 1:index + 3]
+        if len(code) != 2 or any(digit not in "0123456789ABCDEFabcdef" for digit in code):
+            raise ValueError(f"unknown catalog escape %{code}")
+        out.append(int(code, 16))
+        index += 3
+    try:
+        return out.decode("utf-8")
+    except UnicodeError as exc:
+        raise ValueError("catalog escapes are not valid UTF-8") from exc
+
+
+def parse_collection_index(text: str) -> dict[str, object]:
+    """Decode one application-declared collection catalog page.
+
+    The catalog is the logical collection the app publishes (whole or filtered),
+    not the materialized screen interval: `rows` may name objects no window node
+    exists for. A malformed page is named, never silently read as a shorter list.
+    """
+    result: dict[str, object] = {
+        "encoding": None, "collection": None, "total_count": None, "visible_count": None,
+        "materialized_start": None, "materialized_end": None, "selected_keys": [],
+        "focused_key": None, "version": None, "row_count": None, "rows": [],
+        "complete": False, "reason": "malformed_index_text",
+    }
+    lines = text.split("\n")
+    if not lines or lines[0] != COLLECTION_INDEX_ENCODING:
+        result["reason"] = "unknown_index_encoding"
+        return result
+    result["encoding"] = lines[0]
+    if lines[-1] != "END":
+        result["reason"] = "missing_index_end"
+        return result
+    integers = {"TOTAL": "total_count", "VISIBLE": "visible_count", "VERSION": "version",
+                "ROWS": "row_count"}
+    rows: list[dict[str, object]] = []
+    selected: list[str] = []
+    try:
+        for line in lines[1:-1]:
+            if line.startswith("ROW "):
+                fields = line.split("\t")
+                if len(fields) != 4 or not fields[0].startswith("ROW "):
+                    raise ValueError("row does not carry exactly four fields")
+                position = fields[0][4:]
+                if not position.isdigit():
+                    raise ValueError("row position is not an integer")
+                rows.append({"index": int(position), "key": collection_index_unescape(fields[1]),
+                             "association": collection_index_unescape(fields[2]),
+                             "name": collection_index_unescape(fields[3])})
+                continue
+            head, _, tail = line.partition(" ")
+            if head == "MATERIALIZED":
+                parts = tail.split(" ")
+                if len(parts) != 2 or not all(part.isdigit() for part in parts):
+                    raise ValueError("materialized interval is not two integers")
+                result["materialized_start"] = int(parts[0])
+                result["materialized_end"] = int(parts[1])
+            elif head == "SELECTED":
+                selected.append(collection_index_unescape(tail))
+            elif head == "FOCUS":
+                result["focused_key"] = collection_index_unescape(tail)
+            elif head == "COLLECTION":
+                result["collection"] = collection_index_unescape(tail)
+            elif head in integers:
+                if not tail.isdigit():
+                    raise ValueError(f"{head} is not an integer")
+                result[integers[head]] = int(tail)
+            else:
+                raise ValueError(f"unknown catalog line {head}")
+    except ValueError as exc:
+        result["reason"] = "malformed_index_text"
+        result["detail"] = str(exc)
+        return result
+    result["rows"] = rows
+    result["selected_keys"] = selected
+    if result["row_count"] != len(rows):
+        result["reason"] = "index_row_count_mismatch"
+        return result
+    result["complete"] = True
+    result["reason"] = "available"
+    return result
+
+
+def collection_index_offscreen(index: Mapping[str, object]) -> dict[str, object]:
+    """Name which published rows have no materialized window node yet."""
+    start = index.get("materialized_start")
+    end = index.get("materialized_end")
+    rows = index.get("rows") or []
+    if not isinstance(start, int) or not isinstance(end, int):
+        return {"known": False, "count": None, "keys": []}
+    outside = [row for row in rows
+               if isinstance(row, Mapping) and isinstance(row.get("index"), int)
+               and (row["index"] < start or row["index"] >= end)]
+    return {"known": True, "count": len(outside),
+            "keys": [row["key"] for row in outside]}
+
+
+def _resource_fields(entries: list) -> dict[str, dict[str, str]]:
+    """Group declared FIELD rows by resource id, decoding STRING values."""
+    fields: dict[str, dict[str, str]] = {}
+    for entry in entries:
+        if entry.get("name") != "FIELD":
+            continue
+        vals = entry.get("values") or []
+        if len(vals) < 4:
+            continue
+        bucket = fields.setdefault(vals[0], {})
+        if vals[2] == "STRING" and len(vals) >= 5:
+            decoded = _hex_text(vals[4])
+            if decoded is not None:
+                bucket[vals[1]] = decoded
+        elif vals[2] in ("INTEGER", "BOOLEAN"):
+            bucket[vals[1]] = vals[3]
+    return fields
+
+
+def collection_index_declaration(client: "SharedOperationClient", resource_id: int, *,
+                                 timeout_seconds: float | None = None) -> dict[str, object]:
+    """Read one resource's declared fields through the ordinary GET_CONTEXT."""
+    context = client.get_context(timeout_seconds=timeout_seconds)
+    if context.kind == "ERROR":
+        reason = _first_value(context, "ERROR")
+        return {"available": False, "reason": reason or "context_refused",
+                "refusal_class": _refusal_class(reason)[0]}
+    entries = context.as_json().get("entries", [])
+    declared_ids = set()
+    for entry in entries:
+        vals = entry.get("values") or []
+        if entry.get("name") == "RESOURCE" and len(vals) >= 3:
+            declared_ids.add(vals[0])
+    fields = _resource_fields(entries).get(str(resource_id), {})
+    if not fields:
+        # A declared resource without catalog fields (the project owner RESOURCE)
+        # is known but not a catalog; only an undeclared id is unknown.
+        if str(resource_id) in declared_ids:
+            return {"available": False, "reason": "not_a_collection_index",
+                    "refusal_class": "unknown_or_retired", "fields": fields,
+                    "next_read": "context-summary"}
+        return {"available": False, "reason": "unknown_collection_resource",
+                "refusal_class": "unknown_or_retired", "next_read": "context-summary"}
+    if fields.get("encoding") != COLLECTION_INDEX_ENCODING:
+        return {"available": False, "reason": "not_a_collection_index",
+                "refusal_class": "unknown_or_retired", "fields": fields,
+                "next_read": "context-summary"}
+    return {"available": True, "reason": "available", "fields": fields}
+
+
+def read_collection_index(
+    client: "SharedOperationClient", resource_id: int, *, version: int | None = None,
+    segment_bytes: int = 4096, max_bytes: int = 262144,
+    timeout_seconds: float | None = None,
+) -> dict[str, object]:
+    """Page one catalog through the ordinary authorized READ_RANGE entry.
+
+    Reads never select, edit or scroll: the only requests issued are GET_CONTEXT
+    (the public declaration of version and byte length) and READ_RANGE. The byte
+    budget is applied before each request is issued, so the served catalog bytes
+    never exceed max_bytes; a read that stops with content left is outcome
+    "limited" with has_more and a continuable next_read, never "complete". A
+    version that moves mid-paging is a named invalidation with the partial text
+    kept separate, not a silently stitched mixture of two versions.
+    """
+    if resource_id < 0:
+        fail("catalog resource id must be non-negative")
+    if segment_bytes <= 0 or segment_bytes > 64 * 1024:
+        fail("segment bytes must be within 1..65536")
+    if max_bytes <= 0:
+        fail("max bytes must be positive")
+    outcome: dict[str, object] = {
+        "resource_id": resource_id, "version": version, "segments": 0, "bytes_read": 0,
+        "byte_length": None, "has_more": False, "next_read": None, "outcome": "refused",
+        "reason": "not_read", "text": "", "index": None, "offscreen": None,
+    }
+    declaration = collection_index_declaration(client, resource_id, timeout_seconds=timeout_seconds)
+    if not declaration["available"]:
+        outcome["reason"] = declaration["reason"]
+        outcome["refusal_class"] = declaration.get("refusal_class")
+        outcome["next_read"] = declaration.get("next_read")
+        return outcome
+    fields = declaration["fields"]
+    outcome["declaration"] = fields
+    try:
+        byte_length = int(fields["indexBytes"])
+        declared_version = int(fields["version"])
+    except (KeyError, ValueError):
+        outcome["reason"] = "index_declaration_incomplete"
+        outcome["refusal_class"] = "other"
+        return outcome
+    if byte_length < 0:
+        outcome["reason"] = "index_declaration_incomplete"
+        outcome["refusal_class"] = "other"
+        return outcome
+    outcome["byte_length"] = byte_length
+    outcome["declared_version"] = declared_version
+    if version is None:
+        version = declared_version
+        outcome["version"] = version
+        outcome["version_source"] = "get-context FIELD version"
+    cursor = 0
+    chunks: list[str] = []
+    while cursor < byte_length:
+        if cursor >= max_bytes:
+            outcome["outcome"] = "limited"
+            outcome["reason"] = "byte_budget_limited"
+            outcome["has_more"] = True
+            outcome["next_read"] = f"read-range {resource_id} {cursor} {min(cursor + segment_bytes, byte_length)} {version}"
+            outcome["text"] = "".join(chunks)
+            outcome["detail"] = ("the byte budget stopped this read before the next request was issued; "
+                                 "the catalog is longer than the bytes served. Continue at next_read or "
+                                 "raise --max-bytes.")
+            return outcome
+        end = min(cursor + segment_bytes, byte_length, max_bytes)
+        response = client.request(
+            "\n".join([f"PROTOCOL {PROTOCOL}", f"AUTH {client.descriptor['capability']}",
+                       f"READ_RANGE {resource_id} {cursor} {end} {version}"]),
+            timeout_seconds=timeout_seconds)
+        if response.kind != "RANGE":
+            reason = _first_value(response, "ERROR")
+            outcome["reason"] = reason or "unexpected_response_kind"
+            outcome["refusal_class"] = _refusal_class(reason)[0]
+            outcome["text"] = "".join(chunks)
+            return outcome
+        if not response.boolean("AVAILABLE"):
+            reason = _first_value(response, "REASON") or "unknown"
+            outcome["reason"] = reason
+            outcome["refusal_class"] = _refusal_class(reason)[0]
+            outcome["conflict"] = response.boolean("CONFLICT")
+            outcome["current_version"] = _first_value(response, "VERSION")
+            outcome["text"] = "".join(chunks)
+            outcome["next_read"] = f"collection-index {resource_id}"
+            if response.boolean("CONFLICT"):
+                outcome["outcome"] = "version_conflict"
+                outcome["detail"] = ("the catalog version moved; the partial text is one older version "
+                                     "and must not be mixed with a newer page. Re-read the catalog from "
+                                     "offset 0 at the current version named in current_version.")
+            return outcome
+        echoed = response.values("RANGE")
+        served_values = echoed[0] if echoed else ()
+        if len(served_values) != 2 or not all(part.isdigit() for part in served_values):
+            outcome["reason"] = "invalid_range_echo"
+            outcome["refusal_class"] = "other"
+            return outcome
+        actual_start, actual_end = int(served_values[0]), int(served_values[1])
+        if (actual_start, actual_end) != (cursor, end):
+            outcome["reason"] = "range_interval_mismatch"
+            outcome["refusal_class"] = "other"
+            outcome["detail"] = f"requested [{cursor},{end}) but the app served [{actual_start},{actual_end})"
+            return outcome
+        if _first_value(response, "RESOURCE") != str(resource_id):
+            outcome["reason"] = "range_resource_mismatch"
+            outcome["refusal_class"] = "other"
+            return outcome
+        if _first_value(response, "VERSION") != str(version):
+            outcome["reason"] = "version_changed_during_paging"
+            outcome["outcome"] = "version_conflict"
+            outcome["text"] = "".join(chunks)
+            return outcome
+        content = response.text("CONTENT_UTF8_HEX")
+        if len(content.encode("utf-8")) != end - cursor:
+            outcome["reason"] = "range_content_length_mismatch"
+            outcome["refusal_class"] = "other"
+            return outcome
+        chunks.append(content)
+        cursor = end
+        outcome["segments"] = int(outcome["segments"]) + 1
+        outcome["bytes_read"] = cursor
+    text = "".join(chunks)
+    outcome["text"] = text
+    outcome["has_more"] = cursor < byte_length
+    index = parse_collection_index(text)
+    outcome["index"] = index
+    outcome["offscreen"] = collection_index_offscreen(index)
+    if not index["complete"]:
+        outcome["outcome"] = "malformed"
+        outcome["reason"] = str(index["reason"])
+        return outcome
+    if index["version"] != version:
+        outcome["outcome"] = "version_conflict"
+        outcome["reason"] = "index_version_mismatch"
+        outcome["detail"] = (f"the catalog text declares version {index['version']} but the read was "
+                             f"pinned to {version}; the pages do not describe one projection")
+        return outcome
+    outcome["outcome"] = "complete"
+    outcome["reason"] = "available"
+    return outcome
+
+
+_SUMMARY_FIELD_VALUE_LIMIT = 32
+_SUMMARY_VALUE_PREVIEW = 160
+
+
+def parse_generated_ui_targets(response: SharedOperationResponse) -> dict[str, object]:
+    """Structured view of a GENERATED_UI_TARGETS reply (or its named refusal).
+
+    Each TARGET row is one targeted generated-UI entry: an opaque token plus
+    window/region/version facts the endpoint actually published. Region and
+    binding tokens are NOT window tokens and NOT business owner ids; explicit
+    --target reads consume exactly one of them.
+    """
+    if response.kind == "ERROR":
+        reason_values = list((response.value("ERROR") or (None,))[0:1])
+        reason = reason_values[0] if reason_values and reason_values[0] else None
+        refusal_class, meaning, next_reads = _refusal_class(reason)
+        return {"kind": "ERROR", "reason": reason, "refusal_class": refusal_class,
+                "refusal_meaning": meaning, "next_reads": next_reads, "targets": []}
+    if response.kind != "GENERATED_UI_TARGETS":
+        return {"kind": response.kind, "reason": "unexpected_response_kind",
+                "targets": []}
+    targets = []
+    for entry in response.as_json().get("entries", []):
+        if entry.get("name") != "TARGET":
+            continue
+        vals = entry.get("values") or []
+        if not vals:
+            continue
+        item = {"target": vals[0], "label": vals[1] if len(vals) > 1 else None,
+                "window": None, "region": None, "binding": None, "version": None}
+        for part in vals[2:]:
+            if part.startswith("window="):
+                item["window"] = part[7:]
+            elif part.startswith("region="):
+                item["region"] = part[7:]
+            elif part.startswith("binding="):
+                item["binding"] = part[8:]
+            elif part.startswith("version="):
+                try:
+                    item["version"] = int(part[8:])
+                except ValueError:
+                    pass
+        targets.append(item)
+    return {"kind": "GENERATED_UI_TARGETS", "targets": targets,
+            "count": len(targets)}
+
+
+def summarize_context(response: SharedOperationResponse) -> dict[str, object]:
+    """A short, discovery-oriented digest of GET_CONTEXT.
+
+    The full response repeats one authorized resource id per granted scope
+    (thousands of rows on a 200-record list). The digest keeps the facts a
+    consumer needs to start: version, resources, actions/arguments, selected
+    collection and window identity; detail stays available through `get`.
+    A refused request keeps its named reason instead of looking like an empty
+    page, and every bounded or partial projection is labelled as such.
+    """
+    entries = response.as_json().get("entries", [])
+
+    def first(name: str) -> dict[str, object] | None:
+        for entry in entries:
+            if entry.get("name") == name:
+                return entry
+        return None
+
+    def values(name: str) -> list[str]:
+        entry = first(name)
+        return list(entry.get("values") or []) if entry else []
+
+    def rows(name: str) -> list[list[str]]:
+        return [list(entry.get("values") or []) for entry in entries if entry.get("name") == name]
+
+    def text(name: str) -> str | None:
+        entry = first(name)
+        return entry.get("text") if entry and isinstance(entry.get("text"), str) else None
+
+    if response.kind == "ERROR":
+        reason_values = values("ERROR")
+        reason = reason_values[0] if reason_values else None
+        refusal_class, meaning, next_reads = _refusal_class(reason)
+        return {
+            "kind": "ERROR",
+            "content_state": "refused",
+            "error": {"name": reason, "values": reason_values},
+            "refusal_class": refusal_class,
+            "refusal_meaning": meaning,
+            "next_reads": next_reads,
+            "detail": ("request refused; no context content was returned. This is not an empty page: "
+                       "read the named reason and the suggested entries before concluding anything "
+                       "about resources, actions or window state"),
+        }
+
+    actions: list[dict[str, object]] = []
+    parameters: dict[str, list[dict[str, object]]] = {}
+    for vals in rows("PARAMETER"):
+        if len(vals) >= 4:
+            parameters.setdefault(vals[0], []).append(
+                {"name": vals[1], "type": vals[2], "required": vals[3]})
+    display = {}
+    for entry in entries:
+        if entry.get("name") == "ACTION_DISPLAY_NAME_UTF8_HEX":
+            vals = entry.get("values") or []
+            if vals:
+                label = entry.get("text")
+                if not isinstance(label, str) and len(vals) >= 3:
+                    label = _hex_text(vals[2])
+                display[vals[0]] = label
+    for vals in rows("ACTION"):
+        if len(vals) >= 6:
+            name = vals[0]
+            actions.append({"name": name, "display": display.get(name),
+                            "parameters": parameters.get(name, []),
+                            "target_count": {"min": vals[4], "max": vals[5]}})
+    resources = []
+    resource_type = text("RESOURCE_TYPE_UTF8_HEX")
+    for vals in rows("RESOURCE"):
+        if len(vals) >= 3:
+            resources.append({"id": vals[0], "name": _hex_text(vals[2]), "type": resource_type})
+
+    declared_fields = _resource_fields(entries)
+    collection_indexes: list[dict[str, object]] = []
+    for resource in resources:
+        fields = declared_fields.get(str(resource["id"]), {})
+        if fields.get("encoding") != COLLECTION_INDEX_ENCODING:
+            continue
+        resource["fields"] = fields
+
+        def number(key: str) -> int | None:
+            try:
+                return int(fields[key])
+            except (KeyError, ValueError):
+                return None
+
+        index_bytes = number("indexBytes")
+        index_version = number("version")
+        first_segment = min(index_bytes, 4096) if index_bytes is not None else None
+        collection_indexes.append({
+            "resource_id": resource["id"],
+            "name": resource["name"],
+            "collection": fields.get("collection"),
+            "encoding": COLLECTION_INDEX_ENCODING,
+            "total_count": number("total"),
+            "visible_count": number("visible"),
+            "materialized_start": number("materializedStart"),
+            "materialized_end": number("materializedEnd"),
+            "selected_key": fields.get("selectedKey"),
+            "version": index_version,
+            "index_bytes": index_bytes,
+            "scope": ("the app's whole or filtered logical collection, not the current screen "
+                      "interval; catalog rows alone do not prove window-node materialization"),
+            "window_location": ({
+                "target": fields.get("windowTarget"),
+                "entity": fields.get("entity"),
+                "region": fields.get("region"),
+                "materialization": fields.get("materialization"),
+                "window_context_state": None,
+                "read_window_context": None,
+            } if any(fields.get(key) for key in
+                     ("windowTarget", "entity", "region", "materialization")) else None),
+            "read_catalog": f"collection-index {resource['id']}",
+            "read_first_segment": (f"read-range {resource['id']} 0 {first_segment} {index_version}"
+                                   if first_segment is not None and index_version is not None else None),
+        })
+    catalogs_by_name: dict[str, list[dict[str, object]]] = {}
+    for item in collection_indexes:
+        catalogs_by_name.setdefault(str(item["collection"]), []).append(item)
+
+    collections = []
+    limited_return: list[str] = []
+    for vals in rows("WINDOW_COLLECTION"):
+        if len(vals) < 6:
+            continue
+        total, start, end = vals[1], vals[2], vals[3]
+        partial = False
+        try:
+            partial = int(end) - int(start) < int(total)
+        except ValueError:
+            partial = True
+        candidates = catalogs_by_name.get(vals[0], [])
+        # Two catalogs may declare the same collection name (one per window or
+        # per project). Picking the last declared one would silently answer for
+        # the wrong collection, so an ambiguous name resolves to no catalog.
+        catalog = candidates[0] if len(candidates) == 1 else None
+        collections.append({"id": vals[0], "total_count": total,
+                            "materialized_start": start, "materialized_end": end,
+                            "selected_key": vals[4], "focused_key": vals[5],
+                            "materialized_range_only": partial,
+                            "catalog_resource_id": catalog["resource_id"] if catalog else None,
+                            "catalog_resource_ids": [item["resource_id"] for item in candidates]})
+        if len(candidates) > 1:
+            ids = " ".join(str(item["resource_id"]) for item in candidates)
+            limited_return.append(
+                f"collection {vals[0]}: {len(candidates)} catalogs declare this same collection name "
+                f"(resources {ids}); none is chosen for you, read the intended one by resource id")
+        if partial:
+            if catalog is not None:
+                limited_return.append(
+                    f"collection {vals[0]}: only rows {start}..{end} of {total} are materialized; "
+                    f"the full logical catalog is readable through resource {catalog['resource_id']} "
+                    f"({catalog['read_catalog']})")
+            else:
+                limited_return.append(f"collection {vals[0]}: only rows {start}..{end} of {total} are materialized")
+    if len(collections) > 1:
+        limited_return.append("multiple collections are listed; none is silently chosen as the current one")
+    if len(collection_indexes) > 1:
+        limited_return.append("multiple collection catalogs are declared; each names its own collection, "
+                              "none is silently chosen as the current one")
+    # WINDOW_COLLECTION links virtualized materialization by semantic id. A
+    # declared collection windowTarget is a separate, explicit route and must
+    # not be erased merely because that window publishes no virtual collection.
+    window_collection_ids = {entry["id"] for entry in collections}
+    for item in collection_indexes:
+        if str(item["collection"]) not in window_collection_ids:
+            location = item["window_location"]
+            if location and location.get("target"):
+                scope = ", ".join(
+                    f"{label}={location[key]}" for key, label in
+                    (("entity", "entity"), ("region", "region"),
+                     ("materialization", "materialization")) if location.get(key))
+                limited_return.append(
+                    f"catalog {item['resource_id']} declares collection {item['collection']} with "
+                    f"no matching WINDOW_COLLECTION (window collections: "
+                    f"{' '.join(sorted(window_collection_ids)) or 'none'}); its explicitly published "
+                    f"windowTarget is {location['target']}"
+                    + (f" ({scope})" if scope else "")
+                    + "; see this catalog's window_location for its permission-qualified exact-target "
+                    "read instruction")
+            else:
+                limited_return.append(
+                    f"catalog {item['resource_id']} declares collection {item['collection']} but no "
+                    f"window collection semantic id matches it (window collections: "
+                    f"{' '.join(sorted(window_collection_ids)) or 'none'}) and this response publishes "
+                    f"no usable windowTarget for it; keep the catalog read at its resource id "
+                    f"({item['read_catalog']}) and do not infer a window from the collection name")
+
+    field_values = []
+    all_field_rows = rows("WINDOW_FIELD_VALUE")
+    for vals in all_field_rows[:_SUMMARY_FIELD_VALUE_LIMIT]:
+        if len(vals) < 8:
+            continue
+        value = _hex_text(vals[7])
+        preview = value if value is not None and len(value) <= _SUMMARY_VALUE_PREVIEW else (
+            value[:_SUMMARY_VALUE_PREVIEW] if value is not None else None)
+        field_values.append({"semantic_id": vals[0], "resource_id": vals[1], "field": vals[2],
+                             "display_value_role": vals[3], "value_source": vals[4],
+                             "value": preview,
+                             "value_preview_only": value is not None and len(value) > _SUMMARY_VALUE_PREVIEW})
+    if len(all_field_rows) > _SUMMARY_FIELD_VALUE_LIMIT:
+        limited_return.append(f"window field values: {len(all_field_rows)} rows, "
+                              f"{_SUMMARY_FIELD_VALUE_LIMIT} shown; use get for the rest")
+    if any(item["value_preview_only"] for item in field_values):
+        limited_return.append("window field values longer than "
+                              f"{_SUMMARY_VALUE_PREVIEW} characters are previewed; use get for full text")
+    node_rows = rows("WINDOW_NODE")
+    projection_state = (values("WINDOW_PROJECTION") or [None])[0]
+    window = {
+        "projection_state": projection_state,
+        "session": values("WINDOW_SESSION"),
+        "scene_version": values("WINDOW_SCENE_VERSION"),
+        "accepted_scene_version": values("WINDOW_ACCEPTED_SCENE_VERSION"),
+        "target": values("WINDOW_TARGET"),
+        "collections": collections,
+        "node_count": len(node_rows),
+        "field_values": field_values,
+    }
+    if projection_state == "NONE":
+        limited_return.append("WINDOW_PROJECTION is NONE for this GET_CONTEXT projection target; "
+                             "this response has no scene projection for that target and does not "
+                             "negate separately declared collection windowTarget values")
+
+    truncated = any((vals or ["0"])[0].lower() in ("1", "true") for vals in rows("TRUNCATED"))
+    if truncated:
+        limited_return.append("response carries TRUNCATED: the frame was bounded by the transport")
+    if not resources and not actions:
+        content_state = "empty"
+    elif truncated:
+        content_state = "truncated"
+    elif limited_return:
+        content_state = "limited"
+    else:
+        content_state = "ok"
+    # 窗口/生成目标指路必须与连接的实际声明一致，且每个操作独立判断：
+    # GET_WINDOW_TARGETS 与 GET_WINDOW_CONTEXT 在 transport 中分别授权，
+    # 可枚举不代表可读详情；生成目标目录的授权随 GET_GENERATED_UI。
+    # 否定前先核动作表完整性：TRUNCATED、ACTIONS 计数与实际行数不符、或
+    # 完全没有 ACTION 行时，未见动作只能标 unknown 并给验证入口，不能
+    # 判成“未声明不可用”；完整动作表中未出现才可作确定未声明。
+    declared_action_names = {action["name"] for action in actions}
+    declared_action_count = None
+    count_row = values("ACTIONS")
+    if count_row and count_row[0].isdigit():
+        declared_action_count = int(count_row[0])
+    actions_incomplete = bool(truncated) or (
+        declared_action_count is not None and declared_action_count != len(actions))
+    action_table_known = bool(actions) and not actions_incomplete
+    projection_state = (values("WINDOW_PROJECTION") or [None])[0]
+    projection_present = bool(window.get("target") or window.get("session")
+                              or window.get("collections") or window.get("node_count")
+                              or window.get("field_values"))
+
+    def operation_state(op: str) -> str:
+        """Permission fact only: declared → available; a proven complete table
+        without the op → unavailable; anything else → unknown. Never derived
+        from hint strings or whether a command entry exists."""
+        if op in declared_action_names:
+            return "available"
+        if action_table_known:
+            return "unavailable"
+        return "unknown"
+
+    def read_guidance(op: str, command_hint: str):
+        """Per-operation guidance: (state, target_identity hint, next_reads entry).
+
+        Each authorized read is judged independently: declared → the concrete
+        entry; unknown (incomplete/truncated/legacy table) → a verification
+        entry; a complete table without the op → a definite not-declared fact.
+        """
+        state = operation_state(op)
+        if state == "available":
+            return state, command_hint, command_hint
+        if state == "unknown":
+            reason = ("this response is truncated" if truncated else
+                      "the declared ACTION count disagrees with the rows received"
+                      if declared_action_count is not None and declared_action_count != len(actions)
+                      else "this response declares no ACTION rows")
+            head = command_hint.split(",")[0]
+            return (state,
+                    f"{op} availability is unknown from this response: {reason}. "
+                    f"{head} is the verification entry - its named refusal is the answer, "
+                    f"not a sure next step",
+                    f"{head} (verification entry; availability unknown from this response)")
+        return (state,
+                f"{op} is not declared on this connection, so {command_hint.split(',')[0]} "
+                f"is not an available next step", None)
+
+    window_targets_state, window_targets_hint, window_targets_read = read_guidance(
+        "GET_WINDOW_TARGETS", "window-targets")
+    window_context_state = operation_state("GET_WINDOW_CONTEXT")
+    collection_window_reads = []
+    for item in collection_indexes:
+        location = item["window_location"]
+        if not location:
+            continue
+        location["window_context_state"] = window_context_state
+        target = location.get("target")
+        if not target or not IDENTIFIER.fullmatch(str(target)):
+            continue
+        if window_context_state == "available":
+            command = f"window-context {target}"
+        elif window_context_state == "unknown":
+            command = (f"window-context {target} "
+                       "(verification entry; availability unknown from this response)")
+        else:
+            command = None
+        location["read_window_context"] = command
+        if command:
+            collection_window_reads.append(command)
+    window_target_value = (window.get("target") or [None])[0]
+    # 共用投影判断：当前响应是否实际提供投影（有投影行且非 NONE）。
+    projection_published = projection_present and projection_state != "NONE"
+
+    if window_context_state == "available":
+        # 详情能力已声明：路径由（详情状态×公开 WINDOW_TARGET×枚举状态）独立
+        # 计算。WINDOW_TARGET 是唯一合法的窗口身份；session/scene version/
+        # owner id/region token 都不能替代。unknown 的目录验证入口不是确定
+        # 可执行的详情计划。
+        if window_target_value:
+            window_context_hint = (f"window-context {window_target_value} reads one exact live "
+                                   f"projection; the target comes from this response's WINDOW_TARGET, "
+                                   f"no enumeration needed")
+            window_context_read = f"window-context {window_target_value}"
+        elif window_targets_state == "available":
+            window_context_hint = ("window-context reads one exact live projection; enumerate a real "
+                                   "token first, then read it: window-targets, then window-context "
+                                   "<returned id>")
+            window_context_read = "window-context <id from window-targets>"
+        elif window_targets_state == "unknown":
+            window_context_hint = ("GET_WINDOW_CONTEXT is declared on this connection, but its "
+                                   "WINDOW_TARGET for the queried context is absent (no usable window "
+                                   "target identity for this context) and "
+                                   "GET_WINDOW_TARGETS availability is unknown from this response: "
+                                   "window-targets is only a verification entry, and no detail-read "
+                                   "command for this context is executable until a real public "
+                                   "target identity is obtained; separately published collection "
+                                   "windowTarget values are listed under collection_indexes")
+            window_context_read = None
+        else:
+            window_context_hint = ("GET_WINDOW_CONTEXT is declared on this connection, but its "
+                                   "WINDOW_TARGET for the queried context is absent (no usable window "
+                                   "target identity for this context) and "
+                                   "GET_WINDOW_TARGETS is not declared: the detail capability "
+                                   "exists, yet there is no detail-read path for this context; "
+                                   "separately published collection windowTarget values are listed "
+                                   "under collection_indexes")
+            window_context_read = None
+    else:
+        window_context_state, window_context_hint, window_context_read = read_guidance(
+            "GET_WINDOW_CONTEXT", "window-context <target from window-targets>")
+        if window_context_state == "unknown":
+            # 验证也须具备公开目标身份：响应已有 WINDOW_TARGET 就用它；缺失时
+            # 先说明身份缺口与发现路径取决于枚举状态，不虚报授权。
+            if window_target_value:
+                window_context_read = (f"window-context {window_target_value} "
+                                       f"(verification entry; availability unknown from this response)")
+                window_context_hint = (f"GET_WINDOW_CONTEXT availability is unknown from this response; "
+                                       f"verify with window-context {window_target_value} using this "
+                                       f"response's public WINDOW_TARGET - its named refusal is the "
+                                       f"answer, not a sure next step")
+            else:
+                if window_targets_state == "available":
+                    discovery = ("no WINDOW_TARGET identity for this queried context is in this "
+                                 "response; obtain a real token via window-targets before any "
+                                 "verification read")
+                else:
+                    discovery = ("no WINDOW_TARGET identity for this queried context is in this "
+                                 "response, and target discovery via window-targets is itself "
+                                 "unknown (verification entry only); separately published "
+                                 "collection windowTarget values are listed under collection_indexes")
+                window_context_hint += f" {discovery}; verification requires a public target identity"
+        # 投影存在与能力存在分开：投影说明只补充在“不可用/未知”的指引上，帮助
+        # 调用者理解哪些内容此刻可读；已声明的读取本身按授权独立成立。
+        # 只有当前响应确实带投影行时才指向本摘要；WINDOW_PROJECTION NONE 如实
+        # 表达；两者都不是时说明本响应无投影行。
+        if not window_context_read:
+            if projection_published:
+                window_context_hint += (" The live window projection is already part of this digest - "
+                                        "see the window section and get's WINDOW_NODE/"
+                                        "WINDOW_FIELD_VALUE/WINDOW_COLLECTION rows")
+            elif projection_state == "NONE":
+                window_context_hint += (" WINDOW_PROJECTION is NONE for this GET_CONTEXT projection "
+                                        "target: this response has no scene projection for that target; "
+                                        "it does not negate separately published collection "
+                                        "windowTarget values")
+            else:
+                window_context_hint += " This response carries no window projection rows."
+
+    window_next_reads = [entry for entry in (window_targets_read, window_context_read) if entry]
+    # limited_return 与指路消费同一权限事实：“两项均未声明”只在两个操作状态
+    # 都为 unavailable 时成立；None 命令只说明此刻无可执行路径，不是未授权。
+    if window_targets_state == "unavailable" and window_context_state == "unavailable":
+        # 共用投影判断：NONE/无投影时不得声称窗口内容由 WINDOW_* 行提供。
+        if projection_published:
+            limited_return.append("window enumeration (GET_WINDOW_TARGETS) and window context read "
+                                  "(GET_WINDOW_CONTEXT) are not declared on this connection; the "
+                                  "window content is served through this context's WINDOW_* rows "
+                                  "and no window token is needed for the declared actions")
+        elif projection_state == "NONE":
+            limited_return.append("window enumeration and window context read are not declared on "
+                                  "this connection, and WINDOW_PROJECTION is NONE for this "
+                                  "GET_CONTEXT projection target: this response carries no scene "
+                                  "projection for that target")
+        else:
+            limited_return.append("window enumeration and window context read are not declared on "
+                                  "this connection, and this response carries no window projection "
+                                  "rows")
+    elif window_context_state == "available" and window_context_read is None:
+        if window_targets_state == "unknown":
+            limited_return.append("window context read (GET_WINDOW_CONTEXT) is declared, but this "
+                                  "response has no WINDOW_TARGET identity for the queried context and "
+                                  "GET_WINDOW_TARGETS availability is unknown: no executable "
+                                  "detail-read command for this context until a public target identity "
+                                  "is obtained; separately published collection windowTarget values "
+                                  "are listed under collection_indexes")
+        else:
+            limited_return.append("window context read (GET_WINDOW_CONTEXT) is declared, but this "
+                                  "response has no WINDOW_TARGET identity (no usable window target "
+                                  "identity) for the queried context and "
+                                  "GET_WINDOW_TARGETS is not declared: the detail capability exists, "
+                                  "but there is no detail-read path for this context; separately "
+                                  "published collection windowTarget values are listed under "
+                                  "collection_indexes")
+    generated_targets_state, generated_targets_hint, generated_targets_read = read_guidance(
+        "GET_GENERATED_UI", "generated-targets")
+    if generated_targets_state == "available":
+        generated_targets_hint = ("For a generated region, generated-targets probes for region/binding tokens "
+                                  "(GET_GENERATED_UI_TARGETS); read each with an explicit --target. "
+                                  "Region/binding tokens are distinct from window-targets tokens "
+                                  "and from business owner ids. If discovery returns "
+                                  "targeted_generated_ui_unavailable, try generated-capabilities "
+                                  "and generated-fields without --target for the legacy provider.")
+        generated_next_reads = [
+            "generated-targets",
+            "generated-fields --target <token from generated-targets> (when a target is returned)",
+        ]
+    else:
+        generated_next_reads = list(x for x in (generated_targets_read,) if x)
+        if generated_targets_state == "unavailable":
+            generated_targets_hint = ("GET_GENERATED_UI is not declared on this connection, so "
+                                      "generated target discovery is not an available next step")
+    # This is an independent public read, authorized by its own ACTION row.
+    # Do not suggest it as a verification probe when the app did not publish it.
+    ui_structure_next_reads = ["ui-structure"] if "GET_UI_STRUCTURE" in declared_action_names else []
+    ordinary_target_hint = (
+        " For ordinary controls, match the current object to the relevant accepted ui-structure control "
+        "and use its published operation_resource_id as the action target."
+        if ui_structure_next_reads else ""
+    )
+    return {
+        "kind": response.kind,
+        "content_state": content_state,
+        "context_name": text("CONTEXT_NAME_UTF8_HEX"),
+        "resource_type": resource_type,
+        "version": (values("VERSION") or [None])[0],
+        "owner_state": text("OWNER_STATE_UTF8_HEX"),
+        "resources": resources,
+        "collection_indexes": collection_indexes,
+        "actions": actions,
+        "target_identity": {
+            "note": ("ACTION.target_count is a minimum/maximum number of targets, never a target id. "
+                     "Passing it to invoke --target is wrong."),
+            "business_owner_ids": ("resources[].id identifies RESOURCE rows returned by get. Where "
+                                   "GET_CONTEXT accepts targets, get --target <owner id> reads the "
+                                   "live resource and its current values."),
+            "row_acting_owners": ("collection-index rows[].association is the acting owner of that one "
+                                  "object; the project RESOURCE id is not the target of row-level "
+                                  "actions, and a form owner is not a window token"),
+            "invoke_target_rule": ("use ACTION.target_count: max 0 means invoke without --target "
+                                   "(the object is named by an argument, e.g. a collection key); "
+                                   "for a single-target action use --target <owner id> from "
+                                   "rows[].association or generated-fields TARGET."
+                                   + ordinary_target_hint + " Verify the action's grant for the chosen target in get."),
+            "window_targets": window_targets_hint,
+            "window_context": window_context_hint,
+            "generated_ui_targets": generated_targets_hint,
+        },
+        "window": window,
+        "authorized_actions": (values("AUTH_SCOPES") or [None])[0],
+        "authorized_resource_id_rows": sum(1 for entry in entries
+                                           if entry.get("name") == "AUTH_SCOPE_RESOURCE_ID"),
+        "scope_limited": True,
+        "limited_return": limited_return,
+        "next_reads": (["get"]
+                       + ui_structure_next_reads
+                       + window_next_reads
+                       + collection_window_reads
+                       + generated_next_reads
+                       + [str(item["read_catalog"]) for item in collection_indexes]
+                       + ([] if collection_indexes else
+                          ["read-range <resource id> <start> <end> <version> "
+                           "(only for a resource that declares a range-readable body)"])),
+        "detail": ("only resources and actions granted to this caller are listed; the app may register "
+                   "more. Use get for full authorization detail. AUTH_SCOPE_RESOURCE_ID rows describe "
+                   "permissions and may include reserved IDs without a live resource."),
+    }
 
 
 def response_exit_code(response: SharedOperationResponse) -> int:
@@ -1761,7 +3023,36 @@ def main() -> int:
                 if turn + 1 < args.turns and args.interval_ms > 0:
                     time.sleep(args.interval_ms / 1_000)
             return 0
+        if args.command == "collection-index":
+            if args.version is not None and args.version < 0:
+                fail("catalog version must be non-negative")
+            catalog = read_collection_index(
+                SharedOperationClient(descriptor, args.fragment_bytes), args.resource_id,
+                version=args.version, segment_bytes=args.segment_bytes, max_bytes=args.max_bytes)
+            if not args.raw_text:
+                catalog.pop("text", None)
+            print(json.dumps(catalog, ensure_ascii=False, sort_keys=True))
+            if catalog["outcome"] in ("complete", "limited"):
+                return 0
+            return EXIT_REMOTE_ERROR
+        if args.command == "ui-structure":
+            structure = SharedOperationClient(descriptor, args.fragment_bytes).get_ui_structure(legacy=args.legacy)
+            if isinstance(structure, SharedOperationResponse):
+                if args.json:
+                    print(json.dumps(structure.as_json(), ensure_ascii=False, sort_keys=True))
+                else:
+                    print(structure.raw)
+                return response_exit_code(structure)
+            if isinstance(structure, LegacyUIStructure) and not args.json:
+                print("UI_STRUCTURE_FORMAT legacy_pipe_rows LOSSLESS 0")
+                print("\n".join(structure.raw_rows))
+            else:
+                print(json.dumps(structure.as_json(), ensure_ascii=False, sort_keys=True))
+            return 0
         response = parse_response(exchange(descriptor, request_payload(args, descriptor), args.fragment_bytes))
+        if args.command == "context-summary":
+            print(json.dumps(summarize_context(response), ensure_ascii=False, sort_keys=True))
+            return response_exit_code(response)
         if args.json:
             print(json.dumps(response.as_json(), ensure_ascii=False, sort_keys=True))
         else:

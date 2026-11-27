@@ -263,6 +263,37 @@ public class CjguiTextSessionRecoveryDraft {
     }
 }
 
+/// Reserves one slot in the receiver's bounded pool on the serial owner turn.
+/// The receiver must return a new reservation for each successful admission.
+/// Neither reserve nor settlement may reenter its owning session or window, or
+/// edit the owner. Settlement must not fail. Both run on the serial owner turn.
+public interface CjguiTextSessionCompositionRecoveryReceiver {
+    func reserveCompositionRecovery(): ?CjguiTextSessionCompositionRecoveryReservation
+}
+
+/// A single-use capacity slot. None releases it; Some transfers the interrupted
+/// draft to its pool. A returned reservation can be claimed by only one session.
+public class CjguiTextSessionCompositionRecoveryReservation {
+    private let settleCallback: (?CjguiTextSessionRecoveryDraft) -> Unit
+    private var state: Int64 = 0 // available, claimed, settled
+
+    public init(settle: (?CjguiTextSessionRecoveryDraft) -> Unit) {
+        this.settleCallback = settle
+    }
+
+    func claim(): Bool {
+        if (this.state != 0) { return false }
+        this.state = 1
+        return true
+    }
+
+    func finish(draft: ?CjguiTextSessionRecoveryDraft): Unit {
+        if (this.state != 1) { return }
+        this.state = 2
+        this.settleCallback(draft)
+    }
+}
+
 /// 恢复草稿队列容量:未处理草稿并存的上界。容量在组合 begin 处生效——
 /// 已满时新的组字被具名拒绝(`recovery_draft_capacity`),中断后绝不静默覆盖。
 public let CJGUI_TEXT_SESSION_MAX_RECOVERY_DRAFTS: Int64 = 2
@@ -365,6 +396,9 @@ public class CjguiTextSession {
     private var recoveryDrafts: ArrayList<CjguiTextSessionRecoveryDraft> =
         ArrayList<CjguiTextSessionRecoveryDraft>()
     private var recoveryDraftSeq: Int64 = 0
+    private var compositionRecoveryReceiver: ?CjguiTextSessionCompositionRecoveryReceiver = None
+    private var compositionRecoveryReservation: ?CjguiTextSessionCompositionRecoveryReservation = None
+    private var compositionRecoveryCallbackActive: Bool = false
     // Separately admitted native caret-prefix inputs. Their UTF-8 bytes and
     // slots stay charged until explicit discard/consume/ownership handoff.
     private var caretRecoveryDrafts: ArrayList<(CjguiTextSessionRecoveryDraft,
@@ -427,11 +461,61 @@ public class CjguiTextSession {
     /// `compositionSink`/`compositionArbitration` 是可选组合仲裁接线:只有声明仲裁的绑定才会在
     /// 组合开始时登记 owner claim;普通消费者的行为完全不变。
     public init(window: CjguiRangeTextWindow, compositionSink!: ?CjguiRangeTextCompositionSink = None,
-        compositionArbitration!: Bool = false) {
+        compositionArbitration!: Bool = false,
+        compositionRecoveryReceiver!: ?CjguiTextSessionCompositionRecoveryReceiver = None) {
         this.window = window
         this.compositionSink = compositionSink
         this.compositionArbitration = compositionArbitration
+        this.compositionRecoveryReceiver = compositionRecoveryReceiver
         this.mirrorUtf16Length = cjguiUtf16Length(window.text())
+    }
+
+    // Installed only by the owning region when a new field session is bound.
+    // It remains fixed for the lifetime of that binding.
+    func setCompositionRecoveryReceiver(receiver: ?CjguiTextSessionCompositionRecoveryReceiver): Unit {
+        this.compositionRecoveryReceiver = receiver
+    }
+
+    private func reserveCompositionRecovery(): Bool {
+        if (Int64(this.recoveryDrafts.size) >= CJGUI_TEXT_SESSION_MAX_RECOVERY_DRAFTS) { return false }
+        if (let Some(receiver) <- this.compositionRecoveryReceiver) {
+            this.compositionRecoveryCallbackActive = true
+            let requested = try {
+                receiver.reserveCompositionRecovery()
+            } finally {
+                this.compositionRecoveryCallbackActive = false
+            }
+            let reservation = match (requested) {
+                case Some(value) => value
+                case None => return false
+            }
+            // A receiver may accidentally return an existing or settled slot.
+            // Never settle a claim owned by a different live session.
+            if (!reservation.claim()) { return false }
+            this.compositionRecoveryReservation = Some(reservation)
+        }
+        return true
+    }
+
+    private func finishCompositionRecovery(draft: ?CjguiTextSessionRecoveryDraft): Unit {
+        let reservation = this.compositionRecoveryReservation
+        this.compositionRecoveryReservation = None
+        if (let Some(value) <- reservation) {
+            this.compositionRecoveryCallbackActive = true
+            try { value.finish(draft) } finally { this.compositionRecoveryCallbackActive = false }
+        }
+    }
+
+    private func retainInterruptedBeforeRetirement(): Unit {
+        if (this.compositionRecoveryReceiver.isSome() && this.compositionActive) {
+            let sourceVersion = this.window.sourceVersion()
+            if (sourceVersion != this.compositionBaseVersion) {
+                let retired = sourceVersion < 0
+                this.retainInterruptedCompositionDraft(this.compositionSurface,
+                    if (retired) { "composition_binding_retired" } else { "composition_reanchor_unavailable" },
+                    if (retired) { "owner_unavailable" } else { "native_context_lost" }, this.activeCompositionId)
+            }
+        }
     }
 
     // ---- 会话身份与换绑 ----
@@ -470,6 +554,8 @@ public class CjguiTextSession {
     /// 复用,旧上下文里的回执与组合回调不能跨代次校准新会话。绑定即准备自己的
     /// 有界上下文(不是整篇读取),之后镜像常驻。
     public func bind(): Unit {
+        if (this.compositionRecoveryCallbackActive) { return }
+        this.retainInterruptedBeforeRetirement()
         this.latestAppliedEdit = None
         this.wholeDocumentChoice = None
         this.installedRangeChain = None
@@ -506,6 +592,11 @@ public class CjguiTextSession {
     /// 解绑语义由 `bind` 推进代次 + 窗口归属变化实现:旧 nodeId 上的后续编辑与
     /// 旧回执都因代次不符而具名拒绝,组合草稿随上下文一起丢弃。
     public func invalidate(): Unit {
+        if (this.compositionRecoveryCallbackActive) { return }
+        // An owner change can retire this binding before its native cancel
+        // arrives. An unavailable source is also a retired owner, so the
+        // receiver keeps the old preedit under its original identity.
+        this.retainInterruptedBeforeRetirement()
         this.latestAppliedEdit = None
         this.installedRangeChain = None
         this.selectionInputMemos.clear()
@@ -1543,6 +1634,9 @@ public class CjguiTextSession {
     public func updateComposition(text: String, replacementStart16: Int64, replacementLength16: Int64,
         markedStart16: Int64, innerAnchor16: Int64, innerFocus16: Int64,
         compositionId!: Int64 = -1): CjguiTextSessionEdit {
+        if (this.compositionRecoveryCallbackActive) {
+            return this.ignoredCompositionEvent("composition_recovery_reentrant")
+        }
         if (!this.bound) {
             this.lastReason = "session_unbound"
             return this.edit(this.editSeq, false, -1, this.lastReason)
@@ -1597,13 +1691,13 @@ public class CjguiTextSession {
         }
         // 恢复草稿容量闸门:未处理草稿占满时,先让用户取回/放弃再组新字——
         // 中断发生后绝不静默丢草稿,所以准入放在组合开始之前。
-        if (startingComposition &&
-            Int64(this.recoveryDrafts.size) >= CJGUI_TEXT_SESSION_MAX_RECOVERY_DRAFTS) {
+        if (startingComposition && !this.reserveCompositionRecovery()) {
             return this.refuseCompositionIntent("recovery_draft_capacity", false)
         }
         if (startingComposition) {
             if (resolvedStart < 0 || resolvedLength < 0 ||
                 resolvedStart + resolvedLength > this.mirrorUtf16Length) {
+                this.finishCompositionRecovery(None)
                 return this.refuseCompositionIntent(CJGUI_RANGE_TEXT_REASON_OUTSIDE_WINDOW, true)
             }
             if (this.compositionArbitration) {
@@ -1611,6 +1705,7 @@ public class CjguiTextSession {
                 // `version_conflict`,这里不猜新坐标、也不登记。
                 let claim = this.beginOwnerClaim(resolvedStart, resolvedLength)
                 if (!claim.accepted) {
+                    this.finishCompositionRecovery(None)
                     return this.refuseCompositionIntent(claim.reason, true)
                 }
                 this.compositionToken = claim.token
@@ -1628,6 +1723,7 @@ public class CjguiTextSession {
             // 内部选区相对**本次传入的 preedit**:越界说明平台报的锚点不对应这段
             // 文本,静默钳位会把用户光标搬到别处,因此具名拒绝并由平台重建组合。
             this.invalidateCompositionClaim("composition_inner_range_invalid")
+            if (startingComposition) { this.finishCompositionRecovery(None) }
             return this.refuseCompositionIntent("composition_inner_range_invalid", true)
         }
         this.compositionActive = true
@@ -1713,6 +1809,10 @@ public class CjguiTextSession {
         // 统一恢复确认门(在既有具名判定之后):恢复未确认期间,任何仍活动的组合
         // 终态不得落写入路径——镜像/代理还停在分叉前的旧坐标。
         if (this.needsCalibration) {
+            if (this.compositionRecoveryReservation.isSome()) {
+                this.retainInterruptedCompositionDraft(this.compositionSurface,
+                    "recalibration_required", "terminal_after_refused_update", this.activeCompositionId)
+            }
             this.lastReason = "recalibration_required"
             return this.edit(this.editSeq, false, -1, this.lastReason)
         }
@@ -1731,6 +1831,13 @@ public class CjguiTextSession {
             this.lastTerminalCompositionId = compositionId
             this.clearComposition()
             return result
+        }
+        if (this.compositionRecoveryReservation.isSome()) {
+            // A native commit is terminal even if the ordinary owner refused
+            // it. Keep the accepted preedit in the reserved recovery slot;
+            // waiting for a cancel phase here could strand the reservation.
+            this.retainInterruptedCompositionDraft(this.compositionSurface, result.reason,
+                "owner_terminal_refused", this.activeCompositionId)
         }
         if (result.ticket < 0) {
             // 提交前的具名拒绝(镜像未准备/越界/换算失败):owner 完全没被触碰,
@@ -1815,6 +1922,7 @@ public class CjguiTextSession {
             // 为一个空串弹「取回草稿」),但 claim 仍按精确 token 结束、组合按调用者
             // 语义收尾,恢复确认门照常关闭。
             this.compositionDraftRetained = true
+            this.finishCompositionRecovery(None)
             this.endOwnerClaim()
             this.lastTerminalCompositionId = compositionId
             if (clear) {
@@ -1837,12 +1945,17 @@ public class CjguiTextSession {
             this.recoveryDraftSeq, this.compositionDraft, startByte, endByte,
             this.compositionBaseVersion, this.contextEpoch, this.activeCompositionId,
             this.compositionToken, this.compositionBindingIdentity(), surface, reason, cause)
-        // 追加而非覆盖;容量闸门在组合 begin 处,这里防御性地保界并如实计数。
-        if (Int64(this.recoveryDrafts.size) >= CJGUI_TEXT_SESSION_MAX_RECOVERY_DRAFTS) {
-            this.recoveryDrafts.remove(at: 0)
-            this.recoveryDraftsDisplaced += 1
+        if (this.compositionRecoveryReservation.isSome()) {
+            // Convert the reserved slot into the pool's sole pending draft.
+            this.finishCompositionRecovery(Some(draft))
+        } else {
+            // 追加而非覆盖;容量闸门在组合 begin 处,这里防御性地保界并如实计数。
+            if (Int64(this.recoveryDrafts.size) >= CJGUI_TEXT_SESSION_MAX_RECOVERY_DRAFTS) {
+                this.recoveryDrafts.remove(at: 0)
+                this.recoveryDraftsDisplaced += 1
+            }
+            this.recoveryDrafts.add(draft)
         }
-        this.recoveryDrafts.add(draft)
         this.compositionDraftRetained = true
         this.endOwnerClaim()
         this.lastTerminalCompositionId = compositionId
@@ -2031,6 +2144,9 @@ public class CjguiTextSession {
         endByte: Int64, contextEpoch: Int64, mirrorRevision: Int64, compositionId: Int64,
         firstPreedit!: String = "", firstInnerAnchor16!: Int64 = 0,
         firstInnerFocus16!: Int64 = 0): CjguiTextSessionEdit {
+        if (this.compositionRecoveryCallbackActive) {
+            return this.ignoredCompositionEvent("composition_recovery_reentrant")
+        }
         if (!this.bound) {
             return this.refuseCompositionIntent("session_unbound", false)
         }
@@ -2041,7 +2157,7 @@ public class CjguiTextSession {
             return this.refuseCompositionIntent("composition_busy", false)
         }
         // 恢复草稿容量闸门:与正文表面同一策略,组合开始之前检查。
-        if (Int64(this.recoveryDrafts.size) >= CJGUI_TEXT_SESSION_MAX_RECOVERY_DRAFTS) {
+        if (!this.reserveCompositionRecovery()) {
             return this.refuseCompositionIntent("recovery_draft_capacity", false)
         }
         // 首个相位本身也是数据(E2 复核第 1 项):begin 与合法 preedit 更新在同一
@@ -2050,27 +2166,33 @@ public class CjguiTextSession {
         let preeditUnits = cjguiUtf16Length(firstPreedit)
         if (firstInnerAnchor16 < 0 || firstInnerFocus16 < 0 ||
             firstInnerAnchor16 > preeditUnits || firstInnerFocus16 > preeditUnits) {
+            this.finishCompositionRecovery(None)
             return this.refuseCompositionIntent("composition_inner_range_invalid", false)
         }
         if (contextEpoch != this.contextEpoch || mirrorRevision != this.mirrorRevision) {
+            this.finishCompositionRecovery(None)
             return this.refuseCompositionIntent("prepared_range_stale", false)
         }
         if (this.window.sourceVersion() != contentVersion) {
+            this.finishCompositionRecovery(None)
             return this.refuseCompositionIntent(CJGUI_RANGE_TEXT_REASON_VERSION, false)
         }
         if (this.compositionArbitration) {
             let sink = match (this.compositionSink) {
                 case Some(wired) => wired
-                case None => return this.refuseCompositionIntent(
-                    CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, false)
+                case None =>
+                    this.finishCompositionRecovery(None)
+                    return this.refuseCompositionIntent(CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, false)
             }
             let claim = sink.beginRangeTextComposition(this.compositionBindingIdentity(),
                 contentVersion, startByte, endByte)
             if (!claim.accepted) {
+                this.finishCompositionRecovery(None)
                 return this.refuseCompositionIntent(claim.reason, false)
             }
             this.compositionToken = claim.token
         } else {
+            this.finishCompositionRecovery(None)
             return this.refuseCompositionIntent(
                 CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, false)
         }
@@ -2176,6 +2298,10 @@ public class CjguiTextSession {
         }
         // 统一恢复确认门(在既有具名判定之后),与正文表面同一把锁。
         if (this.needsCalibration) {
+            if (this.compositionRecoveryReservation.isSome()) {
+                this.retainInterruptedCompositionDraft(this.compositionSurface,
+                    "recalibration_required", "terminal_after_refused_update", this.activeCompositionId)
+            }
             this.lastReason = "recalibration_required"
             return this.edit(this.editSeq, false, -1, this.lastReason)
         }
@@ -2225,6 +2351,7 @@ public class CjguiTextSession {
     }
 
     private func clearComposition(): Unit {
+        this.finishCompositionRecovery(None)
         this.compositionActive = false
         this.compositionDraftRetained = false
         this.compositionDraft = ""

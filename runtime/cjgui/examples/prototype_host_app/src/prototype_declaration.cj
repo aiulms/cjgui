@@ -136,15 +136,17 @@ class PrototypeRecordDeclaration {
     let image: String
     let tags: ArrayList<String>
     let status: String
+    let body: String                // reader 视图的独立正文（不参与表单字段校验）
 
     init(key: String, title: String, values: ArrayList<String>, image: String,
-        tags: ArrayList<String>, status: String) {
+        tags: ArrayList<String>, status: String, body!: String = "") {
         this.key = key
         this.title = title
         this.values = values
         this.image = image
         this.tags = tags
         this.status = status
+        this.body = body
     }
 }
 
@@ -172,6 +174,8 @@ class PrototypeActionDeclaration {
     }
 }
 
+let PROTOTYPE_RECORD_LIMIT: Int64 = 2000
+
 class PrototypeRecordSetDeclaration {
     let records: ArrayList<PrototypeRecordDeclaration>
     let titleField: String
@@ -179,15 +183,22 @@ class PrototypeRecordSetDeclaration {
     let imageProperty: String
     let tagsProperty: String
     let statusProperty: String
+    let bodyProperty: String
+    let summaryField: String
+    let allowCreate: Bool
 
     init(records: ArrayList<PrototypeRecordDeclaration>, titleField: String, filterField: String,
-        imageProperty: String, tagsProperty: String, statusProperty: String) {
+        imageProperty: String, tagsProperty: String, statusProperty: String, bodyProperty!: String = "body",
+        summaryField!: String = "", allowCreate!: Bool = false) {
         this.records = records
         this.titleField = titleField
         this.filterField = filterField
         this.imageProperty = imageProperty
         this.tagsProperty = tagsProperty
         this.statusProperty = statusProperty
+        this.bodyProperty = bodyProperty
+        this.summaryField = summaryField
+        this.allowCreate = allowCreate
     }
 
     static func empty(): PrototypeRecordSetDeclaration {
@@ -202,7 +213,7 @@ class PrototypeProject {
     let root: String
     let id: String
     let title: String
-    let viewKind: String      // "form" | "list" | "cards"
+    let viewKind: String      // "form" | "list" | "cards" | "reader"
     let themeName: String     // "hig" | "paper" | "beacon"
     let windowWidth: Int64
     let windowHeight: Int64
@@ -368,6 +379,8 @@ func prototypeDeclarationAdoptionIssue(current: PrototypeProject, updated: Proto
     if (updated.recordSet.records.size != current.recordSet.records.size ||
         updated.recordSet.titleField != current.recordSet.titleField ||
         updated.recordSet.filterField != current.recordSet.filterField ||
+        updated.recordSet.summaryField != current.recordSet.summaryField ||
+        updated.recordSet.allowCreate != current.recordSet.allowCreate ||
         updated.recordSet.imageProperty != current.recordSet.imageProperty ||
         updated.recordSet.tagsProperty != current.recordSet.tagsProperty ||
         updated.recordSet.statusProperty != current.recordSet.statusProperty) {
@@ -433,7 +446,7 @@ func prototypeDeclarationAdoptionIssue(current: PrototypeProject, updated: Proto
 /// 读取并校验一个原型项目目录。任何声明错误都以具名异常拒绝
 /// （`prototype_declaration:<reason>`）；调用方据此保留旧项目，不采用半份声明。
 class PrototypeProjectLoader {
-    static func load(root: String): PrototypeProject {
+    static func load(root: String, readerStorageRoot!: ?String = None): PrototypeProject {
         // 项目根必须是绝对路径：资源、界面文件与会话文件都以它为唯一锚点，
         // 相对路径会随 cwd 变化而指向不同文件。
         if (!root.startsWith("/")) {
@@ -465,7 +478,10 @@ class PrototypeProjectLoader {
         let minimumWidth = window.map({ value => prototypeFieldIntOr(value, "minimumWidth", 720) }) ?? 720
         let groups = parseGroups(json.field("groups"))
         let fields = parseFields(json.field("fields"), groups)
-        let recordSet = parseRecords(root, json.field("records"), fields)
+        let recordSet = parseRecords(root, json.field("records"), fields, allowListOptions: viewKind == "list")
+        if (viewKind == "reader") {
+            prototypeValidateReaderStorage(readerStorageRoot ?? root, recordSet.records)
+        }
         let actions = parseActions(json.field("actions"))
         let assets = parseAssets(root, json.field("assets"), viewKind, recordSet)
         let uiRelative = prototypeFieldTextOr(json, "ui", "ui/main.json")
@@ -476,13 +492,13 @@ class PrototypeProjectLoader {
     }
 
     private static func validViewKind(kind: String): String {
-        if (kind == "form" || kind == "list" || kind == "cards") {
+        if (kind == "form" || kind == "list" || kind == "cards" || kind == "reader") {
             return kind
         }
         throw Exception("prototype_declaration:unknown_view")
     }
 
-    private static func parseGroups(source: ?PrototypeJson): ArrayList<PrototypeGroupDeclaration> {
+    static func parseGroups(source: ?PrototypeJson): ArrayList<PrototypeGroupDeclaration> {
         let groups = ArrayList<PrototypeGroupDeclaration>()
         let values = match (source) {
             case Some(value) => value
@@ -505,7 +521,7 @@ class PrototypeProjectLoader {
         return groups
     }
 
-    private static func parseFields(source: ?PrototypeJson,
+    static func parseFields(source: ?PrototypeJson,
         groups: ArrayList<PrototypeGroupDeclaration>): ArrayList<PrototypeFieldDeclaration> {
         let fields = ArrayList<PrototypeFieldDeclaration>()
         let values = match (source) {
@@ -631,8 +647,8 @@ class PrototypeProjectLoader {
 
     /// 记录/卡片声明既可以在 `prototype.json` 里内联数组，也可以指向相对项目根的
     /// 数据文件（大集合默认放文件）；两者走同一校验，不产生第二套数据模型。
-    private static func parseRecords(root: String, source: ?PrototypeJson,
-        fields: ArrayList<PrototypeFieldDeclaration>): PrototypeRecordSetDeclaration {
+    static func parseRecords(root: String, source: ?PrototypeJson,
+        fields: ArrayList<PrototypeFieldDeclaration>, allowListOptions!: Bool = false): PrototypeRecordSetDeclaration {
         let declared = match (source) {
             case Some(value) => value
             case None => return PrototypeRecordSetDeclaration.empty()
@@ -642,6 +658,14 @@ class PrototypeProjectLoader {
         let imageProperty = prototypeFieldTextOr(declared, "imageProperty", "image")
         let tagsProperty = prototypeFieldTextOr(declared, "tagsProperty", "tags")
         let statusProperty = prototypeFieldTextOr(declared, "statusProperty", "status")
+        let bodyProperty = prototypeFieldTextOr(declared, "bodyProperty", "body")
+        let summaryField = parseSummaryField(declared, fields, allowListOptions)
+        let allowCreate = if (let Some(enabled) <- declared.field("allowCreate")) {
+            enabled.asBool().getOrThrow { => Exception("prototype_declaration:allow_create_requires_boolean") }
+        } else { false }
+        if (allowCreate && !allowListOptions) {
+            throw Exception("prototype_declaration:allow_create_requires_list_view")
+        }
         let file = prototypeFieldText(declared, "file")
         let payload = if (file.size > 0) {
             PrototypeJsonParser.parse(prototypeReadFile("${root}/${file}", 4 * 1024 * 1024, "prototype_records"))
@@ -656,24 +680,49 @@ class PrototypeProjectLoader {
         } else if (let Some(list) <- payload.field("cards")) {
             items = list.items
         }
-        if (items.size > 2000) {
+        if (items.size > PROTOTYPE_RECORD_LIMIT) {
             throw Exception("prototype_declaration:too_many_records")
         }
         let records = ArrayList<PrototypeRecordDeclaration>()
+        let summaryKeys = HashSet<String>()
         var index: Int64 = 0
         for (item in items) {
             let key = prototypeFieldTextOr(item, "id", "record-${index}")
+            if ((allowCreate || !summaryField.isEmpty()) && !summaryKeys.add(key)) {
+                throw Exception("prototype_declaration:duplicate_summary_record_key:${key}")
+            }
             let title = prototypeFieldTextOr(item, titleField, key)
             let tags = match (item.field(tagsProperty)) {
                 case Some(value) => value.stringArray()
                 case None => ArrayList<String>()
             }
             records.add(PrototypeRecordDeclaration(key, title, recordValues(item, fields),
-                prototypeFieldText(item, imageProperty), tags, prototypeFieldText(item, statusProperty)))
+                prototypeFieldText(item, imageProperty), tags, prototypeFieldText(item, statusProperty),
+                body: prototypeFieldText(item, bodyProperty)))
             index += 1
         }
         return PrototypeRecordSetDeclaration(records, titleField, filterField, imageProperty, tagsProperty,
-            statusProperty)
+            statusProperty, bodyProperty: bodyProperty, summaryField: summaryField, allowCreate: allowCreate)
+    }
+
+    private static func parseSummaryField(records: PrototypeJson, fields: ArrayList<PrototypeFieldDeclaration>,
+        allowSummaryRows: Bool): String {
+        let declaration = match (records.field("summaryField")) {
+            case Some(value) => value
+            case None => return ""
+        }
+        if (!allowSummaryRows) {
+            throw Exception("prototype_declaration:summary_field_requires_list_view")
+        }
+        let fieldId = declaration.asString().getOrThrow {
+            => Exception("prototype_declaration:summary_field_requires_text_field_id")
+        }
+        for (field in fields) {
+            if (field.id == fieldId && field.kind == "text") {
+                return fieldId
+            }
+        }
+        throw Exception("prototype_declaration:unknown_summary_text_field:${fieldId}")
     }
 
     /// 一条记录的字段初始值：按字段的 `sourceField` 从共享数据里读取一次，
@@ -765,7 +814,7 @@ class PrototypeProjectLoader {
         return "PNG"
     }
 
-    private static func parseActions(source: ?PrototypeJson): ArrayList<PrototypeActionDeclaration> {
+    static func parseActions(source: ?PrototypeJson): ArrayList<PrototypeActionDeclaration> {
         let actions = ArrayList<PrototypeActionDeclaration>()
         let values = match (source) {
             case Some(value) => value

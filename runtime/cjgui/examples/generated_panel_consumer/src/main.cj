@@ -59,9 +59,8 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
     private let pngOwner: CjguiSharedOperationImageOwner
     private var pngReceiverIncarnation: Int64 = 1
     private var pngOutcome: String = "等待 PNG 粘贴或拖入"
-    private var transferText: String = "文本目标：拖入纯文本"
-    private var transferTextOwnerVersion: Int64 = 1
-    private var transferTextOffer: ?CjguiSharedOperationTransferOffer = None
+    private var textTransferEnabled: Bool = true
+    private var textTransferIncarnation: Int64 = 1
 
     init(domain: CjguiSharedOperationList) {
         this.domain = domain
@@ -79,8 +78,7 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
     }
 
     public func uiSceneVersion(): Int64 {
-        return revision + domain.snapshot().version + generatedRegion.revision() + pngOwner.version() +
-            transferTextOwnerVersion
+        return revision + domain.version() + generatedRegion.revision() + pngOwner.version()
     }
 
     public func imageOwner(): CjguiSharedOperationImageOwner { return pngOwner }
@@ -135,6 +133,7 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
             // states its stretch explicitly instead of relying on a natural
             // height that a scroll container does not have.
             CjguiComposableUiStyle(growX: 1, growY: 1, alignY: CJGUI_COMPOSABLE_UI_ALIGN_STRETCH,
+                minWidth: 394, idealWidth: 398,
                 cornerRadius: 16, clipsContent: true,
                 background: theme.card.background,
                 border: theme.card.border))
@@ -171,12 +170,22 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
             "PNG v${pngSnapshot.version} ${pngSnapshot.width}×${pngSnapshot.height} " +
             "${pngSnapshot.encodedBytes} B · ${pngOutcome}", theme.body))
         editorContent.add(pngPreview)
-        // Same-window text target/source: the node owns both roles through the
-        // public declaration, so a dropped text can be copied back out without
-        // a second application state machine.
-        editorContent.add(cjguiComposableButton(GENERATED_CONSUMER_TEXT_TARGET_NODE,
-            GENERATED_CONSUMER_TEXT_TARGET, transferText, "TEXT_TARGET", 0,
-            CjguiComposableUiStyle(fixedWidth: 360, fixedHeight: 34,
+        // Drag, paste, copy, the two editors and the external client share
+        // the task's notes. The binding changes only when this endpoint does.
+        if (textTransferEnabled) {
+            editorContent.add(cjguiComposableButton(GENERATED_CONSUMER_TEXT_TARGET_NODE,
+                GENERATED_CONSUMER_TEXT_TARGET,
+                if (task.notes.isEmpty()) { "备注：粘贴或拖入文本" } else { "备注：${task.notes}" },
+                "TEXT_TARGET", TASK_RESOURCE_ID,
+                CjguiComposableUiStyle(fixedWidth: 360, fixedHeight: 34,
+                    background: theme.card.background, border: theme.card.border,
+                    textColor: theme.body.textColor, cornerRadius: 6),
+                interactionStyle: theme.primaryActionInteraction))
+        }
+        editorContent.add(cjguiComposableButton(9011, "collaboration-text-transfer-toggle",
+            if (textTransferEnabled) { "移除备注传输目标" } else { "恢复备注传输目标" },
+            "TOGGLE_TEXT_TRANSFER", TASK_RESOURCE_ID,
+            CjguiComposableUiStyle(fixedWidth: 180, fixedHeight: 30,
                 background: theme.card.background, border: theme.card.border,
                 textColor: theme.body.textColor, cornerRadius: 6),
             interactionStyle: theme.primaryActionInteraction))
@@ -247,7 +256,7 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
                     textColor: Some(CjguiComposableUiColor(1.0, 1.0, 1.0, ALPHA_INVARIANT_CHECKED_ALPHA)))),
             ownerInteractionState: CjguiComposableUiInteractionState.CHECKED))
         let activityPane = cjguiComposableVertical(20, "collaboration-activity", CjguiComposableUiStyle(
-            growX: 1, padding: 14, gap: 8, cornerRadius: 16, clipsContent: true,
+            growX: 1, idealWidth: 398, padding: 14, gap: 8, cornerRadius: 16, clipsContent: true,
             background: theme.card.background,
             border: theme.card.border
         ))
@@ -256,7 +265,7 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
             "当前任务：${displayTitle(task.title)}；状态：${if (task.isMarked) { "已提交" } else { "待提交" }}；共享版本 ${snapshot.version}",
             theme.body, resourceId: TASK_RESOURCE_ID, fieldId: "title", displayValueRole: "applied"))
         activityPane.add(cjguiComposableText(23, "collaboration-external-help",
-            "外部从公开 context 发现同一资源，再经 SET_TITLE 或 SET_MARKED 授权操作；旧版本会被拒绝。", theme.body))
+            "公开客户端可读取并更新当前任务的标题、备注和状态。", theme.body))
         editorPane.add(editorContent)
         root.add(editorPane)
         root.add(activityPane)
@@ -292,6 +301,12 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
                 revision += 1
                 return CjguiComposableUiDispatchResult(result.applied)
             }
+        }
+        if (event.eventKind == 27 && event.node.actionName == "TOGGLE_TEXT_TRANSFER") {
+            textTransferEnabled = !textTransferEnabled
+            textTransferIncarnation += 1
+            revision += 1
+            return CjguiComposableUiDispatchResult(true)
         }
         if (event.eventKind == 27 && event.node.actionName == "HUMAN_SUBMIT") {
             let task = taskFromSnapshot(domain.snapshot())
@@ -331,12 +346,13 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
         declarations.add(CjguiComposableUiDataTransferDeclaration.target(GENERATED_CONSUMER_PNG_TARGET,
             CjguiSharedOperationTransferFormat.png(), receiverIncarnation: pngReceiverIncarnation,
             localPngFileAllowed: true))
-        declarations.add(CjguiComposableUiDataTransferDeclaration.target(GENERATED_CONSUMER_TEXT_TARGET,
-            CjguiSharedOperationTransferFormat.utf8Text(),
-            receiverIncarnation: transferTextOwnerVersion))
-        if (let Some(textOffer) <- transferTextOffer) {
-            declarations.add(CjguiComposableUiDataTransferDeclaration.source(
-                GENERATED_CONSUMER_TEXT_TARGET, textOffer))
+        if (textTransferEnabled) {
+            declarations.add(CjguiComposableUiDataTransferDeclaration.target(GENERATED_CONSUMER_TEXT_TARGET,
+                CjguiSharedOperationTransferFormat.utf8Text(), receiverIncarnation: textTransferIncarnation))
+            if (let Some(textOffer) <- currentNotesOffer()) {
+                declarations.add(CjguiComposableUiDataTransferDeclaration.source(
+                    GENERATED_CONSUMER_TEXT_TARGET, textOffer))
+            }
         }
         // The region freezes these identities for the scene currently being
         // prepared. Its accepted readback stays on the previous scene until
@@ -363,7 +379,7 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
 
     public func dataTransferOwnerVersion(node: CjguiComposableUiLayoutNode): Int64 {
         if (node.semanticId == GENERATED_CONSUMER_PNG_TARGET) { return pngOwner.version() }
-        if (node.semanticId == GENERATED_CONSUMER_TEXT_TARGET) { return transferTextOwnerVersion }
+        if (node.semanticId == GENERATED_CONSUMER_TEXT_TARGET && textTransferEnabled) { return domain.version() }
         for (endpoint in generatedRegion.refreshTransferEndpoints()) {
             if (endpoint.role == "TARGET" && endpoint.nodeId == node.nodeId &&
                 endpoint.semanticId == node.semanticId) {
@@ -379,6 +395,18 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
         return -1
     }
 
+    private func currentNotesOffer(): ?CjguiSharedOperationTransferOffer {
+        let notes = taskFromSnapshot(domain.snapshot()).notes
+        return CjguiSharedOperationTransferOffer.create("COPY", "generated-panel", "task-notes",
+            TASK_RESOURCE_ID, CjguiSharedOperationTransferFormat.utf8Text(), notes)
+    }
+
+    public func textTransferOffer(node: CjguiComposableUiLayoutNode,
+        acceptedOffer: CjguiSharedOperationTransferOffer): ?CjguiSharedOperationTransferOffer {
+        if (node.semanticId != GENERATED_CONSUMER_TEXT_TARGET) { return Some(acceptedOffer) }
+        return if (textTransferEnabled) { currentNotesOffer() } else { None }
+    }
+
     public func applyDataTransfer(event: CjguiComposableUiDataTransferEvent): CjguiComposableUiDispatchResult {
         if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY) {
             if (event.offer.format.kind != "BINARY") {
@@ -390,21 +418,29 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
             getStdOut().flush()
             return CjguiComposableUiDispatchResult(false)
         }
-        // 文本目标与 PNG 目标共用同一事件入口；文本不走 PNG owner/候选持有。
         if (event.offer.format.kind != "BINARY") {
-            if (event.offer.format.identifier != "text/utf-8") {
+            if (event.node.semanticId != GENERATED_CONSUMER_TEXT_TARGET ||
+                event.offer.format.identifier != "text/utf-8" || !textTransferEnabled) {
                 return rejectDataTransfer(event.node.nodeId, event.eventKind, "text_format_unsupported")
             }
-            transferText = "文本：${event.offer.payload}"
-            transferTextOwnerVersion += 1
-            transferTextOffer = CjguiSharedOperationTransferOffer.create("COPY", "generated-panel",
-                "linux", 0, CjguiSharedOperationTransferFormat.utf8Text(), event.offer.payload)
+            let field = CjguiTaskFields.definition("notes")
+            let invocation = CjguiSharedOperationActionInvocation(field.writer,
+                event.expectedOwnerVersion, ArrayList<Int64>([TASK_RESOURCE_ID]),
+                ArrayList<CjguiSharedOperationActionArgument>([
+                    CjguiSharedOperationActionArgument(field.argument,
+                        CjguiSharedOperationValue.string(event.offer.payload))
+                ]))
+            let result = domain.executeFromExternal(invocation)
+            status = if (result.applied) {
+                "备注已更新 · 共享版本 ${result.versionAfter}"
+            } else { "备注未更新 · ${result.reason}" }
             revision += 1
-            getStdOut().writeln("CJGUI_TEXT_OWNER consumer=generated-panel kind=${event.eventKind} " +
-                "bytes=${event.offer.payloadByteCount} digest=${event.offer.contentDigest} " +
-                "epoch=${event.bindingEpoch} version=${transferTextOwnerVersion}")
+            getStdOut().writeln("CJGUI_TEXT_OWNER kind=${event.eventKind} event=${event.nativeEventId} " +
+                "node=${event.node.nodeId} epoch=${event.bindingEpoch} bytes=${event.offer.payloadByteCount} " +
+                "applied=${result.applied} before=${result.versionBefore} after=${result.versionAfter} reason=${result.reason}")
             getStdOut().flush()
-            return CjguiComposableUiDispatchResult(true)
+            return CjguiComposableUiDispatchResult(result.applied,
+                transferResult: Some(CjguiSharedOperationTransferResult.fromActionResult(result, event.offer)))
         }
         let ownerStarted = MonoTime.now()
         let result = pngOwner.accept(event.offer, event.expectedOwnerVersion,
@@ -425,6 +461,11 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
     }
 
     public func rejectDataTransfer(nodeId: Int64, eventKind: Int64, reason: String): CjguiComposableUiDispatchResult {
+        if (nodeId == GENERATED_CONSUMER_TEXT_TARGET_NODE) {
+            status = "备注未更新 · ${reason}"
+            revision += 1
+            return CjguiComposableUiDispatchResult(false)
+        }
         pngOutcome = "rejected ${reason}"
         revision += 1
         getStdOut().writeln("CJGUI_PNG_REJECT consumer=generated-panel kind=${eventKind} " +
@@ -475,8 +516,11 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
         eprintln("CJGUI_IMAGE_IDENTITY_DISPOSE leftover_holds=${generatedRegion.liveImageIdentityHoldCount()}")
     }
     public func rollbackSceneRefresh(): Unit {
+        rollbackSceneRefresh("")
+    }
+    public func rollbackSceneRefresh(reason: String): Unit {
         components.rollbackTransaction()
-        generatedRegion.rollbackSceneRefresh()
+        generatedRegion.rollbackSceneRefresh(reason)
     }
 
     private func taskFromSnapshot(snapshot: CjguiSharedOperationSnapshot): CjguiSharedOperationRecord {

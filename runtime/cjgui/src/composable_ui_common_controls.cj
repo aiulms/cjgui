@@ -600,8 +600,12 @@ public class CjguiSelect {
             }
             let helperPrefix = "${prefix}${CJGUI_SELECT_CHOOSE_SUFFIX}"
             if (action.startsWith(helperPrefix)) {
+                // 常驻选择（分段/单选组）与弹出选择共用同一动作族。弹出层关闭时这里
+                // 必须**交回**给 CjguiSelectFieldBinding.applyChoiceEvent 处理，
+                // 否则永远可见的分段/单选组点击会被当作"关闭的弹层"吞掉（实测：
+                // 分段选项点击 accepted=false、owner 值不变）。
                 if (!openValue) {
-                    return Some(CjguiComposableUiDispatchResult(false))
+                    return None
                 }
                 let key = action[helperPrefix.size..]
                 return Some(CjguiComposableUiDispatchResult(confirmKey(key)))
@@ -961,7 +965,16 @@ public class CjguiSelectFieldBinding {
         // Every node of the presentation carries a scoped identity, so a
         // scene may hold several choice presentations without duplicate ids.
         let scope = CjguiComposableUiIdentityScope(semanticId)
-        let container = cjguiComposableVertical(nodeId, semanticId, CjguiComposableUiStyle(gap: 4, growX: 1),
+        // 容器必须声明高度：布局不会为"无高度声明的容器"算自然高度（鸿蒙实测 0 高，
+        // 子节点会压到后续兄弟上）。这里按"标签 + 间隔 + 一行选项 + 可选错误行"算出来，
+        // 单选组（多行）按选项数累加。
+        let rowHeight = if (style.button.fixedHeight > 0) { style.button.fixedHeight } else { 28 }
+        let rowCount = if (optionsValue.size == 0) { 0 } else if (vertical) { optionsValue.size } else { 1 }
+        let rowsBlock = if (rowCount == 0) { 26 } else { rowCount * rowHeight + (rowCount - 1) * style.rowGap }
+        let labelBlock = if (label.size > 0) { 18 + 4 } else { 0 }
+        let errorBlock = if (declaredError.size > 0) { 20 + 4 } else { 0 }
+        let container = cjguiComposableVertical(nodeId, semanticId,
+            CjguiComposableUiStyle(gap: 4, growX: 1, fixedHeight: labelBlock + rowsBlock + errorBlock),
             identity: Some(scope.local("container")))
         if (label.size > 0) {
             container.add(cjguiComposableText(-1, "${semanticId}-label", label,

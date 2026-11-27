@@ -80,7 +80,7 @@ if [ -f "$CONSUMER_PROFILE_FILE" ]; then
     CORE_PROFILE="$DECLARED_PROFILE"
     CORE_PROFILE_SOURCE="consumer:$CONSUMER_PROFILE_FILE"
   elif [ "$CORE_PROFILE" != "$DECLARED_PROFILE" ]; then
-    echo "  核心 profile 覆盖：${CORE_PROFILE_SOURCE}=$CORE_PROFILE，消费方声明=$DECLARED_PROFILE"
+    echo "  核心 profile 覆盖：${CORE_PROFILE_SOURCE}=${CORE_PROFILE}，消费方声明=$DECLARED_PROFILE"
   fi
 fi
 if [ -n "$CLI_CORE_PROFILE" ]; then
@@ -91,12 +91,12 @@ CORE_PROFILE="${CORE_PROFILE:-snapshot}"
 case "$CORE_PROFILE" in
   main|snapshot) ;;
   *)
-    echo "ENTRY-FAIL 未知核心 profile: $CORE_PROFILE（只接受 main/snapshot）" >&2
+    echo "ENTRY-FAIL 未知核心 profile: ${CORE_PROFILE}（只接受 main/snapshot）" >&2
     exit 2
     ;;
 esac
 export CJGUI_CORE_PROFILE="$CORE_PROFILE"
-echo "CORE_PROFILE=$CORE_PROFILE（来源: $CORE_PROFILE_SOURCE）"
+echo "CORE_PROFILE=${CORE_PROFILE}（来源: ${CORE_PROFILE_SOURCE}）"
 
 if [ "$BUILD_ONLY" = "1" ] && { [ "${CJGUI_NEGATIVE_NO_START:-0}" = "1" ] ||
     [ "${CJGUI_NEGATIVE_STALE_LOG:-0}" = "1" ] || [ "${CJGUI_NEGATIVE_SEAM_ONLY:-0}" = "1" ]; }; then
@@ -146,7 +146,27 @@ echo "BUILD_VARIANT=$BUILD_VARIANT"
 GATE_HOLD_MS="${CJGUI_TEST_GATE_FLUSH_HOLD_MS:-4000}"
 GATE_HOLD_COUNT="${CJGUI_TEST_GATE_FLUSH_HOLD_COUNT:-1}"
 
-ARTIFACTS="${CJGUI_BUILD_ARTIFACT_ROOT:-$REPO_ROOT/labs/ohos_cangjie_smoke/artifacts/cjgui-backend}"
+# 消费方自持业务包（entry/cjgui_consumer.business）：业务包名决定应用库名，
+# 闭包校验与同步都必须用同一个名字，不能写死示例包。
+BUSINESS_DECL="$LAB/entry/cjgui_consumer.business"
+if [ -f "$BUSINESS_DECL" ]; then
+  DECL_DIR="$(sed -n 's/^[[:space:]]*app_dir[[:space:]]*=[[:space:]]*//p' "$BUSINESS_DECL" | tail -1 | tr -d '[:space:]')"
+  DECL_PKG="$(sed -n 's/^[[:space:]]*app_package[[:space:]]*=[[:space:]]*//p' "$BUSINESS_DECL" | tail -1 | tr -d '[:space:]')"
+  [ -n "$DECL_DIR" ] && export CJGUI_APP_DIR_NAME="${CJGUI_APP_DIR_NAME:-$DECL_DIR}"
+  [ -n "$DECL_PKG" ] && export CJGUI_APP_PKG_NAME="${CJGUI_APP_PKG_NAME:-$DECL_PKG}"
+  echo "  业务包声明: dir=$(printenv CJGUI_APP_DIR_NAME) pkg=$(printenv CJGUI_APP_PKG_NAME)"
+fi
+
+# 证据目录：源码树保留 labs/ 约定；**导出 SDK 内构建**时默认写到消费者自己的
+# build 目录，否则消费构建会把 run/manifest/HAP 副本写进冻结分发包
+# （2026-11-10 实测：l-final 内因此多出 87 个构建产物文件；issue f75e39bd… 同源）。
+if [ -n "${CJGUI_BUILD_ARTIFACT_ROOT:-}" ]; then
+  ARTIFACTS="$CJGUI_BUILD_ARTIFACT_ROOT"
+elif [ "${CJGUI_SDK_CONSUMER_MODE:-0}" = "1" ]; then
+  ARTIFACTS="$LAB/build/cjgui-build-artifacts"
+else
+  ARTIFACTS="$REPO_ROOT/labs/ohos_cangjie_smoke/artifacts/cjgui-backend"
+fi
 mkdir -p "$ARTIFACTS/build" "$ARTIFACTS/run" "$ARTIFACTS/screenshots"
 [ -n "$RUN_ID" ] || RUN_ID="run_$(date +%Y%m%d_%H%M%S)"
 RUN_DIR="$ARTIFACTS/run/$RUN_ID"
@@ -174,6 +194,9 @@ echo "RUN_ID=$RUN_ID"
 } > "$RUN_DIR/consumer_identity_$RUN_ID.txt"
 
 echo "== 0/7 平台指纹 + 同步消费方源码 =="
+# 指纹是**构建证据**，不是 SDK 内容：写到本次 run 目录，冻结分发包保持只读
+# （issue f75e39bdec1b479c9d8feed127485ac9）。源码树里直接跑本脚本时同样成立。
+export CJGUI_FINGERPRINT_OUT="${CJGUI_FINGERPRINT_OUT:-$RUN_DIR/platform_fingerprint.txt}"
 bash "$HERE/fingerprint.sh"
 # 消费方同步钩子（CJGUI_CONSUMER_SYNC）：独立产品需要的同步不止框架平台一份
 # （还要搬共享包、生成产品依赖清单），由消费方提供一个脚本一次做完。钩子存在
@@ -257,6 +280,13 @@ echo "== 1/7 构建（hvigor 仓颉+C++ 混合管线）=="
 # 「Not in a valid project directory」。LAB 已是绝对路径，cd 不影响后续步骤。
 cd "$LAB"
 if ! "$DEVECO_CLI" build --build-mode debug >"$LOG" 2>&1; then
+  # 环境 vs 产品：hvigor 守护进程持有已删除项目目录的 cwd 时会报 uv_cwd/ENOENT，
+  # 这不是本工程源码问题。具名区分，避免被当成产品失败反复改代码。
+  if grep -qE "uv_cwd|ENOENT: process.cwd" "$LOG"; then
+    echo "ENV-BLOCK hvigor 守护进程的 cwd 指向已删除的项目目录（uv_cwd/ENOENT）；" \
+         "请换一个新的项目路径，或重启 hvigor/DevEco 守护进程后重试。日志: ${LOG}"
+    exit 3
+  fi
   echo "PRODUCT-FAIL 构建失败；日志: ${LOG}"
   tail -40 "$LOG"
   exit 1
@@ -325,7 +355,14 @@ fi
 # 2026-09-29 返工：显式 CJGUI_APP_PKG_LIB 优先——产品模块的包名与目录名不必
 # 同名（例如目录 pharos_mark_application / 包 libpharos_mark_ohos_application.so），
 # 由目录名推导出的名字会把正确的产品库判成 MISS。
-APP_PKG_LIB_FOR_CLOSURE="${CJGUI_APP_PKG_LIB:-libcjgui_${CJGUI_APP_DIR_NAME:-settings_counter_application}.so}"
+APP_PKG_LIB_FOR_CLOSURE="${CJGUI_APP_PKG_LIB:-}"
+if [ -z "$APP_PKG_LIB_FOR_CLOSURE" ]; then
+  if [ -n "${CJGUI_APP_PKG_NAME:-}" ]; then
+    APP_PKG_LIB_FOR_CLOSURE="lib${CJGUI_APP_PKG_NAME}.so"
+  else
+    APP_PKG_LIB_FOR_CLOSURE="libcjgui_${CJGUI_APP_DIR_NAME:-settings_counter_application}.so"
+  fi
+fi
 if ! CJGUI_APP_PKG_LIB="$APP_PKG_LIB_FOR_CLOSURE" \
     bash "$HERE/verify_hap_closure.sh" "$HAP" "$RUN_DIR/closure_$RUN_ID.txt"; then
   if [ -n "${CJGUI_NEGATIVE_MISSING_LIB:-}" ]; then
@@ -519,7 +556,7 @@ fi
 BUNDLE_NAME="$(grep -oE '"bundleName"\s*:\s*"[^"]+"' "$LAB/AppScope/app.json5" | sed 's/.*"\([^"]*\)"$/\1/' | head -1)"
 ABILITY_NAME="$(grep -oE '"name"\s*:\s*"[^"]*Ability"' "$LAB/entry/src/main/module.json5" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')"
 if [ -z "$BUNDLE_NAME" ] || [ -z "$ABILITY_NAME" ]; then
-  echo "PRODUCT-FAIL 无法从目标工程解析应用身份：bundle='$BUNDLE_NAME' ability='$ABILITY_NAME'（lab=$LAB）"
+  echo "PRODUCT-FAIL 无法从目标工程解析应用身份：bundle='$BUNDLE_NAME' ability='$ABILITY_NAME'（lab=${LAB}）"
   exit 1
 fi
 # D（触摸包指导接续）：构建、安装、启动、PID 与断言共用同一应用身份。
@@ -527,11 +564,11 @@ fi
 # 显式覆盖（CJGUI_APP_BUNDLE/CJGUI_APP_ABILITY）与目标工程不一致 → 具名失败，
 # 不允许「构建 thermo、启动设置、断言成功」。
 if [ "${CJGUI_APP_BUNDLE_SET:-0}" = "1" ] && [ "$CJGUI_APP_BUNDLE" != "$BUNDLE_NAME" ]; then
-  echo "PRODUCT-FAIL 显式 CJGUI_APP_BUNDLE=$CJGUI_APP_BUNDLE 与目标工程 bundle=$BUNDLE_NAME 不一致（lab=$LAB）"
+  echo "PRODUCT-FAIL 显式 CJGUI_APP_BUNDLE=$CJGUI_APP_BUNDLE 与目标工程 bundle=$BUNDLE_NAME 不一致（lab=${LAB}）"
   exit 1
 fi
 if [ "${CJGUI_APP_ABILITY_SET:-0}" = "1" ] && [ "$CJGUI_APP_ABILITY" != "$ABILITY_NAME" ]; then
-  echo "PRODUCT-FAIL 显式 CJGUI_APP_ABILITY=$CJGUI_APP_ABILITY 与目标工程 ability=$ABILITY_NAME 不一致（lab=$LAB）"
+  echo "PRODUCT-FAIL 显式 CJGUI_APP_ABILITY=$CJGUI_APP_ABILITY 与目标工程 ability=$ABILITY_NAME 不一致（lab=${LAB}）"
   exit 1
 fi
 CJGUI_APP_BUNDLE="$BUNDLE_NAME"

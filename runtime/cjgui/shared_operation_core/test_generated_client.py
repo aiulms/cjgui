@@ -231,6 +231,44 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(elements[2].preset, "90")
         self.assertEqual(elements[2].label, "设为 90")
         self.assertEqual(capabilities.composites[0].expanded_nodes, 4)
+        self.assertEqual(capabilities.action_command_options, ())
+
+    def test_action_command_options_are_typed(self) -> None:
+        rows = (
+            "ACTION_COMMAND_OPTION apply-main-draft action=APPLY_DRAFT "
+            f"shortcut=shortcut:shift+command+j scope=window label={_u8('应用当前草稿')}",
+            f"ACTION_COMMAND_OPTION apply-focused action={_u8('APPLY_DRAFT')} "
+            f"shortcut={_u8('shortcut:enter')} scope=focus:{_u8('编辑 区')} label=Confirm",
+        )
+        body = CAPABILITIES.replace("ACTION APPLY_DRAFT ", "\n".join((*rows, "ACTION APPLY_DRAFT ")))
+        capabilities = generated.parse_generated_capabilities(response(body))
+        self.assertEqual(capabilities.action_command_options, (
+            generated.GeneratedActionCommandOption(
+                "apply-main-draft", "APPLY_DRAFT", "shortcut:shift+command+j", "", "应用当前草稿"),
+            generated.GeneratedActionCommandOption(
+                "apply-focused", "APPLY_DRAFT", "shortcut:enter", "编辑 区", "Confirm"),
+        ))
+
+    def test_action_command_options_refuse_malformed_or_unpublished_rows(self) -> None:
+        row = ("ACTION_COMMAND_OPTION apply-draft action=APPLY_DRAFT "
+               "shortcut=shortcut:command+j scope=window label=Apply")
+        for bad in (
+            "ACTION_COMMAND_OPTION",
+            row.replace(" apply-draft ", " 9bad "),
+            row.replace(" apply-draft ", " " + "x" * 65 + " "),
+            row.replace(" scope=window", ""),
+            row + " extra=value",
+            row.replace(" scope=window", " scope=window scope=window"),
+            row.replace("scope=window", "scope=focus:"),
+            row.replace("scope=window", "scope=application"),
+            row.replace("label=Apply", "label=u8:ff"),
+            row.replace("shortcut:command+j", "not-a-shortcut"),
+            row.replace("action=APPLY_DRAFT", "action=UNPUBLISHED"),
+            row + "\n" + row.replace("label=Apply", "label=Another"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(generated.GeneratedUiError):
+                body = CAPABILITIES.replace("\nEND", f"\n{bad}\nEND")
+                generated.parse_generated_capabilities(response(body))
 
     def test_structured_value_tokens_are_exposed_on_the_property(self) -> None:
         capabilities = generated.parse_generated_capabilities(response(EFFECT_CAPABILITIES))
@@ -615,6 +653,26 @@ class ActionSignatureTests(unittest.TestCase):
 
 
 class SessionTests(unittest.TestCase):
+    def test_ambiguous_owner_is_a_named_refusal_without_an_implicit_retry(self) -> None:
+        class RefusingOwner:
+            descriptor = {"capability": "cap"}
+
+            def __init__(self):
+                self.requests = []
+
+            def request(self, payload, **kwargs):
+                self.requests.append(payload)
+                return response("PROTOCOL CJGUI_SHARED_OPERATION/2\nKIND ERROR\nERROR ambiguous_owner\nEND")
+
+        transport = RefusingOwner()
+        session = generated.GeneratedUiSession(transport)
+        with self.assertRaises(generated.GeneratedUiRemoteError) as caught:
+            session.form_state(owner_resource_id=6200)
+        self.assertEqual(caught.exception.code, "ambiguous_owner")
+        self.assertFalse(caught.exception.unknown)
+        self.assertEqual(len(transport.requests), 1)
+        self.assertTrue(transport.requests[0].endswith("GET_GENERATED_UI_FIELDS OWNER 6200"))
+
     def test_wait_keeps_timeout_outcome_after_shared_read_translation(self) -> None:
         class DeadlineClient:
             descriptor = {"capability": "cap"}

@@ -284,7 +284,34 @@ described in the main [runtime README](../README.md#运行时生成式接入expe
 
 ### CLI
 
-The same `client.py` exposes the generated-UI reads and the structure compare-and-swap:
+An application can opt in to reading its accepted window scene with
+`enableUiStructureRead(window)` before publishing the connection. The caller
+needs the application's `GET_UI_STRUCTURE` authorization. The Experimental
+client reports the accepted scene version, validity and preorder nodes as JSON.
+Hand-written and generated nodes use the same read.
+
+```sh
+python3 client.py "$DESCRIPTOR" --json ui-structure
+```
+
+The request is `GET_UI_STRUCTURE 1`. The reply identifies `FORMAT 1 UTF8_HEX`
+and gives each textual field its own UTF-8 byte count and hex token. The empty
+field is `0 -`. Node parent indices refer to earlier rows in the accepted
+preorder, with `-1` for roots. `COUNT` covers the rows sent and `TOTAL_COUNT`
+covers the scene. A prefix limited by the 4096-row or frame budget carries
+`TRUNCATED 1` and ends at a complete node. Legacy providers can implement
+`uiStructureDump()` alone and return `ui_structure_format_unavailable` for v1.
+
+Use `--legacy` to send the bare request explicitly. Decodable pipe rows are
+returned as raw rows marked `lossless: false`. The server can return
+`legacy_ui_structure_requires_format` for content that breaks the old row
+layout. Ambiguity already present in a historical dump cannot be recovered.
+
+```sh
+python3 client.py "$DESCRIPTOR" --json ui-structure --legacy
+```
+
+The same `client.py` exposes the generated-UI reads and the structure compare-and-swap.
 
 ```sh
 python3 client.py "$DESCRIPTOR" --json generated-capabilities   # kinds, properties, fields, actions, bounds
@@ -319,6 +346,39 @@ session.form_state(instance_key="cardB")              # that card's own snapshot
 session.fields(owner_resource_id=6300)                 # the same projection by owner
 ```
 
+A host that publishes more than one live generated-UI region can additionally
+expose target-bound reads. The target is an opaque application token; the
+transport resolves it to the same provider that renders that region, and never
+substitutes the foreground or last-selected one:
+
+```
+GET_GENERATED_UI_TARGET_FIELDS <target> [INSTANCE <key> | OWNER <resource-id>]
+GET_GENERATED_UI_TARGET_INSTANCES <target>
+
+session.target_fields(target)                         # that target's whole projection
+session.target_fields(target, instance_key="cardB")   # one accepted instance
+session.target_fields(target, owner_resource_id=6300)  # the same owner by id
+session.target_form_state(target)                     # FORM_STATE of that target
+session.target_instances(target)                      # accepted instances + versions
+```
+
+Every targeted reply names the requested target. An unknown or retired target is
+`unknown_target`; it is never answered with the current region. A key that is
+not accepted by that target is `unknown_instance`; an unbound owner is
+`unknown_owner`. These reads only project owner state: they do not clear drafts,
+move focus or write business content.
+
+**Declared instance keys vs expanded node keys.** `target_instances` returns the
+accepted expanded tree (root and descendant element keys). The `INSTANCE`
+selector accepts only a **declared composition instance key** — the node key
+that names a runtime composition, e.g. `NODE 1 noteA noteCard`. A descendant
+key returned in the instance list is not a composition key and is refused as
+`unknown_instance`. The declaration is durable: a project region may carry
+`"instances":[{"key":"noteA","record":"note-a"}]`, the UI document's composition
+node uses the same key, and the application maps that key to one object
+binding. The example `composite-notes` project in the prototype host shows the
+same-form/two-instances recipe; it is not a second protocol.
+
 Draft and applied values, validation messages/versions, `FORM_STATE`'s
 `CAN_APPLY`/message and every `ACTION_STATE` availability/reason come from the
 same owner snapshot; no cross-owner join is attempted. `unknown_instance`,
@@ -329,6 +389,96 @@ carries the accepted instance key, owner target and generation into the owner
 transaction; a multi-object provider must refuse a key that no longer resolves
 that target (`owner_target_retired`). A pure reorder keeps the identity; a real
 rebind retires it, including `A→B→A`.
+
+**`DRAFT_VERSION`/`APPLIED_VERSION` are provider revision numbers, not flags.**
+Neither returns to `0` on `CANCEL_DRAFT` or `APPLY_DRAFT`: a provider that counts
+every draft change also counts the restore Cancel performs, so a non-zero
+`DRAFT_VERSION` right after Cancel is normal and does not mean a draft is still
+pending. To decide whether an owner holds unapplied content, compare each field's
+`DRAFT_HEX` with its `APPLIED_HEX` in the same `generated-fields` reply.
+`CAN_APPLY` is the provider's own gate on Apply, not a "draft is pending" flag:
+a provider that gates on validation stays `1` when nothing is pending, and the
+window's Apply control stays enabled to match. `-1` means the form is not known
+for that target.
+
+### Collection catalog: reaching objects that are not on screen
+
+`WINDOW_COLLECTION <id> <total> <start> <end> <selectedKey> <focusedKey>` reports
+the materialized interval for a virtualized window collection. To reach the rest
+of the logical collection an application declares a **catalog text resource**:
+an ordinary `RESOURCE` whose `FIELD` rows carry `encoding CJGUI_COLLECTION_INDEX/1` plus `collection`, `total`,
+`visible`, `materializedStart`, `materializedEnd`, `selectedKey`, `version` and
+`indexBytes`. `context-summary` lists these under `collection_indexes` with a
+ready `read_catalog` command, so the entry point is discovered, not guessed.
+For virtualized lists, `WINDOW_COLLECTION` associates by matching its semantic id
+to the catalog's `collection`. A nonvirtual catalog may instead publish an
+explicit `windowTarget` along with `entity`, `region`, and `materialization`;
+the summary preserves those fields under `window_location`. If
+`GET_WINDOW_CONTEXT` is available, it provides a direct `read_window_context`
+command for that exact target, even when `GET_WINDOW_TARGETS` is not declared.
+The target's own directed response is where `WINDOW_NODE` facts can be checked.
+Names alone never establish a window identity, and the direct read remains
+subject to its separate available/unknown/unavailable permission state.
+
+```sh
+python3 client.py context-summary
+python3 client.py collection-index 2001 --segment-bytes 4096
+python3 client.py collection-index 2001 --max-bytes 1024   # bounded prefix, enforced per request
+python3 client.py collection-index 2001 --version 7        # pin one catalog version
+```
+
+The body is served through the same authorized `READ_RANGE` entry, one exact
+interval per request. Each `ROW <i>\t<key>\t<association>\t<name>` carries the
+stable record key (the `SELECT_RECORD` argument), the **acting owner target** for
+that object's form actions, and a readable name; values are percent-escaped
+UTF-8. `total` is the whole collection, `visible` the filtered one, and
+`MATERIALIZED` only the current screen interval — rows outside it are still
+readable and selectable. `has_more`, `next_read` and `version` are the paging
+basis: continuing on an old basis after the version moved is `version_conflict`
+with `current_version` named, never a stitched mixture of two versions. Reading
+a catalog selects nothing, clears no draft, moves no focus and scrolls no
+window, and it materializes no node.
+
+The `version` field is a **catalog version**, issued by the shared
+`CjguiComposableUiCollectionIndexProjection` tracker: it covers every serialized
+fact (rows, names, order, materialized interval, selection, focus), so one
+version names one immutable byte projection. A scroll or filter that changes the
+bytes issues a new catalog version and old-version continuations are refused by
+name with a re-discovery path; scrolling never bumps the business owner/draft/
+applied revisions. The catalog version is **not** the business
+`expected_version` for `invoke` — actions keep the owner version from the public
+context. The `--max-bytes` budget counts catalog content bytes and is enforced
+before each `READ_RANGE` is issued: served bytes never exceed it, and a read
+that stops with content left is outcome `limited` with `has_more` and a
+continuable `next_read`, never `complete`.
+
+Named refusals: `unknown_collection_resource` (id not declared at all),
+`not_a_collection_index` (a declared resource without catalog fields, e.g. the
+project owner `RESOURCE`), `collection_unavailable` (no collection wired),
+`stale_session_generation`, `version_conflict`. A filter with no match is a
+normal empty catalog (`VISIBLE 0`, `ROWS 0`), not a missing capability. When two
+catalogs declare the same collection name, `window.collections[]` leaves
+`catalog_resource_id` null and lists both in `catalog_resource_ids`: read the
+intended one by resource id instead of accepting a silent choice.
+
+The virtualized-list link is by name: the catalog's `collection` value must equal
+the `WINDOW_COLLECTION` semantic id (the list's `semanticId`). Two well-formed
+declarations that disagree are not guessed at — `catalog_resource_id` stays null
+and `limited_return` names both ids and the invariant. A separately published
+`windowTarget` is reported through `window_location` and can be read directly
+only when its `GET_WINDOW_CONTEXT` permission is available. Without either
+published association, the summary does not infer a window from the catalog
+name; the catalog itself remains readable by its own resource id.
+
+Applications build the text with `cjguiComposableUiCollectionIndexText` and serve
+each request with `cjguiComposableUiCollectionIndexRange`, which answers
+`invalid_range` / `invalid_text_boundary` rather than shifting the interval.
+Serving it needs two declarations, not one: a `READ_RANGE` action scope naming the
+catalog resource **and** `connection.enableRangeReads(provider)` before
+`start()`/`attachExternalConnection`. A `READ_RANGE` scope without the enabled
+provider is not a partially working read — the whole authorization is judged
+unsafe and the connection refuses to start, so the application sees
+`attached=false` and no descriptor.
 
 ### Candidate format
 
@@ -491,3 +641,21 @@ normal child process through a full pipe; it does not suppress or reinterpret
 the child's diagnostic stream.
 
 公共只读 label 使用 `GeneratedTextStyleRun` 与 `styled_text_runs_property` 声明 UTF-8 字节范围及注册字体 key/version，见 [STYLED_TEXT.md](../STYLED_TEXT.md)。
+
+### Windows loopback client
+
+On Windows the shared-operation transport publishes `tcp://127.0.0.1:<port>`;
+`client.py` connects only to that exact IPv4 loopback address and a valid port.
+Framing, authentication and deadlines are the same as for the Unix socket. The
+client checks the opened descriptor's Windows owner and DACL before reading its
+capability: the owner and applicable allow entries must be limited to the
+current user, SYSTEM or Administrators. Elevated Windows processes may create
+files owned by Administrators, so that owner is accepted. An OWNER RIGHTS ACE
+is accepted only after the actual owner is validated. Null DACLs,
+unsupported ACE forms and other grants are rejected conservatively. This is
+stricter than some effective-access configurations and requires a private ACL;
+POSIX file mode bits are not used on Windows. The Windows framework currently
+creates the descriptor under a temporary directory and inherits its ACL: set
+`TEMP` to an appropriately private directory before starting the application,
+and verify its inherited ACL. This does not establish protection against a
+privileged administrator or a process running as the same user.

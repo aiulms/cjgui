@@ -72,6 +72,26 @@ class GeneratedUiHistoryRefusal(GeneratedUiError):
         super().__init__(code)
 
 
+class GeneratedUiTicketTargetMismatch(GeneratedUiError):
+    """A named local refusal: the ticket belongs to ANOTHER target.
+
+    A typed ticket carries the endpoint AND the runtime target it was created
+    against. Waiting on or querying it through a different target-bound session
+    is refused BEFORE any request, so a sibling target's same-numbered candidate
+    can never be attributed to this ticket. Nothing was read and nothing was
+    sent; `ticket_target` / `session_target` name both sides.
+    """
+
+    code = "ticket_target_mismatch"
+
+    def __init__(self, ticket_target: str, session_target: str):
+        self.ticket_target = ticket_target
+        self.session_target = session_target
+        super().__init__(
+            f"ticket target {ticket_target!r} does not match session target "
+            f"{session_target!r}; query it through the ticket's own target session")
+
+
 # The exact declared value types the transport accepts for action parameters
 # (`shared_operation_transport.cj:isSupportedValueType`). A STRING declaration
 # must never accept an INTEGER argument, or the reverse.
@@ -120,12 +140,12 @@ class GeneratedUiProtocolError(GeneratedUiError):
 # Declared reason tokens the endpoint is known to publish. A code outside this
 # set is preserved as an unknown remote error, never rewritten into a known one.
 _KNOWN_ERROR_CODES = frozenset({
-    "authorization_revoked", "changes_unavailable", "endpoint_replaced",
+    "ambiguous_owner", "authorization_revoked", "changes_unavailable", "endpoint_replaced",
     "generated_ui_payload_too_large", "generated_ui_unavailable", "invalid_parameters",
     "invalid_request", "invalid_snapshot", "malformed_error_envelope", "owner_busy",
     "range_read_capacity", "range_read_failed", "range_read_unavailable",
     "request_cancelled", "response_too_large", "server_busy", "unauthorized_action",
-    "unauthorized_caller", "unauthorized_resource", "unknown_window_target",
+    "unauthorized_caller", "unauthorized_resource", "unknown_instance", "unknown_owner", "unknown_window_target",
 })
 
 
@@ -224,7 +244,12 @@ def _result_values(response: SharedOperationResponse, expected_kind: str) -> dic
         if tokens:
             values[label] = tokens[0]
     if response.kind != expected_kind:
-        raise GeneratedUiError(f"expected {expected_kind}, got {response.kind}")
+        # A targeted read is the same projection addressed to one target; its
+        # reply names that target and uses GENERATED_UI_TARGET_<same projection>.
+        targeted_kind = ("GENERATED_UI_TARGET_" + expected_kind[len("GENERATED_UI_"):]
+                         if expected_kind.startswith("GENERATED_UI_") else "")
+        if response.kind != targeted_kind:
+            raise GeneratedUiError(f"expected {expected_kind}, got {response.kind}")
     return values
 
 
@@ -463,6 +488,17 @@ class GeneratedActionSpec:
     name: str
     label: str
     arguments: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class GeneratedActionCommandOption:
+    """One application-declared shortcut option for a generated action."""
+
+    id: str
+    action_name: str
+    shortcut: str
+    focus_scope_id: str
+    display_name: str
 
 
 @dataclass(frozen=True)
@@ -772,6 +808,7 @@ class GeneratedCapabilities:
     choice_options: tuple[GeneratedChoiceOption, ...] = ()
     composition_budget: GeneratedCompositionBudget = GeneratedCompositionBudget()
     ui_document_history: GeneratedUiHistorySupport | None = None
+    action_command_options: tuple[GeneratedActionCommandOption, ...] = ()
 
     def support_for(self, kind: str, item: str) -> GeneratedSupportFact | None:
         for fact in self.support:
@@ -892,6 +929,8 @@ def parse_generated_capabilities(response: SharedOperationResponse) -> Generated
     composites: list[GeneratedCompositeSpec] = []
     elements: list[GeneratedElementSpec] = []
     actions: list[GeneratedActionSpec] = []
+    action_command_options: list[GeneratedActionCommandOption] = []
+    action_command_ids: set[str] = set()
     fields: list[GeneratedFieldSpec] = []
     image_resources: list[GeneratedImageResource] = []
     font_resources: list[GeneratedFontResource] = []
@@ -1115,6 +1154,32 @@ def parse_generated_capabilities(response: SharedOperationResponse) -> Generated
                     raw = token.split("=", 1)[1]
                     arguments = () if raw == "none" else tuple(raw.split(","))
             actions.append(GeneratedActionSpec(parts[1], label, arguments))
+        elif line == "ACTION_COMMAND_OPTION" or line.startswith(
+                ("ACTION_COMMAND_OPTION ", "ACTION_COMMAND_OPTION\t")):
+            context = "capability ACTION_COMMAND_OPTION"
+            parts = line.split(" ")
+            if len(parts) != 6 or not IDENTIFIER.fullmatch(parts[1]):
+                raise GeneratedUiError(f"{context} line is malformed")
+            option_id = parts[1]
+            if option_id in action_command_ids:
+                raise GeneratedUiError(f"{context} repeats id {option_id!r}")
+            tokens = _key_value_tokens(parts[2:], context)
+            if tokens.keys() != {"action", "shortcut", "scope", "label"}:
+                raise GeneratedUiError(f"{context} has an unknown or missing token")
+            scope = tokens["scope"]
+            if scope == "window":
+                focus_scope_id = ""
+            elif scope.startswith("focus:"):
+                focus_scope_id = _decode_text_token(scope.removeprefix("focus:"), f"{context} focus scope")
+            else:
+                raise GeneratedUiError(f"{context} has an invalid scope")
+            shortcut = _decode_text_token(tokens["shortcut"], f"{context} shortcut")
+            if not shortcut.startswith("shortcut:") or shortcut == "shortcut:":
+                raise GeneratedUiError(f"{context} has an invalid shortcut token")
+            action_command_options.append(GeneratedActionCommandOption(
+                option_id, _decode_text_token(tokens["action"], f"{context} action"), shortcut,
+                focus_scope_id, _decode_text_token(tokens["label"], f"{context} label")))
+            action_command_ids.add(option_id)
         elif line.startswith("FONT_RESOURCE "):
             parts = line.split(" ", 4)
             states = {"ready", "fallback_missing_family", "fallback_missing_file", "fallback_invalid_font",
@@ -1169,6 +1234,11 @@ def parse_generated_capabilities(response: SharedOperationResponse) -> Generated
     if unknown_choice_fields:
         raise GeneratedUiError(
             "capability CHOICE names an unpublished field: " + ",".join(unknown_choice_fields))
+    published_actions = {action.name for action in actions}
+    unknown_option_actions = sorted({option.action_name for option in action_command_options} - published_actions)
+    if unknown_option_actions:
+        raise GeneratedUiError(
+            "capability ACTION_COMMAND_OPTION names an unpublished action: " + ",".join(unknown_option_actions))
     return GeneratedCapabilities(max_depth, max_nodes, max_properties, max_string, built,
                                  tuple(composites), tuple(elements), tuple(actions), tuple(fields),
                                  tuple(image_resources), window_background, tuple(font_resources),
@@ -1176,7 +1246,8 @@ def parse_generated_capabilities(response: SharedOperationResponse) -> Generated
                                  choice_format=choice_format,
                                  choice_options=tuple(choice_options),
                                  composition_budget=composition_budget or
-                                 GeneratedCompositionBudget(), ui_document_history=ui_document_history)
+                                 GeneratedCompositionBudget(), ui_document_history=ui_document_history,
+                                 action_command_options=tuple(action_command_options))
 
 
 # --- structure objects -------------------------------------------------------
@@ -1411,7 +1482,10 @@ _COMPOSITION_TEMPLATE_KINDS = frozenset({
     "vertical", "horizontal", "wrap", "label", "spacer", "split", "element", "children",
     "composition",
 })
-_COMPOSITION_PRESENTATIONS = frozenset({"text", "select", "radio", "segmented"})
+_COMPOSITION_PRESENTATION_MULTILINE = "multiline"
+_COMPOSITION_PRESENTATIONS = frozenset({
+    "text", "select", "radio", "segmented", _COMPOSITION_PRESENTATION_MULTILINE,
+})
 _COMPOSITION_ELEMENT_TOKENS = frozenset({
     "field", "argument", "action", "source", "preset",
 })
@@ -1467,10 +1541,20 @@ def _composition_template_count(node: "GeneratedCompositionTemplateNode") -> int
     return 1 + sum(_composition_template_count(child) for child in node.children)
 
 
+def _composition_multiline_field(node: GeneratedCompositionTemplateNode,
+                                 elements: dict[str, GeneratedCompositionElement]) -> str | None:
+    if node.presentation != _COMPOSITION_PRESENTATION_MULTILINE:
+        return None
+    element = elements.get(node.element_key)
+    if node.kind != "element" or element is None or element.role != "field" or not element.field_id:
+        raise GeneratedUiError(f"composition_multiline_requires_text_field:{node.key}")
+    return element.field_id
+
+
 def _validate_composition_template_shape(root: GeneratedCompositionTemplateNode,
                                         elements: "Sequence[GeneratedCompositionElement]") -> None:
     """The producer's structural rules that this client can check locally."""
-    element_roles = {element.key: element.role for element in elements}
+    bindings = {element.key: element for element in elements}
     seen: set[str] = set()
     compose_targets: set[str] = set()
 
@@ -1491,12 +1575,13 @@ def _validate_composition_template_shape(root: GeneratedCompositionTemplateNode,
         if node.kind == "element":
             if not node.element_key:
                 raise GeneratedUiError(f"composition_element_missing:{node.key}")
-            if node.element_key not in element_roles:
+            if node.element_key not in bindings:
                 raise GeneratedUiError(
                     f"composition_unknown_element:{node.element_key}")
-            if node.presentation == "select" and element_roles[node.element_key] != "field":
+            if node.presentation == "select" and bindings[node.element_key].role != "field":
                 raise GeneratedUiError(
                     f"composition_select_needs_field:{node.element_key}")
+        _composition_multiline_field(node, bindings)
         for child in node.children:
             walk(child, depth + 1)
 
@@ -2424,6 +2509,14 @@ class GeneratedCandidateTicket:
     at, so it also identifies a malformed or version-conflicting submit. Two
     submitters that share a base version still get different tokens and
     different receipts; a version number alone could not tell them apart.
+
+    `target` is the runtime target this attempt was submitted against. It is
+    part of the ticket identity and is never dropped: sibling targets can hand
+    out the same token number for the same endpoint, so an endpoint+token pair
+    alone does NOT identify the attempt. An empty `target` marks a legacy
+    endpoint-level ticket; it has only LOCAL meaning inside the session that is
+    explicitly bound to one target, and it can never be carried across
+    sub-sessions as a complete attribution.
     """
 
     token: int
@@ -2431,6 +2524,7 @@ class GeneratedCandidateTicket:
     endpoint: GeneratedEndpointIdentity
     base_version: int
     candidate_version: int
+    target: str = ""
 
     @property
     def endpoint_epoch(self) -> int:
@@ -2480,6 +2574,10 @@ class GeneratedSubmitResult:
     candidate_token: int = 0
     receipt: str = "none"
     endpoint_identity: GeneratedEndpointIdentity | None = None
+    # The runtime target this result was produced against ("" on the legacy
+    # endpoint-level submit path). The target-bound session fills it in so the
+    # ticket derived below keeps the full endpoint + target + token identity.
+    target: str = ""
 
     @property
     def endpoint_epoch(self) -> int:
@@ -2490,7 +2588,7 @@ class GeneratedSubmitResult:
             raise GeneratedUiError("submit reply carried no endpoint identity")
         return GeneratedCandidateTicket(
             self.candidate_token, self.receipt, self.endpoint_identity,
-            self.version_before, self.candidate_version)
+            self.version_before, self.candidate_version, self.target)
 
     def describe(self) -> str:
         if self.applied:
@@ -2520,6 +2618,25 @@ def parse_generated_submit(response: SharedOperationResponse) -> GeneratedSubmit
         endpoint)
 
 
+def _bind_submit_target(result: GeneratedSubmitResult, target: str,
+                        endpoint: GeneratedEndpointIdentity | None) -> GeneratedSubmitResult:
+    """ONE identity rule for every targeted submit producer.
+
+    Structure submits and history (undo/redo) submits answer with the same wire
+    shape and neither echoes the target, so both must stamp the target they were
+    requested against here. Without it the derived ticket is targetless and a
+    sibling sub-session can read its own same-numbered candidate as the answer.
+    """
+    bound = result.endpoint_identity or endpoint
+    if bound is None:
+        raise GeneratedUiError("target submit reply carried no endpoint identity")
+    return GeneratedSubmitResult(
+        result.applied, result.reason, result.path, result.version_before,
+        result.version_after, result.candidate_accepted, result.scene_accepted,
+        result.candidate_version, result.candidate_token, result.receipt,
+        bound, target)
+
+
 def parse_generated_candidate_state(response: SharedOperationResponse) -> GeneratedCandidateState:
     _result_values(response, "GENERATED_UI_CANDIDATE")
     values = {}
@@ -2539,6 +2656,29 @@ def parse_generated_candidate_state(response: SharedOperationResponse) -> Genera
         current_accepted, _token_int(values.get("PENDING_TOKEN", "0"), "PENDING_TOKEN"),
         endpoint,
         terminal == "ACCEPTED" and current_accepted != 0 and current_accepted != token)
+
+
+@dataclass(frozen=True)
+class GeneratedUiDocumentReadiness:
+    """Host-published readiness of the UI-document layer behind ONE region.
+
+    An empty region is not one fact: it may be waiting for startup, may have
+    failed startup terminally, or may belong to a project that has no UI
+    document at all. `submittable` is the single gating rule — "absent" means
+    the first structure may be submitted, "loading"/"failed" (and any other
+    state) never may, and a busy region scene blocks submission regardless.
+    """
+
+    state: str
+    reason: str
+    present: bool
+    region_scene_idle: bool
+    project_id: str
+    generation: int
+
+    @property
+    def submittable(self) -> bool:
+        return self.state in ("ready", "absent") and self.region_scene_idle
 
 
 @dataclass(frozen=True)
@@ -2580,6 +2720,7 @@ class GeneratedSnapshot:
     styles_text: str
     effects_text: str = ""
     platform_text: str = ""
+    document_readiness: GeneratedUiDocumentReadiness | None = None
 
 
 @dataclass(frozen=True)
@@ -2714,6 +2855,27 @@ def parse_generated_section(response: SharedOperationResponse, section: str) -> 
         "\n".join(lines))
 
 
+def _document_readiness_from(values: dict[str, str]) -> GeneratedUiDocumentReadiness | None:
+    """Read the optional host readiness lines of a region snapshot.
+
+    A host that publishes no `UI_DOCUMENT_STATE` is an older host: the whole
+    block is then None rather than a guessed "ready". With the state present the
+    remaining lines are optional and default conservatively — an unknown scene
+    is NOT idle and an unknown document file is NOT present — so a partial block
+    can never widen what a caller may submit. The state token itself is passed
+    through like the other snapshot states; only "ready"/"absent" gate.
+    """
+    if "UI_DOCUMENT_STATE" not in values:
+        return None
+    return GeneratedUiDocumentReadiness(
+        values["UI_DOCUMENT_STATE"],
+        values.get("UI_DOCUMENT_REASON", "none"),
+        _token_bool(values.get("UI_DOCUMENT_PRESENT", "0"), "UI_DOCUMENT_PRESENT"),
+        _token_bool(values.get("REGION_SCENE_IDLE", "0"), "REGION_SCENE_IDLE"),
+        values.get("SESSION_PROJECT_ID", "none"),
+        _token_int(values.get("SESSION_GENERATION", "0"), "SESSION_GENERATION"))
+
+
 def parse_generated_snapshot(response: SharedOperationResponse) -> GeneratedSnapshot:
     _result_values(response, "GENERATED_UI_SNAPSHOT")
     values = {}
@@ -2760,7 +2922,8 @@ def parse_generated_snapshot(response: SharedOperationResponse) -> GeneratedSnap
         _token_bool(values.get("OWNER_PENDING_SCENE", "0"), "OWNER_PENDING_SCENE"),
         _token_bool(values.get("STRUCTURE_CANDIDATE_PENDING", "0"), "STRUCTURE_CANDIDATE_PENDING"),
         "\n".join(fields_lines), "\n".join(structure_lines), "\n".join(instances_lines),
-        "\n".join(styles_lines), "\n".join(effects_lines), "\n".join(platform_lines))
+        "\n".join(styles_lines), "\n".join(effects_lines), "\n".join(platform_lines),
+        document_readiness=_document_readiness_from(values))
 
 
 def parse_generated_changes(response: SharedOperationResponse) -> GeneratedChanges:
@@ -2877,6 +3040,68 @@ class ForwardedTcpSharedOperationClient(SharedOperationClient):
             return parse_response(read_frame(connection, deadline_monotonic))
 
 
+def _require_ticket_target(ticket: GeneratedCandidateTicket | int,
+                           bound_target: str) -> None:
+    """Refuse a ticket from ANOTHER target before any request is made.
+
+    `bound_target` is the target the calling session is bound to ("" on the
+    legacy endpoint-level session). A ticket that names a different target can
+    never be attributed here, because sibling targets reuse token numbers for
+    the same endpoint. Targetless (legacy) tickets keep their documented local
+    meaning: they are only ever read against the session they were handed to.
+    """
+    if not isinstance(ticket, GeneratedCandidateTicket) or not ticket.target:
+        return
+    if ticket.target != bound_target:
+        raise GeneratedUiTicketTargetMismatch(ticket.target, bound_target)
+
+
+def _wait_candidate(reader, ticket: GeneratedCandidateTicket | int, *,
+                    timeout_ms: int, poll_ms: int) -> GeneratedCandidateWait:
+    """One bounded candidate wait over a caller-supplied state reader.
+
+    The reader receives (token, endpoint, deadline) and must not infer a
+    terminal state locally. The same loop serves the endpoint session and a
+    target-bound sub-session; nothing is replayed after a timeout.
+    """
+    if isinstance(ticket, GeneratedCandidateTicket):
+        token = ticket.token
+        endpoint = ticket.endpoint
+    else:
+        token = int(ticket)
+        endpoint = None
+    if token <= 0 or timeout_ms < 0 or poll_ms <= 0:
+        raise GeneratedUiError("wait bounds are invalid")
+    if timeout_ms == 0:
+        return GeneratedCandidateWait("timeout_without_observation", None, 0)
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    last: GeneratedCandidateState | None = None
+    attempted = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return GeneratedCandidateWait(
+                "timeout" if last is not None else "timeout_without_observation", last, attempted)
+        attempted += 1
+        try:
+            state = reader(token, endpoint=endpoint, deadline_monotonic=deadline)
+        except GeneratedUiDeadlineExceeded:
+            return GeneratedCandidateWait(
+                "timeout" if last is not None else "timeout_without_observation", last, attempted)
+        except GeneratedUiEndpointError as exc:
+            outcome = "endpoint_replaced" if exc.code == "endpoint_replaced" else "endpoint_unavailable"
+            return GeneratedCandidateWait(outcome, last, attempted)
+        if time.monotonic() > deadline:
+            return GeneratedCandidateWait("timeout", last, attempted)
+        last = state
+        if state.settled():
+            return GeneratedCandidateWait("terminal", state, attempted)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return GeneratedCandidateWait("timeout", state, attempted)
+        time.sleep(min(poll_ms / 1000.0, remaining))
+
+
 @dataclass
 class GeneratedUiSession:
     """A small typed session over one public endpoint.
@@ -2954,6 +3179,223 @@ class GeneratedUiSession:
                                     deadline_monotonic))
         return self._capabilities
 
+    def ui_targets(self, *, deadline_monotonic: float | None = None) -> str:
+        """Raw target catalog for a multi-window endpoint (additive)."""
+        return self.client.request(self._query("GET_GENERATED_UI_TARGETS"),
+                                   deadline_monotonic=deadline_monotonic).raw
+
+    def _targeted_raw(self, command: str, kind: str, *,
+                      deadline_monotonic: float | None) -> str:
+        """A targeted read/action must refuse transport errors by name.
+
+        Targeted replies for structure/capabilities/candidate/submit do not
+        repeat the target, so the envelope kind is the guard: an ERROR (for
+        example `unknown_target`) can never be parsed as the target's state.
+        """
+        response = self.client.request(self._query(command), deadline_monotonic=deadline_monotonic)
+        _result_values(response, kind)
+        return response.raw
+
+    def target_capabilities(self, target: str, *, deadline_monotonic: float | None = None) -> str:
+        if not isinstance(target, str) or not target:
+            raise ValueError("target must be a non-empty string")
+        return self._targeted_raw(f"GET_GENERATED_UI_TARGET_CAPABILITIES {target}",
+                                  "GENERATED_UI_TARGET_CAPABILITIES", deadline_monotonic=deadline_monotonic)
+
+    def target_structure(self, target: str, *, deadline_monotonic: float | None = None) -> str:
+        if not isinstance(target, str) or not target:
+            raise ValueError("target must be a non-empty string")
+        return self._targeted_raw(f"GET_GENERATED_UI_TARGET_STRUCTURE {target}",
+                                  "GENERATED_UI_TARGET_STRUCTURE", deadline_monotonic=deadline_monotonic)
+
+    def target_candidate(self, target: str, ticket: int, *,
+                         deadline_monotonic: float | None = None) -> str:
+        if not isinstance(target, str) or not target:
+            raise ValueError("target must be a non-empty string")
+        if not isinstance(ticket, int) or isinstance(ticket, bool) or ticket <= 0:
+            raise ValueError("ticket must be a positive integer")
+        return self._targeted_raw(f"GET_GENERATED_UI_TARGET_CANDIDATE {target} {ticket}",
+                                  "GENERATED_UI_TARGET_CANDIDATE", deadline_monotonic=deadline_monotonic)
+
+    def target_submit_text(self, target: str, payload: str, expected_version: int, *,
+                           deadline_monotonic: float | None = None) -> str:
+        if not isinstance(target, str) or not target:
+            raise ValueError("target must be a non-empty string")
+        if expected_version < 0:
+            raise GeneratedUiError("expected structure version cannot be negative")
+        if not payload or "GENERATED_UI_STRUCTURE" not in payload or not payload.rstrip("\n").endswith("END"):
+            raise GeneratedUiError("candidate payload must be a complete GENERATED_UI_STRUCTURE ending with END")
+        return self._targeted_raw(f"SUBMIT_GENERATED_UI_TARGET {target} {expected_version}\n{payload}",
+                                  "GENERATED_UI_SUBMIT", deadline_monotonic=deadline_monotonic)
+
+    def _target_submit_response(self, target: str, payload: str, expected_version: int, *,
+                                deadline_monotonic: float | None) -> SharedOperationResponse:
+        """The structured target submit response (kind-guarded, no target echo)."""
+        if not isinstance(target, str) or not target:
+            raise ValueError("target must be a non-empty string")
+        if expected_version < 0:
+            raise GeneratedUiError("expected structure version cannot be negative")
+        if not payload or "GENERATED_UI_STRUCTURE" not in payload or not payload.rstrip("\n").endswith("END"):
+            raise GeneratedUiError("candidate payload must be a complete GENERATED_UI_STRUCTURE ending with END")
+        response = self.client.request(
+            self._query(f"SUBMIT_GENERATED_UI_TARGET {target} {expected_version}\n{payload}"),
+            deadline_monotonic=deadline_monotonic)
+        _result_values(response, "GENERATED_UI_SUBMIT")
+        return response
+
+    @staticmethod
+    def _require_target(target: str) -> None:
+        if not isinstance(target, str) or not target or len(target) > 160:
+            raise ValueError("target must be a non-empty bounded token")
+        if any(not (char.isascii() and (char.isalnum() or char in "-_:")) for char in target):
+            raise ValueError("target must use target-token characters")
+
+    @staticmethod
+    def _assert_target(response: SharedOperationResponse, target: str) -> None:
+        """A targeted reply must name the target it answered.
+
+        The endpoint routes by the request's target; this check keeps a
+        mismatched/older endpoint from being read as the target's state.
+        """
+        for line in response.raw.split("\n"):
+            if line == f"TARGET {target}":
+                return
+        raise GeneratedUiError(f"targeted reply does not name {target}")
+
+    def _target_read(self, command: str, kind: str, target: str,
+                     deadline_monotonic: float | None) -> SharedOperationResponse:
+        response = self.client.request(self._query(command), deadline_monotonic=deadline_monotonic)
+        _result_values(response, kind)
+        self._assert_target(response, target)
+        return response
+
+    def target_fields(self, target: str, *, instance_key: str | None = None,
+                      owner_resource_id: int | None = None,
+                      deadline_monotonic: float | None = None) -> tuple[GeneratedFieldValue, ...]:
+        """Fields of ONE target through that target's own provider."""
+        self._require_target(target)
+        suffix = ""
+        if instance_key is not None and owner_resource_id is not None:
+            raise ValueError("name an instance key OR an owner id, not both")
+        if instance_key is not None:
+            if (not isinstance(instance_key, str) or not instance_key or len(instance_key) > 128
+                    or any(ord(char) <= 32 or ord(char) >= 127 for char in instance_key)):
+                raise ValueError("instance key must be a bounded printable token")
+            suffix = f" INSTANCE {instance_key}"
+        elif owner_resource_id is not None:
+            if (not isinstance(owner_resource_id, int) or isinstance(owner_resource_id, bool)
+                    or owner_resource_id < 0):
+                raise ValueError("owner resource id cannot be negative")
+            suffix = f" OWNER {owner_resource_id}"
+        response = self._target_read(f"GET_GENERATED_UI_TARGET_FIELDS {target}{suffix}",
+                                     "GENERATED_UI_TARGET_FIELDS", target, deadline_monotonic)
+        return parse_generated_fields(response)
+
+    def target_form_state(self, target: str, *, instance_key: str | None = None,
+                          owner_resource_id: int | None = None,
+                          deadline_monotonic: float | None = None) -> GeneratedFormState:
+        """Values, validation and action conditions of ONE target owner."""
+        self._require_target(target)
+        suffix = ""
+        if instance_key is not None and owner_resource_id is not None:
+            raise ValueError("name an instance key OR an owner id, not both")
+        if instance_key is not None:
+            if (not isinstance(instance_key, str) or not instance_key or len(instance_key) > 128
+                    or any(ord(char) <= 32 or ord(char) >= 127 for char in instance_key)):
+                raise ValueError("instance key must be a bounded printable token")
+            suffix = f" INSTANCE {instance_key}"
+        elif owner_resource_id is not None:
+            if (not isinstance(owner_resource_id, int) or isinstance(owner_resource_id, bool)
+                    or owner_resource_id < 0):
+                raise ValueError("owner resource id cannot be negative")
+            suffix = f" OWNER {owner_resource_id}"
+        response = self._target_read(f"GET_GENERATED_UI_TARGET_FIELDS {target}{suffix}",
+                                     "GENERATED_UI_TARGET_FIELDS", target, deadline_monotonic)
+        return parse_generated_form_state(response)
+
+    def target_instances(self, target: str, *,
+                         deadline_monotonic: float | None = None) -> GeneratedInstances:
+        self._require_target(target)
+        response = self._target_read(f"GET_GENERATED_UI_TARGET_INSTANCES {target}",
+                                     "GENERATED_UI_TARGET_INSTANCES", target, deadline_monotonic)
+        return parse_generated_instances(response)
+
+    def target_snapshot(self, target: str, *,
+                        deadline_monotonic: float | None = None) -> GeneratedSnapshot:
+        """Atomic snapshot of ONE target.
+
+        The shared session's observation anchor/cache stays untouched: a
+        target read must not silently rebind the ordinary `snapshot()` stream
+        or mix two targets' cursors. Use `GeneratedUiTargetSession` for a
+        complete target-bound working session.
+        """
+        self._require_target(target)
+        response = self._target_read(f"GET_GENERATED_UI_TARGET_SNAPSHOT {target}",
+                                     "GENERATED_UI_TARGET_SNAPSHOT", target, deadline_monotonic)
+        return parse_generated_snapshot(response)
+
+    def target_changes(self, target: str, stream_epoch: int, cursor: int, *,
+                       deadline_monotonic: float | None = None) -> GeneratedChanges:
+        self._require_target(target)
+        if stream_epoch < 0 or cursor < 0:
+            raise GeneratedUiError("change cursor bounds are invalid")
+        response = self._target_read(f"GET_GENERATED_UI_TARGET_CHANGES {target} {stream_epoch} {cursor}",
+                                     "GENERATED_UI_TARGET_CHANGES", target, deadline_monotonic)
+        return parse_generated_changes(response)
+
+    def target_section(self, target: str, section: str, expected_cursor: int, *,
+                       deadline_monotonic: float | None = None) -> GeneratedSection:
+        self._require_target(target)
+        if section not in _GENERATED_SECTION_NAMES:
+            raise GeneratedUiError(f"unknown generated-UI section {section!r}")
+        if expected_cursor < 0:
+            raise GeneratedUiError("section cursor cannot be negative")
+        response = self._target_read(
+            f"GET_GENERATED_UI_TARGET_SECTION {target} {section} {expected_cursor}",
+            "GENERATED_UI_TARGET_SECTION", target, deadline_monotonic)
+        return parse_generated_section(response, section)
+
+    def target_history(self, target: str, *,
+                       deadline_monotonic: float | None = None) -> GeneratedUiHistoryState:
+        self._require_target(target)
+        response = self._target_read(f"GET_GENERATED_UI_TARGET_HISTORY {target}",
+                                     "GENERATED_UI_TARGET_HISTORY", target, deadline_monotonic)
+        return parse_generated_history(response)
+
+    def target_history_action(self, target: str, action: str,
+                              baseline: GeneratedUiHistoryState, *,
+                              deadline_monotonic: float | None = None) -> GeneratedSubmitResult:
+        """ONE history CAS bound to ONE target; the real ticket still settles."""
+        self._require_target(target)
+        action = {"undo": "UI_DOC_UNDO", "redo": "UI_DOC_REDO"}.get(action, action)
+        if action not in ("UI_DOC_UNDO", "UI_DOC_REDO"):
+            raise GeneratedUiHistoryRefusal("ui_document_history_unknown_action")
+        if not isinstance(baseline, GeneratedUiHistoryState):
+            raise GeneratedUiHistoryRefusal("ui_document_history_baseline_invalid")
+        if baseline.supported is False:
+            raise GeneratedUiHistoryRefusal("ui_document_history_unsupported")
+        if baseline.enabled is False:
+            raise GeneratedUiHistoryRefusal("ui_document_history_disabled")
+        if (type(baseline.format_version) is not int or baseline.format_version != 1 or
+                baseline.supported is not True or baseline.enabled is not True or
+                type(baseline.accepted_version) is not int or baseline.accepted_version < 0 or
+                not isinstance(baseline.accepted_digest, str) or
+                not re.fullmatch(r"[0-9a-f]{64}", baseline.accepted_digest) or
+                type(baseline.surface_identity) is not int or baseline.surface_identity <= 0 or
+                type(baseline.history_epoch) is not int or baseline.history_epoch <= 0):
+            raise GeneratedUiHistoryRefusal("ui_document_history_baseline_incomplete")
+        command = (f"SUBMIT_GENERATED_UI_TARGET_HISTORY {target} {action} "
+                   f"{baseline.accepted_version} {baseline.accepted_digest} "
+                   f"{baseline.surface_identity} {baseline.history_epoch}")
+        response = self.client.request(self._query(command), deadline_monotonic=deadline_monotonic)
+        facts = _result_values(response, "GENERATED_UI_SUBMIT")
+        required = {"APPLIED", "REASON", "VERSION_BEFORE", "VERSION_AFTER", "CANDIDATE_ACCEPTED",
+                    "SCENE_ACCEPTED", "CANDIDATE_VERSION", "CANDIDATE_TOKEN"}
+        if not required <= facts.keys():
+            raise GeneratedUiError("history submit reply is incomplete")
+        return _bind_submit_target(parse_generated_submit(response), target,
+                                   self._endpoint_identity)
+
     def structure(self, *, deadline_monotonic: float | None = None) -> GeneratedStructure:
         return parse_generated_structure(
             self._read("GET_GENERATED_UI_STRUCTURE", "GENERATED_UI_STRUCTURE",
@@ -2989,8 +3431,8 @@ class GeneratedUiSession:
 
         An accepted composite instance can be named by its declared key or by
         its owner resource id; every returned field/action belongs to that
-        object's own snapshot. An unknown/stale target is refused by the
-        endpoint instead of being answered with another live object.
+        object's own snapshot. If the endpoint reports `ambiguous_owner`,
+        inspect `instances()` and explicitly choose a matching instance key.
         """
         return parse_generated_form_state(
             self._read(self._fields_command(instance_key, owner_resource_id), "GENERATED_UI_FIELDS",
@@ -3374,46 +3816,14 @@ class GeneratedUiSession:
         (zero/expired budget before any read), `endpoint_unavailable` and
         `endpoint_replaced`. A late answer is never published as an on-time
         success, and a local timeout is never reported as a rejected candidate.
+
+        A ticket that names a target is refused before any request: the
+        endpoint-level candidate query cannot address a target, so waiting here
+        could only re-read whatever sibling candidate shares the token number.
         """
-        if isinstance(ticket, GeneratedCandidateTicket):
-            token = ticket.token
-            endpoint = ticket.endpoint
-        else:
-            token = int(ticket)
-            endpoint = None
-        if token <= 0 or timeout_ms < 0 or poll_ms <= 0:
-            raise GeneratedUiError("wait bounds are invalid")
-        if timeout_ms == 0:
-            return GeneratedCandidateWait("timeout_without_observation", None, 0)
-        deadline = time.monotonic() + timeout_ms / 1000.0
-        last: GeneratedCandidateState | None = None
-        attempted = 0
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return GeneratedCandidateWait(
-                    "timeout" if last is not None else "timeout_without_observation", last, attempted)
-            attempted += 1
-            try:
-                state = self.candidate_state(token, endpoint=endpoint,
-                                             deadline_monotonic=deadline)
-            except GeneratedUiDeadlineExceeded:
-                return GeneratedCandidateWait(
-                    "timeout" if last is not None else "timeout_without_observation", last, attempted)
-            except GeneratedUiEndpointError as exc:
-                outcome = "endpoint_replaced" if exc.code == "endpoint_replaced" else "endpoint_unavailable"
-                return GeneratedCandidateWait(outcome, last, attempted)
-            if time.monotonic() > deadline:
-                # The answer arrived after the budget: it is a timeout, not an
-                # on-time terminal result.
-                return GeneratedCandidateWait("timeout", last, attempted)
-            last = state
-            if state.settled():
-                return GeneratedCandidateWait("terminal", state, attempted)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return GeneratedCandidateWait("timeout", state, attempted)
-            time.sleep(min(poll_ms / 1000.0, remaining))
+        _require_ticket_target(ticket, "")
+        return _wait_candidate(self.candidate_state, ticket,
+                               timeout_ms=timeout_ms, poll_ms=poll_ms)
 
     def wait_for_candidate(self, ticket: GeneratedCandidateTicket | int, *,
                            timeout_ms: int = 5_000, poll_ms: int = 50) -> GeneratedCandidateState:
@@ -3528,3 +3938,111 @@ def parse_domain_version(response: SharedOperationResponse) -> int:
         if label == "VERSION" and tokens:
             return _token_int(tokens[0], "domain VERSION")
     return -1
+
+
+class GeneratedUiTargetSession:
+    """A complete target-bound working session over one `GeneratedUiSession`.
+
+    It reuses the endpoint's protocol and parsers but gives ONE target its own
+    capabilities, observation anchor, cursor and snapshot cache. The parent
+    session's ordinary observation state is never written, so a target read
+    cannot rebind or mix the legacy stream. Saved plans, receipts and queries
+    built through this object stay on the same endpoint + target.
+    """
+
+    def __init__(self, session: GeneratedUiSession, target: str):
+        GeneratedUiSession._require_target(target)
+        if not isinstance(session, GeneratedUiSession):
+            raise TypeError("session must be a GeneratedUiSession")
+        self.parent = session
+        self.target = target
+        self._endpoint_identity: GeneratedEndpointIdentity | None = None
+        self._observation_anchor: GeneratedObservationAnchor | None = None
+        self._observation_snapshot: GeneratedSnapshot | None = None
+        self._capabilities: GeneratedCapabilities | None = None
+
+    @property
+    def endpoint(self) -> GeneratedEndpointIdentity | None:
+        return self._endpoint_identity or self.parent._endpoint_identity
+
+    def describe(self) -> str:
+        return f"target {self.target}"
+
+    def capabilities(self, *, refresh: bool = False,
+                     deadline_monotonic: float | None = None) -> GeneratedCapabilities:
+        if self._capabilities is None or refresh:
+            raw = self.parent._target_read(
+                f"GET_GENERATED_UI_TARGET_CAPABILITIES {self.target}",
+                "GENERATED_UI_TARGET_CAPABILITIES", self.target, deadline_monotonic)
+            self._capabilities = parse_generated_capabilities(raw)
+        return self._capabilities
+
+    def snapshot(self, *, deadline_monotonic: float | None = None) -> GeneratedSnapshot:
+        raw = self.parent._target_read(
+            f"GET_GENERATED_UI_TARGET_SNAPSHOT {self.target}",
+            "GENERATED_UI_TARGET_SNAPSHOT", self.target, deadline_monotonic)
+        snapshot = parse_generated_snapshot(raw)
+        self._endpoint_identity = snapshot.endpoint
+        self._observation_anchor = GeneratedObservationAnchor(
+            snapshot.endpoint, snapshot.stream_epoch, snapshot.stream_identity, snapshot.cursor)
+        self._observation_snapshot = snapshot
+        return snapshot
+
+    def observation_anchor(self) -> GeneratedObservationAnchor | None:
+        return self._observation_anchor
+
+    def submit_text(self, payload: str, expected_version: int, *,
+                    deadline_monotonic: float | None = None) -> GeneratedSubmitResult:
+        response = self.parent._target_submit_response(
+            self.target, payload, expected_version, deadline_monotonic=deadline_monotonic)
+        return _bind_submit_target(parse_generated_submit(response), self.target, self.endpoint)
+
+    def submit_document(self, document: GeneratedStructureDocument,
+                        expected_version: int, *,
+                        deadline_monotonic: float | None = None) -> GeneratedSubmitResult:
+        return self.submit_text(encode_generated_structure_document(document),
+                                expected_version, deadline_monotonic=deadline_monotonic)
+
+    def history_state(self, *, deadline_monotonic: float | None = None) -> GeneratedUiHistoryState:
+        return self.parent.target_history(self.target, deadline_monotonic=deadline_monotonic)
+
+    def history_action(self, action: str, baseline: GeneratedUiHistoryState, *,
+                       deadline_monotonic: float | None = None) -> GeneratedSubmitResult:
+        """Undo/redo on THIS target; the result keeps the same ticket identity."""
+        return self.parent.target_history_action(self.target, action, baseline,
+                                                 deadline_monotonic=deadline_monotonic)
+
+    def candidate_state(self, token: int, *, endpoint: GeneratedEndpointIdentity | None = None,
+                        deadline_monotonic: float | None = None) -> GeneratedCandidateState:
+        if not isinstance(token, int) or isinstance(token, bool) or token <= 0:
+            raise ValueError("ticket must be a positive integer")
+        response = self.parent.client.request(
+            self.parent._query(f"GET_GENERATED_UI_TARGET_CANDIDATE {self.target} {token}"),
+            deadline_monotonic=deadline_monotonic)
+        _result_values(response, "GENERATED_UI_TARGET_CANDIDATE")
+        state = parse_generated_candidate_state(response)
+        if endpoint is not None and state.endpoint != endpoint:
+            raise GeneratedUiEndpointError(
+                "endpoint_replaced",
+                f"candidate endpoint {state.endpoint.describe()} != ticket {endpoint.describe()}")
+        return state
+
+    def wait_for_candidate_result(self, ticket: GeneratedCandidateTicket | int, *,
+                                  timeout_ms: int = 5_000, poll_ms: int = 50) -> GeneratedCandidateWait:
+        # A ticket from ANOTHER target is refused before any request: sibling
+        # targets reuse token numbers, so this session must never answer the
+        # ticket with its own same-numbered candidate. A targetless (legacy)
+        # ticket keeps its documented local meaning inside THIS bound session.
+        _require_ticket_target(ticket, self.target)
+        return _wait_candidate(self.candidate_state, ticket,
+                               timeout_ms=timeout_ms, poll_ms=poll_ms)
+
+    def wait_for_candidate(self, ticket: GeneratedCandidateTicket | int, *,
+                           timeout_ms: int = 5_000, poll_ms: int = 50) -> GeneratedCandidateState:
+        result = self.wait_for_candidate_result(ticket, timeout_ms=timeout_ms, poll_ms=poll_ms)
+        if result.outcome in ("endpoint_replaced", "endpoint_unavailable"):
+            raise GeneratedUiEndpointError(result.outcome, "candidate wait ended on an endpoint failure")
+        if result.last_state is None:
+            raise GeneratedUiDeadlineExceeded(
+                f"candidate wait produced no observation ({result.outcome})")
+        return result.last_state

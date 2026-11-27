@@ -41,6 +41,22 @@ Files:
 - `example_generated_edit.py` — live invocation against a real descriptor
 - `GENERATED_EDITING.md` — this document
 
+## Multiline plain text
+
+When the live catalog publishes the optional Boolean `textInput.multiline`,
+set it to `true` on an ordinary generated `textInput` bound to a declared
+`TEXT` field. The default is `false` for a single-line editor. Use a published
+size property such as `fixedHeight` to leave room for several lines. Return
+inserts a line break and Tab follows focus navigation.
+
+The declaration keeps kind `textInput`. An accepted instance reports the
+actual editor as `multilineTextInput`. Read the accepted field and instance
+facts for its writer, resource, owner, and version. A same-key move can keep the
+same focused editor while the owner handles its edits and validation. Changing
+the editor kind uses the ordinary replacement rules for focus and input.
+For a runtime composition definition, discover the supported slot presentations
+in its catalog.
+
 ## Public editing API
 
 ```python
@@ -161,6 +177,18 @@ catalog can change between read and submit, and the editor cannot widen the
 authorization scope the application published. `GeneratedEditPreview` is always
 `local_only=True`; its text begins with
 `LOCAL PREVIEW (not submitted; the application decides acceptance)`.
+
+One framework rule the catalog cannot express: every node id in a submitted
+scene must be unique. A candidate whose tree declares the same numeric id
+twice (for example two scroll-content children sharing one id) is refused by
+the window with the NAMED fact `duplicate_node_id`, readable from
+`windowProgress().lastNativeFailure`. The refusal keeps the last accepted
+scene publishing — the list does not half-render — and the consumer does not
+need to clear pending state by hand: correct the declaration and the first
+corrected submission is accepted, at which point `lastNativeFailure` returns
+to `none`. Refresh requests a candidate; ordinary host turns settle
+preparation and present, so read the refusal fact after the turn that services
+the request, not from the return value of `refresh()` alone.
 
 The preview carries the snapshot endpoint identity, `base_version`, the base
 structure SHA-256 (of the encoded complete structure), accepted candidate
@@ -343,6 +371,29 @@ cannot support them. Endpoint facts remain only those actually published in
 `GeneratedCapabilities`; a fact the endpoint did not publish stays absent. The
 internal handoff status of the DS/C teams is not emitted as an endpoint state.
 
+### Generated action shortcuts
+
+An application can register `CjguiGeneratedUiActionCommandOption` for an existing
+business action. Discovery publishes `ACTION_COMMAND_OPTION` entries in the same
+catalog as `ACTION` and `PROPERTY action commandOption`. The Python capability
+object and the `capabilities` JSON output expose `action_command_options`.
+
+Set the string `commandOption` to a published option ID on the ordinary action
+node. Match the node's action to the option's `action_name`. Each option can
+appear once in a candidate. The application supplies the shortcut and input
+scope. The server checks the resolved target and command conflicts when it
+accepts the scene, so a successful submission still needs its terminal ticket.
+Removing the reference or undoing the layout updates the scene's command table
+with the same acceptance transaction. A saved `cjgui.ui-document` carries the
+option reference and resolves it against the receiving application's catalog.
+
+Application integrations merge the mounted region's `generatedSceneCommands()`
+into `candidateSceneCommands()`. For a command-capable action the provider
+resolves the owner with `actionOperationResourceId(actionName, "")` and checks
+the captured owner in the targeted `executeAction` overload. The ordinary
+generated button and its shortcut use that same route. Application-specific
+focus scopes must match the button's actual mounted scope.
+
 ## CHOICE discovery (v1)
 
 The typed client now parses the only format DS handed off:
@@ -404,9 +455,18 @@ The client parses and encodes the DS46 definition section of
   are retained. A same-name definition replaces the whole definition; removal
   is explicit and is refused locally when the same candidate still references
   the name.
-- `presentation=select|radio|segmented` is accepted for a field-role element;
-  the endpoint requires a declared option source for that field. Instances
-  built from a select element publish an action-kind toggle for each instance.
+- Each `element` template node needs an explicit `presentation`. Use
+  `"presentation": "text"` in a JSON plan (wire: `presentation=text`) for the
+  ordinary control of that element, including fields, actions and projections.
+  When `SUPPORT composition_presentation multiline` is available, use
+  `presentation=multiline` on an element bound to a declared `TEXT` field.
+  In Python, `SetCompositionTemplate("ruleDetailCard", "notes", presentation="multiline", height=96)`
+  edits that slot for every instance of one definition. Each instance retains
+  its field, writer and owner. Its accepted instance reports `multilineTextInput`.
+  Use the instance key to read each owner's draft and applied values.
+  Use `select`, `radio` or `segmented` only for a field with a declared option
+  source. Instances built from a select element publish an action-kind toggle
+  for each instance.
 - Structural checks mirror the handed-off rules where the client can decide
   them: split has exactly two children, leaf templates have no children,
   element references exist, no recursion/nested compositions, and parameter /
@@ -573,10 +633,18 @@ python3 cjgui_generated_edit.py DESCRIPTOR ui-apply SAVED-PLAN.json [--json] \
 ```
 
 `ui-export` writes the accepted interface as `cjgui.ui-document` v1 (atomic
-same-directory replace; a failed write leaves the previous file). `ui-import`
-re-discovers the CURRENT endpoint, checks the document digest and every declared
-component/field/action/style/resource, and prints a plan; `--save-import-plan`
-saves it bound to the endpoint, baseline version and both digests. `ui-apply`
+same-directory replace; a failed write leaves the previous file). The
+`requirements.styles` summary lists the names used by ordinary `style`,
+tab-header `titleStyle`, and composition-template style references once each.
+`ui-import` re-discovers the current target, checks the document digest and
+the referenced declarations, and prints a plan. For a document with named
+styles, it uses the style directory from that target's atomic snapshot.
+A known missing name is reported as `ui_document_missing_declaration`
+with a `style:<name>` detail. If the directory is missing, inconsistent, or
+incomplete, the result is `ui_document_style_catalog_unavailable`.
+The live application validates its own catalog and permissions at submission.
+`--save-import-plan` binds the saved plan to the endpoint, baseline version
+and both digests. `ui-apply`
 executes exactly such a saved plan from this or a new process through the
 ordinary candidate ticket. The default merges definitions and replaces the
 region's node tree; `--replace-definitions` computes explicit REMOVEs from the
@@ -585,6 +653,16 @@ refused; re-preview instead of rebasing automatically. A generated region that
 has not accepted any node yet (`STRUCTURE 0`) is a valid import baseline: the
 first document adds the whole tree, and owner drafts/applied values stay
 untouched (verified live on the rules application).
+
+The Python reader and the application loader also accept previously saved v1
+files whose requirements match the released template-only style summary.
+The other requirement sets and the structure SHA-256 still have to match.
+Preflight uses the complete dependencies derived from the hash-checked
+structure text in either case. Reading a legacy file leaves its bytes alone.
+Exporting or explicitly saving it writes the complete summary for the same
+structure SHA-256. Upgrade the receiving SDK before handing off that export.
+The r49 reader returns `ui_document_requirements_mismatch` when an export
+lists ordinary style dependencies that its own summary omits.
 
 `DESCRIPTOR` is the application-issued shared operation descriptor (the app
 prints its path, e.g. `CJGUI_MIXED_FORM_READY DESCRIPTOR_PATH ...`). A plan or
@@ -908,3 +986,81 @@ presented facts. `--json` does not turn a pending/unknown operation into success
 The template `client.py` delegates these three commands to this same CLI.
 These additive experimental source APIs require a matching rebuilt SDK; no
 cross-version binary ABI guarantee or stable promotion is implied.
+
+## Public region targets
+
+Use the same descriptor for discovery, reads, and edits. Copy a returned
+`TARGET` token from `generated-targets` into the commands below.
+
+```sh
+python3 client.py "$DESCRIPTOR" context-summary
+python3 client.py "$DESCRIPTOR" generated-targets
+python3 client.py "$DESCRIPTOR" generated-capabilities --target "$REGION_TARGET"
+python3 client.py "$DESCRIPTOR" generated-fields --target "$REGION_TARGET"
+python3 client.py "$DESCRIPTOR" generated-instances --target "$REGION_TARGET"
+python3 cjgui_generated_edit.py "$DESCRIPTOR" --target "$REGION_TARGET" show
+```
+
+`generated-structure`, `generated-snapshot`, and `generated-candidate --token N`
+also accept this region token. A connection with a legacy provider accepts
+unqualified reads. If a targeted read is refused, the CLI reports the
+endpoint's reason. Refresh the catalog after `unknown_target`.
+
+For application-defined form actions, use the action declaration and the
+targeted field projection. There are two target identities in this exchange.
+The generated token selects the region. `FORM_STATE TARGET` identifies the
+numeric business owner when the action names one. For actions using the form
+state version, use `FORM_STATE VERSION`. Check the field's availability and
+the matching `ACTION_STATE` before writing. The SDK Python API exposes the
+same reads through `GeneratedUiSession.target_form_state(region_target)`
+and the other targeted methods.
+
+An `OWNER` fields read can continue when one accepted instance key matches.
+An unbound owner returns `unknown_owner`. Multiple distinct keys return
+`ambiguous_owner` in the existing error envelope. Read the instance directory,
+group its rows by declared key and owner, and explicitly select the intended
+key for an `INSTANCE` read. A composite's multiple field rows count as one key.
+
+The experimental Cangjie helpers `cjguiGeneratedUiFormFeedbackPayload` and
+`cjguiGeneratedUiFieldFocus` let an application publish its existing form
+snapshot and the accepted control's focus. Rules uses them with a record action
+scope. Rule-set layout operations stay in the ordinary action catalog.
+Providers with rebindable instances can implement the authorized-owner
+`fieldsPayload` overload to check the owner under the same lock as the read,
+and implement `readFieldsForOwner` to report a distinct ambiguous match.
+
+### Targeted-only connections
+
+A consumer that owns generated regions can open the public connection with only
+`enableTargetedGeneratedUiProvider(provider)`. No legacy `enableGeneratedUiProvider`
+placeholder is required. The legacy provider remains optional and additive for
+existing consumers.
+
+Discovery and operation use the same connection and the returned opaque token:
+
+```text
+GET_GENERATED_UI_TARGETS
+  -> TARGET <target-token> ...        (0..N live targets)
+GET_GENERATED_UI_TARGET_CAPABILITIES <target-token>
+GET_GENERATED_UI_TARGET_STRUCTURE <target-token>
+GET_GENERATED_UI_TARGET_FIELDS <target-token>
+GET_GENERATED_UI_TARGET_FIELDS <target-token> INSTANCE <instance-key>
+GET_GENERATED_UI_TARGET_FIELDS <target-token> OWNER <owner-resource-id>
+GET_GENERATED_UI_TARGET_INSTANCES <target-token>
+SUBMIT_GENERATED_UI_TARGET <target-token> <expected-version>
+  <full GENERATED_UI_STRUCTURE candidate on the following lines, ending with END>
+```
+
+A target token follows the `isSafeTargetToken` grammar: 1–160 ASCII bytes of
+`A–Z`, `a–z`, `0–9`, `_`, `-` or `:`. Do not derive it from window focus,
+array order or a window target; use `GET_GENERATED_UI_TARGETS`. Window targets
+use the separate identifier grammar documented in `DOCUMENT_CLIENT.md`.
+
+For a targeted-only connection, a targetless call in the legacy
+`GET_GENERATED_UI`/`SUBMIT_GENERATED_UI` family is refused by contract rather
+than answered from a first target: with one live target it returns
+`generated_ui_unavailable`; with more than one it returns `ambiguous_target`.
+An unknown/retired target returns `unknown_target`; a malformed token is
+`invalid_request`; disabling/omitting the targeted provider returns
+`targeted_generated_ui_unavailable`. These are negative controls, not a reason
+to add a legacy placeholder.

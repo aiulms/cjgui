@@ -1,4 +1,4 @@
-# 本地反馈与维护回接
+# 本机统一反馈与维护回接
 
 记录值得复用的障碍：契约违背、公开入口无法完成合理需求、文档/示例缺失或难发现、
 API 易误解/重复接线/不合理默认、来源混用、暂不支持的需求。先事实后归因；普通一次性拼写错误无需记录。
@@ -14,25 +14,35 @@ API 易误解/重复接线/不合理默认、来源混用、暂不支持的需�
 记录目录的选择不替代观察、筛选与后续关联。脚本不可用时先按下表保存同字段 JSON/文字，标明尚未入库；
 恢复工具后导入并回链原件，保留观察发生时间与实际导入时间的区别，不伪造脚本事件时间。
 
-优先已有任务的结果/证据位置；没有时用应用 `.cjgui/feedback/`。SDK 保持只读。
+v8 默认统一保存到 `~/.cjgui/feedback/projects/<project-id>/`。`CJGUI_FEEDBACK_HOME` 或命令的
+`--hub` 可选择另一根；不把作者机器路径写入 SDK。项目 ID 跨任务稳定，平台/任务/版本留在观察身份中。
+任务原始证据仍可留原目录。认领、交接、独立复核和失败升级见[修复闭环](feedback-workflow.md)。
+用户级 SQLite 只维护项目登记、处理状态与事务日志；原观察仍是不可变 UUID JSON + SHA 校验证据。
+项目阶段文档引用 issue/event ID 与验收范围，不再另外维护一份可能冲突的认领/完成状态。SDK 保持只读。
 
 ## 操作
 
 ```sh
 python3 "$SKILL/scripts/feedback.py" template > observation.json
 # 编辑 observation.json，把必要原始证据的本地路径放入 evidence。
+python3 "$SKILL/scripts/feedback.py" list --app "$APP" --compact
+python3 "$SKILL/scripts/feedback.py" list --query "组件或症状" --compact
 python3 "$SKILL/scripts/feedback.py" create --app "$APP" --input observation.json
-# 若使用已有任务证据目录，先将 TASK_EVIDENCE 设为其实际路径；显式 root 须已存在：
-# python3 "$SKILL/scripts/feedback.py" create --app "$APP" --root "$TASK_EVIDENCE/feedback" --input observation.json
-python3 "$SKILL/scripts/feedback.py" list --root "$APP/.cjgui/feedback"
-python3 "$SKILL/scripts/feedback.py" show --root "$APP/.cjgui/feedback" --issue ISSUE_ID
-python3 "$SKILL/scripts/feedback.py" append --root "$APP/.cjgui/feedback" --issue ISSUE_ID --input followup.json
+python3 "$SKILL/scripts/feedback.py" show --issue ISSUE_ID
+python3 "$SKILL/scripts/feedback.py" append --issue ISSUE_ID --input followup.json
 ```
 
 create/append 返回 issue/event ID。先 list/show 匹配目标、身份和触发条件，同问题追加新事件；
-create 始终需要 `--app`；`--root` 只改变写入位置。没有已有证据目录时省略 `--root`，不要使用未定义变量。
-若选了自定义 root，后续 list/show/append 全部使用 create 返回的同一个 root。
-另一应用或已有独立记录使用 links 互相关联，不复制/合并覆盖原件。新版本复查追加它的身份与结果。
+create 始终需要 `--app`；默认按已登记的最长应用路径前缀归项目。未登记应用生成稳定的本机项目 ID；
+应用搬家、workspace 多成员或多个 checkout 属同项目时，用 `register --project ID --app PATH` 登记路径别名，
+不按显示名称自动合并。`projects` 查看当前映射。同一目录不能静默改挂另一项目。
+旧 `--root` 入口先 `import --root OLD --project ID`；之后 v8 对该 root 的读写路由至统一项目，
+不会继续向旧目录写入。create 同时传 --app/--root 时会先接入旧 root；项目不一致则拒绝。
+已经加载旧 skill 或冻结 SDK 内 v7 的线程仍可能写旧库；统一工具每次接入已登记旧根的新 UUID 事件，
+保留来源且不会覆盖同 ID 不同内容。旧库缺失/损坏会具名报告 partial，不当成修复完成。
+其他尚未登记的旧目录必须通过 bounded `discover --path PATH` 找到后明确导入，不自动扫描整台电脑。
+另一应用或已有独立记录保留自己的观察。确认同一修复归属后用闭环 `link same_fix` 共用认领；
+仅相似则 related/affected。新版本复查追加其身份与结果，不合并覆盖原件。
 每次输入是**完整观察**，不是修改旧文件的 patch：至少 goal/expected/actual 非空，其余未知字段明确写 unknown/未取得及原因。
 
 | 字段 | 填写内容 |
@@ -104,7 +114,10 @@ list schema_version 2 将摘要字段命名为 `latest_classification`（替代�
 单条损坏记录使 list 返回 `status: partial` 和具名 errors，其余仍可查阅；部分结果不能宣称全量完整。
 `status: complete` 只说明该目录中可枚举记录的读取/完整性检查成功；空目录也会返回 complete。
 它不证明本轮遇到的障碍都已记录、归因已完成、问题已回接或修复。用本轮实际障碍与 issue/event ID 对照判断覆盖。
-旧事件没有 triage 时按 pending 展示，不改写历史。筛选结果只是一条带依据的建议，正式状态仍由维护入口负责。
+旧事件没有 triage 时按 pending 展示，不改写历史。筛选建议不直接改变 workflow 状态。
+历史导入不猜测已完成或仍待修：`legacy_status_unreviewed` 提醒先核后续交付；认领时填写 history_review。
+`--compact` 返回小型跨项目队列，`--attention` 选出待复核、需查活跃/方法及历史状态未核项，
+`--status pending_review` 可只看待复核。完整事实和修复轮次用 show；查询不会启动后台模型或修复。
 
 ## 修复进展的含义
 
@@ -139,12 +152,12 @@ show 输出全部事实与 supersedes，不按最后写入者强行裁决冲突�
 维护仓库可用时，按其 `docs/plans/DESIGN_INTENT_INDEX.md` 的“问题反馈如何接回主线”：
 框架/组件/API/文档观察进入负责阶段或测试记录；跨阶段未解决项由 ACTIVE 带接。
 工具链、SDK、链接、FFI 或长期 workaround 进入已有 `docs/setup/CANGJIE_ISSUE_LEDGER.md`。
-本地 observation 保存正式入口链接，正式状态只由该入口维护。不自动发聊天、上传或创建外部 issue。
-交付记录引用 issue/event ID 与原件，正式处理入口也回链观察；已有接收位置就复用，不另建一份正式状态。
+本机闭环维护认领/处理/复核状态；既有阶段页保存方案与交付、回链 issue，不再另记竞争状态。
+不自动发聊天、上传或创建外部 issue。交付记录引用 issue/event ID 与原件。
 没有维护仓库、入口尚未确定或尚未被接收时，明确写“待回接”及所缺入口/下一步，保留可交接复现，
 不把本地 links 自动解释为维护者已接单，不依赖作者机器或要求先升级。
 
-技能负责观察、筛选、关联和跟踪证据；框架维护任务负责决定修复、SDK 交付及相应回归。
+技能和工具负责观察、关联、认领与复核流程；当前获授权的执行任务负责修复、SDK 交付及相应回归。
 这些是通用职责边界，不要求应用开发者修共同框架、导出 SDK 或另找第二个消费者才能完成本轮应用任务。
 
 主线修复记源码及证据；SDK 包含修复记交付清单/锁；应用验证记平台、实际构建/运行及操作结果。

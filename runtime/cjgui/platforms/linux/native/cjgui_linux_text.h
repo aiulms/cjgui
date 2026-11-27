@@ -125,6 +125,21 @@ int cjgui_linux_text_layout_limited(CjguiLinuxText *text, const char *utf8, size
                                     uint32_t *outQuadCount, double *outWidth, double *outHeight,
                                     double *outAscent);
 
+// One unwrapped editing line. Positions are in the caller's font-size units.
+// ASCII line separators render as spaces and preserve source byte indices.
+int cjgui_linux_text_single_line_metrics(CjguiLinuxText *text, const char *utf8, size_t len,
+                                         double fontSize, uint32_t weight, uint32_t family,
+                                         size_t caretByte, double *outX, double *outWidth,
+                                         double *outHeight);
+int cjgui_linux_text_single_line_hit(CjguiLinuxText *text, const char *utf8, size_t len,
+                                     double fontSize, uint32_t weight, uint32_t family,
+                                     double x, size_t *outByte);
+int cjgui_linux_text_single_line_quads(CjguiLinuxText *text, const char *utf8, size_t len,
+                                       double fontSize, uint32_t weight, uint32_t family,
+                                       double originX, double originY, double visibleLeft,
+                                       double visibleRight, CjguiLinuxTextQuad *quads,
+                                       uint32_t capacity, uint32_t *outCount);
+
 // ------------------------------------------------------------ 多样式只读排版
 //
 // 与共同层的 textStyleRuns / 生成 label 的 textRuns 共享同一份声明：每个 run 按

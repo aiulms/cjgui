@@ -13,6 +13,9 @@ import std.time.*
 
 private const CJGUI_SHARED_OPERATION_PROTOCOL: String = "CJGUI_SHARED_OPERATION/2"
 private const CJGUI_SHARED_OPERATION_MAX_FRAME_BYTES: Int64 = 8 * 1024 * 1024
+// 只读界面发现的行数上限：正常界面（含 1000 行虚拟集合只投影可见行）远低于此，
+// 上限只用于保证单帧有界；超出时响应带 TRUNCATED 标记，不静默截断。
+private const CJGUI_UI_STRUCTURE_MAX_ROWS: Int64 = 4096
 // Generated-UI payloads (capability descriptions, accepted structures and
 // candidates) are bounded separately from the frame limit.
 private const CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES: Int64 = 256 * 1024
@@ -288,12 +291,16 @@ private class CjguiSharedOperationBoundedTextBuilder {
     }
 
     func append(value: String): Bool {
-        if (value.size < 0 || byteCount > CJGUI_SHARED_OPERATION_MAX_FRAME_BYTES - 512 - value.size) {
+        if (!canAppend(value.size)) {
             return false
         }
         builder.append(value)
         byteCount += value.size
         return true
+    }
+
+    func canAppend(size: Int64): Bool {
+        return size >= 0 && byteCount <= CJGUI_SHARED_OPERATION_MAX_FRAME_BYTES - 512 - size
     }
 
     func toString(): String {
@@ -1005,8 +1012,10 @@ public class CjguiSharedOperationExternalConnection {
     private let windowProjectionProvider: ?CjguiSharedOperationWindowProjectionProvider
     private var windowProjectionTargetProvider: ?CjguiSharedOperationWindowProjectionTargetProvider
     private var generatedUiProvider: ?CjguiSharedOperationGeneratedUiProvider
+    private var targetedGeneratedUiProvider: ?CjguiSharedOperationTargetedGeneratedUiProvider
     private var treeSelectionProvider: ?CjguiSharedOperationTreeSelectionProvider
     private var windowProgressProvider: ?CjguiSharedOperationWindowProgressProvider
+    private var uiStructureProvider: ?CjguiSharedOperationUiStructureProvider
     private var windowProgressTargetProvider: ?CjguiSharedOperationWindowProgressTargetProvider
     private var transferReceiptProvider: ?CjguiSharedOperationTransferReceiptProvider
     private var positionMotionProvider: ?CjguiSharedOperationPositionMotionProvider
@@ -1089,8 +1098,10 @@ public class CjguiSharedOperationExternalConnection {
         this.windowProjectionProvider = None
         this.windowProjectionTargetProvider = None
         this.generatedUiProvider = None
+        this.targetedGeneratedUiProvider = None
         this.treeSelectionProvider = None
         this.windowProgressProvider = None
+        this.uiStructureProvider = None
         this.windowProgressTargetProvider = None
         this.transferReceiptProvider = None
         this.positionMotionProvider = None
@@ -1132,8 +1143,10 @@ public class CjguiSharedOperationExternalConnection {
         this.windowProjectionProvider = None
         this.windowProjectionTargetProvider = None
         this.generatedUiProvider = None
+        this.targetedGeneratedUiProvider = None
         this.treeSelectionProvider = None
         this.windowProgressProvider = None
+        this.uiStructureProvider = None
         this.windowProgressTargetProvider = None
         this.transferReceiptProvider = None
         this.positionMotionProvider = None
@@ -1176,8 +1189,10 @@ public class CjguiSharedOperationExternalConnection {
         this.windowProjectionProvider = Some(windowProjectionProvider)
         this.windowProjectionTargetProvider = None
         this.generatedUiProvider = None
+        this.targetedGeneratedUiProvider = None
         this.treeSelectionProvider = None
         this.windowProgressProvider = None
+        this.uiStructureProvider = None
         this.windowProgressTargetProvider = None
         this.transferReceiptProvider = None
         this.positionMotionProvider = None
@@ -1221,8 +1236,10 @@ public class CjguiSharedOperationExternalConnection {
         this.windowProjectionProvider = Some(windowProjectionProvider)
         this.windowProjectionTargetProvider = None
         this.generatedUiProvider = None
+        this.targetedGeneratedUiProvider = None
         this.treeSelectionProvider = None
         this.windowProgressProvider = None
+        this.uiStructureProvider = None
         this.windowProgressTargetProvider = None
         this.transferReceiptProvider = None
         this.positionMotionProvider = None
@@ -1489,6 +1506,18 @@ public class CjguiSharedOperationExternalConnection {
         }
     }
 
+    /// Opt in before publication. The versioned read returns accepted scene facts
+    /// when the provider supplies a typed snapshot. This grants no mutation path.
+    public func enableUiStructureRead(provider: CjguiSharedOperationUiStructureProvider): Bool {
+        return synchronized(transportLock) {
+            if (let Some(_) <- server) {
+                return false
+            }
+            uiStructureProvider = Some(provider)
+            return true
+        }
+    }
+
     /// One bounded receipt projection on the existing authorized window read
     /// channel. Enabling it never gives the transport an owner mutation path.
     public func enableTransferReceiptReads(provider: CjguiSharedOperationTransferReceiptProvider): Bool {
@@ -1548,6 +1577,20 @@ public class CjguiSharedOperationExternalConnection {
         observer: CjguiSharedOperationReadyRequestObserver): Bool {
         testReadyRequestObserver = observer
         return true
+    }
+
+    /// Additive multi-target facet. Enabling it does not alter the legacy
+    /// single generated-UI provider; targetless requests stay routed to that
+    /// provider and are explicitly ambiguous when no legacy default exists.
+    public func enableTargetedGeneratedUiProvider(
+        provider: CjguiSharedOperationTargetedGeneratedUiProvider): Bool {
+        return synchronized(transportLock) {
+            if (let Some(_) <- server) {
+                return false
+            }
+            targetedGeneratedUiProvider = Some(provider)
+            return true
+        }
     }
 
     public func enableGeneratedUiProvider(provider: CjguiSharedOperationGeneratedUiProvider): Bool {
@@ -1977,6 +2020,9 @@ public class CjguiSharedOperationExternalConnection {
         if (lines[2] == "GET_WINDOW_INTERACTION") {
             return dispatchWindowInteractionRead(lines)
         }
+        if (lines[2] == "GET_UI_STRUCTURE" || lines[2].startsWith("GET_UI_STRUCTURE ")) {
+            return dispatchUiStructureRead(lines)
+        }
         if (lines[2].startsWith("READ_RANGE ")) {
             return dispatchRangeRead(lines, diagnosticRequest)
         }
@@ -1988,6 +2034,47 @@ public class CjguiSharedOperationExternalConnection {
         }
         if (lines[2].startsWith("SNAPSHOT_RELEASE ")) {
             return dispatchSnapshotRelease(lines)
+        }
+        if (lines[2] == "GET_GENERATED_UI_TARGETS") {
+            return dispatchTargetedGeneratedUiTargets(lines)
+        }
+        if (lines[2].startsWith("GET_GENERATED_UI_TARGET_CAPABILITIES ")) {
+            return dispatchTargetedGeneratedUiCapabilities(lines)
+        }
+        if (lines[2].startsWith("GET_GENERATED_UI_TARGET_STRUCTURE ")) {
+            return dispatchTargetedGeneratedUiStructure(lines)
+        }
+        if (lines[2].startsWith("GET_GENERATED_UI_TARGET_CANDIDATE ")) {
+            return dispatchTargetedGeneratedUiCandidate(lines)
+        }
+        if (lines[2].startsWith("SUBMIT_GENERATED_UI_TARGET ")) {
+            return dispatchTargetedGeneratedUiSubmit(lines)
+        }
+        if (lines[2].startsWith("GET_GENERATED_UI_TARGET_FIELDS ")) {
+            return dispatchTargetedGeneratedUiFields(lines)
+        }
+        if (lines[2].startsWith("GET_GENERATED_UI_TARGET_INSTANCES ")) {
+            return dispatchTargetedGeneratedUiInstances(lines)
+        }
+        if (lines[2].startsWith("GET_GENERATED_UI_TARGET_SNAPSHOT ")) {
+            return dispatchTargetedGeneratedUiSnapshot(lines)
+        }
+        if (lines[2].startsWith("GET_GENERATED_UI_TARGET_CHANGES ")) {
+            return dispatchTargetedGeneratedUiChanges(lines)
+        }
+        if (lines[2].startsWith("GET_GENERATED_UI_TARGET_SECTION ")) {
+            return dispatchTargetedGeneratedUiSection(lines)
+        }
+        if (lines[2].startsWith("GET_GENERATED_UI_TARGET_HISTORY ")) {
+            return dispatchTargetedGeneratedUiHistory(lines)
+        }
+        if (lines[2].startsWith("SUBMIT_GENERATED_UI_TARGET_HISTORY ")) {
+            return dispatchTargetedGeneratedUiHistoryAction(lines)
+        }
+        if (generatedUiProvider.isNone() &&
+            (lines[2].startsWith("GET_GENERATED_UI") || lines[2].startsWith("SUBMIT_GENERATED_UI") ||
+             lines[2].startsWith("APPLY_GENERATED_UI_HISTORY"))) {
+            return legacyGeneratedUiUnavailable()
         }
         if (lines[2] == "GET_GENERATED_UI_CAPABILITIES") {
             return dispatchGeneratedUiCapabilities(lines)
@@ -2765,6 +2852,122 @@ public class CjguiSharedOperationExternalConnection {
         return builder.toString()
     }
 
+    /// 只读界面发现：窗口已提交场景的逐节点事实。手写与生成界面同一条路径；
+    /// 每个节点一行（`nodeId|kind|semanticId|label|value|fieldId|action|…|x,y,w,h`）。
+    /// 未启用提供者时具名拒绝，绝不返回空结构让调用方误以为"界面为空"；行数有界，
+    private func dispatchUiStructureRead(lines: Array<String>): String {
+        if (!authorization.permitsAction("GET_UI_STRUCTURE")) {
+            return errorPayload("unauthorized_action")
+        }
+        let legacy = lines[2] == "GET_UI_STRUCTURE"
+        if (lines.size != 3 || (!legacy && lines[2] != "GET_UI_STRUCTURE 1")) {
+            return errorPayload("invalid_request")
+        }
+        if (let Some(provider) <- uiStructureProvider) {
+            if (let Some(snapshot) <- provider.uiStructureSnapshot(CJGUI_UI_STRUCTURE_MAX_ROWS)) {
+                return uiStructureSnapshotPayload(snapshot, legacy)
+            }
+            if (legacy) { return legacyUiStructureDumpPayload(provider.uiStructureDump()) }
+            return errorPayload("ui_structure_format_unavailable")
+        }
+        return errorPayload("ui_structure_unavailable")
+    }
+
+    private func uiStructureSnapshotPayload(snapshot: CjguiSharedOperationUiStructureSnapshot, legacy: Bool): String {
+        if (snapshot.sceneVersion < 0 || snapshot.totalCount < snapshot.nodeCount()) {
+            return errorPayload("invalid_ui_structure_snapshot")
+        }
+        let body = CjguiSharedOperationBoundedTextBuilder()
+        var count: Int64 = 0
+        while (count < snapshot.nodeCount() && count < CJGUI_UI_STRUCTURE_MAX_ROWS) {
+            let node = snapshot.nodeAt(count)
+            if (node.parentIndex < -1 || node.parentIndex >= count) {
+                return errorPayload("invalid_ui_structure_snapshot")
+            }
+            if (legacy) {
+                let row = "${node.nodeId}|${node.kind}|${node.semanticId}|${node.label}|${node.value}|" +
+                    "${node.fieldId}|${node.actionName}|${node.operationActionName}|${node.operationResourceId}|" +
+                    "${node.resourceId}|${node.displayValueRole}|${node.gap}|${node.padding}|" +
+                    "${node.x},${node.y},${node.width},${node.height}"
+                if (!legacyUiStructureRowIsSafe(row)) {
+                    return errorPayload("legacy_ui_structure_requires_format")
+                }
+                if (!body.append("NODE ${row}\n")) { break }
+            } else if (!appendUiStructureNode(body, node)) {
+                break
+            }
+            count += 1
+        }
+        let header = if (legacy) {
+            "COUNT ${count}\n"
+        } else {
+            "FORMAT 1 UTF8_HEX\nSCENE_VERSION ${snapshot.sceneVersion}\n" +
+                "SCENE_VALID ${if (snapshot.sceneValid) { 1 } else { 0 }}\n" +
+                "COUNT ${count}\nTOTAL_COUNT ${snapshot.totalCount}\n"
+        }
+        return uiStructurePayload(header, body, count < snapshot.totalCount)
+    }
+
+    private func appendUiStructureNode(body: CjguiSharedOperationBoundedTextBuilder,
+        node: CjguiSharedOperationUiStructureNode): Bool {
+        let enabled = if (node.enabled) { 1 } else { 0 }
+        let readOnly = if (node.readOnly) { 1 } else { 0 }
+        let header = "NODE ${node.nodeId} ${node.kind} ${node.parentIndex} ${node.operationResourceId} " +
+            "${node.resourceId} ${node.gap} ${node.padding} ${node.x} ${node.y} ${node.width} ${node.height} " +
+            "${enabled} ${readOnly}"
+        let fields = [node.semanticId, node.label, node.value, node.fieldId, node.actionName,
+            node.operationActionName, node.displayValueRole]
+        var rowBytes = header.size + 1
+        for (field in fields) {
+            if (field.size > CJGUI_SHARED_OPERATION_MAX_FRAME_BYTES / 2) { return false }
+            rowBytes += 2 + "${field.size}".size + if (field.isEmpty()) { 1 } else { field.size * 2 }
+        }
+        if (!body.canAppend(rowBytes)) { return false }
+        let row = StringBuilder()
+        row.append(header)
+        for (field in fields) {
+            row.append(" ${field.size} ${encodeUtf8HexValue(field)}")
+        }
+        row.append("\n")
+        return body.append(row.toString())
+    }
+
+    private func legacyUiStructureDumpPayload(dump: String): String {
+        let body = CjguiSharedOperationBoundedTextBuilder()
+        var count: Int64 = 0
+        for (row in dump.split("\n")) {
+            if (row.isEmpty()) { continue }
+            if (count == CJGUI_UI_STRUCTURE_MAX_ROWS) {
+                return uiStructurePayload("COUNT ${count}\n", body, true)
+            }
+            if (!legacyUiStructureRowIsSafe(row)) {
+                return errorPayload("legacy_ui_structure_requires_format")
+            }
+            if (!body.append("NODE ${row}\n")) {
+                return uiStructurePayload("COUNT ${count}\n", body, true)
+            }
+            count += 1
+        }
+        return uiStructurePayload("COUNT ${count}\n", body, false)
+    }
+
+    private func legacyUiStructureRowIsSafe(row: String): Bool {
+        // The historical parser treats line separators and empty space tokens
+        // as framing errors. An embedded pipe also breaks the old field count.
+        for (separator in ["\n", "\r", "\u{0b}", "\u{0c}", "\u{1c}", "\u{1d}", "\u{1e}",
+            "\u{85}", "\u{2028}", "\u{2029}", "  "]) {
+            if (row.contains(separator)) { return false }
+        }
+        return row.split("|").size == 14
+    }
+
+    private func uiStructurePayload(header: String, body: CjguiSharedOperationBoundedTextBuilder,
+        truncated: Bool): String {
+        let truncation = if (truncated) { "TRUNCATED 1\n" } else { "" }
+        return "PROTOCOL ${CJGUI_SHARED_OPERATION_PROTOCOL}\nKIND UI_STRUCTURE\n${header}" +
+            "${truncation}${body.toString()}END"
+    }
+
     private func dispatchWindowProgressRead(lines: Array<String>): String {
         if (!authorization.permitsAction("GET_WINDOW_PROGRESS")) {
             return errorPayload("unauthorized_action")
@@ -3053,6 +3256,11 @@ public class CjguiSharedOperationExternalConnection {
         }
         if (let Some(provider) <- generatedUiProvider) {
             let payload = provider.capabilitiesPayload()
+            // A provider with no live surface answers unavailable, never an
+            // empty body: the line protocol rejects the blank line it leaves.
+            if (payload.size == 0) {
+                return errorPayload("generated_ui_unavailable")
+            }
             if (payload.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
                 return errorPayload("generated_ui_payload_too_large")
             }
@@ -3079,6 +3287,9 @@ public class CjguiSharedOperationExternalConnection {
             var payload = ""
             if (command.size == 1) {
                 payload = provider.fieldsPayload()
+                if (payload.size == 0) {
+                    return errorPayload("generated_ui_unavailable")
+                }
             } else if (command[1] == "INSTANCE") {
                 if (!isSafeSelectionKey(command[2])) {
                     return errorPayload("invalid_request")
@@ -3087,7 +3298,7 @@ public class CjguiSharedOperationExternalConnection {
                 if (owner >= 0 && !authorization.permitsResource("GET_GENERATED_UI", owner)) {
                     return errorPayload("unauthorized_resource")
                 }
-                payload = provider.fieldsPayload(command[2])
+                payload = provider.fieldsPayload(command[2], authorizedOwner: owner)
                 if (payload.size == 0) {
                     return errorPayload("unknown_instance")
                 }
@@ -3096,7 +3307,11 @@ public class CjguiSharedOperationExternalConnection {
                     if (!authorization.permitsResource("GET_GENERATED_UI", owner)) {
                         return errorPayload("unauthorized_resource")
                     }
-                    payload = provider.fieldsPayloadForOwner(owner)
+                    let (fields, ambiguous) = provider.readFieldsForOwner(owner)
+                    if (ambiguous) {
+                        return errorPayload("ambiguous_owner")
+                    }
+                    payload = fields
                     if (payload.size == 0) {
                         return errorPayload("unknown_owner")
                     }
@@ -3368,6 +3583,329 @@ public class CjguiSharedOperationExternalConnection {
             return generatedUiSubmissionReply(result)
         }
         return errorPayload("generated_ui_unavailable")
+    }
+
+    private func dispatchTargetedGeneratedUiTargets(lines: Array<String>): String {
+        if (!authorization.permitsAction("GET_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        if (lines.size != 3) { return errorPayload("invalid_request") }
+        if (let Some(provider) <- targetedGeneratedUiProvider) {
+            let payload = provider.uiTargetsPayload()
+            if (payload.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
+                return errorPayload("generated_ui_payload_too_large")
+            }
+            return targetedUiPayload("GENERATED_UI_TARGETS", payload)
+        }
+        return errorPayload("targeted_generated_ui_unavailable")
+    }
+
+    private func targetedUiPayload(kind: String, payload: String): String {
+        let body = CjguiSharedOperationBoundedTextBuilder()
+        if (!body.append("PROTOCOL ${CJGUI_SHARED_OPERATION_PROTOCOL}\nKIND ${kind}\n" +
+            "ENDPOINT_EPOCH ${endpointGeneration}\nENDPOINT_INSTANCE ${endpointInstanceValue}\n" +
+            "ENDPOINT_BIND_GENERATION ${endpointGeneration}\n" +
+            "PAYLOAD_LENGTH ${payload.size}\n${payload}\nEND")) {
+            return errorPayload("response_too_large")
+        }
+        return body.toString()
+    }
+
+    private func dispatchTargetedGeneratedUiCapabilities(lines: Array<String>): String {
+        if (!authorization.permitsAction("GET_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        let parts = lines[2].split(" ")
+        if (lines.size != 3 || parts.size != 2 || parts[0] != "GET_GENERATED_UI_TARGET_CAPABILITIES" ||
+            !isSafeTargetToken(parts[1])) {
+            return errorPayload("invalid_request")
+        }
+        if (let Some(provider) <- targetedGeneratedUiProvider) {
+            let payload = provider.targetedCapabilitiesPayload(parts[1])
+            if (payload.size == 0) { return errorPayload("unknown_target") }
+            if (payload.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
+                return errorPayload("generated_ui_payload_too_large")
+            }
+            return targetedUiPayload("GENERATED_UI_TARGET_CAPABILITIES", payload)
+        }
+        return errorPayload("targeted_generated_ui_unavailable")
+    }
+
+    private func dispatchTargetedGeneratedUiStructure(lines: Array<String>): String {
+        if (!authorization.permitsAction("GET_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        let parts = lines[2].split(" ")
+        if (lines.size != 3 || parts.size != 2 || parts[0] != "GET_GENERATED_UI_TARGET_STRUCTURE" ||
+            !isSafeTargetToken(parts[1])) {
+            return errorPayload("invalid_request")
+        }
+        if (let Some(provider) <- targetedGeneratedUiProvider) {
+            let payload = provider.targetedStructurePayload(parts[1])
+            if (payload.size == 0) { return errorPayload("unknown_target") }
+            if (payload.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
+                return errorPayload("generated_ui_payload_too_large")
+            }
+            return targetedUiPayload("GENERATED_UI_TARGET_STRUCTURE", payload)
+        }
+        return errorPayload("targeted_generated_ui_unavailable")
+    }
+
+    private func dispatchTargetedGeneratedUiCandidate(lines: Array<String>): String {
+        if (!authorization.permitsAction("GET_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        let parts = lines[2].split(" ")
+        if (lines.size != 3 || parts.size != 3 || parts[0] != "GET_GENERATED_UI_TARGET_CANDIDATE" ||
+            !isSafeTargetToken(parts[1]) || !isSafeInteger(parts[2])) {
+            return errorPayload("invalid_request")
+        }
+        if (let Some(provider) <- targetedGeneratedUiProvider) {
+            let payload = provider.targetedCandidateTicketPayload(parts[1], parseInt64OrZero(parts[2]))
+            if (payload.size == 0) { return errorPayload("unknown_candidate") }
+            if (payload.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
+                return errorPayload("generated_ui_payload_too_large")
+            }
+            return targetedUiPayload("GENERATED_UI_TARGET_CANDIDATE", payload)
+        }
+        return errorPayload("targeted_generated_ui_unavailable")
+    }
+
+    private func dispatchTargetedGeneratedUiSubmit(lines: Array<String>): String {
+        if (!authorization.permitsAction("SUBMIT_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        let header = lines[2].split(" ")
+        if (lines.size < 4 || header.size != 3 || header[0] != "SUBMIT_GENERATED_UI_TARGET" ||
+            !isSafeTargetToken(header[1]) || !isSafeInteger(header[2])) {
+            return errorPayload("invalid_request")
+        }
+        if (let Some(provider) <- targetedGeneratedUiProvider) {
+            let builder = StringBuilder()
+            var index: Int64 = 3
+            while (index < lines.size) {
+                if (index > 3) { builder.append("\n") }
+                builder.append(lines[index])
+                index += 1
+            }
+            let candidate = builder.toString()
+            if (candidate.size <= 0 || candidate.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
+                return errorPayload("generated_ui_payload_too_large")
+            }
+            let result = provider.targetedSubmitStructure(header[1], candidate, parseInt64OrZero(header[2]))
+            return generatedUiSubmissionReply(result)
+        }
+        return errorPayload("targeted_generated_ui_unavailable")
+    }
+
+    private func isSafeTargetToken(token: String): Bool {
+        if (token.size == 0 || token.size > 160) { return false }
+        for (byte in token.toArray()) {
+            let ok = (byte >= 0x30u8 && byte <= 0x39u8) || (byte >= 0x41u8 && byte <= 0x5Au8) ||
+                (byte >= 0x61u8 && byte <= 0x7Au8) || byte == 0x2Du8 || byte == 0x5Fu8 || byte == 0x3Au8
+            if (!ok) { return false }
+        }
+        return true
+    }
+
+    /// Resolve a live target to the SAME provider that owns its scene. The
+    /// transport never guesses from focus or array order: an unknown/retired
+    /// token stays unknown.
+    private func targetedResolvedProvider(token: String): ?CjguiSharedOperationGeneratedUiProvider {
+        if (let Some(targeted) <- targetedGeneratedUiProvider) {
+            return targeted.targetedResolve(token)
+        }
+        return None
+    }
+
+    /// Legacy generated-UI reads carry no target. When only the targeted
+    /// catalog exists with more than one live target, the request is refused
+    /// as ambiguous instead of being answered by a first/current window.
+    private func legacyGeneratedUiUnavailable(): String {
+        if (let Some(targeted) <- targetedGeneratedUiProvider) {
+            var count: Int64 = 0
+            for (line in targeted.uiTargetsPayload().split("\n")) {
+                if (line.startsWith("TARGET ")) { count += 1 }
+            }
+            if (count > 1) { return errorPayload("ambiguous_target") }
+        }
+        return errorPayload("generated_ui_unavailable")
+    }
+
+    private func dispatchTargetedGeneratedUiFields(lines: Array<String>): String {
+        if (!authorization.permitsAction("GET_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        let parts = lines[2].split(" ")
+        if (lines.size != 3 || (parts.size != 2 && parts.size != 4) ||
+            parts[0] != "GET_GENERATED_UI_TARGET_FIELDS" || !isSafeTargetToken(parts[1])) {
+            return errorPayload("invalid_request")
+        }
+        let provider = match (targetedResolvedProvider(parts[1])) {
+            case Some(value) => value
+            case None => return errorPayload("unknown_target")
+        }
+        var payload = ""
+        if (parts.size == 2) {
+            payload = provider.fieldsPayload()
+        } else if (parts[2] == "INSTANCE") {
+            if (!isSafeSelectionKey(parts[3])) { return errorPayload("invalid_request") }
+            let owner = provider.instanceOwnerResourceId(parts[3])
+            if (owner >= 0 && !authorization.permitsResource("GET_GENERATED_UI", owner)) {
+                return errorPayload("unauthorized_resource")
+            }
+            payload = provider.fieldsPayload(parts[3], authorizedOwner: owner)
+            if (payload.size == 0) { return errorPayload("unknown_instance") }
+        } else if (parts[2] == "OWNER") {
+            let owner = match (Int64.tryParse(parts[3])) {
+                case Some(value) => value
+                case None => return errorPayload("invalid_request")
+            }
+            if (!authorization.permitsResource("GET_GENERATED_UI", owner)) {
+                return errorPayload("unauthorized_resource")
+            }
+            let (fields, ambiguous) = provider.readFieldsForOwner(owner)
+            if (ambiguous) { return errorPayload("ambiguous_owner") }
+            payload = fields
+            if (payload.size == 0) { return errorPayload("unknown_owner") }
+        } else {
+            return errorPayload("invalid_request")
+        }
+        if (payload.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
+            return errorPayload("generated_ui_payload_too_large")
+        }
+        return targetedUiPayload("GENERATED_UI_TARGET_FIELDS", "TARGET ${parts[1]}\n${payload}")
+    }
+
+    private func dispatchTargetedGeneratedUiInstances(lines: Array<String>): String {
+        if (!authorization.permitsAction("GET_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        let parts = lines[2].split(" ")
+        if (lines.size != 3 || parts.size != 2 || parts[0] != "GET_GENERATED_UI_TARGET_INSTANCES" ||
+            !isSafeTargetToken(parts[1])) {
+            return errorPayload("invalid_request")
+        }
+        let provider = match (targetedResolvedProvider(parts[1])) {
+            case Some(value) => value
+            case None => return errorPayload("unknown_target")
+        }
+        let payload = provider.acceptedInstancesPayload()
+        if (payload.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
+            return errorPayload("generated_ui_payload_too_large")
+        }
+        let body = CjguiSharedOperationBoundedTextBuilder()
+        if (!body.append("TARGET ${parts[1]}\nSTRUCTURE_VERSION ${provider.acceptedStructureVersion()}\n")) {
+            return errorPayload("response_too_large")
+        }
+        if (!body.append("CANDIDATE_VERSION ${provider.candidateStructureVersion()}\n")) {
+            return errorPayload("response_too_large")
+        }
+        if (!body.append(
+            "SCENE_STATE ${if (provider.sceneState().size > 0) { provider.sceneState() } else { "none" }}\n")) {
+            return errorPayload("response_too_large")
+        }
+        if (!body.append("INSTANCE_LENGTH ${payload.size}\n")) { return errorPayload("response_too_large") }
+        if (payload.size > 0) {
+            if (!body.append(payload) || !body.append("\nEND")) { return errorPayload("response_too_large") }
+        } else {
+            if (!body.append("END")) { return errorPayload("response_too_large") }
+        }
+        return targetedUiPayload("GENERATED_UI_TARGET_INSTANCES", body.toString())
+    }
+
+    private func dispatchTargetedGeneratedUiSnapshot(lines: Array<String>): String {
+        if (!authorization.permitsAction("GET_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        let parts = lines[2].split(" ")
+        if (lines.size != 3 || parts.size != 2 || parts[0] != "GET_GENERATED_UI_TARGET_SNAPSHOT" ||
+            !isSafeTargetToken(parts[1])) {
+            return errorPayload("invalid_request")
+        }
+        let provider = match (targetedResolvedProvider(parts[1])) {
+            case Some(value) => value
+            case None => return errorPayload("unknown_target")
+        }
+        let payload = provider.snapshotPayload()
+        if (payload.size <= 0) { return errorPayload("generated_ui_unavailable") }
+        if (payload.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
+            return errorPayload("generated_ui_payload_too_large")
+        }
+        return targetedUiPayload("GENERATED_UI_TARGET_SNAPSHOT", "TARGET ${parts[1]}\n${payload}")
+    }
+
+    private func dispatchTargetedGeneratedUiChanges(lines: Array<String>): String {
+        if (!authorization.permitsAction("GET_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        let parts = lines[2].split(" ")
+        if (lines.size != 3 || parts.size != 4 || parts[0] != "GET_GENERATED_UI_TARGET_CHANGES" ||
+            !isSafeTargetToken(parts[1]) || !isSafeInteger(parts[2]) || !isSafeInteger(parts[3])) {
+            return errorPayload("invalid_request")
+        }
+        let provider = match (targetedResolvedProvider(parts[1])) {
+            case Some(value) => value
+            case None => return errorPayload("unknown_target")
+        }
+        let payload = provider.changesPayload(parseInt64OrZero(parts[2]), parseInt64OrZero(parts[3]))
+        if (payload.size <= 0) { return errorPayload("generated_ui_unavailable") }
+        if (payload.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
+            return errorPayload("generated_ui_payload_too_large")
+        }
+        return targetedUiPayload("GENERATED_UI_TARGET_CHANGES", "TARGET ${parts[1]}\n${payload}")
+    }
+
+    private func dispatchTargetedGeneratedUiSection(lines: Array<String>): String {
+        if (!authorization.permitsAction("GET_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        let parts = lines[2].split(" ")
+        if (lines.size != 3 || parts.size != 4 || parts[0] != "GET_GENERATED_UI_TARGET_SECTION" ||
+            !isSafeTargetToken(parts[1]) || !isSafeInteger(parts[3])) {
+            return errorPayload("invalid_request")
+        }
+        let section = parts[2]
+        if (section != "FIELDS" && section != "STRUCTURE" && section != "INSTANCES" &&
+            section != "STYLES" && section != "EFFECTS" && section != "PLATFORM") {
+            return errorPayload("invalid_request")
+        }
+        let provider = match (targetedResolvedProvider(parts[1])) {
+            case Some(value) => value
+            case None => return errorPayload("unknown_target")
+        }
+        let payload = provider.sectionPayload(section, parseInt64OrZero(parts[3]))
+        if (payload.size <= 0) { return errorPayload("generated_ui_unavailable") }
+        if (payload.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
+            return errorPayload("generated_ui_payload_too_large")
+        }
+        return targetedUiPayload("GENERATED_UI_TARGET_SECTION", "TARGET ${parts[1]}\n${payload}")
+    }
+
+    private func dispatchTargetedGeneratedUiHistory(lines: Array<String>): String {
+        if (!authorization.permitsAction("GET_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        let parts = lines[2].split(" ")
+        if (lines.size != 3 || parts.size != 2 || parts[0] != "GET_GENERATED_UI_TARGET_HISTORY" ||
+            !isSafeTargetToken(parts[1])) {
+            return errorPayload("invalid_request")
+        }
+        let provider = match (targetedResolvedProvider(parts[1])) {
+            case Some(value) => value
+            case None => return errorPayload("unknown_target")
+        }
+        let payload = provider.uiDocumentHistoryPayload()
+        if (payload.size == 0) { return errorPayload("ui_document_history_unavailable") }
+        if (payload.size > CJGUI_SHARED_OPERATION_MAX_GENERATED_UI_BYTES) {
+            return errorPayload("generated_ui_payload_too_large")
+        }
+        return targetedUiPayload("GENERATED_UI_TARGET_HISTORY", "TARGET ${parts[1]}\n${payload}")
+    }
+
+    private func dispatchTargetedGeneratedUiHistoryAction(lines: Array<String>): String {
+        if (!authorization.permitsAction("SUBMIT_GENERATED_UI")) { return errorPayload("unauthorized_action") }
+        let h = lines[2].split(" ")
+        // SUBMIT_GENERATED_UI_TARGET_HISTORY <target> <action> <version> <digest> <surface> <history_epoch>
+        if (lines.size != 3 || h.size != 7 || h[0] != "SUBMIT_GENERATED_UI_TARGET_HISTORY" ||
+            !isSafeTargetToken(h[1]) || (h[2] != "UI_DOC_UNDO" && h[2] != "UI_DOC_REDO") ||
+            !isSafeInteger(h[3]) || !isSafeInteger(h[5]) || !isSafeInteger(h[6])) {
+            return errorPayload("invalid_request")
+        }
+        if (parseInt64OrZero(h[3]) < 0 || parseInt64OrZero(h[5]) <= 0 ||
+            parseInt64OrZero(h[6]) <= 0 || h[4].size != 64) {
+            return errorPayload("invalid_request")
+        }
+        for (byte in h[4].toArray()) {
+            if (!((byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102))) {
+                return errorPayload("invalid_request")
+            }
+        }
+        let provider = match (targetedResolvedProvider(h[1])) {
+            case Some(value) => value
+            case None => return errorPayload("unknown_target")
+        }
+        let result = provider.submitUiDocumentHistory(h[2], parseInt64OrZero(h[3]), h[4],
+            parseInt64OrZero(h[5]), parseInt64OrZero(h[6]))
+        return generatedUiSubmissionReply(result)
     }
 
     private func generatedUiSubmissionReply(result: CjguiSharedOperationGeneratedUiSubmit): String {
@@ -3735,9 +4273,7 @@ public class CjguiSharedOperationExternalConnection {
             progress.windowBackgroundVisualResult != "unobserved" ||
             (progress.workload.status != "disabled" && progress.workload.status != "enabled" &&
                 progress.workload.status != "native_unavailable") ||
-            (progress.workload.lastAttemptResult != "none" &&
-                progress.workload.lastAttemptResult != "accepted" &&
-                progress.workload.lastAttemptResult != "rejected") ||
+            !progress.workload.hasKnownLastAttemptResult() ||
             progress.workload.sceneVersion < -1 || progress.workload.nodeWrites < -1 ||
             progress.workload.nodeClones < -1 || progress.workload.nodeAllocations < -1 ||
             progress.workload.textLayoutPreparations < -1 || progress.workload.imageDecodeStarts < -1 ||
@@ -4256,6 +4792,10 @@ public class CjguiSharedOperationExternalConnection {
                 )
             )
         }
+        if (authorization.permitsAction("GET_UI_STRUCTURE") && uiStructureProvider.isSome()) {
+            actions.add(CjguiSharedOperationActionDescriptor("GET_UI_STRUCTURE", "读取已提交的界面结构",
+                ArrayList<CjguiSharedOperationParameterDescriptor>(), 0, 0))
+        }
         if (authorization.permitsAction("GET_CHANGES")) {
             if (let Some(_) <- changeDomain) {
                 actions.add(
@@ -4296,7 +4836,7 @@ public class CjguiSharedOperationExternalConnection {
             }
         }
         if (authorization.permitsAction("GET_GENERATED_UI")) {
-            if (let Some(_) <- generatedUiProvider) {
+            if (generatedUiProvider.isSome() || targetedGeneratedUiProvider.isSome()) {
                 actions.add(
                     CjguiSharedOperationActionDescriptor(
                         "GET_GENERATED_UI",
@@ -4309,7 +4849,7 @@ public class CjguiSharedOperationExternalConnection {
             }
         }
         if (authorization.permitsAction("SUBMIT_GENERATED_UI")) {
-            if (let Some(_) <- generatedUiProvider) {
+            if (generatedUiProvider.isSome() || targetedGeneratedUiProvider.isSome()) {
                 actions.add(
                     CjguiSharedOperationActionDescriptor(
                         "SUBMIT_GENERATED_UI",
@@ -4570,7 +5110,11 @@ public class CjguiSharedOperationExternalConnection {
             if (!isSafeIdentifier(scope.actionName)) {
                 return false
             }
-            if (scope.actionName != "GET_CONTEXT" && !containsAction(actions, scope.actionName)) {
+            // 只读端点：`GET_CONTEXT` 与 `GET_UI_STRUCTURE` 都不是业务动作，它们读的是
+            // 窗口/领域已提交的事实，不产生 owner 写入；因此允许出现在作用域里而不要求
+            // 同名业务动作存在。其余作用域仍必须是真实动作（否则整份授权判不安全）。
+            if (scope.actionName != "GET_CONTEXT" && scope.actionName != "GET_UI_STRUCTURE" &&
+                !containsAction(actions, scope.actionName)) {
                 return false
             }
         }

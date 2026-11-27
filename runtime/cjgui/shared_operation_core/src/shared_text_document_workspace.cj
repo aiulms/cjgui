@@ -489,6 +489,41 @@ public class CjguiTextDocumentWorkspace <: CjguiSharedOperationDomain & CjguiSha
         }
     }
 
+    /// Experimental. First save of the exact live, still unbound document.
+    /// Keep its content owner and history. Only a successful new-file save
+    /// publishes the association. The receipt uses workspace versions.
+    public func saveFirstDocumentFromHuman(documentId: Int64, path: String,
+        maximumBytes!: Int64): CjguiSharedOperationActionResult {
+        return synchronized(lock) {
+            let entry = match (openEntryForIdUnlocked(documentId)) {
+                case Some(value) => value
+                case None => return missingDocumentResultUnlocked(documentId)
+            }
+            if (fileBindingsByDocumentId.get(documentId).isSome()) {
+                return rejectedUnlocked(false, "file_already_bound")
+            }
+            if (maximumBytes < 0) { return rejectedUnlocked(false, "invalid_byte_limit") }
+            if (contextVersionValue == Int64.Max) { return rejectedUnlocked(false, "workspace_version_exhausted") }
+            let binding = CjguiTextDocumentFileBinding(maximumBytes: maximumBytes)
+            let _ = binding.claimDocument(documentId)
+            let snapshot = entry.document.snapshot()
+            let save = try {
+                binding.saveFromHuman(snapshot, path)
+            } catch (_) {
+                CjguiTextDocumentFileSaveResult(false, path, "file_write_failed")
+            }
+            if (!save.applied) {
+                let _ = binding.unclaimDocument(documentId)
+                return rejectedUnlocked(false, save.reason)
+            }
+            let before = contextVersionValue
+            let _ = fileBindingsByDocumentId.add(documentId, binding)
+            let _ = filePathsByDocumentId.add(documentId, save.path)
+            appendContextChangeUnlocked(documentId, "file_binding_attached")
+            return CjguiSharedOperationActionResult(true, false, before, contextVersionValue, save.reason)
+        }
+    }
+
     public func fileBindingForDocument(documentId: Int64): ?CjguiTextDocumentFileBinding {
         return synchronized(lock) { fileBindingsByDocumentId.get(documentId) }
     }

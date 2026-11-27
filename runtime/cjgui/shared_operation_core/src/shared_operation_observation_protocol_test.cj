@@ -174,3 +174,21 @@ func changesReadCarriesOnlyTheBoundedChangeBody(): Unit {
         "GET_GENERATED_UI_CHANGES 1")
     @Assert(missingCursor.contains("ERROR invalid_request"), true)
 }
+
+@Test
+func emptyCapabilityAndFieldPayloadsAreNamedUnavailable(): Unit {
+    // A provider with no live surface must answer with a named reason. An
+    // empty body would leave a blank line, which the public line protocol
+    // rejects as malformed, hiding "unavailable" behind a transport fault.
+    let connection = observationConnection(Some(SilentObservationProvider()))
+    let capabilities = connection.dispatchPayload(
+        "PROTOCOL CJGUI_SHARED_OPERATION/2\nAUTH observation-capability\nGET_GENERATED_UI_CAPABILITIES")
+    @Assert(capabilities.contains("ERROR generated_ui_unavailable"), true)
+    @Assert(capabilities.contains("PAYLOAD_LENGTH"), false)
+    @Assert(capabilities.contains("\n\n"), false)
+    let fields = connection.dispatchPayload(
+        "PROTOCOL CJGUI_SHARED_OPERATION/2\nAUTH observation-capability\nGET_GENERATED_UI_FIELDS")
+    @Assert(fields.contains("ERROR generated_ui_unavailable"), true)
+    @Assert(fields.contains("PAYLOAD_LENGTH"), false)
+    @Assert(fields.contains("\n\n"), false)
+}

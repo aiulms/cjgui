@@ -112,38 +112,68 @@ func fPositionWindowZeroDurationPublishesOneAcceptedGeometryAndStops(): Unit {
 
 @Test
 func fPositionNativePresentFailureKeepsOldVisualThenRetriesTerminal(): Unit {
+    cjguiMacosOwnerTestOrDirect({ => positionPresentFailureProgress() })
+}
+
+private func positionPresentFailureProgress(): Unit {
     let window = CjguiComposableUiWindow(FPositionMotionController())
     @Assert(window.start(), true)
-    @Assert(window.refresh(), true)
-    let key = "semantic:position-parent"
-    let before = window.windowProgress()
-    let original = window.acceptedNodeVisualBounds("position-child") ??
-        CjguiComposableUiVisualRect(0.0, 0.0, 0.0, 0.0)
-    window.testRejectNextPositionPresentation()
-    let zero = CjguiComposableUiAnimationSpec.tween(durationMs: 0)
-    @Assert(window.animateNodeTranslation(key, 25.0, 17.0, spec: zero, atTime: MonoTime.now()), true)
-    let refused = window.animatedNodeTranslation(key) ?? CjguiComposableUiPositionStatus(
-        CjguiComposableUiPositionValue(0.0, 0.0), CjguiComposableUiPositionValue(0.0, 0.0),
-        CjguiComposableUiAnimationBinding(-1), "", 0, 0, false)
-    @Assert(refused.target.x, 25.0)
-    @Assert(refused.presented.x, 5.0)
-    @Assert(window.windowProgress().acceptedSceneVersion, before.acceptedSceneVersion)
-    let held = window.acceptedNodeVisualBounds("position-child") ?? original
-    @Assert(held.x, original.x)
-    @Assert(held.y, original.y)
-    @Assert(window.needsAnimationTick(), true)
-    let _ = window.advanceAnimations(atTime: MonoTime.now())
-    let recovered = window.animatedNodeTranslation(key) ?? refused
-    let moved = window.acceptedNodeVisualBounds("position-child") ?? original
-    @Assert(recovered.presented.x, 25.0)
-    @Assert(recovered.presented.y, 17.0)
-    @Assert(moved.x - original.x, 20.0)
-    @Assert(moved.y - original.y, 10.0)
-    @Assert(window.needsAnimationTick(), false)
-    let settled = window.windowProgress().acceptedSceneVersion
-    let _ = window.advanceAnimations(atTime: MonoTime.now())
-    @Assert(window.windowProgress().acceptedSceneVersion, settled)
-    window.close()
+    try {
+        let startupDeadline = MonoTime.now() + 3 * Duration.second
+        while ((window.displayedSceneVersion() <= 0 || window.hasDeferredEventWork()) &&
+            MonoTime.now() < startupDeadline) {
+            let _ = window.pumpEventsWithoutRefresh(1u32)
+            let _ = window.refreshAfterDeferredPump()
+        }
+        let before = window.windowProgress()
+        @Assert(before.acceptedSceneVersion > 0, true)
+        @Assert(window.hasDeferredEventWork(), false)
+        let key = "semantic:position-parent"
+        let original = window.acceptedNodeVisualBounds("position-child") ??
+            CjguiComposableUiVisualRect(0.0, 0.0, 0.0, 0.0)
+        window.testRejectNextPositionPresentation()
+        let zero = CjguiComposableUiAnimationSpec.tween(durationMs: 0)
+        @Assert(window.animateNodeTranslation(key, 25.0, 17.0, spec: zero, atTime: MonoTime.now()), true)
+        let refusalDeadline = MonoTime.now() + 3 * Duration.second
+        while (window.windowProgress().lastNativeFailure == "none" &&
+            MonoTime.now() < refusalDeadline) {
+            let _ = window.testRefreshInteractionPaint()
+        }
+        let refused = window.animatedNodeTranslation(key) ?? CjguiComposableUiPositionStatus(
+            CjguiComposableUiPositionValue(0.0, 0.0), CjguiComposableUiPositionValue(0.0, 0.0),
+            CjguiComposableUiAnimationBinding(-1), "", 0, 0, false)
+        @Assert(refused.target.x, 25.0)
+        @Assert(refused.presented.x, 5.0)
+        let rejectedProgress = window.windowProgress()
+        @Assert(rejectedProgress.acceptedSceneVersion, before.acceptedSceneVersion)
+        @Assert(rejectedProgress.lastNativeFailure, "internal_error")
+        @Assert(rejectedProgress.pendingRefreshReason, "interaction_paint_internal_error")
+        let held = window.acceptedNodeVisualBounds("position-child") ?? original
+        @Assert(held.x, original.x)
+        @Assert(held.y, original.y)
+        @Assert(window.needsAnimationTick(), true)
+        let acceptanceDeadline = MonoTime.now() + 3 * Duration.second
+        while (window.windowProgress().acceptedSceneVersion == before.acceptedSceneVersion &&
+            MonoTime.now() < acceptanceDeadline) {
+            let _ = window.advanceAnimations(atTime: MonoTime.now())
+        }
+        let recovered = window.animatedNodeTranslation(key) ?? refused
+        let moved = window.acceptedNodeVisualBounds("position-child") ?? original
+        @Assert(recovered.presented.x, 25.0)
+        @Assert(recovered.presented.y, 17.0)
+        @Assert(moved.x - original.x, 20.0)
+        @Assert(moved.y - original.y, 10.0)
+        @Assert(window.needsAnimationTick(), false)
+        let settledProgress = window.windowProgress()
+        let settled = settledProgress.acceptedSceneVersion
+        @Assert(settled > before.acceptedSceneVersion, true)
+        @Assert(settledProgress.lastNativeFailure, "none")
+        @Assert(settledProgress.pendingRefreshReason, "none")
+        let _ = window.advanceAnimations(atTime: MonoTime.now())
+        @Assert(window.windowProgress().acceptedSceneVersion, settled)
+    } finally {
+        window.close()
+    }
 }
 
 @Test
@@ -234,5 +264,41 @@ func fPositionPublicReadKeepsFailedIntermediateFramePendingAfterRequestAccepted(
     @Assert(terminal.presentedY, 17.0)
     @Assert(terminal.pending, false)
     @Assert(terminal.lastFailure, "none")
+    window.close()
+}
+
+@Test
+func fBatchTranslationValidatesOneTargetPictureAndKeepsBinding(): Unit {
+    let controller = FPositionMotionController()
+    let window = CjguiComposableUiWindow(controller)
+    @Assert(window.start(), true)
+    @Assert(window.refresh(), true)
+    let before = window.acceptedNodeVisualBounds("position-child") ??
+        CjguiComposableUiVisualRect(0.0, 0.0, 0.0, 0.0)
+    let zero = CjguiComposableUiAnimationSpec.tween(durationMs: 0)
+    let requests: Array<CjguiComposableUiTranslationRequest> = [
+        CjguiComposableUiTranslationRequest("semantic:position-parent", 31.0, 19.0),
+        CjguiComposableUiTranslationRequest("semantic:position-child", 6.0, 8.0)]
+    @Assert(window.animateNodeTranslations(requests, spec: zero, atTime: MonoTime.now()), 2)
+    let after = window.acceptedNodeVisualBounds("position-child") ??
+        CjguiComposableUiVisualRect(0.0, 0.0, 0.0, 0.0)
+    // Declared parent (5,7) -> (31,19), child (2,3) -> (6,8).
+    @Assert(after.x - before.x, 26.0)
+    @Assert(after.y - before.y, 17.0)
+
+    // One invalid target rejects the whole batch and keeps the old visual.
+    let rejected: Array<CjguiComposableUiTranslationRequest> = [
+        CjguiComposableUiTranslationRequest("semantic:position-parent", 40.0, 20.0),
+        CjguiComposableUiTranslationRequest("semantic:position-child", Float64.NaN, 8.0)]
+    @Assert(window.animateNodeTranslations(rejected, spec: zero, atTime: MonoTime.now()), 0)
+    let held = window.acceptedNodeVisualBounds("position-child") ?? after
+    @Assert(held.x, after.x)
+    @Assert(held.y, after.y)
+
+    // Duplicate keys are rejected rather than silently choosing one.
+    let duplicate: Array<CjguiComposableUiTranslationRequest> = [
+        CjguiComposableUiTranslationRequest("semantic:position-parent", 12.0, 12.0),
+        CjguiComposableUiTranslationRequest("semantic:position-parent", 13.0, 13.0)]
+    @Assert(window.animateNodeTranslations(duplicate, spec: zero, atTime: MonoTime.now()), 0)
     window.close()
 }

@@ -135,7 +135,7 @@ private func exitBoundaryDrainUntilQuit(app: CjguiMacosApplication,
 }
 
 private func exitBoundaryTwoWindows(injectDuringDecision: Bool): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let firstOwner = ExitBoundaryController(true)
         let secondOwner = ExitBoundaryController(false)
         let decision = ExitBoundaryDecision(secondOwner)
@@ -230,7 +230,7 @@ func applicationExitProtectsWorkAlreadyQueued(): Unit {
 @When[os == "macOS"]
 @Test
 func applicationExitWithoutNewWorkClosesNormally(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let owner = ExitBoundaryController(true)
         let clean = ExitBoundaryController(false)
         let decision = ExitBoundaryDecision(clean)
@@ -267,7 +267,7 @@ func applicationExitWithoutNewWorkClosesNormally(): Unit {
 @When[os == "macOS"]
 @Test
 func applicationExitBatchRefusesPendingInputWithoutClosingSibling(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let firstOwner = ExitBoundaryController(false)
         let secondOwner = ExitBoundaryController(false)
         let app = CjguiMacosApplication(maximumWindowCount: 2)
@@ -310,7 +310,7 @@ func applicationExitBatchRefusesPendingInputWithoutClosingSibling(): Unit {
 @When[os == "macOS"]
 @Test
 func applicationExitBatchMarksAllBeforeReentrantWindowClose(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let app = CjguiMacosApplication(maximumWindowCount: 2)
         let first = app.openWindow(ExitBoundaryController(false), configuration:
             CjguiMacosApplicationWindowConfiguration("CJGUI exit reentry A", 400u32, 300u32))

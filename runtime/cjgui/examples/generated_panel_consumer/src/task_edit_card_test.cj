@@ -419,6 +419,85 @@ private func findCardNode(node: CjguiComposableUiNode, nodeId: Int64): ?CjguiCom
     return None
 }
 
+private class CompiledMultilineFactory <: CjguiCompositeComponentFactory {
+    public func buildComposite(context: CjguiCompositeBuildContext): CjguiComposableUiNode {
+        let field = context.element("root").getOrThrow()
+        return cjguiComposableMultilineTextInput(field.nodeId, field.semanticId, field.label, field.draftText,
+            field.bindingResourceId, CjguiComposableUiStyle(fixedHeight: 72), enabled: field.ownerAvailable,
+            fieldId: field.fieldId, operationActionName: field.writerOperation,
+            operationResourceId: field.ownerTargetResourceId, displayValueRole: "draft")
+    }
+}
+
+private class CompiledMultilineOwner <: CjguiGeneratedUiRegionBinding {
+    let field = CjguiGeneratedUiFieldSpec("notes", "备注", "TEXT", 101, argumentName: "text")
+    let target: Int64 = 42
+    private var draft = "原备注"
+    private var writes: Int64 = 0
+
+    public func fieldResourceId(fieldId: String): Int64 { return field.resourceId }
+    public func fieldOperationResourceId(fieldId: String): Int64 { return target }
+    public func draftText(fieldId: String): String { return draft }
+    public func appliedText(fieldId: String): String { return "原备注" }
+    public func draftBoolean(fieldId: String): ?Bool { return None }
+    public func actionAvailable(actionName: String): Bool { return false }
+    public func executeAction(actionName: String, nodeKey: String): CjguiGeneratedUiActionResult {
+        return CjguiGeneratedUiActionResult(false, "no_action")
+    }
+    public func ownerRevision(): Int64 { return writes }
+
+    public func applyFieldIntent(intent: CjguiGeneratedUiIntent): CjguiComposableUiDispatchResult {
+        if (intent.ownerTargetResourceId != target || intent.instanceKey != "editor" ||
+            intent.fieldId != field.fieldId || intent.writerOperation != field.writeActionName ||
+            intent.argumentName != field.argumentName) {
+            return CjguiComposableUiDispatchResult(false)
+        }
+        draft = intent.value.stringValue
+        writes += 1
+        return CjguiComposableUiDispatchResult(true)
+    }
+}
+
+@Test
+func compiledMultilineCompositeWritesOnceThroughItsAcceptedOwner(): Unit {
+    let owner = CompiledMultilineOwner()
+    let catalog = CjguiGeneratedUiCapabilityCatalog()
+    @Assert(catalog.registerField(owner.field), true)
+    let elements = ArrayList<CjguiCompositeElementSpec>([
+        CjguiCompositeElementSpec("root", CJGUI_COMPOSITE_ELEMENT_FIELD,
+            fieldId: owner.field.fieldId, argumentName: owner.field.argumentName)
+    ])
+    @Assert(catalog.registerComposite(CjguiCompositeComponentSpec("compiledMultiline",
+        ArrayList<CjguiGeneratedUiPropertySpec>(), elements), CompiledMultilineFactory()), true)
+    let region = CjguiGeneratedUiWindowRegion(catalog, owner, "compiled-multiline-test")
+    let candidate = region.submitStructure("""
+GENERATED_UI_STRUCTURE 1
+NODE 0 editor compiledMultiline
+END""", 0)
+    @Assert(candidate.candidateAccepted, true)
+    @Assert(region.beginSceneRefresh(), true)
+    let editor = region.buildNode()
+    @Assert(region.prepareSceneRefresh(), true)
+    region.commitSceneRefresh()
+    @Assert(region.acceptedStructureVersion(), 1)
+    @Assert(editor.nodeKind, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    @Assert(editor.operationResourceId, owner.target)
+    @Assert(owner.ownerRevision(), 0)
+
+    let text = "第一行\n第二行"
+    let bounds = CjguiComposableUiRect(0, 0, 200, 72)
+    let event = CjguiComposableUiEvent(CjguiComposableUiLayoutNode(editor, bounds, bounds),
+        CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED, text, 0, 0, 1)
+    @Assert(region.handleEvent(event).didApply, true)
+    @Assert(owner.draftText(owner.field.fieldId), text)
+    @Assert(owner.ownerRevision(), 1)
+
+    let fields = region.fieldsPayload()
+    @Assert(fields.contains("FORM_STATE KNOWN 0 CONSISTENT 1 VERSION 1"), true)
+    @Assert(fields.contains("FIELD notes 101 DRAFT_HEX " + CjguiSharedOperationFrame.encodeUtf8Hex(text)), true)
+    @Assert(fields.contains("VALIDATION_STATE unknown"), true)
+}
+
 /// The registered card's icon is mounted from the application's ONE image
 /// declaration: the catalog publishes the discovery line, and the card builds
 /// the same native image node the handwritten pane builds.

@@ -831,7 +831,7 @@ public func cjguiExportUiDocument(structureText: String): CjguiUiDocumentExport 
 }
 
 @OverflowWrapping
-private func cjguiSha256Hex(input: Array<UInt8>): String {
+public func cjguiSha256Hex(input: Array<UInt8>): String {
     var hash = Array<UInt32>(8, repeat: 0u32)
     hash[0] = 0x6a09e667u32
     hash[1] = 0xbb67ae85u32

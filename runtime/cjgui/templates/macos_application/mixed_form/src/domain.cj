@@ -1,5 +1,9 @@
 package cjgui_mixed_form_starter
 
+import cjgui.CjguiTextSessionCompositionRecoveryReceiver
+import cjgui.CjguiTextSessionCompositionRecoveryReservation
+import cjgui.CjguiTextSessionRecoveryDraft
+import cjgui.CJGUI_TEXT_SESSION_MAX_RECOVERY_DRAFTS
 import cjgui_shared_operation_core.*
 import std.collection.*
 import std.convert.*
@@ -14,8 +18,9 @@ public interface CjguiPrintPresetCollectionViewportActionHost {
 
 /// Application-owned, in-memory print preset. Replace this business class and
 /// its declarations for a real app; the GUI/transport do not own another draft.
-class PrintPresetDomain <: CjguiSharedEditableFormDomain {
+class PrintPresetDomain <: CjguiSharedEditableFormDomain & CjguiSharedOperationTargetedContextDomain {
     public static let ownerId: Int64 = 6200
+    let compositionRecovery = PresetCompositionRecovery()
     private let binding = CjguiSharedFormBinding(
         ArrayList<CjguiSharedFormFieldDescriptor>(
             [
@@ -43,6 +48,7 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
     private var baseVersion: Int64 = 0
     private var status: String = "编辑打印预设，提交后更新已应用值"
     private var collectionViewportActionHost: ?CjguiPrintPresetCollectionViewportActionHost = None
+    private var cardIndex: ?PresetCardIndex = None
     /// Two live cards over the SAME declarations. The shared action protocol
     /// reaches them through their own owner ids; no second domain is created.
     public let cards: PresetCardCollection
@@ -54,6 +60,9 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
     public init() {
         this.cards = PresetCardCollection(binding)
         this.cards.contextVersionReader = Some({ => this.version })
+        // Direct generated actions and range input commit in the same card owner.
+        this.cards.observeCardWrites({ => this.version += 1 })
+        this.cards.defaultLockReason = { => this.lockReason() }
         if (binding.fieldCount() != applied.size) {
             throw IllegalArgumentException("preset defaults do not match fields")
         }
@@ -69,6 +78,15 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
     public func attachCollectionViewportActionHost(
         host: CjguiPrintPresetCollectionViewportActionHost): Unit {
         collectionViewportActionHost = Some(host)
+    }
+
+    func attachCollectionIndex(index: PresetCardIndex): Unit {
+        cardIndex = Some(index)
+    }
+
+    private func collectionIndexResource(): ?CjguiSharedOperationResource {
+        if (let Some(index) <- cardIndex) { return index.resource() }
+        return None
     }
 
     public func lockReason(): String {
@@ -124,11 +142,13 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
         let fields = ArrayList<CjguiSharedFormFieldProjection>()
         for (index in 0..binding.fieldCount()) {
             let field = binding.fieldAtControlIndex(index)
+            let error = validation(index)
             fields.add(
                 CjguiSharedFormFieldProjection(field.resourceId, field.fieldId, applied[index], draft[index],
-                    validation(index), fieldVersions[index], false, 0, 0))
+                    error, fieldVersions[index], false, 0, 0, evaluatedValidationError: Some(error)))
         }
-        let error = validationReason()
+        let reason = lockReason()
+        let error = if (reason.isEmpty()) { validationReason() } else { reason }
         return CjguiSharedFormSnapshot(version, appliedVersion, draftVersion, baseVersion, fields,
             error.isEmpty() && baseVersion == appliedVersion, if (error.isEmpty()) {
                 status
@@ -136,18 +156,102 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
                 error
             })
     }
-    public func contextSnapshot(): CjguiSharedOperationContextSnapshot {
-        let fields = ArrayList<CjguiSharedOperationField>()
-        for (index in 0..binding.fieldCount()) {
-            let spec = binding.fieldAtControlIndex(index)
-            fields.add(CjguiSharedOperationField(spec.fieldId, applied[index]))
-            fields.add(
-                CjguiSharedOperationField("draft_${spec.fieldId}", CjguiSharedOperationValue.string(draft[index])))
+
+    func compositionRecoveryReceiver(windowId: Int64, target: Int64,
+        fieldId: String): ?CjguiTextSessionCompositionRecoveryReceiver {
+        let card = cards.card(cards.keyForOwner(target))
+        if (target != ownerId && card.isNone()) { return None }
+        for (field in binding.allFields()) {
+            if (field.fieldId == fieldId && field.editorKind == "TEXT") {
+                let label = match (card) {
+                    case Some(owner) => owner.title
+                    case None => "打印预设"
+                }
+                return Some(PresetCompositionRecoveryReceiver(compositionRecovery, windowId, target, label,
+                    field, card, { => this.version += 1 }))
+            }
         }
-        fields.add(CjguiSharedOperationField("draftVersion", CjguiSharedOperationValue.integer(draftVersion)))
-        fields.add(CjguiSharedOperationField("appliedVersion", CjguiSharedOperationValue.integer(appliedVersion)))
-        return CjguiSharedOperationContextSnapshot(version, "打印预设", resourceType(),
-            ArrayList<CjguiSharedOperationResource>([CjguiSharedOperationResource(ownerId, "打印预设", fields)]))
+        return None
+    }
+
+    private func compositionRecoverySnapshot(draft: PresetCompositionRecoveryDraft): ?CjguiSharedFormSnapshot {
+        if (draft.ownerId == ownerId) { return Some(formSnapshot()) }
+        let origin = match (draft.card) { case Some(card) => card; case None => return None }
+        let live = match (cards.card(cards.keyForOwner(draft.ownerId))) {
+            case Some(card) => card
+            case None => return None
+        }
+        return if (refEq(origin, live)) { Some(live.snapshot(version)) } else { None }
+    }
+
+    func compositionRecoveryFacts(draft: PresetCompositionRecoveryDraft): (Int64, Int64, String) {
+        let snapshot = match (compositionRecoverySnapshot(draft)) {
+            case Some(value) => value
+            case None => return (-1, -1, "recovery_owner_unavailable")
+        }
+        let reason = match (draft.card) {
+            case Some(card) => card.lockedReason()
+            case None => lockReason()
+        }
+        let field = snapshot.fieldForResourceId(draft.field.resourceId)
+        return (snapshot.draftVersion, field.draftText.toArray().size, reason)
+    }
+
+    private func compositionRecoveryResource(): CjguiSharedOperationResource {
+        return compositionRecovery.resource({ draft => compositionRecoveryFacts(draft) })
+    }
+
+    public func contextSnapshot(): CjguiSharedOperationContextSnapshot {
+        let resources = ArrayList<CjguiSharedOperationResource>([contextResource(ownerId, "打印预设", formSnapshot())])
+        if (let Some(index) <- collectionIndexResource()) { resources.add(index) }
+        resources.add(compositionRecoveryResource())
+        return CjguiSharedOperationContextSnapshot(version, "打印预设", resourceType(), resources)
+    }
+
+    public func contextSnapshotForExternalTargets(targets: ArrayList<Int64>):
+        ?CjguiSharedOperationContextSnapshot {
+        let resources = ArrayList<CjguiSharedOperationResource>()
+        for (target in targets) {
+            if (target == ownerId) {
+                resources.add(contextResource(ownerId, "打印预设", formSnapshot()))
+                continue
+            }
+            if (target == PresetCompositionRecovery.resourceId) {
+                resources.add(compositionRecoveryResource())
+                continue
+            }
+            if (target == PresetCardIndex.resourceId) {
+                if (let Some(index) <- collectionIndexResource()) {
+                    resources.add(index)
+                    continue
+                }
+                return None
+            }
+            let key = cards.keyForOwner(target)
+            if (let Some(card) <- cards.card(key)) {
+                resources.add(contextResource(card.ownerId, card.title, card.snapshot(version), cardKey: key))
+            } else {
+                return None
+            }
+        }
+        return Some(CjguiSharedOperationContextSnapshot(version, "打印预设", resourceType(), resources))
+    }
+
+    private func contextResource(id: Int64, name: String, snapshot: CjguiSharedFormSnapshot,
+        cardKey!: String = ""): CjguiSharedOperationResource {
+        let fields = ArrayList<CjguiSharedOperationField>()
+        for (field in snapshot.allFields()) {
+            fields.add(CjguiSharedOperationField(field.fieldId, field.appliedValue))
+            fields.add(CjguiSharedOperationField("draft_${field.fieldId}",
+                CjguiSharedOperationValue.string(field.draftText)))
+        }
+        fields.add(CjguiSharedOperationField("draftVersion", CjguiSharedOperationValue.integer(snapshot.draftVersion)))
+        fields.add(CjguiSharedOperationField("appliedVersion",
+            CjguiSharedOperationValue.integer(snapshot.appliedConfigVersion)))
+        if (!cardKey.isEmpty()) {
+            fields.add(CjguiSharedOperationField("cardKey", CjguiSharedOperationValue.string(cardKey)))
+        }
+        return CjguiSharedOperationResource(id, name, fields)
     }
     public func actionDescriptors(): ArrayList<CjguiSharedOperationActionDescriptor> {
         let result = ArrayList<CjguiSharedOperationActionDescriptor>()
@@ -229,6 +333,19 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
                 },
                     ArrayList<CjguiSharedOperationParameterDescriptor>(
                         [CjguiSharedOperationParameterDescriptor("expectedDraftVersion", "INTEGER", true)]), 1, 1))
+        }
+        for (action in [PresetCompositionRecovery.retrieve, PresetCompositionRecovery.discard]) {
+            let retrieve = action == PresetCompositionRecovery.retrieve
+            let parameters = ArrayList<CjguiSharedOperationParameterDescriptor>([
+                CjguiSharedOperationParameterDescriptor("fieldId", "STRING", true),
+                CjguiSharedOperationParameterDescriptor("recoveryKey", "STRING", true)
+            ])
+            if (retrieve) {
+                parameters.add(CjguiSharedOperationParameterDescriptor("expectedDraftVersion", "INTEGER", true))
+            }
+            result.add(CjguiSharedOperationActionDescriptor(action, if (retrieve) {
+                "取回组字到原字段草稿末尾"
+            } else { "放弃指定组字草稿" }, parameters, 1, 1))
         }
         return result
     }
@@ -342,10 +459,64 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
         return result(true, "none", before)
     }
 
+    private func isDraftAction(name: String): Bool {
+        return name == "EDIT_DRAFT_TEXT" || name == "EDIT_DRAFT_BOOLEAN" ||
+            name == "APPLY_DRAFT" || name == "CANCEL_DRAFT"
+    }
+
+    private func executeCompositionRecovery(call: CjguiSharedOperationActionInvocation,
+        before: Int64): CjguiSharedOperationActionResult {
+        let key = match (stringArgument(call, "recoveryKey")) {
+            case Some(value) => value
+            case None => return result(false, "recovery_identity_required", before)
+        }
+        let draft = match (compositionRecovery.find(key)) {
+            case Some(value) => value
+            case None => return result(false, "recovery_draft_not_found", before)
+        }
+        if (call.targetResourceIds.size != 1 || call.targetResourceIds[0] != draft.ownerId ||
+            (stringArgument(call, "fieldId") ?? "") != draft.field.fieldId) {
+            return result(false, "recovery_identity_mismatch", before)
+        }
+        if (call.actionName == PresetCompositionRecovery.discard) {
+            compositionRecovery.finish(draft, "已放弃「${draft.ownerLabel} · ${draft.field.label}」的未提交组字")
+            version += 1
+            return result(true, "none", before)
+        }
+        let snapshot = match (compositionRecoverySnapshot(draft)) {
+            case Some(value) => value
+            case None => return result(false, "recovery_owner_unavailable", before)
+        }
+        let expected = argument(call, "expectedDraftVersion")
+        if (expected.isNone() || expected.getOrThrow().valueType != "INTEGER" ||
+            expected.getOrThrow().integerValue != snapshot.draftVersion) {
+            return result(false, "stale_draft", before, conflict: true)
+        }
+        // The action explicitly appends at the end of this version of the
+        // live draft. The stored byte range describes the interrupted input.
+        let current = snapshot.fieldForResourceId(draft.field.resourceId).draftText
+        let edited = execute(CjguiSharedOperationActionInvocation("EDIT_DRAFT_TEXT", before,
+            ArrayList<Int64>([draft.ownerId]), ArrayList<CjguiSharedOperationActionArgument>([
+                CjguiSharedOperationActionArgument("fieldId", CjguiSharedOperationValue.string(draft.field.fieldId)),
+                CjguiSharedOperationActionArgument("text", CjguiSharedOperationValue.string(current + draft.source.content)),
+                CjguiSharedOperationActionArgument("expectedDraftVersion",
+                    CjguiSharedOperationValue.integer(snapshot.draftVersion))
+            ])))
+        // The writer and retirement share this serial turn. A refused edit
+        // keeps the same record. A successful edit retires its identity once.
+        if (edited.applied) {
+            compositionRecovery.finish(draft, "已取回到「${draft.ownerLabel} · ${draft.field.label}」草稿末尾")
+        }
+        return edited
+    }
+
     private func execute(call: CjguiSharedOperationActionInvocation): CjguiSharedOperationActionResult {
         let before = version
         if (call.expectedVersion != version) {
             return result(false, "stale_version", before, conflict: true)
+        }
+        if (call.actionName == PresetCompositionRecovery.retrieve || call.actionName == PresetCompositionRecovery.discard) {
+            return executeCompositionRecovery(call, before)
         }
         if (call.targetResourceIds.size == 1 && call.targetResourceIds[0] == ownerId &&
             (call.actionName == "REVEAL_CARD_KEY" || call.actionName == "SELECT_CARD" || call.actionName == "ADD_CARD" ||
@@ -374,24 +545,11 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
             return result(false, "stale_draft", before, conflict: true)
         }
         if (call.actionName == "REBIND_CARD") {
-            let key = argument(call, "cardKey")
-            let newOwner = argument(call, "newOwner")
-            if (key.isNone() || key.getOrThrow().valueType != "STRING" || newOwner.isNone() ||
-                newOwner.getOrThrow().valueType != "INTEGER") {
-                return result(false, "unknown_argument", before)
-            }
-            let updated = cards.rebind(key.getOrThrow().stringValue, newOwner.getOrThrow().integerValue,
-                "卡片 ${key.getOrThrow().stringValue}", ArrayList<CjguiSharedOperationValue>([
-                    CjguiSharedOperationValue.string("新对象"),
-                    CjguiSharedOperationValue.integer(3),
-                    CjguiSharedOperationValue.boolean(false)
-                ]))
-            if (updated) { version += 1 }
-            return result(updated, if (updated) { "none" } else { "unknown_target" }, before)
+            return executeRebind(call, before)
         }
-        if (locked && (call.actionName == "EDIT_DRAFT_TEXT" || call.actionName == "EDIT_DRAFT_BOOLEAN" ||
-            call.actionName == "APPLY_DRAFT" || call.actionName == "CANCEL_DRAFT")) {
-            return result(false, lockReason(), before)
+        let lock = lockReason()
+        if (!lock.isEmpty() && isDraftAction(call.actionName)) {
+            return result(false, lock, before)
         }
         if (call.actionName == "EDIT_DRAFT_TEXT" || call.actionName == "EDIT_DRAFT_BOOLEAN") {
             let field = argument(call, "fieldId")
@@ -471,6 +629,29 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
     public func executeFromExternal(call: CjguiSharedOperationActionInvocation): CjguiSharedOperationActionResult {
         return execute(call)
     }
+
+    private func executeRebind(call: CjguiSharedOperationActionInvocation,
+        before: Int64): CjguiSharedOperationActionResult {
+        let key = argument(call, "cardKey")
+        let newOwner = argument(call, "newOwner")
+        if (key.isNone() || key.getOrThrow().valueType != "STRING" || newOwner.isNone() ||
+            newOwner.getOrThrow().valueType != "INTEGER") {
+            return result(false, "unknown_argument", before)
+        }
+        let cardKey = key.getOrThrow().stringValue
+        let resourceId = newOwner.getOrThrow().integerValue
+        if (cards.resourceIdInUse(resourceId)) {
+            return result(false, "owner_in_use", before)
+        }
+        let updated = cards.rebind(cardKey, resourceId,
+            "卡片 ${cardKey}", ArrayList<CjguiSharedOperationValue>([
+                CjguiSharedOperationValue.string("新对象"),
+                CjguiSharedOperationValue.integer(3),
+                CjguiSharedOperationValue.boolean(false)
+            ]))
+        if (updated) { version += 1 }
+        return result(updated, if (updated) { "none" } else { "unknown_target" }, before)
+    }
     /// One accepted card's action transaction. It is the SAME declared
     /// vocabulary (EDIT_DRAFT_*/APPLY_DRAFT/CANCEL_DRAFT) with the card's own
     /// expectedDraftVersion and owner target; it never writes another object.
@@ -487,38 +668,21 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
                 return result(false, "unknown_argument", before)
             }
             card.setLocked(value.getOrThrow().booleanValue)
-            version += 1
+            // A successful unchanged lock request still advances the public transaction version.
+            if (version == before) { version += 1 }
             return result(true, "none", before)
         }
         if (call.actionName == "REBIND_CARD") {
-            let key = argument(call, "cardKey")
-            let newOwner = argument(call, "newOwner")
-            if (key.isNone() || key.getOrThrow().valueType != "STRING" || newOwner.isNone() ||
-                newOwner.getOrThrow().valueType != "INTEGER") {
-                return result(false, "unknown_argument", before)
-            }
-            let updated = cards.rebind(key.getOrThrow().stringValue, newOwner.getOrThrow().integerValue,
-                "卡片 ${key.getOrThrow().stringValue}", ArrayList<CjguiSharedOperationValue>([
-                    CjguiSharedOperationValue.string("新对象"),
-                    CjguiSharedOperationValue.integer(3),
-                    CjguiSharedOperationValue.boolean(false)
-                ]))
-            if (updated) { version += 1 }
-            return result(updated, if (updated) { "none" } else { "unknown_target" }, before)
+            return executeRebind(call, before)
         }
         let expected = argument(call, "expectedDraftVersion")
         if (expected.isNone() || expected.getOrThrow().valueType != "INTEGER" ||
             expected.getOrThrow().integerValue != card.draftVersionValue()) {
             return result(false, "stale_draft", before, conflict: true)
         }
-        if (card.lockedReason().size > 0 && (call.actionName == "EDIT_DRAFT_TEXT" ||
-            call.actionName == "EDIT_DRAFT_BOOLEAN" || call.actionName == "APPLY_DRAFT" ||
-            call.actionName == "CANCEL_DRAFT")) {
-            return result(false, card.lockedReason(), before)
-        }
-        if (locked && (call.actionName == "EDIT_DRAFT_TEXT" || call.actionName == "EDIT_DRAFT_BOOLEAN" ||
-            call.actionName == "APPLY_DRAFT" || call.actionName == "CANCEL_DRAFT")) {
-            return result(false, lockReason(), before)
+        let lock = card.lockedReason()
+        if (!lock.isEmpty() && isDraftAction(call.actionName)) {
+            return result(false, lock, before)
         }
         if (call.actionName == "EDIT_DRAFT_TEXT" || call.actionName == "EDIT_DRAFT_BOOLEAN") {
             let field = argument(call, "fieldId")
@@ -546,17 +710,15 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
             } else {
                 card.setText(fieldId, value.getOrThrow().stringValue)
             }
-            if (applied) { version += 1 }
+            if (applied && version == before) { version += 1 }
             return result(applied, if (applied) { "none" } else { "unknown_field" }, before)
         }
         if (call.actionName == "APPLY_DRAFT") {
             let outcome = card.apply()
-            if (outcome[0]) { version += 1 }
             return result(outcome[0], outcome[1], before)
         }
         if (call.actionName == "CANCEL_DRAFT") {
             let outcome = card.cancel()
-            if (outcome[0]) { version += 1 }
             return result(outcome[0], outcome[1], before)
         }
         return result(false, "unknown_action", before)
@@ -603,5 +765,170 @@ class PrintPresetDomain <: CjguiSharedEditableFormDomain {
     }
     public func cancelDraftFromHuman(expectedDraftVersion: Int64, expectedBaseAppliedConfigVersion: Int64): CjguiSharedOperationActionResult {
         return finish("CANCEL_DRAFT", expectedDraftVersion, expectedBaseAppliedConfigVersion)
+    }
+}
+
+class PresetCompositionRecoveryDraft {
+    public let presentationId: Int64
+    public let key: String
+    public let windowId: Int64
+    public let ownerId: Int64
+    public let ownerLabel: String
+    public let field: CjguiSharedFormFieldDescriptor
+    public let card: ?PresetCard
+    public let source: CjguiTextSessionRecoveryDraft
+
+    init(presentationId: Int64, windowId: Int64, ownerId: Int64, ownerLabel: String, field: CjguiSharedFormFieldDescriptor,
+        card: ?PresetCard, source: CjguiTextSessionRecoveryDraft) {
+        this.presentationId = presentationId
+        this.windowId = windowId
+        this.ownerId = ownerId
+        this.ownerLabel = ownerLabel
+        this.field = field
+        this.card = card
+        this.source = source
+        this.key = "${windowId}/${presentationId}/${source.bindingIdentity}/${source.contextEpoch}/${source.draftId}/${ownerId}/${field.fieldId}"
+    }
+}
+
+class PresetCompositionRecoveryReceiver <: CjguiTextSessionCompositionRecoveryReceiver {
+    private let pending: PresetCompositionRecovery
+    private let windowId: Int64
+    private let ownerId: Int64
+    private let ownerLabel: String
+    private let field: CjguiSharedFormFieldDescriptor
+    private let card: ?PresetCard
+    private let didAdopt: () -> Unit
+
+    init(pending: PresetCompositionRecovery, windowId: Int64, ownerId: Int64, ownerLabel: String,
+        field: CjguiSharedFormFieldDescriptor, card: ?PresetCard, didAdopt: () -> Unit) {
+        this.pending = pending
+        this.windowId = windowId
+        this.ownerId = ownerId
+        this.ownerLabel = ownerLabel
+        this.field = field
+        this.card = card
+        this.didAdopt = didAdopt
+    }
+
+    public func reserveCompositionRecovery(): ?CjguiTextSessionCompositionRecoveryReservation {
+        if (!pending.reserve(windowId)) { return None }
+        return Some(CjguiTextSessionCompositionRecoveryReservation({ draft =>
+            pending.settleReservation(windowId, ownerId, ownerLabel, field, card, draft)
+            if (draft.isSome()) { didAdopt() }
+        }))
+    }
+}
+
+/// The owner turn is the only writer. Each window shares two slots for active
+/// reservations and pending drafts across its field bindings.
+class PresetCompositionRecovery {
+    static let resourceId: Int64 = 6291
+    static let retrieve = "RETRIEVE_COMPOSITION_DRAFT"
+    static let discard = "DISCARD_COMPOSITION_DRAFT"
+
+    private let drafts = ArrayList<PresetCompositionRecoveryDraft>()
+    private let reserved = HashMap<Int64, Int64>()
+    private var nextWindow: Int64 = 0
+    private var nextPresentation: Int64 = 0
+    private var revisionValue: Int64 = 0
+    private var noticeWindow: Int64 = -1
+    private var notice: String = ""
+
+    func newWindow(): Int64 {
+        nextWindow += 1
+        return nextWindow
+    }
+
+    func forWindow(windowId: Int64): ArrayList<PresetCompositionRecoveryDraft> {
+        let result = ArrayList<PresetCompositionRecoveryDraft>()
+        for (draft in drafts) {
+            if (draft.windowId == windowId) { result.add(draft) }
+        }
+        return result
+    }
+
+    func reservedCount(windowId: Int64): Int64 { return reserved.get(windowId) ?? 0 }
+
+    func reserve(windowId: Int64): Bool {
+        let current = reservedCount(windowId)
+        if (current + forWindow(windowId).size >= CJGUI_TEXT_SESSION_MAX_RECOVERY_DRAFTS) { return false }
+        reserved.add(windowId, current + 1)
+        return true
+    }
+
+    func settleReservation(windowId: Int64, ownerId: Int64, ownerLabel: String, field: CjguiSharedFormFieldDescriptor,
+        card: ?PresetCard, outcome: ?CjguiTextSessionRecoveryDraft): Unit {
+        let current = reserved.get(windowId).getOrThrow()
+        if (current == 1) { let _ = reserved.remove(windowId) }
+        else { reserved.add(windowId, current - 1) }
+        let source = match (outcome) { case Some(draft) => draft; case None => return }
+        nextPresentation += 1
+        let draft = PresetCompositionRecoveryDraft(nextPresentation, windowId, ownerId, ownerLabel,
+            field, card, source)
+        drafts.add(draft)
+        if (noticeWindow == draft.windowId) { notice = "" }
+        revisionValue += 1
+    }
+
+    func find(key: String): ?PresetCompositionRecoveryDraft {
+        for (draft in drafts) {
+            if (draft.key == key) { return Some(draft) }
+        }
+        return None
+    }
+
+    func finish(draft: PresetCompositionRecoveryDraft, message: String): Unit {
+        for (index in 0..drafts.size) {
+            if (refEq(drafts[index], draft)) {
+                drafts.remove(at: index)
+                noticeWindow = draft.windowId
+                notice = message
+                revisionValue += 1
+                return
+            }
+        }
+    }
+
+    func noticeFor(windowId: Int64): String {
+        return if (noticeWindow == windowId) { notice } else { "" }
+    }
+
+    func resource(facts: (PresetCompositionRecoveryDraft) -> (Int64, Int64, String)):
+        CjguiSharedOperationResource {
+        let fields = ArrayList<CjguiSharedOperationField>([
+            CjguiSharedOperationField("pendingCount", CjguiSharedOperationValue.integer(drafts.size)),
+            CjguiSharedOperationField("revision", CjguiSharedOperationValue.integer(revisionValue)),
+            CjguiSharedOperationField("retrieveAction", CjguiSharedOperationValue.string(retrieve)),
+            CjguiSharedOperationField("discardAction", CjguiSharedOperationValue.string(discard)),
+            CjguiSharedOperationField("selectionPolicy", CjguiSharedOperationValue.string("append_current_draft"))
+        ])
+        for (index in 0..drafts.size) {
+            let item = drafts[index]
+            let prefix = "recovery_${index}_"
+            let (currentDraftVersion, currentEndByte, reason) = facts(item)
+            for ((name, value) in [
+                ("key", item.key), ("text", item.source.content),
+                ("ownerLabel", item.ownerLabel), ("fieldId", item.field.fieldId), ("fieldLabel", item.field.label),
+                ("binding", item.source.bindingIdentity), ("reason", item.source.reason), ("cause", item.source.cause),
+                ("retrieveReason", reason)
+            ]) {
+                fields.add(CjguiSharedOperationField(prefix + name, CjguiSharedOperationValue.string(value)))
+            }
+            for ((name, value) in [
+                ("windowId", item.windowId), ("ownerId", item.ownerId), ("draftId", item.source.draftId),
+                ("contextEpoch", item.source.contextEpoch), ("compositionId", item.source.compositionId),
+                ("sourceVersion", item.source.sourceVersion), ("sourceStartByte", item.source.sourceStartByte),
+                ("sourceEndByte", item.source.sourceEndByte), ("token", item.source.token),
+                ("surface", item.source.surface), ("currentDraftVersion", currentDraftVersion),
+                ("currentEndByte", currentEndByte)
+            ]) {
+                fields.add(CjguiSharedOperationField(prefix + name, CjguiSharedOperationValue.integer(value)))
+            }
+            fields.add(CjguiSharedOperationField(prefix + "canRetrieve",
+                CjguiSharedOperationValue.boolean(reason.isEmpty())))
+            fields.add(CjguiSharedOperationField(prefix + "canDiscard", CjguiSharedOperationValue.boolean(true)))
+        }
+        return CjguiSharedOperationResource(resourceId, "输入法恢复草稿", fields)
     }
 }

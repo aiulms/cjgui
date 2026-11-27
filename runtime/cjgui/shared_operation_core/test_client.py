@@ -93,7 +93,95 @@ def window_snapshot(
     return client.parse_response("\n".join(lines))
 
 
+UI_STRUCTURE_V1_RESPONSE = """PROTOCOL CJGUI_SHARED_OPERATION/2
+KIND UI_STRUCTURE
+FORMAT 1 UTF8_HEX
+SCENE_VERSION 17
+SCENE_VALID 1
+COUNT 2
+TOTAL_COUNT 3
+TRUNCATED 1
+NODE 0 1 -1 -1 -1 8 10 0 0 640 480 1 0 4 726F6F74 10 E6A087E9A298207C2041 0 - 0 - 0 - 0 - 4 626F6479
+NODE 4 7 0 3001 3002 0 0 14 55 956 30 1 0 10 6669656C642D626F6479 15 E6ADA3E69687207C20E8AFB4E6988E 21 2020417C425C430AE7BB93E69D9F20F09F98802020 4 626F6479 5 4150504C59 13 53454C4543545F5245434F5244 4 626F6479
+END"""
+
+
 class PublicClientTest(unittest.TestCase):
+    def test_ui_structure_v1_client_reads_literal_length_hex_nodes_losslessly(self) -> None:
+        operation = client.SharedOperationClient({"capability": "token"})
+        response = client.parse_response(UI_STRUCTURE_V1_RESPONSE)
+
+        with mock.patch.object(client.SharedOperationClient, "request", autospec=True,
+                               return_value=response) as request:
+            structure = operation.get_ui_structure()
+
+        self.assertEqual(request.call_args.args[1],
+                         f"PROTOCOL {client.PROTOCOL}\nAUTH token\nGET_UI_STRUCTURE 1")
+        self.assertEqual(structure.scene_version, 17)
+        self.assertTrue(structure.scene_valid)
+        self.assertEqual((structure.count, structure.total_count, structure.truncated), (2, 3, True))
+        self.assertEqual(len(structure.nodes), 2)
+        self.assertEqual(structure.nodes[0].label, "标题 | A")
+        node = structure.nodes[1]
+        self.assertEqual(node.parent_index, 0)
+        self.assertEqual((node.node_id, node.kind, node.enabled, node.read_only), (4, 7, True, False))
+        self.assertEqual(node.semantic_id, "field-body")
+        self.assertEqual(node.label, "正文 | 说明")
+        self.assertEqual(node.value, "  A|B\\C\n结束 😀  ")
+        self.assertEqual(node.field_id, "body")
+        self.assertEqual(node.action_name, "APPLY")
+        self.assertEqual(node.operation_action_name, "SELECT_RECORD")
+        self.assertEqual(node.display_value_role, "body")
+
+    def test_ui_structure_v1_rejects_malformed_node_and_preserves_remote_error(self) -> None:
+        malformed = UI_STRUCTURE_V1_RESPONSE.replace("NODE 4 7 0", "NODE 4 7 1", 1)
+        with self.assertRaisesRegex(ValueError, "parent"):
+            client.parse_ui_structure_response(client.parse_response(malformed))
+        for changed in (
+            UI_STRUCTURE_V1_RESPONSE.replace("21 2020", "20 2020"),
+            UI_STRUCTURE_V1_RESPONSE.replace("4 726F6F74", "4 FF6F6F74"),
+            UI_STRUCTURE_V1_RESPONSE.replace("TRUNCATED 1\n", ""),
+        ):
+            with self.assertRaises(ValueError):
+                client.parse_ui_structure_response(client.parse_response(changed))
+        error = client.parse_ui_structure_response(client.parse_response(
+            f"PROTOCOL {client.PROTOCOL}\nKIND ERROR\nERROR unauthorized_action\nEND"))
+        self.assertIsInstance(error, client.SharedOperationResponse)
+        self.assertEqual(error.value("ERROR"), ("unauthorized_action",))
+
+    def test_ui_structure_explicit_legacy_is_raw_and_cli_requests_distinct_formats(self) -> None:
+        row = "7|1|node|A title|value||||0|0||0|0|1,2,3,4"
+        legacy_wire = f"PROTOCOL {client.PROTOCOL}\nKIND UI_STRUCTURE\nCOUNT 1\nNODE {row}\nEND"
+        operation = client.SharedOperationClient({"capability": "token"})
+        with mock.patch.object(client.SharedOperationClient, "request", autospec=True,
+                               return_value=client.parse_response(legacy_wire)) as request:
+            legacy = operation.get_ui_structure(legacy=True)
+        self.assertEqual(request.call_args.args[1],
+                         f"PROTOCOL {client.PROTOCOL}\nAUTH token\nGET_UI_STRUCTURE")
+        self.assertIsInstance(legacy, client.LegacyUIStructure)
+        self.assertFalse(legacy.lossless)
+        self.assertEqual(legacy.raw_rows, (f"NODE {row}",))
+        with self.assertRaisesRegex(ValueError, "ambiguous field"):
+            client.parse_legacy_ui_structure(client.parse_response(legacy_wire.replace("A title", "A|title")))
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            client.parse_response(legacy_wire.replace("A title", "A  title"))
+
+    def test_context_summary_next_reads_includes_only_published_ui_structure(self) -> None:
+        # r28 mixed-form context-summary explicitly published GET_UI_STRUCTURE,
+        # but the model had to find `ui-structure` later in client help.
+        authorized = client.parse_response(
+            f"PROTOCOL {client.PROTOCOL}\nKIND SNAPSHOT\nACTIONS 2\n"
+            "ACTION GET_CONTEXT 0 0 0 0 1024\n"
+            "ACTION GET_UI_STRUCTURE 0 0 0 0 0\nEND")
+        summary = client.summarize_context(authorized)
+        self.assertIn("ui-structure", summary["next_reads"])
+
+        # A complete action table without this declaration must give no hint.
+        unauthorized = client.parse_response(
+            f"PROTOCOL {client.PROTOCOL}\nKIND SNAPSHOT\nACTIONS 1\n"
+            "ACTION GET_CONTEXT 0 0 0 0 1024\nEND")
+        self.assertNotIn("ui-structure", client.summarize_context(unauthorized)["next_reads"])
+
     def test_public_client_encodes_targeted_window_progress_and_interaction_reads(self) -> None:
         operation = client.SharedOperationClient({"capability": "token"})
 
@@ -162,6 +250,37 @@ class PublicClientTest(unittest.TestCase):
         args = client.parser().parse_args(["descriptor.cjgui", "window-context", "bad target"])
         with self.assertRaisesRegex(ValueError, "window target is not an identifier"):
             client.request_payload(args, {"capability": "token"})
+
+    def test_generated_reads_send_exact_region_and_keep_legacy_requests(self) -> None:
+        target = "app_window_7:editor-a:2"
+        for command, operation, flags, selector in (
+            ("generated-capabilities", "CAPABILITIES", [], ""),
+            ("generated-structure", "STRUCTURE", [], ""),
+            ("generated-instances", "INSTANCES", [], ""),
+            ("generated-snapshot", "SNAPSHOT", [], ""),
+            ("generated-fields", "FIELDS", [], ""),
+            ("generated-fields", "FIELDS", ["--instance", "parent-2"], " INSTANCE parent-2"),
+            ("generated-fields", "FIELDS", ["--owner", "3000"], " OWNER 3000"),
+            ("generated-candidate", "CANDIDATE", ["--token", "17"], " 17"),
+        ):
+            with self.subTest(command=command, selector=selector):
+                argv = ["descriptor.cjgui", command, *flags]
+                descriptor = {"capability": "token"}
+                legacy_args = client.parser().parse_args(argv)
+                legacy = client.request_payload(legacy_args, descriptor).splitlines()
+                self.assertEqual(legacy[2:], [f"GET_GENERATED_UI_{operation}{selector}"])
+                targeted_args = client.parser().parse_args([*argv, "--target", target])
+                targeted = client.request_payload(targeted_args, descriptor).splitlines()
+                self.assertEqual(targeted[:2], legacy[:2])
+                self.assertEqual(targeted[2:], [f"GET_GENERATED_UI_TARGET_{operation} {target}{selector}"])
+
+    def test_generated_cli_refuses_malformed_region_before_sending(self) -> None:
+        for target in ("", "bad target", "ok\nGET_CONTEXT 0", "é", "a" * 161):
+            with self.subTest(target=target):
+                args = client.parser().parse_args(
+                    ["descriptor.cjgui", "generated-fields", "--target", target])
+                with self.assertRaisesRegex(ValueError, "generated UI target"):
+                    client.request_payload(args, {"capability": "token"})
 
     def test_observer_resyncs_when_same_version_snapshot_stream_is_replaced(self) -> None:
         def snapshot(version: int, stream_id: str, label: str) -> object:

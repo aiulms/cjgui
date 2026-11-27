@@ -4,6 +4,9 @@
   version = "0.0.0"
 output-type = "static"
 src-dir = "src"
+# The main tree now carries OHOS slider-capture conditionals; a host build
+# must define the condition (off) or the compiler rejects the unknown name.
+compile-option = "--cfg cjgui_ohos_slider_capture=off"
 link-option = "-framework AppKit -framework Metal -framework MetalKit -framework QuartzCore -lobjc"
 
 [dependencies]

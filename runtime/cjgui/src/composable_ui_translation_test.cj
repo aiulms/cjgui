@@ -403,7 +403,7 @@ private func fPositionSplitEventAt(kind: Int64, nodeId: Int64, version: Int64,
 
 @Test
 func fPositionLegacySplitQueuedUpdateAndEndSurviveOwnAcceptedRedraw(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = FPositionSplitController()
         let window = CjguiComposableUiWindow(controller)
         let budget = CjguiOwnerTurnBudget()
@@ -446,7 +446,7 @@ func fPositionLegacySplitQueuedUpdateAndEndSurviveOwnAcceptedRedraw(): Unit {
 
 @Test
 func fPositionSplitCaptureCancelsAfterIndependentAncestorMotion(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = FPositionSplitController()
         let window = CjguiComposableUiWindow(controller)
         let budget = CjguiOwnerTurnBudget()
@@ -489,7 +489,7 @@ private func fPositionVerticalSplitHandle(window: CjguiComposableUiWindow): Cjgu
 
 @Test
 func fPositionVerticalSplitPointerDragFollowsPointerY(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = FPositionSplitController()
         controller.axis = CjguiComposableUiSplitAxis.VERTICAL
         controller.containerWidth = 80
@@ -526,7 +526,7 @@ func fPositionVerticalSplitPointerDragFollowsPointerY(): Unit {
 
 @Test
 func fPositionVerticalSplitPressAtDifferentGrabPointDoesNotJumpOnRelease(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = FPositionSplitController()
         controller.axis = CjguiComposableUiSplitAxis.VERTICAL
         controller.containerWidth = 80
@@ -556,7 +556,7 @@ func fPositionVerticalSplitPressAtDifferentGrabPointDoesNotJumpOnRelease(): Unit
 
 @Test
 func fPositionVerticalSplitClampsAtMinimumsThenRecovers(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = FPositionSplitController()
         controller.axis = CjguiComposableUiSplitAxis.VERTICAL
         controller.containerWidth = 80
@@ -590,7 +590,7 @@ func fPositionVerticalSplitClampsAtMinimumsThenRecovers(): Unit {
 
 @Test
 func fPositionVerticalSplitMapsThroughAncestorTranslate(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = FPositionSplitController()
         controller.axis = CjguiComposableUiSplitAxis.VERTICAL
         controller.containerWidth = 80
@@ -625,7 +625,7 @@ func fPositionVerticalSplitMapsThroughAncestorTranslate(): Unit {
 
 @Test
 func fPositionVerticalSplitQueuedUpdateAndEndSurviveOwnAcceptedRedraw(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = FPositionSplitController()
         controller.axis = CjguiComposableUiSplitAxis.VERTICAL
         controller.containerWidth = 80
@@ -668,7 +668,7 @@ func fPositionVerticalSplitQueuedUpdateAndEndSurviveOwnAcceptedRedraw(): Unit {
 
 @Test
 func fPositionVerticalSplitCaptureCancelsAfterIndependentAncestorMotion(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = FPositionSplitController()
         controller.axis = CjguiComposableUiSplitAxis.VERTICAL
         controller.containerWidth = 80

@@ -7,6 +7,58 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 @Test
+func printPresetFirstUseReadsNamedCardOwnerAndBothValues(): Unit {
+    let domain = PrintPresetDomain()
+    let card = domain.cards.card("cardB").getOrThrow()
+    @Assert(card.setText("copies", "8"), true)
+    let scopes = ArrayList<CjguiSharedOperationExternalActionScope>([
+        CjguiSharedOperationExternalActionScope("GET_CONTEXT", ArrayList<Int64>(), true)
+    ])
+    let connection = CjguiSharedOperationExternalConnection(domain,
+        CjguiSharedOperationExternalAuthorization("card-read-test", "card-read-test-capability", scopes))
+    @Assert(connection.enableTargetedContextReads(domain), true)
+    let header = "PROTOCOL CJGUI_SHARED_OPERATION/2\nAUTH card-read-test-capability\n"
+    let reply = connection.dispatchPayload(header + "GET_CONTEXT 1\nID ${card.ownerId}")
+    @Assert(reply.contains("\nRESOURCES 1\n"), true)
+    @Assert(reply.contains("\nFIELD ${card.ownerId} cardKey STRING 5 6361726442\n"), true)
+    @Assert(reply.contains("\nFIELD ${card.ownerId} copies INTEGER 2\n"), true)
+    @Assert(reply.contains("\nFIELD ${card.ownerId} draft_copies STRING 1 38\n"), true)
+    @Assert(reply.contains("\nFIELD ${card.ownerId} draftVersion INTEGER 1\n"), true)
+    @Assert(reply.contains("\nFIELD ${card.ownerId} appliedVersion INTEGER 0\n"), true)
+    @Assert(connection.dispatchPayload(header + "GET_CONTEXT 1\nID 999999").contains(
+        "\nERROR unknown_resource\n"), true)
+    let defaultRead = connection.dispatchPayload(header + "GET_CONTEXT 0")
+    @Assert(defaultRead.contains("\nFIELD ${PrintPresetDomain.ownerId} copies INTEGER 4\n"), true)
+    @Assert(defaultRead.contains("\nFIELD ${card.ownerId} "), false)
+
+    let restrictedScopes = ArrayList<CjguiSharedOperationExternalActionScope>([
+        CjguiSharedOperationExternalActionScope("GET_CONTEXT", ArrayList<Int64>([PrintPresetDomain.ownerId]), false)
+    ])
+    let restricted = CjguiSharedOperationExternalConnection(domain,
+        CjguiSharedOperationExternalAuthorization("card-read-test", "card-read-test-capability", restrictedScopes))
+    @Assert(restricted.enableTargetedContextReads(domain), true)
+    @Assert(restricted.dispatchPayload(header + "GET_CONTEXT 1\nID ${card.ownerId}").contains(
+        "\nERROR unauthorized_resource\n"), true)
+}
+
+@Test
+func printPresetFirstUseKeepsTheCardAndSelectionRecipientDistinct(): Unit {
+    let domain = PrintPresetDomain()
+    let view = PresetCardList(domain.cards, { => mixedFormTheme(true) })
+    let item = view.rows.itemAt(view.rows.indexForKey("cardB"))
+    let listButton = view.rows.buildRow(item, false, false).children()[1]
+    let tableCell = view.collection.table.buildRow(item, false, false).children()[0]
+    for (control in [listButton, tableCell]) {
+        @Assert(control.actionName, "SELECT_CARD")
+        @Assert(control.resourceId, item.resourceId)
+        @Assert(control.operationActionName, "SELECT_CARD")
+        @Assert(control.operationResourceId, PrintPresetDomain.ownerId)
+    }
+    let sameOwner = CjguiComposableUiTableRowAction("SELECT", item.resourceId)
+    @Assert(sameOwner.operationResourceId, item.resourceId)
+}
+
+@Test
 func printPresetOtherFieldWriteKeepsTheTextFieldVersion(): Unit {
     let domain = PrintPresetDomain()
     let form = CjguiGeneratedUiFormBinding(domain, PrintPresetDomain.ownerId)

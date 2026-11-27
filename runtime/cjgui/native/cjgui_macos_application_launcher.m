@@ -231,6 +231,7 @@ int CJ_MRT_CjRuntimeStart(void *entry) {
 
     cjgui_internal_renderer_enable_main_thread_dispatch();
     cjgui_macos_enable_accent_sampling();
+    cjgui_internal_renderer_prepare_document_open_requests();
     pthread_mutex_lock(&gCjguiRuntimeLock);
     gCjguiCompilerEntry = entry;
     gCjguiCompilerEntryReady = true;

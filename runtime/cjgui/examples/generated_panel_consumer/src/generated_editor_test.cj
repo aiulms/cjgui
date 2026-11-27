@@ -37,6 +37,62 @@ private func panelWithEditor(): (CjguiSharedOperationList, CjguiTaskGeneratedReg
     return (domain, region)
 }
 
+@Test
+func boardRefreshReplacementKeepsPendingPngBindings(): Unit {
+    let domain = CjguiSharedOperationList(ArrayList<CjguiSharedOperationRecord>([
+        CjguiSharedOperationRecord(CjguiTaskFields.titleResourceId, "", false)
+    ]))
+    @Assert(CjguiTaskFields.installIntoEveryRecord(domain), true)
+    let controller = CollaborationStarterController(domain)
+    let participant: CjguiComposableUiSceneRefreshParticipant = controller
+    let region = controller.generatedUiRegion()
+    let original = """
+GENERATED_UI_STRUCTURE 1
+NODE 0 board vertical
+NODE 1 pngTarget action action=PNG_TRANSFER_ENDPOINT
+PROPERTY 1 pngTarget transferRole TARGET
+PROPERTY 1 pngTarget transferFormat image/png
+PROPERTY 1 pngTarget transferFileSource local_file_url
+NODE 1 pngSource action action=PNG_TRANSFER_ENDPOINT
+PROPERTY 1 pngSource transferRole SOURCE
+PROPERTY 1 pngSource transferFormat image/png
+END
+"""
+    let first = region.submitStructure(original, 0)
+    @Assert(first.candidateAccepted, true)
+    @Assert(participant.beginSceneRefresh(), true)
+    let _ = controller.buildUi()
+    @Assert(participant.prepareSceneRefresh(), true)
+    @Assert(region.refreshTransferEndpoints().size, 2)
+    participant.rollbackSceneRefresh("request_changed")
+    @Assert(region.candidateTicketPayload(first.candidateToken).contains("TERMINAL_STATE PENDING"), true)
+    @Assert(region.acceptedTransferEndpoints().size, 0)
+
+    @Assert(participant.beginSceneRefresh(), true)
+    let _ = controller.buildUi()
+    @Assert(participant.prepareSceneRefresh(), true)
+    @Assert(region.refreshTransferEndpoints().size, 2)
+    participant.commitSceneRefresh()
+    @Assert(region.candidateTicketPayload(first.candidateToken).contains("TERMINAL_STATE ACCEPTED"), true)
+    @Assert(region.acceptedTransferMetadataPayload().contains("target=pngTarget source=pngSource"), true)
+    @Assert(region.acceptedTransferMetadataPayload().contains("file_source=local_file_url"), true)
+    let accepted = region.acceptedTransferEndpointsPayload()
+
+    let noTransfer = "GENERATED_UI_STRUCTURE 1\nNODE 0 replacement vertical\nEND"
+    let second = region.submitStructure(noTransfer, 1)
+    @Assert(second.candidateAccepted, true)
+    @Assert(participant.beginSceneRefresh(), true)
+    let _ = controller.buildUi()
+    @Assert(participant.prepareSceneRefresh(), true)
+    @Assert(region.refreshTransferEndpoints().size, 0)
+    participant.rollbackSceneRefresh("owner_or_view_changed")
+    let refusal = region.candidateTicketPayload(second.candidateToken)
+    @Assert(refusal.contains("TERMINAL_STATE REJECTED"), true)
+    @Assert(refusal.contains("REASON owner_or_view_changed"), true)
+    @Assert(region.acceptedStructureVersion(), 1)
+    @Assert(region.acceptedTransferEndpointsPayload(), accepted)
+}
+
 private func repeated(text: String, count: Int64): String {
     let builder = StringBuilder()
     var index: Int64 = 0
@@ -90,6 +146,10 @@ private func editorNode(region: CjguiTaskGeneratedRegion, key: String, fieldId: 
     let declared = if (kind == CJGUI_COMPOSABLE_UI_BOOLEAN_INPUT) {
         cjguiComposableBooleanInput(nodeId, semanticId, "编辑", false, resourceId,
             CjguiComposableUiStyle(fixedHeight: 26), fieldId: fieldId, operationActionName: writer,
+            operationResourceId: target, displayValueRole: "draft")
+    } else if (kind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) {
+        cjguiComposableMultilineTextInput(nodeId, semanticId, "编辑", "", resourceId,
+            CjguiComposableUiStyle(fixedHeight: 72), fieldId: fieldId, operationActionName: writer,
             operationResourceId: target, displayValueRole: "draft")
     } else {
         cjguiComposableTextInput(nodeId, semanticId, "编辑", "", resourceId,
@@ -512,6 +572,69 @@ NODE 0 boardNotes vertical
 NODE 1 notesEditor textInput field=notes
 PROPERTY 1 notesEditor label 备注编辑
 END"""
+
+@Test
+func generatedTextEditorRejectsMismatchedTextKind(): Unit {
+    let (domain, region) = panelWithEditor()
+    @Assert(acceptEditorStructure(region), true)
+    let otherKind = editorNode(region, "titleEditor", "title", CjguiTaskFields.titleResourceId,
+        "SET_TITLE", 1, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    let before = domain.version()
+    let stale = CjguiComposableUiEvent(otherKind, CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED,
+        "旧视图不能写入", 0, 0, 1)
+    @Assert(region.handleEvent(stale).didApply, false)
+    @Assert(domain.version(), before)
+    @Assert(titleOfRecord(domain, 1), "初始标题")
+}
+
+private func acceptNotesPresentation(region: CjguiTaskGeneratedRegion, payload: String): CjguiComposableUiNode {
+    @Assert(region.submitStructure(payload, region.acceptedStructureVersion()).candidateAccepted, true)
+    @Assert(region.beginSceneRefresh(), true)
+    let built = region.buildSection(CjguiComposableUiTheme.beaconDark())
+    @Assert(region.prepareSceneRefresh(), true)
+    region.commitSceneRefresh()
+    return built
+}
+
+@Test
+func generatedMultilineNotesAreDiscoveredAndKeepTheOwner(): Unit {
+    let (domain, region) = panelWithEditor()
+    @Assert(region.capabilitiesPayload().contains("PROPERTY textInput multiline BOOLEAN 0 0 0 0 default=false"), true)
+    let original = acceptNotesPresentation(region, NOTES_STRUCTURE)
+    let nodeId = region.acceptedNodeIdForKey("notesEditor")
+    let bounds = CjguiComposableUiRect(0, 0, 400, 400)
+    let earlier = CjguiComposableUiLayoutEngine.layout(original, bounds, 1).nodeForId(nodeId)
+    @Assert(earlier.nodeKind, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+    let multiline = NOTES_STRUCTURE.replace("END", "PROPERTY 1 notesEditor multiline true\nEND")
+    let before = domain.version()
+    let built = acceptNotesPresentation(region, multiline)
+    let current = CjguiComposableUiLayoutEngine.layout(built, bounds, 2).nodeForId(nodeId)
+    @Assert(region.acceptedNodeIdForKey("notesEditor"), nodeId)
+    @Assert(current.nodeKind, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    @Assert(cjguiGeneratedUiKindToken(current.nodeKind), "multilineTextInput")
+    @Assert(current.fieldId, "notes")
+    @Assert(current.operationActionName, "SET_NOTES")
+    @Assert(current.operationResourceId, earlier.operationResourceId)
+    @Assert(domain.version(), before)
+
+    let stale = CjguiComposableUiEvent(earlier, CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED, "迟到", 0, 0, 1)
+    @Assert(region.handleEvent(stale).didApply, false)
+    @Assert(domain.version(), before)
+    let text = "第一行\n第二行🙂"
+    let edit = CjguiComposableUiEvent(current, CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED, text, 0, 0, 2)
+    @Assert(region.handleEvent(edit).didApply, true)
+    @Assert(domain.version(), before + 1)
+    @Assert(notesOfRecord(domain, 1), text)
+    @Assert(titleOfRecord(domain, 1), "初始标题")
+
+    let invalid = multiline.replace("multiline true", "multiline maybe")
+    let wrongField = multiline.replace("field=notes", "field=marked")
+    @Assert(region.submitStructure(invalid, 2).candidateAccepted, false)
+    @Assert(region.submitStructure(wrongField, 2).reason, "field_editor_kind_mismatch")
+    @Assert(region.acceptedStructureVersion(), 2)
+    @Assert(domain.version(), before + 1)
+    @Assert(notesOfRecord(domain, 1), text)
+}
 
 /// A newly declared field is served by every entry point without a
 /// generation-specific switch: it appears in the generated catalog and the

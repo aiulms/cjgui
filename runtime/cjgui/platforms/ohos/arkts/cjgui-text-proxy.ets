@@ -807,20 +807,26 @@ export class CjguiTextProxyRegistry {
       !Number.isSafeInteger(payload.operation) || payload.operation<=0 ||
       !Number.isSafeInteger(payload.focusGeneration) || payload.focusGeneration<=0 ||
       !Number.isSafeInteger(payload.context) || payload.context<=0 ||
-      !Number.isSafeInteger(payload.generation) || payload.generation<=0) { return 'refused'; }
+      !Number.isSafeInteger(payload.generation) || payload.generation<=0) { return 'refused:payload'; }
     const target=new CjguiPendingFocusSchedule(payload);
-    if (!qualify(target)) { return 'refused'; }
+    if (!qualify(target)) { return 'refused:qualify'; }
     const prior=this.structuralTransfer;
     if (prior!==null && prior.source===source && prior.target.operation===target.operation) {
-      return prior.target.context===target.context && prior.target.generation===target.generation &&
-        Number(this.bridge.transferAuthority(source.key,target,false))===target.operation ? 'accepted' : 'refused';
+      const stillAuthorized = Number(this.bridge.transferAuthority(source.key,target,false))===target.operation;
+      if (stillAuthorized && prior.target.context===target.context && prior.target.generation===target.generation) {
+        return 'accepted';
+      }
+      // 陈旧调度（原生已不再承认这次转移，例如外改重建上下文后旧 operation 失效）：
+      // 丢弃它并走下面的新路径。此前这里直接返回 'refused'，把一个可以重建的
+      // 场景固化成"输入永久被拒"（第 40 轮设备实测：外改后同一字段无法续写）。
+      this.structuralTransfer=null;
     }
     const model=this.current;
     if (model!==null && model!==source &&
-      (model.componentAppeared || model.finishing || !model.alive || model.structuralPredecessor!==source)) { return 'refused'; }
+      (model.componentAppeared || model.finishing || !model.alive || model.structuralPredecessor!==source)) { return 'refused:model'; }
     // Exact operation and live binding are compared atomically by native before
     // this registry or the Page can retire anything. An old notification is inert.
-    if (Number(this.bridge.transferAuthority(source.key,target,true))!==target.operation) { return 'refused'; }
+    if (Number(this.bridge.transferAuthority(source.key,target,true))!==target.operation) { return 'refused:authority'; }
     // The exact native operation grants this real component the new focus for
     // subsequent keys only. Existing input/command tickets retain their frozen
     // key/focus; this retired source receives no general new-Will authority.

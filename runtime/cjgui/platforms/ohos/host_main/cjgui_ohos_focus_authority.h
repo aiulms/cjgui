@@ -110,7 +110,10 @@ struct CjguiOhosFocusAuthority {
                 transfer.pendingFocusSource.session == session && transfer.targetContext == context &&
                 transfer.targetEdit == edit;
         }
-        transfer = {++operationSeq, generation, 0, context, 0, edit, {}, false};
+        Transfer fresh{};
+        fresh.operation=++operationSeq;fresh.generation=generation;
+        fresh.targetContext=context;fresh.targetEdit=edit;
+        transfer=std::move(fresh);
         transfer.pendingFocusSource = {app, session, edit, generation, context};
         return true;
     }
@@ -131,7 +134,11 @@ struct CjguiOhosFocusAuthority {
         }
         if (mounted.valid()) {
             auto prefix=transfer.retainedByFocus && transfer.old==mounted ? transfer : Transfer{};
-            transfer = {++operationSeq, generation, request, context, deadline, edit, mounted, false};
+            Transfer fresh{};
+            fresh.operation=++operationSeq;fresh.generation=generation;
+            fresh.restoreRequest=request;fresh.targetContext=context;
+            fresh.deadline=deadline;fresh.targetEdit=edit;fresh.old=mounted;
+            transfer=std::move(fresh);
             transfer.inputOwner=std::move(prefix.inputOwner);transfer.inputPrefix=std::move(prefix.inputPrefix);
             transfer.inputGenerations=std::move(prefix.inputGenerations);transfer.inputGeneration=prefix.inputGeneration;
             transfer.ownerBinding=prefix.ownerBinding;transfer.inputDeadline=prefix.inputDeadline;

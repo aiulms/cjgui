@@ -13,8 +13,10 @@ from identify import app_path, identify
 # Navigation hints, not copies of API contracts. Every result is read from the
 # selected dependency; missing files/symbols are never synthesized from a newer SDK.
 TOPICS = (
-    (('布局', '空白', 'layout', 'stretch', 'grow'),
+    (('布局', 'layout', 'stretch', 'grow'),
      ('LAYOUT_PRIMITIVES.md',), ('growX', 'growY', 'alignX', 'alignY', 'contentBounds')),
+    (('空白', '留白', '剩余空间', '填满', '拉伸'),
+     ('LAYOUT_PRIMITIVES.md',), ('主轴剩余空间', '交叉轴', '自然高度', 'growY')),
     (('主题', '美感', '配色', 'theme', 'warmpaper'),
      ('STYLE_ROLES.md',), ('CjguiComposableUiTheme', 'boundStyle', 'warmPaper')),
     (('保存', '持久', '工作会话', 'worksession', 'work-session'),
@@ -29,6 +31,13 @@ TOPICS = (
      ('LAYOUT_PRIMITIVES.md',), ('CjguiComposableUiScrollViewport', 'cjguiComposableScrollArea')),
     (('窗口', 'window', 'bundle'),
      ('MACOS_APPLICATION_HOST.md',), ('CjguiMacosApplicationWindowConfiguration',)),
+    (('辉光', '发光', '阴影', 'glow', 'shadow'),
+     ('README.md',), ('CjguiComposableUiShadowStyle', 'CjguiComposableUiEffectGroup')),
+    (('粒子', '矢量', '圆点', 'particle', 'vector', 'canvas'),
+     ('README.md',), ('CjguiComposableUiVectorGeometry', 'cjguiComposableVectorGraphic')),
+    (('动画', '动效', '过渡', 'animation', 'tween', 'spring'),
+     ('README.md', 'MACOS_APPLICATION_HOST.md'),
+     ('CjguiComposableUiAnimationDriver', 'CjguiComposableUiAnimationSpec', 'advanceAnimations')),
 )
 
 

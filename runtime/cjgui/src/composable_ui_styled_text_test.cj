@@ -50,6 +50,23 @@ func styledTextCustomMeasurerUnsupportedIsExplicitAndPlainCompatibilityRemains()
     @Assert(accepted.scene.isValid(), true)
 }
 
+@When[os == "macOS"]
+@Test
+func ordinaryLimitedTextUsesActualLineHeightAndKeepsPlainMeasurersCompatible(): Unit {
+    let root = cjguiComposableVertical(9000, "limited-root", CjguiComposableUiStyle())
+    root.add(cjguiComposableText(9001, "limited-label", "编辑说明 中文🙂\nမြန်မာစာ",
+        CjguiComposableUiStyle(fontSize: 13.0, textMaxLines: 2, textOverflow: "ellipsis")))
+    let bounds = CjguiComposableUiRect(0, 0, 210, 200)
+    let probe = StyledMetricsTransportProbe()
+    let actual = CjguiComposableUiLayoutEngine.layout(root, bounds, 1, probe)
+    @Assert(actual.isValid(), true)
+    @Assert(actual.nodeForId(9001).bounds.height, 87)
+    @Assert(probe.styledCalls, 1)
+    let scalar = CjguiComposableUiLayoutEngine.layout(root, bounds, 1)
+    @Assert(scalar.isValid(), true)
+    @Assert(scalar.nodeForId(9001).bounds.height > 4, true)
+}
+
 @Test
 func styledTextGeometryIdentityIgnoresPaintButKeepsFontRangeAndLimit(): Unit {
     let style = CjguiComposableUiStyle(fontSize: 14.0)

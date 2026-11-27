@@ -27,6 +27,7 @@
 #endif
 
 #include "cjgui_linux_window.h"
+#include "cjgui_linux_motion_settings.h"
 
 #include <X11/XKBlib.h>
 #include <X11/Xatom.h>
@@ -129,6 +130,18 @@ enum {
     CJGUI_LINUX_CLIPBOARD_SLOT_STALE = 2
 };
 
+typedef struct CjguiLinuxDropRequest {
+    CjguiLinuxDropTarget target;
+    Window source;
+    Window requestor;
+    uint32_t version;
+    Atom atom;
+    Time time;
+    uint64_t deadline_ms;
+    double x;
+    double y;
+} CjguiLinuxDropRequest;
+
 struct CjguiLinuxWindow {
     Display *display;
     int screen;
@@ -164,21 +177,14 @@ struct CjguiLinuxWindow {
     Atom xdnd_property;
     Window xdnd_source;
     uint32_t xdnd_version;
-    Time xdnd_time;
-    uint32_t drop_mask;
-    int drop_request_active;
-    uint64_t drop_deadline_ms;
-    Atom drop_target;
+    int xdnd_positioned;
     double drop_x;
     double drop_y;
     Atom xdnd_offered[32];
     uint32_t xdnd_offered_count;
     CjguiLinuxDropFormatProvider drop_format_provider;
     void *drop_format_user;
-    // A file URI is only finally accepted after the bounded read settles. The
-    // protocol answer therefore waits for the session's explicit finish call.
-    Window drop_finish_pending_source;
-    int drop_finish_pending;
+    CjguiLinuxDropRequest drop;
 
     uint32_t logical_width;    // 逻辑点
     uint32_t logical_height;
@@ -188,8 +194,10 @@ struct CjguiLinuxWindow {
     int close_requested;
     int resized_since_query;
     int saw_configure;         // 是否已收到过服务端的第一条 ConfigureNotify
+    uint64_t geometry_revision;
     int mapped;                // MapNotify/UnmapNotify 的真实映射状态
     int ever_mapped;           // 首次映射与后续恢复要区分，避免启动多画一帧
+    CjguiLinuxMotionSettings motion_settings;
     int window_destroyed;
     uint64_t last_server_time_ms;
 
@@ -226,7 +234,10 @@ struct CjguiLinuxWindow {
     // XIM/XIC。预编辑缓冲区只保存纯文本；caret 是 preedit 内部的字符位置。
     XIM xim;
     XIC xic;
-    int ime_available;
+    Window ime_root;
+    Atom ime_servers;
+    int ime_attach_pending;
+    int ime_closing;
     int ime_focused;
     char ime_preedit[CJGUI_LINUX_WINDOW_EVENT_TEXT_CAPACITY];
     size_t ime_preedit_length;
@@ -245,6 +256,8 @@ struct CjguiLinuxWindow {
     XIMCallback ime_done_cb;
     XIMCallback ime_draw_cb;
     XIMCallback ime_caret_cb;
+    XIMCallback ime_im_destroy_cb;
+    XIMCallback ime_ic_destroy_cb;
 
     // 事件暂存环（见文件头"搬运目的地"说明）
     CjguiLinuxWindowEvent pending[CJGUI_LINUX_PENDING_CAPACITY];
@@ -306,7 +319,7 @@ static void cjgui_linux_event_init(CjguiLinuxWindowEvent *event, uint32_t kind, 
     event->timeMs = time_ms;
 }
 
-static void cjgui_linux_pending_push(CjguiLinuxWindow *window, const CjguiLinuxWindowEvent *event) {
+static int cjgui_linux_pending_push(CjguiLinuxWindow *window, const CjguiLinuxWindowEvent *event) {
     if (window->pending_count >= CJGUI_LINUX_PENDING_CAPACITY) {
         // 队列有界；满了必须留痕（累计计数 + 限速日志 + take_input_overflow 可取走），
         // 绝不静默丢弃后假装成功。
@@ -317,11 +330,12 @@ static void cjgui_linux_pending_push(CjguiLinuxWindow *window, const CjguiLinuxW
                     CJGUI_LINUX_PENDING_CAPACITY, (unsigned long long)window->pending_dropped);
             fflush(stderr);
         }
-        return;
+        return 0;
     }
     uint32_t slot = (window->pending_head + window->pending_count) % CJGUI_LINUX_PENDING_CAPACITY;
     window->pending[slot] = *event;
     window->pending_count += 1;
+    return 1;
 }
 
 static int cjgui_linux_pending_pop(CjguiLinuxWindow *window, CjguiLinuxWindowEvent *out_event) {
@@ -335,15 +349,15 @@ static int cjgui_linux_pending_pop(CjguiLinuxWindow *window, CjguiLinuxWindowEve
 }
 
 // 交付一条事件：有调用方缓冲就写进去，否则进暂存队列（不丢）。
-static void cjgui_linux_deliver(CjguiLinuxWindow *window, const CjguiLinuxWindowEvent *event,
+static int cjgui_linux_deliver(CjguiLinuxWindow *window, const CjguiLinuxWindowEvent *event,
                                 CjguiLinuxWindowEvent *out_events, uint32_t limit,
                                 uint32_t *out_count) {
     if (*out_count < limit) {
         out_events[*out_count] = *event;
         *out_count += 1;
-        return;
+        return 1;
     }
-    cjgui_linux_pending_push(window, event);
+    return cjgui_linux_pending_push(window, event);
 }
 
 // ---------------------------------------------------------------------------
@@ -519,26 +533,25 @@ static void cjgui_linux_ime_apply_draw(CjguiLinuxWindow *window, XIMPreeditDrawC
 }
 
 static void cjgui_linux_ime_preedit_start_cb(XIC ic, XPointer client, XPointer call) {
-    (void)ic; (void)call;
+    (void)call;
     CjguiLinuxWindow *window = (CjguiLinuxWindow *)client;
-    if (window == NULL) return;
+    if (window == NULL || window->xic != ic) return;
     window->ime_preedit_active = 1;
     window->ime_preedit_caret = 0;
     CJGUI_IME_LOG("preedit start\n");
 }
 
 static void cjgui_linux_ime_preedit_done_cb(XIC ic, XPointer client, XPointer call) {
-    (void)ic; (void)call;
+    (void)call;
     CjguiLinuxWindow *window = (CjguiLinuxWindow *)client;
-    if (window == NULL) return;
+    if (window == NULL || window->xic != ic) return;
     window->ime_preedit_active = 0;
     CJGUI_IME_LOG("preedit done (len=%zu)\n", window->ime_preedit_length);
 }
 
 static void cjgui_linux_ime_preedit_draw_cb(XIC ic, XPointer client, XIMPreeditDrawCallbackStruct *draw) {
-    (void)ic;
     CjguiLinuxWindow *window = (CjguiLinuxWindow *)client;
-    if (window == NULL || draw == NULL) return;
+    if (window == NULL || window->xic != ic || draw == NULL) return;
     CJGUI_IME_LOG("preedit draw first=%d remove=%d text=%s\n", draw->chg_first, draw->chg_length,
                   (draw->text != NULL && !draw->text->encoding_is_wchar &&
                    draw->text->string.multi_byte != NULL)
@@ -558,9 +571,8 @@ static void cjgui_linux_ime_preedit_draw_cb(XIC ic, XPointer client, XIMPreeditD
 }
 
 static void cjgui_linux_ime_preedit_caret_cb(XIC ic, XPointer client, XIMPreeditCaretCallbackStruct *caret) {
-    (void)ic;
     CjguiLinuxWindow *window = (CjguiLinuxWindow *)client;
-    if (window == NULL || caret == NULL) return;
+    if (window == NULL || window->xic != ic || caret == NULL) return;
     if (caret->position >= 0) window->ime_preedit_caret = (int)caret->position;
     CJGUI_IME_LOG("preedit caret pos=%d\n", caret->position);
 }
@@ -579,11 +591,25 @@ static void cjgui_linux_ime_fill_event(CjguiLinuxWindow *window, uint32_t kind, 
     }
 }
 
+static void cjgui_linux_ime_replay_spot(CjguiLinuxWindow *window) {
+    if (!window->ime_spot_valid) return;
+    window->ime_spot_valid = 0;
+    cjgui_linux_window_set_ime_spot(window, window->ime_spot_x, window->ime_spot_y,
+                                   window->ime_spot_height);
+}
+
 // 把输入法回调积累的状态变化变成上层的 update/cancel。提交文本走单独事件，
 // 不在这里推 cancel；没有变化不重复上报。
 static void cjgui_linux_ime_flush(CjguiLinuxWindow *window, uint64_t time_ms,
                                   CjguiLinuxWindowEvent *out_events, uint32_t limit,
                                   uint32_t *out_count) {
+    // The candidate panel can attach after the XIM context took focus.
+    // Publish the spot when the first mark arrives, even at a clipped caret
+    // whose local coordinates did not change. This runs outside XIM callbacks.
+    if (window->ime_focused && window->ime_preedit_active &&
+        window->ime_preedit_length > 0u && !window->ime_last_active) {
+        cjgui_linux_ime_replay_spot(window);
+    }
     int active = window->ime_preedit_active && window->ime_preedit_length > 0u;
     size_t length = window->ime_preedit_length;
     int caret = window->ime_preedit_caret;
@@ -608,6 +634,170 @@ static void cjgui_linux_ime_flush(CjguiLinuxWindow *window, uint64_t time_ms,
     window->ime_last_preedit_length = length;
     if (length > 0u) memcpy(window->ime_last_preedit, window->ime_preedit, length);
     window->ime_last_preedit[length] = '\0';
+}
+
+static void cjgui_linux_ime_focus(CjguiLinuxWindow *window, int focused) {
+    if (window->xic == NULL || window->ime_focused == focused) return;
+    window->ime_focused = focused;
+    if (focused) {
+        XSetICFocus(window->xic);
+        cjgui_linux_ime_replay_spot(window);
+        CJGUI_IME_LOG("focus in -> XSetICFocus window=0x%lx\n", window->window);
+    } else {
+        XUnsetICFocus(window->xic);
+        CJGUI_IME_LOG("focus out -> XUnsetICFocus window=0x%lx\n", window->window);
+    }
+}
+
+static void cjgui_linux_ime_drop_context(CjguiLinuxWindow *window) {
+    cjgui_linux_ime_focus(window, 0);
+    if (window->xic != NULL) {
+        XIC ic = window->xic;
+        window->xic = NULL;
+        XDestroyIC(ic);
+    }
+}
+
+static void cjgui_linux_ime_close(CjguiLinuxWindow *window) {
+    cjgui_linux_ime_drop_context(window);
+    if (window->xim != NULL) {
+        XIM im = window->xim;
+        window->xim = NULL;
+        XCloseIM(im);
+    }
+}
+
+// Xlib is retiring these objects. Record the loss without trying to close or
+// recreate them inside its callback. The owner event pump then cancels the
+// published preedit and handles requests to attach to the replacement.
+static void cjgui_linux_ime_im_destroyed(XIM im, XPointer client, XPointer call) {
+    (void)call;
+    CjguiLinuxWindow *window = (CjguiLinuxWindow *)client;
+    if (window->xim != im) return;
+    window->xim = NULL;
+    window->xic = NULL;
+    window->ime_focused = 0;
+    cjgui_linux_ime_clear_preedit(window);
+    window->ime_attach_pending = 1;
+    CJGUI_IME_LOG("IM destroyed window=0x%lx\n", window->window);
+}
+
+static void cjgui_linux_ime_ic_destroyed(XIC ic, XPointer client, XPointer call) {
+    (void)call;
+    CjguiLinuxWindow *window = (CjguiLinuxWindow *)client;
+    if (window->xic != ic) return;
+    window->xic = NULL;
+    window->ime_focused = 0;
+    cjgui_linux_ime_clear_preedit(window);
+    window->ime_attach_pending = 1;
+    CJGUI_IME_LOG("IC destroyed window=0x%lx\n", window->window);
+}
+
+static void cjgui_linux_ime_watch_servers(CjguiLinuxWindow *window) {
+    // XIM defines the service directory on screen 0. Each CJGUI window has
+    // its own Display. libX11 1.8.13 installs its instantiate filter only
+    // on the first registered Display in the process, so subscribe directly
+    // on each owned connection and let XOpenIM choose the configured service.
+    window->ime_root = RootWindow(window->display, 0);
+    window->ime_servers = XInternAtom(window->display, "XIM_SERVERS", False);
+    XWindowAttributes attributes;
+    if (XGetWindowAttributes(window->display, window->ime_root, &attributes)) {
+        XSelectInput(window->display, window->ime_root, attributes.your_event_mask | PropertyChangeMask);
+    }
+}
+
+static int cjgui_linux_ime_open(CjguiLinuxWindow *window) {
+    if (window->xic != NULL) return 1;
+    if (window->xim == NULL) {
+        window->xim = XOpenIM(window->display, NULL, NULL, NULL);
+        if (window->xim == NULL) return 0;
+        window->ime_im_destroy_cb = (XIMCallback){(XPointer)window, cjgui_linux_ime_im_destroyed};
+        if (XSetIMValues(window->xim, XNDestroyCallback, &window->ime_im_destroy_cb, NULL) != NULL) {
+            cjgui_linux_ime_close(window);
+            return 0;
+        }
+    }
+
+    XIMStyles *styles = NULL;
+    XIMStyle chosen = 0;
+    if (XGetIMValues(window->xim, XNQueryInputStyle, &styles, NULL) == NULL && styles != NULL) {
+        for (unsigned int i = 0u; i < styles->count_styles; ++i) {
+            XIMStyle style = styles->supported_styles[i];
+            if ((style & XIMPreeditCallbacks) && (style & XIMStatusNothing)) {
+                chosen = style;
+                break;
+            }
+        }
+    }
+    if (styles != NULL) XFree(styles);
+    if (chosen != 0) {
+        window->ime_start_cb = (XIMCallback){(XPointer)window, (XIMProc)cjgui_linux_ime_preedit_start_cb};
+        window->ime_done_cb = (XIMCallback){(XPointer)window, (XIMProc)cjgui_linux_ime_preedit_done_cb};
+        window->ime_draw_cb = (XIMCallback){(XPointer)window, (XIMProc)cjgui_linux_ime_preedit_draw_cb};
+        window->ime_caret_cb = (XIMCallback){(XPointer)window, (XIMProc)cjgui_linux_ime_preedit_caret_cb};
+        window->ime_ic_destroy_cb = (XIMCallback){(XPointer)window, (XIMProc)cjgui_linux_ime_ic_destroyed};
+        XVaNestedList preedit = XVaCreateNestedList(0, XNPreeditStartCallback, &window->ime_start_cb,
+            XNPreeditDoneCallback, &window->ime_done_cb, XNPreeditDrawCallback, &window->ime_draw_cb,
+            XNPreeditCaretCallback, &window->ime_caret_cb, NULL);
+        if (preedit != NULL) {
+            window->xic = XCreateIC(window->xim, XNInputStyle, chosen,
+                XNClientWindow, window->window, XNFocusWindow, window->window,
+                XNPreeditAttributes, preedit, XNDestroyCallback, &window->ime_ic_destroy_cb, NULL);
+            XFree(preedit);
+        }
+    }
+    if (window->xic == NULL) {
+        cjgui_linux_ime_close(window);
+        return 0;
+    }
+
+    Window focus = None;
+    int revert = 0;
+    XGetInputFocus(window->display, &focus, &revert);
+    cjgui_linux_ime_focus(window, focus == window->window);
+    CJGUI_IME_LOG("IC created style=0x%lx focus=0x%lx ime_focused=%d window=0x%lx\n",
+                  (unsigned long)chosen, (unsigned long)focus, window->ime_focused, window->window);
+    return 1;
+}
+
+static void cjgui_linux_ime_reconcile(CjguiLinuxWindow *window) {
+    if (window->ime_closing || window->window_destroyed || !window->ime_attach_pending) return;
+    window->ime_attach_pending = 0;
+    if (!cjgui_linux_ime_open(window)) {
+        CJGUI_IME_LOG("waiting for XIM service window=0x%lx\n", window->window);
+    }
+}
+
+void cjgui_linux_window_cancel_composition(CjguiLinuxWindow *window) {
+    if (window == NULL) return;
+    int retire = window->ime_preedit_active || window->ime_last_active;
+    uint32_t kept = 0u;
+    for (uint32_t i = 0u; i < window->pending_count; ++i) {
+        uint32_t index = (window->pending_head + i) % CJGUI_LINUX_PENDING_CAPACITY;
+        CjguiLinuxWindowEvent *event = &window->pending[index];
+        if (event->kind == CJGUI_LINUX_WINDOW_EVENT_COMPOSITION_UPDATE ||
+            event->kind == CJGUI_LINUX_WINDOW_EVENT_COMPOSITION_COMMIT ||
+            event->kind == CJGUI_LINUX_WINDOW_EVENT_COMPOSITION_CANCEL) {
+            retire = 1;
+            continue;
+        }
+        uint32_t dest = (window->pending_head + kept) % CJGUI_LINUX_PENDING_CAPACITY;
+        if (dest != index) window->pending[dest] = *event;
+        kept += 1u;
+    }
+    window->pending_count = kept;
+    if (!retire) return;
+    cjgui_linux_ime_clear_preedit(window);
+    window->ime_last_active = 0;
+    window->ime_last_preedit_length = 0u;
+    window->ime_last_preedit[0] = '\0';
+    if (window->xic == NULL) return;
+    // Reset can still deliver text asynchronously. Retire the old IC so
+    // Xlib cannot route a late commit to the new binding on the same XID.
+    CJGUI_IME_LOG("retire composition context window=0x%lx\n", window->window);
+    cjgui_linux_ime_drop_context(window);
+    window->ime_attach_pending = 1;
+    cjgui_linux_ime_reconcile(window);
 }
 
 // 普通（非组合）键文本。XLookupString 把 Shift/Level 应用到 keymap；控制字符
@@ -906,71 +1096,47 @@ static void cjgui_linux_xdnd_status(CjguiLinuxWindow *window, Window source, int
     reply.xclient.message_type = window->xdnd_status;
     reply.xclient.format = 32;
     reply.xclient.data.l[0] = (long)window->window;
-    // bit0 = accept, bit1 = XdndPosition was received at the same coordinates.
-    reply.xclient.data.l[1] = accept ? 3L : 0L;
-    reply.xclient.data.l[2] = ((long)(int)rootX << 16) | (unsigned short)(int)rootY;
-    // XdndStatus.l[3] is the target rectangle (width<<16 | height) in root
-    // coordinates, not the Position timestamp. l[4] must be the interned
-    // XdndActionCopy atom, not a numeric id.
-    reply.xclient.data.l[3] = (long)(((uint32_t)window->logical_width << 16) |
-                                     (uint32_t)window->logical_height);
+    // Request future position updates even over a rejected receiver. The
+    // formats can differ at the next point in the same application window.
+    reply.xclient.data.l[1] = accept ? 3L : 2L;
+    reply.xclient.data.l[2] = (long)(((uint32_t)(uint16_t)(int)rootX << 16) | (uint16_t)(int)rootY);
     reply.xclient.data.l[4] = accept ? (long)window->xdnd_action_copy : 0L;
     XSendEvent(window->display, source, False, NoEventMask, &reply);
     XFlush(window->display);
 }
 
-static void cjgui_linux_xdnd_finished(CjguiLinuxWindow *window, Window source, int success) {
-    if (source == None || window->xdnd_finished == None || window->xdnd_version < 5u) return;
-    XEvent reply;
-    memset(&reply, 0, sizeof(reply));
+static void cjgui_linux_xdnd_finished(CjguiLinuxWindow *window, Window source,
+                                      uint32_t version, int success) {
+    if (source == None || version < 2u) return;
+    XEvent reply = {0};
     reply.xclient.type = ClientMessage;
     reply.xclient.window = source;
     reply.xclient.message_type = window->xdnd_finished;
     reply.xclient.format = 32;
     reply.xclient.data.l[0] = (long)window->window;
-    reply.xclient.data.l[1] = success ? 1L : 0L;
-    reply.xclient.data.l[2] = success ? (long)window->xdnd_action_copy : 0L;
-    reply.xclient.data.l[3] = 1L;
+    if (version >= 5u && success) {
+        reply.xclient.data.l[1] = 1L;
+        reply.xclient.data.l[2] = (long)window->xdnd_action_copy;
+    }
     XSendEvent(window->display, source, False, NoEventMask, &reply);
     XFlush(window->display);
 }
 
-// Whether the offered atom set can produce a type this window declared.
-// XdndEnter carries at most three atoms; larger sets are read from
-// XdndTypeList. We only look for our bounded set.
-static int cjgui_linux_xdnd_accepts(CjguiLinuxWindow *window, XClientMessageEvent *client) {
-    if (window->drop_mask == 0u) return 0;
-    int count = 3;
-    Atom offered[3] = {(Atom)client->data.l[2], (Atom)client->data.l[3], (Atom)client->data.l[4]};
-    Atom *list = NULL;
-    if (client->data.l[1] & 1L) {
-        Atom actual = None;
-        int format = 0;
-        unsigned long items = 0u, after = 0u;
-        unsigned char *data = NULL;
-        if (XGetWindowProperty(window->display, (Window)client->data.l[0], window->xdnd_type_list,
-                               0, 32, False, XA_ATOM, &actual, &format, &items, &after,
-                               &data) == Success && data != NULL && format == 32) {
-            list = (Atom *)data;
-            count = (int)(items > 32u ? 32u : items);
-        }
+static void cjgui_linux_xdnd_dispose_requestor(CjguiLinuxWindow *window) {
+    if (window->drop.requestor != None) {
+        XDestroyWindow(window->display, window->drop.requestor);
+        window->drop.requestor = None;
     }
-    int accept = 0;
-    for (int i = 0; i < count; i++) {
-        Atom atom = list != NULL ? list[i] : offered[i];
-        if (atom == None) continue;
-        if ((window->drop_mask & CJGUI_LINUX_DROP_TEXT) != 0u &&
-            (atom == window->utf8_string || atom == window->text_atom ||
-             atom == window->text_plain_utf8 || atom == window->text_plain_atom)) {
-            accept = 1;
-        }
-        if ((window->drop_mask & CJGUI_LINUX_DROP_PNG_FILE) != 0u &&
-            atom == window->text_uri_list) {
-            accept = 1;
-        }
-    }
-    if (list != NULL) XFree(list);
-    return accept;
+}
+
+static void cjgui_linux_xdnd_reject(CjguiLinuxWindow *window, const char *reason,
+                                    CjguiLinuxWindowEvent *events, uint32_t limit, uint32_t *count) {
+    CjguiLinuxWindowEvent event;
+    cjgui_linux_event_init(&event, CJGUI_LINUX_WINDOW_EVENT_DROP_REJECTED, window->last_server_time_ms);
+    event.drop = window->drop.target;
+    event.utf8Length = (uint32_t)snprintf(event.utf8, sizeof(event.utf8), "%s", reason);
+    cjgui_linux_window_finish_drop(window, event.drop.eventId, 0);
+    cjgui_linux_deliver(window, &event, events, limit, count);
 }
 
 static int cjgui_linux_xdnd_offers(CjguiLinuxWindow *window, Atom atom) {
@@ -990,40 +1156,41 @@ static void cjgui_linux_xdnd_position(CjguiLinuxWindow *window, int rootX, int r
     window->drop_y = cjgui_linux_to_logical(localY, window->scale);
 }
 
-static int cjgui_linux_xdnd_finish_selection(CjguiLinuxWindow *window, XSelectionEvent *notify,
-                                             CjguiLinuxWindowEvent *out_events, uint32_t limit,
-                                             uint32_t *out_count) {
-    Window source = window->xdnd_source;
-    window->drop_request_active = 0;
-    Atom target = window->drop_target;
-    window->drop_target = None;
-    if (notify->property == None || window->window == None) {
-        cjgui_linux_xdnd_finished(window, source, 0);
-        return 0;
+static void cjgui_linux_xdnd_finish_selection(CjguiLinuxWindow *window, XSelectionEvent *notify,
+                                              CjguiLinuxWindowEvent *out_events, uint32_t limit,
+                                              uint32_t *out_count) {
+    const CjguiLinuxDropRequest *drop = &window->drop;
+    if (drop->requestor == None || notify->requestor != drop->requestor || notify->target != drop->atom ||
+        (drop->time != CurrentTime && notify->time != drop->time) ||
+        (notify->property != None && notify->property != window->xdnd_property)) {
+        return;
+    }
+    if (cjgui_linux_now_ms() >= drop->deadline_ms) {
+        cjgui_linux_xdnd_reject(window, "selection_timeout", out_events, limit, out_count);
+        return;
+    }
+    if (notify->property == None) {
+        cjgui_linux_xdnd_reject(window, "selection_refused", out_events, limit, out_count);
+        return;
     }
     Atom type = None;
     int format = 0;
     unsigned long items = 0u, after = 0u;
     unsigned char *data = NULL;
-    // uri-list can exceed the 4 KiB event text; read it in one bounded block.
-    long length = (long)((CJGUI_LINUX_WINDOW_EVENT_TEXT_CAPACITY + 3u) / 4u) + 1;
-    int ok = XGetWindowProperty(window->display, window->window, notify->property, 0, length,
-                                False, AnyPropertyType, &type, &format, &items, &after, &data);
-    XDeleteProperty(window->display, window->window, notify->property);
-    if (cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
-        fprintf(stderr,
-                "CJGUI_LINUX_XDND selection uri_target=%d ok=%d type=%ld format=%d items=%lu "
-                "after=%lu\n",
-                target == window->text_uri_list, ok, (long)type, format, items, after);
-        fflush(stderr);
-    }
-    if (ok != Success || data == NULL || format != 8 || items == 0u || after > 0u) {
+    long length = (long)((CJGUI_LINUX_WINDOW_EVENT_TEXT_CAPACITY + 3u) / 4u);
+    int ok = XGetWindowProperty(window->display, drop->requestor, notify->property, 0, length,
+                                True, AnyPropertyType, &type, &format, &items, &after, &data);
+    const int uri = drop->target.format == CJGUI_LINUX_DROP_PNG_FILE;
+    const int type_matches = type == drop->atom || (!uri && type == window->utf8_string);
+    if (ok != Success || data == NULL || format != 8 || !type_matches ||
+        after != 0u || items >= CJGUI_LINUX_WINDOW_EVENT_TEXT_CAPACITY ||
+        (!uri && items > drop->target.maximumBytes) || (uri && items == 0u)) {
         if (data != NULL) XFree(data);
-        cjgui_linux_xdnd_finished(window, source, 0);
-        return 0;
+        cjgui_linux_xdnd_reject(window, "invalid_selection_payload", out_events, limit, out_count);
+        return;
     }
     CjguiLinuxWindowEvent event;
-    if (target == window->text_uri_list) {
+    if (uri) {
         char uri[CJGUI_LINUX_WINDOW_EVENT_TEXT_CAPACITY];
         size_t uriLength = 0u;
         size_t index = 0u;
@@ -1088,8 +1255,8 @@ static int cjgui_linux_xdnd_finish_selection(CjguiLinuxWindow *window, XSelectio
                 fflush(stderr);
             }
             if (data != NULL) XFree(data);
-            cjgui_linux_xdnd_finished(window, source, 0);
-            return 0;
+            cjgui_linux_xdnd_reject(window, "invalid_file_uri", out_events, limit, out_count);
+            return;
         }
         if (cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
             fprintf(stderr, "CJGUI_LINUX_XDND uri_list png_file=%d path=%s\n", isPngFile,
@@ -1098,8 +1265,8 @@ static int cjgui_linux_xdnd_finish_selection(CjguiLinuxWindow *window, XSelectio
         }
         if (data != NULL) XFree(data);
         if (!isPngFile) {
-            cjgui_linux_xdnd_finished(window, source, 0);
-            return 0;
+            cjgui_linux_xdnd_reject(window, "invalid_file_uri", out_events, limit, out_count);
+            return;
         }
         cjgui_linux_event_init(&event, CJGUI_LINUX_WINDOW_EVENT_DROP_PNG_FILE,
                                cjgui_linux_event_time(window, 0));
@@ -1109,29 +1276,10 @@ static int cjgui_linux_xdnd_finish_selection(CjguiLinuxWindow *window, XSelectio
         event.utf8[pathLength] = '\0';
         event.utf8Length = (uint32_t)pathLength;
     } else {
-        // The event text field is the acceptance boundary. A longer payload is
-        // refused by name; clipping it would silently deliver a different text.
-        if ((size_t)items >= sizeof(event.utf8)) {
-            if (cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
-                fprintf(stderr, "CJGUI_LINUX_XDND deliver_rejected reason=text_too_large items=%lu "
-                                "capacity=%zu\n", items, sizeof(event.utf8));
-                fflush(stderr);
-            }
-            if (data != NULL) XFree(data);
-            cjgui_linux_xdnd_finished(window, source, 0);
-            return 0;
-        }
-        for (unsigned long at = 0u; at < items; at += 1u) {
-            if (data[at] == 0u) {
-                if (cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
-                    fprintf(stderr, "CJGUI_LINUX_XDND deliver_rejected reason=text_nul items=%lu\n",
-                            items);
-                    fflush(stderr);
-                }
-                XFree(data);
-                cjgui_linux_xdnd_finished(window, source, 0);
-                return 0;
-            }
+        if (memchr(data, 0, items) != NULL) {
+            XFree(data);
+            cjgui_linux_xdnd_reject(window, "text_nul", out_events, limit, out_count);
+            return;
         }
         cjgui_linux_event_init(&event, CJGUI_LINUX_WINDOW_EVENT_DROP_TEXT,
                                cjgui_linux_event_time(window, 0));
@@ -1139,39 +1287,39 @@ static int cjgui_linux_xdnd_finish_selection(CjguiLinuxWindow *window, XSelectio
         event.utf8[items] = '\0';
         event.utf8Length = (uint32_t)items;
     }
-    if (data != NULL && target != window->text_uri_list) XFree(data);
-    event.x = window->drop_x;
-    event.y = window->drop_y;
-    if (cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
-        fprintf(stderr, "CJGUI_LINUX_XDND deliver kind=%s x=%.1f y=%.1f bytes=%u\n",
-                event.kind == CJGUI_LINUX_WINDOW_EVENT_DROP_PNG_FILE ? "png_file" : "text", event.x,
-                event.y, event.utf8Length);
-        fflush(stderr);
+    if (!uri) XFree(data);
+    event.x = drop->x;
+    event.y = drop->y;
+    event.drop = drop->target;
+    cjgui_linux_xdnd_dispose_requestor(window);
+    if (!cjgui_linux_deliver(window, &event, out_events, limit, out_count)) {
+        cjgui_linux_xdnd_reject(window, "input_queue_full", out_events, limit, out_count);
     }
-    cjgui_linux_deliver(window, &event, out_events, limit, out_count);
-    if (event.kind == CJGUI_LINUX_WINDOW_EVENT_DROP_PNG_FILE) {
-        // File bytes still have to pass the bounded read. The session answers
-        // XdndFinished only after the real outcome is known.
-        window->drop_finish_pending_source = source;
-        window->drop_finish_pending = 1;
-    } else {
-        cjgui_linux_xdnd_finished(window, source, 1);
+}
+
+static Atom cjgui_linux_xdnd_target(CjguiLinuxWindow *window, int allowed) {
+    if (cjgui_linux_xdnd_offers(window, window->text_uri_list)) {
+        return (allowed & CJGUI_LINUX_DROP_PNG_FILE) ? window->text_uri_list : None;
     }
-    return 1;
+    if ((allowed & CJGUI_LINUX_DROP_TEXT) != 0) {
+        Atom text[] = {window->utf8_string, window->text_plain_utf8,
+                       window->text_plain_atom, window->text_atom};
+        for (size_t index = 0; index < sizeof(text) / sizeof(text[0]); ++index) {
+            if (cjgui_linux_xdnd_offers(window, text[index])) return text[index];
+        }
+    }
+    return None;
 }
 
 static void cjgui_linux_xdnd_client_message(CjguiLinuxWindow *window, XClientMessageEvent *client,
                                             CjguiLinuxWindowEvent *out_events, uint32_t limit,
                                             uint32_t *out_count) {
+    if (client->format != 32 || client->window != window->window) return;
     if (client->message_type == window->xdnd_enter) {
         window->xdnd_source = (Window)client->data.l[0];
         window->xdnd_version = (uint32_t)client->data.l[1] >> 24;
-        window->xdnd_time = 0;
+        window->xdnd_positioned = 0;
         window->xdnd_offered_count = 0u;
-        // A new drag supersedes any file-read answer still waiting; the old
-        // source has abandoned that drop.
-        window->drop_finish_pending = 0;
-        window->drop_finish_pending_source = None;
         if ((client->data.l[1] & 1L) != 0) {
             Atom actual = None;
             int format = 0;
@@ -1194,135 +1342,86 @@ static void cjgui_linux_xdnd_client_message(CjguiLinuxWindow *window, XClientMes
                 }
             }
         }
-        cjgui_linux_xdnd_position(window, 0, 0);
-        int accept = cjgui_linux_xdnd_accepts(window, client);
-        if (cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
-            fprintf(stderr,
-                    "CJGUI_LINUX_XDND enter src=0x%lx version=%u more=%ld atoms=%ld,%ld,%ld "
-                    "mask=0x%x accept=%d\n",
-                    (unsigned long)window->xdnd_source, window->xdnd_version,
-                    (long)client->data.l[1], (long)client->data.l[2], (long)client->data.l[3],
-                    (long)client->data.l[4], window->drop_mask, accept);
-            fflush(stderr);
-        }
-        cjgui_linux_xdnd_status(window, window->xdnd_source, accept, 0, 0);
+        return;
+    }
+    Window source = (Window)client->data.l[0];
+    if (source == None || source != window->xdnd_source) return;
+    if (client->message_type == window->xdnd_leave) {
+        window->xdnd_source = None;
         return;
     }
     if (client->message_type == window->xdnd_position) {
-        if ((Window)client->data.l[0] != window->xdnd_source) return;
-        int rootX = (int)(client->data.l[2] >> 16);
-        int rootY = (int)(client->data.l[2] & 0xFFFFu);
-        if (rootX >= 32768) rootX -= 65536;
-        if (rootY >= 32768) rootY -= 65536;
+        uint32_t coordinates = (uint32_t)client->data.l[2];
+        int rootX = (int16_t)(coordinates >> 16);
+        int rootY = (int16_t)coordinates;
         cjgui_linux_xdnd_position(window, rootX, rootY);
-        // Position must answer for the node under the pointer, not for the
-        // whole window: a mixed text/PNG window otherwise reports accept for a
-        // format this point will refuse at Drop.
+        window->xdnd_positioned = 1;
         int allowed = window->drop_format_provider != NULL
                           ? window->drop_format_provider(window->drop_format_user,
-                                                        window->drop_x, window->drop_y)
-                          : (int)(window->drop_mask & 3u);
-        int offersUri = cjgui_linux_xdnd_offers(window, window->text_uri_list);
-        int offersText = cjgui_linux_xdnd_offers(window, window->utf8_string) ||
-                         cjgui_linux_xdnd_offers(window, window->text_atom) ||
-                         cjgui_linux_xdnd_offers(window, window->text_plain_utf8) ||
-                         cjgui_linux_xdnd_offers(window, window->text_plain_atom);
-        int accept = 0;
-        if ((allowed & CJGUI_LINUX_DROP_PNG_FILE) != 0 && offersUri) accept = 1;
-        else if ((allowed & CJGUI_LINUX_DROP_TEXT) != 0 && offersText && !offersUri) accept = 1;
-        else if (window->xdnd_offered_count == 0u && allowed != 0) accept = 1;
-        window->xdnd_time = (Time)client->data.l[3];
-        if (cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
-            fprintf(stderr,
-                    "CJGUI_LINUX_XDND position x=%d y=%d mask=0x%x allowed=0x%x accept=%d\n", rootX,
-                    rootY, window->drop_mask, allowed, accept);
-            fflush(stderr);
-        }
-        cjgui_linux_xdnd_status(window, window->xdnd_source, accept, rootX, rootY);
+                              window->drop_x, window->drop_y, 0u, NULL)
+                          : 0;
+        int accept = window->drop.target.eventId == 0u &&
+            cjgui_linux_xdnd_target(window, allowed) != None;
+        cjgui_linux_xdnd_status(window, source, accept, rootX, rootY);
         return;
     }
-    if (client->message_type == window->xdnd_drop) {
-        if ((Window)client->data.l[0] != window->xdnd_source) return;
-        // XdndDrop carries only a timestamp in l[2]; the drop point is the
-        // last XdndPosition. Parsing l[2] as x/y used to move the drop far
-        // outside the window and every real drop was reported as no_target.
-        if (window->drop_mask == 0u) {
-            cjgui_linux_xdnd_finished(window, window->xdnd_source, 0);
-            return;
-        }
-        // The node under the pointer owns the accepted formats; intersect them
-        // with what the source actually offered. File URIs are never turned
-        // into text merely because another node in this window accepts text.
-        int allowed = window->drop_format_provider != NULL
-                          ? window->drop_format_provider(window->drop_format_user,
-                                                        window->drop_x, window->drop_y)
-                          : (int)(window->drop_mask & 3u);
-        int offersUri = cjgui_linux_xdnd_offers(window, window->text_uri_list);
-        int offersText = cjgui_linux_xdnd_offers(window, window->utf8_string) ||
-                         cjgui_linux_xdnd_offers(window, window->text_atom) ||
-                         cjgui_linux_xdnd_offers(window, window->text_plain_utf8) ||
-                         cjgui_linux_xdnd_offers(window, window->text_plain_atom);
-        Atom target = None;
-        if ((allowed & CJGUI_LINUX_DROP_PNG_FILE) != 0 && offersUri) {
-            target = window->text_uri_list;
-        } else if ((allowed & CJGUI_LINUX_DROP_TEXT) != 0 && offersText && !offersUri) {
-            target = window->utf8_string;
-        } else if (window->xdnd_offered_count == 0u) {
-            // Very old sources omit the type list; keep the previous
-            // window-level behavior for them only.
-            target = (window->drop_mask & CJGUI_LINUX_DROP_PNG_FILE) != 0u
-                         ? window->text_uri_list : window->utf8_string;
-        }
-        if (cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
-            fprintf(stderr,
-                    "CJGUI_LINUX_XDND drop mask=0x%x allowed=0x%x offers_uri=%d offers_text=%d "
-                    "uri_list_target=%d\n",
-                    window->drop_mask, allowed, offersUri, offersText,
-                    target == window->text_uri_list);
-            fflush(stderr);
-        }
-        if (target == None) {
-            cjgui_linux_xdnd_finished(window, window->xdnd_source, 0);
-            return;
-        }
-        window->drop_target = target;
-        window->drop_request_active = 1;
-        window->drop_deadline_ms = cjgui_linux_now_ms() + CJGUI_LINUX_CLIPBOARD_TIMEOUT_MS;
-        XDeleteProperty(window->display, window->window, window->xdnd_property);
-        XConvertSelection(window->display, window->xdnd_selection, target,
-                          window->xdnd_property, window->window, (Time)client->data.l[2]);
-        XFlush(window->display);
+    if (client->message_type != window->xdnd_drop) return;
+    window->xdnd_source = None;
+    const uint32_t version = window->xdnd_version;
+    if (window->close_requested || !window->xdnd_positioned || window->drop.target.eventId != 0u ||
+        window->drop_format_provider == NULL) {
+        cjgui_linux_xdnd_finished(window, source, version, 0);
         return;
     }
-    if (client->message_type == window->xdnd_leave) {
-        if ((Window)client->data.l[0] == window->xdnd_source) {
-            if (cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
-                fprintf(stderr, "CJGUI_LINUX_XDND leave src=0x%lx\n", (unsigned long)window->xdnd_source);
-                fflush(stderr);
-            }
-            CjguiLinuxWindowEvent event;
-            cjgui_linux_event_init(&event, CJGUI_LINUX_WINDOW_EVENT_DROP_LEAVE,
-                                   cjgui_linux_event_time(window, 0));
-            cjgui_linux_deliver(window, &event, out_events, limit, out_count);
-            window->xdnd_source = None;
-            window->drop_request_active = 0;
-            window->drop_target = None;
-        }
+    int allowed = window->drop_format_provider(window->drop_format_user, window->drop_x,
+                                                 window->drop_y, 0u, NULL);
+    Atom atom = cjgui_linux_xdnd_target(window, allowed);
+    if (atom == None || XGetSelectionOwner(window->display, window->xdnd_selection) != source) {
+        cjgui_linux_xdnd_finished(window, source, version, 0);
         return;
     }
+    CjguiLinuxDropRequest drop = {0};
+    uint32_t format = atom == window->text_uri_list ? CJGUI_LINUX_DROP_PNG_FILE : CJGUI_LINUX_DROP_TEXT;
+    if (!window->drop_format_provider(window->drop_format_user, window->drop_x, window->drop_y,
+                                      format, &drop.target)) {
+        cjgui_linux_xdnd_finished(window, source, version, 0);
+        return;
+    }
+    drop.source = source;
+    drop.version = version;
+    drop.atom = atom;
+    drop.time = (Time)client->data.l[2];
+    drop.x = window->drop_x;
+    drop.y = window->drop_y;
+    drop.deadline_ms = cjgui_linux_now_ms() + CJGUI_LINUX_CLIPBOARD_TIMEOUT_MS;
+    Window root = RootWindow(window->display, window->screen);
+    // Like clipboard conversions, every drop gets a disposable X11 requestor.
+    // A reply after timeout can only address the retired window.
+    drop.requestor = XCreateWindow(window->display, root, 0, 0, 1, 1, 0, 0, InputOnly,
+                                   CopyFromParent, 0, NULL);
+    window->drop = drop;
+    CjguiLinuxWindowEvent begin;
+    cjgui_linux_event_init(&begin, CJGUI_LINUX_WINDOW_EVENT_DROP_BEGIN,
+                           cjgui_linux_event_time(window, drop.time));
+    begin.drop = drop.target;
+    if (!cjgui_linux_deliver(window, &begin, out_events, limit, out_count)) {
+        cjgui_linux_window_finish_drop(window, drop.target.eventId, 0);
+        return;
+    }
+    if (drop.requestor == None) {
+        cjgui_linux_xdnd_reject(window, "requestor_unavailable", out_events, limit, out_count);
+        return;
+    }
+    XConvertSelection(window->display, window->xdnd_selection, drop.atom, window->xdnd_property,
+                      drop.requestor, drop.time);
+    XFlush(window->display);
 }
 
 static void cjgui_linux_xdnd_check_timeout(CjguiLinuxWindow *window) {
-    if (window->drop_request_active == 0) return;
-    if (cjgui_linux_now_ms() < window->drop_deadline_ms) return;
-    window->drop_request_active = 0;
-    Window source = window->xdnd_source;
-    window->drop_target = None;
-    cjgui_linux_xdnd_finished(window, source, 0);
-    CjguiLinuxWindowEvent event;
-    cjgui_linux_event_init(&event, CJGUI_LINUX_WINDOW_EVENT_DROP_LEAVE,
-                           cjgui_linux_event_time(window, 0));
-    cjgui_linux_pending_push(window, &event);
+    if (window->drop.requestor != None && cjgui_linux_now_ms() >= window->drop.deadline_ms) {
+        uint32_t count = 0;
+        cjgui_linux_xdnd_reject(window, "selection_timeout", NULL, 0u, &count);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1333,14 +1432,22 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
                                      CjguiLinuxWindowEvent *out_events, uint32_t limit,
                                      uint32_t *out_count) {
     CjguiLinuxWindowEvent event;
+    if (cjgui_linux_motion_settings_event(&window->motion_settings, window->display, xevent)) return;
+    if (window->xic == NULL && xevent->type == PropertyNotify &&
+        xevent->xproperty.window == window->ime_root && xevent->xproperty.atom == window->ime_servers &&
+        xevent->xproperty.state == PropertyNewValue) {
+        window->ime_attach_pending = 1;
+    }
     // XIM 的协议事件（属性/客户端消息）也要经过 XFilterEvent，否则输入法
     // 内部状态与按键不同步；按键在各自的 case 里过滤，避免重复投递。
-    if (window->xic != NULL && xevent->type != KeyPress && xevent->type != KeyRelease) {
-        int filtered = XFilterEvent(xevent, None);
+    if ((window->xic != NULL || window->ime_attach_pending) &&
+        xevent->type != KeyPress && xevent->type != KeyRelease) {
+        int filtered = window->xic != NULL && XFilterEvent(xevent, None);
         // 输入法可以在服务端结束组合（Escape 被它抓走时客户端收不到按键），
         // 这里把回调累积的状态变化补发成 cancel/update。
         cjgui_linux_ime_flush(window, cjgui_linux_event_time(window, 0), out_events, limit,
                               out_count);
+        cjgui_linux_ime_reconcile(window);
         if (filtered) {
             return;
         }
@@ -1348,13 +1455,29 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
 
     switch (xevent->type) {
         case MapNotify: {
+            window->geometry_revision += 1u;
+            if (xevent->xmap.window != window->window) break;
             // A WM minimize/unmap is not a destroy: keep the session, swapchain
             // and accepted content. A later Map is the restore point; the
             // RESIZE forces a fresh swapchain and the EXPOSE repaints the
             // latest accepted scene without inventing a present while hidden.
             int resumed = (window->ever_mapped != 0 && window->mapped == 0);
+            int firstMap = (window->ever_mapped == 0);
             window->mapped = 1;
             window->ever_mapped = 1;
+            if (firstMap != 0) {
+                // 普通窗口的第一次 present 可能早于 X11 映射完成：真实窗口管理器
+                // 会先重父化再映射，竞态下 present 只能跳过。首帧未提交不是场景
+                // 失败，但必须在这里补一次 EXPOSE，让已接受场景在可绘制状态下重绘。
+                fprintf(stderr, "CJGUI_LINUX_WINDOW_STATE map=first %ux%u\n",
+                        window->logical_width, window->logical_height);
+                fflush(stderr);
+                cjgui_linux_event_init(&event, CJGUI_LINUX_WINDOW_EVENT_EXPOSE,
+                                       cjgui_linux_event_time(window, 0));
+                event.x = 0.0;
+                event.y = 0.0;
+                cjgui_linux_deliver(window, &event, out_events, limit, out_count);
+            }
             if (resumed != 0) {
                 fprintf(stderr, "CJGUI_LINUX_WINDOW_STATE map=restored %ux%u\n",
                         window->logical_width, window->logical_height);
@@ -1374,6 +1497,8 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
         }
 
         case UnmapNotify: {
+            window->geometry_revision += 1u;
+            if (xevent->xunmap.window != window->window) break;
             if (window->mapped != 0) {
                 window->mapped = 0;
                 fprintf(stderr, "CJGUI_LINUX_WINDOW_STATE map=unmapped\n");
@@ -1394,6 +1519,7 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
         }
 
         case ConfigureNotify: {
+            if (xevent->xconfigure.window != window->window) break;
             // 真实与合成（客户端自己请求导致的）ConfigureNotify 都处理：两者都描述
             // 服务端认可的几何，后到的会覆盖先到的。
             int pixel_width = xevent->xconfigure.width;
@@ -1401,6 +1527,7 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
             if (pixel_width <= 0 || pixel_height <= 0) {
                 break;   // 0 尺寸（收起/未映射）不作为新尺寸上报
             }
+            window->geometry_revision += 1u;
             uint32_t logical_width =
                 cjgui_linux_pixels_to_logical((uint32_t)pixel_width, window->scale_int);
             uint32_t logical_height =
@@ -1409,6 +1536,11 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
                            logical_height != window->logical_height);
             window->logical_width = logical_width;
             window->logical_height = logical_height;
+            // The local caret may not move when the X11 window moves. IBus
+            // translates this spot to root space when it receives the value.
+            if (window->ime_focused && window->ime_preedit_active) {
+                cjgui_linux_ime_replay_spot(window);
+            }
             if (changed == 0 && window->saw_configure != 0) {
                 break;   // 尺寸没变且服务端已确认过一次：不重复上报
             }
@@ -1438,8 +1570,7 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
         case ClientMessage: {
             if (xevent->xclient.message_type == window->wm_protocols &&
                 (Atom)xevent->xclient.data.l[0] == window->wm_delete_window) {
-                window->close_requested = 1;
-                cjgui_linux_event_init(&event, CJGUI_LINUX_WINDOW_EVENT_CLOSE,
+                cjgui_linux_event_init(&event, CJGUI_LINUX_WINDOW_EVENT_CLOSE_REQUEST,
                                        cjgui_linux_event_time(window, xevent->xclient.data.l[1]));
                 cjgui_linux_deliver(window, &event, out_events, limit, out_count);
             } else if (xevent->xclient.message_type == window->xdnd_enter ||
@@ -1528,18 +1659,20 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
         case KeyPress: {
             uint64_t time_ms = cjgui_linux_event_time(window, xevent->xkey.time);
             int composing_before = window->ime_preedit_active && window->ime_preedit_length > 0u;
+            XIC context = window->xic;
             int filtered = 0;
-            if (window->xic != NULL) {
+            if (context != NULL) {
                 // XIM 自己决定过滤窗口；传客户端窗口会让 IBus 的提交/翻页
                 // 转发事件走错路由（SDL 同样传 None）。
                 filtered = XFilterEvent(xevent, None);
             }
-            if (filtered) {
+            if (filtered || context != window->xic) {
                 // XFilterEvent 返回 True 表示输入法已消费这次按键。此时不能再
                 // lookup：IBus 会把当前 preedit 当作提交文本返回，
                 // 造成组合态提前落字。提交文本由未被过滤的按键取出（SDL 同序）。
-                CJGUI_IME_LOG("key filtered=1 composing_before=%d\n", composing_before);
+                CJGUI_IME_LOG("key filtered=%d composing_before=%d\n", filtered, composing_before);
                 cjgui_linux_ime_flush(window, time_ms, out_events, limit, out_count);
+                cjgui_linux_ime_reconcile(window);
                 break;
             }
             char committed[CJGUI_LINUX_WINDOW_EVENT_TEXT_CAPACITY];
@@ -1554,6 +1687,11 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
                 // 已选候选报成 XLookupKeySym 且不带正文（本机 ibus-libpinyin 反例）。
                 int n = Xutf8LookupString(window->xic, &xevent->xkey, committed,
                                           (int)sizeof(committed) - 1, &looked, &status);
+                if (context != window->xic) {
+                    cjgui_linux_ime_flush(window, time_ms, out_events, limit, out_count);
+                    cjgui_linux_ime_reconcile(window);
+                    break;
+                }
                 if (status == XBufferOverflow) {
                     // 整条拒绝而不是截断：提交文本拿不全时绝不提交半截。
                     fprintf(stderr,
@@ -1618,7 +1756,12 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
             break;
         }
         case KeyRelease: {
-            if (window->xic != NULL && XFilterEvent(xevent, None)) {
+            XIC context = window->xic;
+            int filtered = context != NULL && XFilterEvent(xevent, None);
+            if (filtered || context != window->xic) {
+                cjgui_linux_ime_flush(window, cjgui_linux_event_time(window, xevent->xkey.time),
+                    out_events, limit, out_count);
+                cjgui_linux_ime_reconcile(window);
                 break;
             }
             cjgui_linux_fill_key_text(window, &xevent->xkey, 0, &event);
@@ -1638,20 +1781,16 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
                                                              : CJGUI_LINUX_WINDOW_EVENT_FOCUS_OUT,
                                    time_ms);
             cjgui_linux_deliver(window, &event, out_events, limit, out_count);
-            if (window->xic != NULL) {
-                if (xevent->type == FocusIn) {
-                    XSetICFocus(window->xic);
-                    window->ime_focused = 1;
-                    CJGUI_IME_LOG("focus in -> XSetICFocus\n");
-                    cjgui_linux_window_set_ime_spot(window, window->ime_spot_x, window->ime_spot_y,
-                                                    window->ime_spot_height);
-                } else {
-                    XUnsetICFocus(window->xic);
-                    window->ime_focused = 0;
-                    CJGUI_IME_LOG("focus out -> XUnsetICFocus\n");
-                    // 失焦即结束本次组合：共同层把 preedit 当作已取消，不写正文。
-                    cjgui_linux_ime_clear_preedit(window);
-                    cjgui_linux_ime_flush(window, time_ms, out_events, limit, out_count);
+            cjgui_linux_ime_focus(window, xevent->type == FocusIn);
+            if (xevent->type == FocusOut) {
+                // 失焦即结束本次组合：共同层把 preedit 当作已取消，不写正文。
+                int had_preedit = window->ime_preedit_active || window->ime_last_active;
+                cjgui_linux_ime_clear_preedit(window);
+                cjgui_linux_ime_flush(window, time_ms, out_events, limit, out_count);
+                if (had_preedit && window->xic != NULL) {
+                    cjgui_linux_ime_drop_context(window);
+                    window->ime_attach_pending = 1;
+                    cjgui_linux_ime_reconcile(window);
                 }
             }
             break;
@@ -1659,10 +1798,8 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
 
         case SelectionNotify:
             if (xevent->xselection.selection == window->xdnd_selection) {
-                if (window->drop_request_active != 0) {
-                    (void)cjgui_linux_xdnd_finish_selection(window, &xevent->xselection,
-                                                            out_events, limit, out_count);
-                }
+                cjgui_linux_xdnd_finish_selection(window, &xevent->xselection,
+                                                   out_events, limit, out_count);
                 break;
             }
             if (xevent->xselection.selection != window->clipboard_atom) break;
@@ -1686,18 +1823,20 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
             break;
 
         case SelectionClear:
-            if (xevent->xselectionclear.selection == window->clipboard_atom) {
+            if (xevent->xselectionclear.selection == window->clipboard_atom &&
+                window->clipboard_owner &&
+                XGetSelectionOwner(window->display, window->clipboard_atom) != window->window) {
                 cjgui_linux_release_clipboard(window);
             }
             break;
 
         case DestroyNotify:
             if (xevent->xdestroywindow.window == window->window) {
-                // 窗口已经没了（WM 强杀等）。当作关闭请求上报，避免上层对着
-                // 一个不存在的窗口继续提交帧。
+                // The window is already gone. Retire the session without
+                // painting a close decision on an absent drawable.
                 window->window_destroyed = 1;
                 window->close_requested = 1;
-                cjgui_linux_event_init(&event, CJGUI_LINUX_WINDOW_EVENT_CLOSE,
+                cjgui_linux_event_init(&event, CJGUI_LINUX_WINDOW_EVENT_DESTROYED,
                                        cjgui_linux_event_time(window, 0));
                 cjgui_linux_deliver(window, &event, out_events, limit, out_count);
             }
@@ -1719,7 +1858,10 @@ static void cjgui_linux_drain_queue(CjguiLinuxWindow *window) {
         return;
     }
     uint32_t sink = 0;
-    while (XPending(window->display) > 0) {
+    // One X event can emit an IME update and a window event. Keep room
+    // for both plus a terminal rejection belonging to an earlier DropBegin.
+    while (window->pending_count < CJGUI_LINUX_PENDING_CAPACITY - 2u &&
+           XPending(window->display) > 0) {
         XEvent xevent;
         XNextEvent(window->display, &xevent);
         cjgui_linux_handle_event(window, &xevent, NULL, 0, &sink);
@@ -1967,6 +2109,7 @@ CjguiLinuxWindow *cjgui_linux_window_create(uint32_t width, uint32_t height, con
         return NULL;
     }
     window->window = xwindow;
+    cjgui_linux_motion_settings_start(&window->motion_settings, display, window->screen);
     window->logical_width = width > 0u ? width : 1u;
     window->logical_height = height > 0u ? height : 1u;
     {
@@ -2012,68 +2155,9 @@ CjguiLinuxWindow *cjgui_linux_window_create(uint32_t width, uint32_t height, con
         fprintf(stderr, "[cjgui-linux-window] setlocale(LC_CTYPE) failed; XIM may be unavailable\n");
     }
     XSetLocaleModifiers("");
-    window->xim = XOpenIM(display, NULL, NULL, NULL);
-    if (window->xim != NULL) {
-        XIMStyles *styles = NULL;
-        XIMStyle chosen = 0;
-        if (XGetIMValues(window->xim, XNQueryInputStyle, &styles, NULL) == NULL && styles != NULL) {
-            for (unsigned int i = 0u; i < styles->count_styles; i++) {
-                XIMStyle style = styles->supported_styles[i];
-                // 只选 preedit callbacks + status nothing：没有注册 status 回调时，
-                // 带 XIMStatusCallbacks 的 IC 会让 Xlib 在创建期解引用空回调。
-                if ((style & XIMPreeditCallbacks) && (style & XIMStatusNothing)) {
-                    chosen = style;
-                    break;
-                }
-            }
-            XFree(styles);
-        }
-        if (chosen != 0) {
-            window->ime_start_cb.client_data = (XPointer)window;
-            window->ime_start_cb.callback = (XIMProc)cjgui_linux_ime_preedit_start_cb;
-            window->ime_done_cb.client_data = (XPointer)window;
-            window->ime_done_cb.callback = (XIMProc)cjgui_linux_ime_preedit_done_cb;
-            window->ime_draw_cb.client_data = (XPointer)window;
-            window->ime_draw_cb.callback = (XIMProc)cjgui_linux_ime_preedit_draw_cb;
-            window->ime_caret_cb.client_data = (XPointer)window;
-            window->ime_caret_cb.callback = (XIMProc)cjgui_linux_ime_preedit_caret_cb;
-            // 回调必须用 XVaCreateNestedList 组成 preedit 子属性表；裸 vararg
-            // 嵌套会在 Xlib 内崩溃，顶层回调则会被 IM 拒绝。
-            XVaNestedList preedit = XVaCreateNestedList(
-                0, XNPreeditStartCallback, &window->ime_start_cb,
-                XNPreeditDoneCallback, &window->ime_done_cb,
-                XNPreeditDrawCallback, &window->ime_draw_cb,
-                XNPreeditCaretCallback, &window->ime_caret_cb, NULL);
-            window->xic = XCreateIC(window->xim,
-                                    XNInputStyle, chosen,
-                                    XNClientWindow, xwindow,
-                                    XNFocusWindow, xwindow,
-                                    XNPreeditAttributes, preedit,
-                                    NULL);
-            if (preedit != NULL) XFree(preedit);
-        }
-        if (window->xic == NULL) {
-            fprintf(stderr, "[cjgui-linux-window] XCreateIC(callbacks) failed; XIM disabled\n");
-            XCloseIM(window->xim);
-            window->xim = NULL;
-        } else {
-            window->ime_available = 1;
-            // 窗口映射时 WM 可能已把焦点给了我们；FocusIn 若在 IC 建好前就到达，
-            // 事件泵不会再补发一次。这里按当前输入焦点补设 IC 焦点，
-            // 否则 XFilterEvent 不会把按键交给输入法。
-            Window focus = None;
-            int revert = 0;
-            XGetInputFocus(display, &focus, &revert);
-            if (focus == xwindow || focus == PointerRoot || focus == None) {
-                XSetICFocus(window->xic);
-                window->ime_focused = 1;
-            }
-            CJGUI_IME_LOG("IC created style=0x%lx focus=0x%lx ime_focused=%d\n",
-                          (unsigned long)chosen, (unsigned long)focus, window->ime_focused);
-        }
-    } else {
-        fprintf(stderr, "[cjgui-linux-window] XOpenIM failed; ASCII input only\n");
-    }
+    cjgui_linux_ime_watch_servers(window);
+    window->ime_attach_pending = 1;
+    cjgui_linux_ime_reconcile(window);
 
     // 建窗返回后窗口在服务端确实存在且已映射：Vulkan 建 surface 不会踩空。
     return window;
@@ -2084,25 +2168,10 @@ void cjgui_linux_window_destroy(CjguiLinuxWindow *window) {
         return;
     }
     if (window->display != NULL) {
-        // Tear down the input context before the client window disappears.
-        // Destroying a still-focused XIC after its client window is already
-        // gone lets IBus race the focus-out path (observed as a heap abort in
-        // the XIM client on preview close). Unfocus, destroy IC, close IM,
-        // then destroy the window and display in that order.
-        if (window->xic != NULL) {
-            if (window->ime_focused) {
-                XUnsetICFocus(window->xic);
-                window->ime_focused = 0;
-            }
-            XDestroyIC(window->xic);
-            window->xic = NULL;
-        }
-        if (window->xim != NULL) {
-            XCloseIM(window->xim);
-            window->xim = NULL;
-        }
-        window->ime_available = 0;
-        window->ime_focused = 0;
+        // Stop lifecycle callbacks before retiring the input context. The
+        // context and its input method are released while the window exists.
+        window->ime_closing = 1;
+        cjgui_linux_ime_close(window);
         XSync(window->display, False);
         if (window->clipboard_requestor != None) {
             // The requestor is a separate InputOnly window; destroy it with
@@ -2110,6 +2179,7 @@ void cjgui_linux_window_destroy(CjguiLinuxWindow *window) {
             XDestroyWindow(window->display, window->clipboard_requestor);
             window->clipboard_requestor = None;
         }
+        cjgui_linux_window_finish_drop(window, window->drop.target.eventId, 0);
         if (window->window != None && window->window_destroyed == 0) {
             XDestroyWindow(window->display, window->window);
             window->window = None;
@@ -2213,7 +2283,8 @@ int cjgui_linux_window_pump(CjguiLinuxWindow *window, CjguiLinuxWindowEvent *out
         // 2) X11 队列。取满即停，剩余留在队列里等下次调用（不丢）。
         int had_x_events = 0;
         while (XPending(window->display) > 0) {
-            if (limit != 0u && count >= limit) {
+            if ((limit != 0u && count >= limit) ||
+                window->pending_count >= CJGUI_LINUX_PENDING_CAPACITY - 2u) {
                 break;
             }
             XEvent xevent;
@@ -2249,6 +2320,11 @@ int cjgui_linux_window_pump(CjguiLinuxWindow *window, CjguiLinuxWindowEvent *out
             return CJGUI_LINUX_WINDOW_OK;
         }
         uint64_t remaining = deadline - now;
+        if (window->drop.requestor != None) {
+            if (window->drop.deadline_ms <= now) continue;
+            uint64_t drop_wait = window->drop.deadline_ms - now;
+            if (drop_wait < remaining) remaining = drop_wait;
+        }
         int wait_ms = (remaining > 2147483647u) ? 2147483647 : (int)remaining;
 
         struct pollfd fds[2];
@@ -2318,6 +2394,10 @@ int cjgui_linux_window_size(CjguiLinuxWindow *window, uint32_t *out_width, uint3
 
 int cjgui_linux_window_is_mapped(CjguiLinuxWindow *window) {
     return (window != NULL) ? window->mapped : 0;
+}
+
+void cjgui_linux_window_reduce_motion(CjguiLinuxWindow *window, uint64_t *seq, int32_t *reduce) {
+    cjgui_linux_motion_settings_value(window ? &window->motion_settings : NULL, seq, reduce);
 }
 
 int cjgui_linux_window_close_requested(CjguiLinuxWindow *window) {
@@ -2413,15 +2493,17 @@ int cjgui_linux_window_wait_ready(CjguiLinuxWindow *window, uint64_t deadline_ns
 }
 
 #define CJGUI_LINUX_WAIT_MULTI_CAP 16u
+#define CJGUI_LINUX_WAIT_SERVICE_CAP 3u
 
 // One poll covers every registered window's X11 connection and wake pipe.
 // Unlike waiting on each window in turn, a quiet window cannot hide a ready
 // one behind its own timeout. Returns 1 (X11 ready), 2 (wake byte), 0
 // (deadline or no live window), -1 (X11 connection error).
 int cjgui_linux_window_wait_ready_multi(CjguiLinuxWindow **windows, uint32_t count,
-                                        uint64_t deadline_ns, uint64_t *out_idle_ns) {
+                                       uint64_t deadline_ns, uint64_t *out_idle_ns,
+                                       const struct pollfd *services, uint32_t service_count) {
     if (out_idle_ns != NULL) *out_idle_ns = 0u;
-    if (windows == NULL || count == 0u) return 0;
+    if (windows == NULL || count == 0u || service_count > CJGUI_LINUX_WAIT_SERVICE_CAP) return 0;
     if (count > CJGUI_LINUX_WAIT_MULTI_CAP) count = CJGUI_LINUX_WAIT_MULTI_CAP;
     const uint64_t started = cjgui_linux_wait_now_ns();
     int result = 0;
@@ -2446,7 +2528,7 @@ int cjgui_linux_window_wait_ready_multi(CjguiLinuxWindow **windows, uint32_t cou
         if ((remaining_ns % 1000000u) != 0u) remaining_ms += 1u;
         int wait_ms = (remaining_ms > 2147483647u) ? 2147483647 : (int)remaining_ms;
 
-        struct pollfd fds[CJGUI_LINUX_WAIT_MULTI_CAP * 2u];
+        struct pollfd fds[CJGUI_LINUX_WAIT_MULTI_CAP * 2u + CJGUI_LINUX_WAIT_SERVICE_CAP];
         for (uint32_t i = 0u; i < live; i += 1u) {
             fds[i].fd = ConnectionNumber(active[i]->display);
             fds[i].events = POLLIN;
@@ -2455,9 +2537,10 @@ int cjgui_linux_window_wait_ready_multi(CjguiLinuxWindow **windows, uint32_t cou
             fds[live + i].events = POLLIN;
             fds[live + i].revents = 0;
         }
+        for (uint32_t i = 0u; i < service_count; ++i) fds[live * 2u + i] = services[i];
         int ready;
         do {
-            ready = poll(fds, (nfds_t)(live * 2u), wait_ms);
+            ready = poll(fds, (nfds_t)(live * 2u + service_count), wait_ms);
         } while (ready < 0 && errno == EINTR);
         if (ready < 0) { result = -1; break; }
         if (ready == 0) { continue; }
@@ -2472,6 +2555,9 @@ int cjgui_linux_window_wait_ready_multi(CjguiLinuxWindow **windows, uint32_t cou
                 any_wake = 1;
             }
         }
+        for (uint32_t i = 0u; i < service_count; ++i) {
+            if (fds[live * 2u + i].revents != 0) any_wake = 1;
+        }
         if (any_error) { result = -1; break; }
         if (any_x11) { result = 1; break; }
         if (any_wake) { result = 2; break; }
@@ -2479,6 +2565,86 @@ int cjgui_linux_window_wait_ready_multi(CjguiLinuxWindow **windows, uint32_t cou
     }
     if (out_idle_ns != NULL) *out_idle_ns = cjgui_linux_wait_now_ns() - started;
     return result;
+}
+
+static int cjgui_linux_window_modal_events(CjguiLinuxWindow *window) {
+    if (!window || !window->display || window->close_requested) return -1;
+    uint32_t sink = 0u;
+    for (uint32_t i = 0u; i < 64u && XPending(window->display) > 0; ++i) {
+        // End the modal wait before taking an event that could overflow the
+        // normal queue. The owner resumes draining it in the normal pump.
+        if (window->pending_count >= CJGUI_LINUX_PENDING_CAPACITY - 2u) return -1;
+        XEvent event;
+        XNextEvent(window->display, &event);
+        switch (event.type) {
+            case KeyPress:
+            case KeyRelease:
+            case ButtonPress:
+            case ButtonRelease:
+            case MotionNotify:
+                continue;
+            default:
+                cjgui_linux_handle_event(window, &event, NULL, 0u, &sink);
+        }
+    }
+    for (uint32_t i = 0u; i < window->pending_count; ++i) {
+        uint32_t kind = window->pending[(window->pending_head + i) % CJGUI_LINUX_PENDING_CAPACITY].kind;
+        if (kind == CJGUI_LINUX_WINDOW_EVENT_CLOSE_REQUEST || kind == CJGUI_LINUX_WINDOW_EVENT_DESTROYED) {
+            return -1;
+        }
+    }
+    return XPending(window->display) > 0 ? 1 : 0;
+}
+
+int cjgui_linux_window_wait_modal(CjguiLinuxWindow *const *windows, uint32_t count,
+                                 const struct pollfd *services, uint32_t service_count, int timeout_ms) {
+    if (!windows || count == 0u || count > CJGUI_LINUX_WAIT_MULTI_CAP ||
+        service_count > CJGUI_LINUX_WAIT_SERVICE_CAP) return -1;
+    struct pollfd fds[CJGUI_LINUX_WAIT_SERVICE_CAP + 2u * CJGUI_LINUX_WAIT_MULTI_CAP];
+    for (uint32_t i = 0u; i < service_count; ++i) fds[i] = services[i];
+    int more_x11 = 0;
+    for (uint32_t i = 0u; i < count; ++i) {
+        int pending = cjgui_linux_window_modal_events(windows[i]);
+        if (pending < 0) return -1;
+        more_x11 |= pending;
+        fds[service_count + i] = (struct pollfd){.fd = ConnectionNumber(windows[i]->display), .events = POLLIN};
+        fds[service_count + count + i] = (struct pollfd){.fd = windows[i]->wake_read_fd, .events = POLLIN};
+    }
+    if (more_x11) return timeout_ms == 0 ? -1 : 1;
+
+    int ready = poll(fds, service_count + 2u * count, timeout_ms);
+    if (ready <= 0) return ready < 0 && errno == EINTR ? 0 : ready;
+    for (uint32_t i = 0u; i < count; ++i) {
+        short x11 = fds[service_count + i].revents;
+        if (x11 & (POLLERR | POLLHUP | POLLNVAL)) return -1;
+        if (fds[service_count + count + i].revents & POLLIN) cjgui_linux_drain_wake_pipe(windows[i]);
+        if (x11 & POLLIN) {
+            int pending = cjgui_linux_window_modal_events(windows[i]);
+            if (pending < 0 || (pending > 0 && timeout_ms == 0)) return -1;
+        }
+    }
+    return ready;
+}
+
+int cjgui_linux_window_focus(CjguiLinuxWindow *window) {
+    if (!cjgui_linux_window_is_mapped(window) || window->close_requested) return 0;
+    XSetInputFocus(window->display, window->window, RevertToParent, CurrentTime);
+    XFlush(window->display);
+    return 1;
+}
+
+int cjgui_linux_window_screen_bounds(CjguiLinuxWindow *window, int *x, int *y, int *width, int *height) {
+    if (!window || !window->display || window->window_destroyed || window->close_requested) return 0;
+    Window child = None;
+    if (!XTranslateCoordinates(window->display, window->window, RootWindow(window->display, window->screen),
+                               0, 0, x, y, &child)) return 0;
+    *width = (int)(window->logical_width * (uint32_t)window->scale_int);
+    *height = (int)(window->logical_height * (uint32_t)window->scale_int);
+    return 1;
+}
+
+uint64_t cjgui_linux_window_geometry_revision(const CjguiLinuxWindow *window) {
+    return window ? window->geometry_revision : 0u;
 }
 
 int cjgui_linux_window_set_title(CjguiLinuxWindow *window, const char *title) {
@@ -2505,21 +2671,22 @@ void cjgui_linux_window_set_drop_format_provider(CjguiLinuxWindow *window,
     window->drop_format_user = user;
 }
 
-void cjgui_linux_window_finish_drop(CjguiLinuxWindow *window, int success) {
-    if (window == NULL || !window->drop_finish_pending) return;
-    Window source = window->drop_finish_pending_source;
-    window->drop_finish_pending = 0;
-    window->drop_finish_pending_source = None;
-    cjgui_linux_xdnd_finished(window, source, success);
+int cjgui_linux_window_drop_ready(const CjguiLinuxWindow *window, uint64_t eventId) {
+    return window != NULL && eventId != 0u && window->drop.target.eventId == eventId &&
+           window->drop.requestor == None && !window->close_requested;
 }
 
-void cjgui_linux_window_set_drop_mask(CjguiLinuxWindow *window, uint32_t mask) {
-    if (window == NULL) return;
-    window->drop_mask = mask & (CJGUI_LINUX_DROP_TEXT | CJGUI_LINUX_DROP_PNG_FILE);
+void cjgui_linux_window_finish_drop(CjguiLinuxWindow *window, uint64_t eventId, int success) {
+    if (window == NULL || eventId == 0u || window->drop.target.eventId != eventId) return;
+    Window source = window->drop.source;
+    uint32_t version = window->drop.version;
+    cjgui_linux_xdnd_dispose_requestor(window);
+    memset(&window->drop, 0, sizeof(window->drop));
     if (cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
-        fprintf(stderr, "CJGUI_LINUX_XDND mask=0x%x\n", window->drop_mask);
-        fflush(stderr);
+        fprintf(stderr, "CJGUI_LINUX_XDND finished event=%llu source=0x%lx success=%d\n",
+                (unsigned long long)eventId, source, success != 0);
     }
+    cjgui_linux_xdnd_finished(window, source, version, success);
 }
 
 void cjgui_linux_window_sync(CjguiLinuxWindow *window) {
@@ -2531,6 +2698,8 @@ void cjgui_linux_window_sync(CjguiLinuxWindow *window) {
 
 void cjgui_linux_window_set_ime_spot(CjguiLinuxWindow *window, double x, double y, double height) {
     if (window == NULL) return;
+    if (window->ime_spot_valid && window->ime_spot_x == x && window->ime_spot_y == y &&
+        window->ime_spot_height == height) return;
     window->ime_spot_x = x;
     window->ime_spot_y = y;
     window->ime_spot_height = height;
@@ -2562,9 +2731,17 @@ int cjgui_linux_window_request_clipboard_format(CjguiLinuxWindow *window, int fo
         format != CJGUI_LINUX_CLIPBOARD_FORMAT_PNG) {
         return CJGUI_LINUX_WINDOW_INVALID;
     }
-    // 新请求丢弃上一次未取走的结果：它属于上一笔粘贴，不能当本次输入。
+    // SelectionClear can be queued behind the paste key. Consult the
+    // server before reading a local snapshot as the current selection.
     cjgui_linux_clipboard_clear_result(window);
-    if (window->clipboard_owner != 0 && window->clipboard_format == format) {
+    Window owner = XGetSelectionOwner(window->display, window->clipboard_atom);
+    if (owner != window->window && window->clipboard_owner) {
+        cjgui_linux_release_clipboard(window);
+    }
+    if (window->clipboard_request_active != 0) {
+        cjgui_linux_clipboard_abandon_request(window, 1, "superseded; requestor destroyed");
+    }
+    if (owner == window->window && window->clipboard_format == format) {
         if (format == CJGUI_LINUX_CLIPBOARD_FORMAT_PNG && window->clipboard_binary != NULL) {
             cjgui_linux_clipboard_set_binary(window, CJGUI_LINUX_CLIPBOARD_READ_READY,
                                              window->clipboard_binary,
@@ -2583,7 +2760,7 @@ int cjgui_linux_window_request_clipboard_format(CjguiLinuxWindow *window, int fo
         }
         return CJGUI_LINUX_WINDOW_OK;
     }
-    if (window->clipboard_owner != 0) {
+    if (owner == window->window) {
         // 自己持有另一种类型，不能把 TEXT 当作 PNG 或反向冒充。
         if (format == CJGUI_LINUX_CLIPBOARD_FORMAT_PNG) {
             cjgui_linux_clipboard_set_binary(window, CJGUI_LINUX_CLIPBOARD_READ_UNSUPPORTED,
@@ -2594,18 +2771,13 @@ int cjgui_linux_window_request_clipboard_format(CjguiLinuxWindow *window, int fo
         }
         return CJGUI_LINUX_WINDOW_OK;
     }
-    if (XGetSelectionOwner(window->display, window->clipboard_atom) == None) {
+    if (owner == None) {
         if (format == CJGUI_LINUX_CLIPBOARD_FORMAT_PNG) {
             cjgui_linux_clipboard_set_binary(window, CJGUI_LINUX_CLIPBOARD_READ_EMPTY, NULL, 0u);
         } else {
             cjgui_linux_clipboard_set_text(window, CJGUI_LINUX_CLIPBOARD_READ_EMPTY, NULL, 0u);
         }
         return CJGUI_LINUX_WINDOW_OK;
-    }
-    // A previous request owns a throwaway requestor window; retiring it
-    // destroys that identity so its answer can never complete this one.
-    if (window->clipboard_request_active != 0) {
-        cjgui_linux_clipboard_abandon_request(window, 1, "superseded; requestor destroyed");
     }
     int slot = cjgui_linux_clipboard_acquire_slot(window);
     if (slot < 0) {
@@ -2734,7 +2906,8 @@ int cjgui_linux_window_set_clipboard_format(CjguiLinuxWindow *window, int format
             return CJGUI_LINUX_WINDOW_CREATE_FAILED;
         }
         memcpy(binary, bytes, length);
-    } else if (bytes != NULL && length > 0u) {
+    } else {
+        if (bytes == NULL && length != 0u) return CJGUI_LINUX_WINDOW_INVALID;
         copy = (char *)malloc(length + 1u);
         if (copy == NULL) {
             // 状态枚举里没有 OOM：用 CREATE_FAILED 表达"本层资源不足"，并在
@@ -2744,7 +2917,7 @@ int cjgui_linux_window_set_clipboard_format(CjguiLinuxWindow *window, int format
             fflush(stderr);
             return CJGUI_LINUX_WINDOW_CREATE_FAILED;
         }
-        memcpy(copy, bytes, length);
+        if (length > 0u) memcpy(copy, bytes, length);
         copy[length] = '\0';
     }
     cjgui_linux_release_clipboard(window);
@@ -2779,7 +2952,8 @@ int cjgui_linux_window_get_clipboard(CjguiLinuxWindow *window, char *out_utf8, s
     out_utf8[0] = '\0';
 
     // 自己就是 owner：本地取，省一次 round-trip（也避开"请求自己"的极端情况）。
-    if (window->clipboard_owner != 0 && window->clipboard_text != NULL) {
+    Window owner = XGetSelectionOwner(window->display, window->clipboard_atom);
+    if (owner == window->window && window->clipboard_text != NULL) {
         size_t n = window->clipboard_length;
         if (n > capacity - 1u) {
             // 与外部 owner 分支同一政策：放不下就整笔拒绝，不交前缀。
@@ -2794,7 +2968,7 @@ int cjgui_linux_window_get_clipboard(CjguiLinuxWindow *window, char *out_utf8, s
         return (int)n;
     }
 
-    if (XGetSelectionOwner(window->display, window->clipboard_atom) == None) {
+    if (owner == None || owner == window->window) {
         return 0;   // 没有 owner：合法地"没有文本"，不是失败
     }
 

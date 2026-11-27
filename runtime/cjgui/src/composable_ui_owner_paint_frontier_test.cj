@@ -110,7 +110,7 @@ private func ownerPaintAcquireDrawable(window: CjguiComposableUiWindow, projecti
 @When[os == "macOS"]
 @Test
 func ownerPaintDoesNotReinstallOldBodyBetweenOriginalKeys(): Unit {
-    cjguiMacosOwnerTest({ => ownerPaintOriginalKeysBody() })
+    cjguiMacosOwnerTestOrDirect({ => ownerPaintOriginalKeysBody() })
 }
 
 private func ownerPaintOriginalKeysBody(): Unit {
@@ -206,7 +206,7 @@ private class OwnerRevisionPaintController <: CjguiComposableUiController &
 @When[os == "macOS"]
 @Test
 func ownerPaintUnchangedOwnerKeepsPaintFastPath(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = OwnerPaintFrontierController()
         let window = CjguiComposableUiWindow(controller,
             configuration: CjguiMacosApplicationWindowConfiguration(
@@ -232,7 +232,7 @@ func ownerPaintUnchangedOwnerKeepsPaintFastPath(): Unit {
 @When[os == "macOS"]
 @Test
 func ownerPaintFullContinuationAndExternalRebindNeedNoExtraInput(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = OwnerPaintFrontierController()
         let window = CjguiComposableUiWindow(controller,
             configuration: CjguiMacosApplicationWindowConfiguration(
@@ -271,7 +271,7 @@ func ownerPaintFullContinuationAndExternalRebindNeedNoExtraInput(): Unit {
 @When[os == "macOS"]
 @Test
 func ownerPaintOwnerRevisionOnlyCreatesFiniteFullDemand(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = OwnerRevisionPaintController()
         let window = CjguiComposableUiWindow(controller,
             configuration: CjguiMacosApplicationWindowConfiguration(

@@ -77,6 +77,55 @@ func testGridCanOmitTheHeaderRule(): Unit {
     @Assert(grid.children().size, 1)
 }
 
+@Test
+func testGridReservedRangeCoversDerivedNodes(): Unit {
+    let base: Int64 = 40
+    let rows: Array<Array<String>> = [["A", "B"], ["C"]]
+    let columns: Array<Int64> = [100, 100]
+    let style = CjguiComposableUiStyle()
+    for (header in [false, true]) {
+        let spec = CjguiGridSpec(columns, rows, headerRule: header)
+        let (first, last) = spec.reservedNodeIdRange(base).getOrThrow()
+        @Assert(first, base)
+        let grid = cjguiComposableGrid(base, "records", spec, style, style, style, style)
+        var highest = base
+        for (child in grid.children()) {
+            if (child.nodeId > highest) { highest = child.nodeId }
+            for (cell in child.children()) {
+                if (cell.nodeId > highest) { highest = cell.nodeId }
+            }
+        }
+        @Assert(last, highest)
+    }
+    let limit = CJGUI_COMPOSABLE_UI_FIRST_SCOPED_NODE_ID
+    let noRows = CjguiGridSpec(columns, Array<Array<String>>())
+    let noColumns = CjguiGridSpec(Array<Int64>(), rows, headerRule: false)
+    let ordinary = CjguiGridSpec(columns, rows)
+    let (_, lastEmpty) = noRows.reservedNodeIdRange(limit - 1).getOrThrow()
+    let (_, lastRow) = noColumns.reservedNodeIdRange(base).getOrThrow()
+    @Assert(lastEmpty, limit - 1)
+    @Assert(lastRow, noColumns.rowNodeId(base, 1))
+    @Assert(ordinary.reservedNodeIdRange(limit - 1).isNone(), true)
+    @Assert(ordinary.reservedNodeIdRange(Int64.Max).isNone(), true)
+    @Assert(ordinary.reservedNodeIdRange(-1).isNone(), true)
+}
+
+@Test
+func testGridSiblingCollisionNamesBothDeclarations(): Unit {
+    let spec = CjguiGridSpec([100, 100], [["Name", "Count"]])
+    let style = CjguiComposableUiStyle()
+    let root = cjguiComposableVertical(1, "root", style)
+    root.add(cjguiComposableGrid(40, "records", spec, style, style, style, style))
+    root.add(cjguiComposableTextInput(spec.cellNodeId(40, 0, 1),
+        "notes-input", "Notes", "Draft", 9, style))
+    let scene = CjguiComposableUiLayoutEngine.layout(root, CjguiComposableUiRect(0, 0, 440, 360), 1)
+    @Assert(scene.isValid(), false)
+    @Assert(scene.layoutError(), "duplicate_node_id")
+    @Assert(scene.layoutDiagnostic().contains("id=44 "), true)
+    @Assert(scene.layoutDiagnostic().contains("records-cell-0-1"), true)
+    @Assert(scene.layoutDiagnostic().contains("notes-input"), true)
+}
+
 // A style field that is accepted and then silently discarded is worse than one that is refused:
 // the grid used to drop the caller's height constraints, so a minHeight never reached the layout.
 @Test

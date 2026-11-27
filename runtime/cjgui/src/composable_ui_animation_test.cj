@@ -21,6 +21,36 @@ private func animTestCriticalSpring(): CjguiComposableUiAnimationSpec {
     return CjguiComposableUiAnimationSpec.spring(stiffness: 170.0, dampingRatio: 1.0)
 }
 
+@Test
+func animationOpacityRetargetOnlyDirtiesChangedPresentation(): Unit {
+    let driver = CjguiComposableUiAnimationDriver(1)
+    let spec = animTestLinearTween()
+    @Assert(driver.animateOpacity("label", 1, 0.0, spec: spec, nowMs: 0.0), true)
+    @Assert(driver.advance(50.0), true)
+    driver.markPresentationCommitted()
+
+    // The same active target still restarts this tween from the displayed value.
+    @Assert(driver.animateOpacity("label", 1, 0.0, spec: spec, nowMs: 50.0), true)
+    @Assert(driver.hasPendingPresentation(), false)
+    @Assert(driver.advance(100.0), true)
+    @Assert(driver.presentedFor("label") ?? -1.0, 0.25)
+    @Assert(driver.advance(150.0), true)
+    driver.markPresentationCommitted()
+    @Assert(driver.animateOpacity("label", 1, 0.0, spec: spec, nowMs: 160.0), true)
+    @Assert(driver.hasPendingPresentation(), false)
+    @Assert(driver.animateOpacity("label", 1, 0.0, spec: spec, nowMs: 159.0), false)
+
+    // An immediately visible change stays pending through a subsequent no-op,
+    // including when an earlier presentation receipt arrives late.
+    let before = driver.presentationRevision()
+    let immediate = CjguiComposableUiAnimationSpec.tween(durationMs: 0)
+    @Assert(driver.animateOpacity("label", 1, 0.75, spec: immediate, nowMs: 170.0), true)
+    @Assert(driver.animateOpacity("label", 1, 0.75, spec: immediate, nowMs: 171.0), true)
+    driver.markPresentationCommitted(revision: before)
+    @Assert(driver.hasPendingPresentation(), true)
+    @Assert(driver.presentedFor("label") ?? -1.0, 0.75)
+}
+
 private func animTestUnderdampedSpring(): CjguiComposableUiAnimationSpec {
     return CjguiComposableUiAnimationSpec.spring(stiffness: 900.0, dampingRatio: 0.25)
 }

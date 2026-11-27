@@ -17,6 +17,7 @@ foreign {
 
 private class HostStandardQuitOwner <: CjguiComposableUiController {
     var closeDecisions: Int64 = 0
+    var allowWindowClose = false
     var textAtClose = "unobserved"
     var text: String = ""
     var revision: Int64 = 1
@@ -41,7 +42,7 @@ private class HostStandardQuitOwner <: CjguiComposableUiController {
     public func requestWindowClose(): CjguiComposableUiDispatchResult {
         closeDecisions += 1
         textAtClose = text
-        return CjguiComposableUiDispatchResult(false)
+        return CjguiComposableUiDispatchResult(false, shouldClose: allowWindowClose)
     }
 }
 
@@ -51,7 +52,7 @@ private class HostStandardQuitOwner <: CjguiComposableUiController {
 @When[os == "macOS"]
 @Test
 func singleWindowLegacyStandardQuitRemainsConsumerOwned(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let title = "CJGUI single host standard quit"
         let owner = HostStandardQuitOwner()
         let host = CjguiMacosApplicationHost(owner, configuration:
@@ -122,6 +123,54 @@ func singleWindowLegacyStandardQuitRemainsConsumerOwned(): Unit {
     })
 }
 
+@When[os == "macOS"]
+@Test
+func singleWindowLegacyUnkeyedQuitRemainsConsumerOwned(): Unit {
+    cjguiMacosOwnerTestOrDirect({ =>
+        let owner = HostStandardQuitOwner()
+        owner.text = "keep this task"
+        let host = CjguiMacosApplicationHost(owner, configuration:
+            CjguiMacosApplicationWindowConfiguration("CJGUI legacy unkeyed quit", 400u32, 300u32))
+        @Assert(host.start(), true)
+        let window = host.window()
+        var noKey: UInt32 = 0u32
+        try {
+            let ready = MonoTime.now() + 5 * Duration.second
+            while (window.applicationExitPreflight().isNone() && MonoTime.now() < ready) {
+                let _ = host.pumpOneTurn()
+            }
+            @Assert(window.applicationExitPreflight().isSome(), true)
+            @Assert(unsafe { cjgui_internal_renderer_test_set_application_hidden(1u8, inout noKey) },
+                CJGUI_INTERNAL_RENDERER_OK)
+            @Assert(noKey, 1u32)
+            @Assert(unsafe { cjgui_internal_renderer_test_invoke_standard_quit_menu_item() },
+                CJGUI_INTERNAL_RENDERER_OK)
+            @Assert(unsafe { cjgui_internal_renderer_test_invoke_standard_quit_menu_item() },
+                CJGUI_INTERNAL_RENDERER_OK)
+            @Assert(host.requestApplicationExit(), false)
+            @Assert(host.isOpen(), true)
+            @Assert(window.consumeApplicationExitRequest(), false)
+            let _ = host.pumpOneTurn()
+            @Assert(window.consumeApplicationExitRequest(), true)
+            @Assert(window.consumeApplicationExitRequest(), false)
+            @Assert(owner.closeDecisions, 0)
+            @Assert(host.requestClose(), false)
+            @Assert(owner.closeDecisions, 1)
+            @Assert(owner.textAtClose, "keep this task")
+            @Assert(host.isOpen(), true)
+            owner.allowWindowClose = true
+            @Assert(host.requestClose(), true)
+            let close = MonoTime.now() + 5 * Duration.second
+            while (host.isOpen() && MonoTime.now() < close) { let _ = host.pumpOneTurn() }
+            @Assert(host.isOpen(), false)
+            @Assert(owner.closeDecisions, 2)
+        } finally {
+            host.close()
+            let _ = unsafe { cjgui_internal_renderer_test_set_application_hidden(0u8, inout noKey) }
+        }
+    })
+}
+
 private class HostStandardQuitPolicy <: CjguiMacosApplicationExitDecisionProvider & CjguiMacosApplicationExitDecisionLifecycle {
     let owner: HostStandardQuitOwner
     var calls: Int64 = 0
@@ -155,7 +204,7 @@ private class HostStandardQuitPolicy <: CjguiMacosApplicationExitDecisionProvide
 @When[os == "macOS"]
 @Test
 func singleWindowOptInQuitSettlesLastTextBeforePolicyAndRejectsSafely(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let owner = HostStandardQuitOwner()
         let policy = HostStandardQuitPolicy(owner)
         let host = CjguiMacosApplicationHost(owner, configuration:
@@ -234,7 +283,7 @@ func singleWindowOptInQuitSettlesLastTextBeforePolicyAndRejectsSafely(): Unit {
 @When[os == "macOS"]
 @Test
 func singleWindowProgrammaticExitSettlesTextBeforePolicyAndPreservesReentry(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let owner = HostStandardQuitOwner()
         let policy = HostStandardQuitPolicy(owner)
         let host = CjguiMacosApplicationHost(owner, configuration:
@@ -299,7 +348,7 @@ func singleWindowProgrammaticExitSettlesTextBeforePolicyAndPreservesReentry(): U
 @When[os == "macOS"]
 @Test
 func singleWindowOptInLocalCloseSettlesTextBeforeWindowPolicy(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let owner = HostStandardQuitOwner()
         let policy = HostStandardQuitPolicy(owner)
         let host = CjguiMacosApplicationHost(owner, configuration:
@@ -350,7 +399,7 @@ func singleWindowOptInLocalCloseSettlesTextBeforeWindowPolicy(): Unit {
 @When[os == "macOS"]
 @Test
 func singleWindowUnkeyedQuitDoesNotBorrowLegacySiblingOwner(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let legacy = CjguiMacosApplicationHost(HostStandardQuitOwner(), configuration:
             CjguiMacosApplicationWindowConfiguration("CJGUI legacy sibling", 400u32, 300u32))
         let owner = HostStandardQuitOwner()
@@ -384,6 +433,7 @@ func singleWindowUnkeyedQuitDoesNotBorrowLegacySiblingOwner(): Unit {
             @Assert(unsafe { cjgui_internal_renderer_test_invoke_standard_quit_menu_item() }, CJGUI_INTERNAL_RENDERER_OK)
             let _ = opted.pumpOneTurn()
             @Assert(policy.calls, 0)
+            @Assert(legacy.window().consumeApplicationExitRequest(), false)
             @Assert(opted.isOpen() && legacy.isOpen(), true)
             legacy.close()
             @Assert(legacy.isOpen(), false)
@@ -393,6 +443,13 @@ func singleWindowUnkeyedQuitDoesNotBorrowLegacySiblingOwner(): Unit {
             }
             @Assert(policy.calls, 1)
             @Assert(opted.isOpen(), true)
+            policy.allowed = true
+            @Assert(opted.requestApplicationExit(), true)
+            let closeDeadline = MonoTime.now() + 5 * Duration.second
+            while (opted.isOpen() && MonoTime.now() < closeDeadline) { let _ = opted.pumpOneTurn() }
+            @Assert(opted.isOpen(), false)
+            @Assert(policy.calls, 2)
+            @Assert(policy.commits, 1)
         } finally {
             internalRendererCompleteApplicationExitRequest()
             let _ = unsafe { cjgui_internal_renderer_test_set_application_hidden(0u8, inout noKey) }
@@ -405,7 +462,7 @@ func singleWindowUnkeyedQuitDoesNotBorrowLegacySiblingOwner(): Unit {
 @When[os == "macOS"]
 @Test
 func singleWindowFailedStartAndRepeatCloseKeepSiblingLifecycle(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let liveOwner = HostStandardQuitOwner()
         let livePolicy = HostStandardQuitPolicy(liveOwner)
         let live = CjguiMacosApplicationHost(liveOwner, configuration:

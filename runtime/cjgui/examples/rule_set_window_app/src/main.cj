@@ -2167,7 +2167,8 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
                     CjguiRetentionIntegerEditComposite.STEP_DOWN_ACTION,
                     CjguiRetentionIntegerEditComposite.STEP_UP_ACTION,
                     feedbackNodeId: detailValidationNodeId(recordId, fieldIndex),
-                    enabled: recordId >= 0, readOnly: false, feedback: field.validationError)
+                    enabled: recordId >= 0, readOnly: false,
+                    feedback: retentionValidationMessage(field.validationError))
                 let stepPreset = CjguiNumericStepperPreset("primary",
                     detailPresetNodeId(recordId, fieldIndex), preset.label, preset.value,
                     actionName: CjguiRetentionIntegerEditComposite.PRESET_ACTION,
@@ -2233,7 +2234,7 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             retentionDescriptor.resourceId, recordId,
             CjguiRetentionIntegerEditComposite.STEP_DOWN_ACTION,
             CjguiRetentionIntegerEditComposite.STEP_UP_ACTION,
-            enabled: recordId >= 0, readOnly: false, feedback: retention.validationError)
+            enabled: recordId >= 0, readOnly: false)
         let stepPreset = CjguiNumericStepperPreset("primary", detailPresetNodeId(recordId, retentionIndex),
             preset.label, preset.value, actionName: CjguiRetentionIntegerEditComposite.PRESET_ACTION,
             writerOperation: "EDIT_DRAFT_TEXT", bindingResourceId: retentionDescriptor.resourceId,
@@ -2245,18 +2246,10 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
                 preset: compactInputStyle))
         column.add(compositeRow)
         if (retention.validationError.size > 0) {
-            // Presentation wording derived from the owner's machine reason; the
-            // declared numeric bound itself still lives only in the field
-            // declaration the domain validates.
-            let message = if (retention.validationError.contains("range") || retention.validationError
-                .contains("count")) {
-                "${retentionDescriptor.label}超出允许范围"
-            } else {
-                "请检查${retentionDescriptor.label}"
-            }
             column.add(
                 cjguiComposableText(detailValidationNodeId(recordId, retentionIndex),
-                    "compact-error-retentionCount", message, validationStyle,
+                    "compact-error-retentionCount", retentionValidationMessage(retention.validationError),
+                    validationStyle,
                     resourceId: retentionDescriptor.resourceId, fieldId: retentionDescriptor.fieldId,
                     displayValueRole: "validation", operationResourceId: recordId))
         }
@@ -2265,6 +2258,17 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             validationStyle))
 
         return column
+    }
+
+    /// Display wording for the owner-published machine reason.
+    private func retentionValidationMessage(reason: String): String {
+        return match (reason) {
+            case "" => ""
+            case "retention_count_required" => "请先填写保留天数，再应用规则"
+            case "retention_count_out_of_range" => "保留天数超出允许范围"
+            case "retention_count_invalid" => "请填写整数保留天数"
+            case _ => "请检查保留天数"
+        }
     }
 
     private func compactBoundField(form: CjguiSharedFormSnapshot, binding: CjguiSharedFormBinding,
@@ -5535,7 +5539,7 @@ func generatedCapabilitiesPublishFieldContracts(): Unit {
     let controller = CjguiRuleSetComposableController(domain)
     let payload = controller.generatedUiRegion().capabilitiesPayload()
     @Assert(payload.contains("FIELD retentionCount INTEGER resource=81003 " +
-        "writer=EDIT_DRAFT_TEXT required=0 min=1 max=90 maxlen=0 callable=1"), true)
+        "writer=EDIT_DRAFT_TEXT required=1 min=1 max=90 maxlen=0 callable=1"), true)
     @Assert(payload.contains("FIELD enabled BOOLEAN resource=81002 writer=EDIT_DRAFT_BOOLEAN"), true)
     @Assert(payload.contains("FIELD label TEXT resource=81001 writer=EDIT_DRAFT_TEXT"), true)
     @Assert(payload.contains("FIELD excludedType TEXT resource=81004"), true)
@@ -5555,7 +5559,7 @@ func generatedCapabilitiesFollowTheDeclaredRetentionBoundary(): Unit {
     let controller = CjguiRuleSetComposableController(domain)
     let payload = controller.generatedUiRegion().capabilitiesPayload()
     @Assert(payload.contains("FIELD retentionCount INTEGER resource=81003 " +
-        "writer=EDIT_DRAFT_TEXT required=0 min=365 max=730 maxlen=0 callable=1"), true)
+        "writer=EDIT_DRAFT_TEXT required=1 min=365 max=730 maxlen=0 callable=1"), true)
 }
 
 // --- B1: the shared retention integer-edit composite -------------------------

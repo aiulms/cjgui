@@ -33,9 +33,16 @@ public let CJGUI_COMPOSITION_NODE_COMPOSE: String = "composition"
 public let CJGUI_COMPOSITION_NODE_CHILDREN: String = "children"
 
 public let CJGUI_COMPOSITION_PRESENTATION_TEXT: String = "text"
+public let CJGUI_COMPOSITION_PRESENTATION_MULTILINE: String = "multiline"
 public let CJGUI_COMPOSITION_PRESENTATION_SELECT: String = "select"
 public let CJGUI_COMPOSITION_PRESENTATION_RADIO: String = "radio"
 public let CJGUI_COMPOSITION_PRESENTATION_SEGMENTED: String = "segmented"
+
+func cjguiCompositionTextNodeKind(presentation: String): Int64 {
+    if (presentation == CJGUI_COMPOSITION_PRESENTATION_MULTILINE) { return CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT }
+    if (presentation == CJGUI_COMPOSITION_PRESENTATION_TEXT) { return CJGUI_COMPOSABLE_UI_TEXT_INPUT }
+    return -1
+}
 
 public let CJGUI_COMPOSITION_MAX_PARAMETERS: Int64 = 8
 public let CJGUI_COMPOSITION_MAX_ELEMENTS: Int64 = 24
@@ -347,12 +354,15 @@ private func cjguiCompositionTemplateIssue(node: CjguiCompositionTemplateNode,
         }
         if (node.children.size > 0) { return "composition_leaf_children:${node.key}" }
     }
+    if (node.presentation == CJGUI_COMPOSITION_PRESENTATION_MULTILINE && kind != CJGUI_COMPOSITION_NODE_ELEMENT) {
+        return "composition_multiline_requires_text_field:${node.key}"
+    }
     if (kind == CJGUI_COMPOSITION_NODE_ELEMENT) {
         if (!elementKeys.contains(node.elementKey)) {
             return "composition_unknown_element:${node.elementKey}"
         }
         let presentation = node.presentation
-        if (presentation != CJGUI_COMPOSITION_PRESENTATION_TEXT &&
+        if (cjguiCompositionTextNodeKind(presentation) < 0 &&
             presentation != CJGUI_COMPOSITION_PRESENTATION_SELECT &&
             presentation != CJGUI_COMPOSITION_PRESENTATION_RADIO &&
             presentation != CJGUI_COMPOSITION_PRESENTATION_SEGMENTED) {
@@ -374,6 +384,13 @@ private func cjguiCompositionTemplateIssue(node: CjguiCompositionTemplateNode,
             }
             if (let None <- catalog.choiceOptionsFor(element.fieldId)) {
                 return "composition_choice_binding_missing:${element.fieldId}"
+            }
+        }
+        if (presentation == CJGUI_COMPOSITION_PRESENTATION_MULTILINE) {
+            let element = definition.elementFor(node.elementKey).getOrThrow()
+            let isTextField = catalog.fieldFor(element.fieldId).map({ field => field.editorKind == "TEXT" }) ?? false
+            if (element.role != CJGUI_COMPOSITE_ELEMENT_FIELD || !isTextField) {
+                return "composition_multiline_requires_text_field:${node.elementKey}"
             }
         }
     }
@@ -1348,6 +1365,28 @@ class CjguiRuntimeCompositionFactory <: CjguiCompositeComponentFactory {
                 fieldId: element.fieldId, operationActionName: element.writerOperation,
                 operationResourceId: element.ownerTargetResourceId, displayValueRole: "draft",
                 interactionStyle: interaction)
+        }
+        if (element.runtimeTextNodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) {
+            let editor = cjguiComposableFieldTextInput(element.nodeId, element.semanticId, element.label,
+                element.draftText, element.bindingResourceId, style, true, enabled: element.ownerAvailable,
+                readOnly: element.fieldReadOnly, fieldId: element.fieldId, operationActionName: element.writerOperation,
+                operationResourceId: element.ownerTargetResourceId, interactionStyle: interaction)
+            editor.semanticLabel = element.label
+            editor.semanticHelp = element.blockedReason
+            if (let Some(feedback) <- context.formFeedback()) {
+                if (feedback.ownerResourceId == element.ownerTargetResourceId) {
+                    if (let Some(field) <- feedback.fieldFor(element.fieldId)) {
+                        if (let Some(descriptor) <- feedback.descriptorFor(element.fieldId)) {
+                            if (field.resourceId == element.bindingResourceId && descriptor.resourceId == field.resourceId) {
+                                editor.semanticHelp = cjguiComposableFormFieldHelp(descriptor, field,
+                                    validationDisplayMessage: field.validationError, enabled: element.ownerAvailable,
+                                    readOnly: element.fieldReadOnly, unavailableReason: element.blockedReason)
+                            }
+                        }
+                    }
+                }
+            }
+            return editor
         }
         return cjguiComposableTextInput(element.nodeId, element.semanticId, element.label, element.draftText,
             element.bindingResourceId, style, enabled: element.ownerAvailable, fieldId: element.fieldId,

@@ -1686,6 +1686,269 @@ END
     @Assert(region.fieldsPayload("rule${aId}"), "")
 }
 
+@Test
+func rulesScopedFormReportsOwnerVersionsAndRecordActions(): Unit {
+    let domain = CjguiRuleSetEditingDomain.newUntitled()
+    @Assert(domain.createRecordFromHuman("甲", true, 7, "cache", "scoped-feedback-a").applied, true)
+    let aId = domain.selectedRecordId()
+    @Assert(domain.createRecordFromHuman("乙", false, 9, "temp", "scoped-feedback-b").applied, true)
+    let bId = domain.selectedRecordId()
+    let controller = CjguiGeneratedRejectionSceneController(domain)
+    let region = controller.generatedRegion()
+    let structure = """
+GENERATED_UI_STRUCTURE 1
+NODE 0 root vertical
+NODE 1 rule${aId} retentionIntegerEdit
+NODE 1 rule${bId} retentionIntegerEdit
+END
+"""
+    @Assert(region.submitStructure(structure, 0).candidateAccepted, true)
+    let _ = buildGeneratedLayoutScene(controller, region)
+    @Assert(region.prepareSceneRefresh(), true)
+    region.commitSceneRefresh()
+    let retentionId = CjguiRuleSetEditingDomain.formRetentionResourceId
+    @Assert(domain.editTextForCollectionItemFromHuman(bId, retentionId, "100", 3, 3).applied, true)
+    let (snapshot, _) = domain.formStateForRecord(bId).getOrThrow()
+    let payload = region.fieldsPayload("rule${bId}")
+    @Assert(payload.contains("FORM_STATE KNOWN 1 CONSISTENT 1 VERSION ${snapshot.contextVersion} " +
+        "DRAFT_VERSION ${snapshot.draftVersion} APPLIED_VERSION ${snapshot.appliedConfigVersion} CAN_APPLY 0"), true)
+    @Assert(payload.contains("FIELD retentionCount ${retentionId} DRAFT_HEX 313030 APPLIED_HEX 39"), true)
+    @Assert(payload.contains("ACTION_STATE APPLY_DRAFT AVAILABLE 0 " +
+        "REASON_HEX 726574656E74696F6E5F636F756E745F6F75745F6F665F72616E6765 TARGET ${bId} STATE_VERSION ${snapshot.contextVersion}"), true)
+    @Assert(payload.contains("ACTION_STATE SET_DETAIL_LAYOUT_"), false)
+    @Assert(payload.contains("FOCUS unknown"), true)
+    @Assert(region.capabilitiesPayload().contains("ACTION SET_DETAIL_LAYOUT_STANDARD"), true)
+    let other = region.fieldsPayload("rule${aId}")
+    @Assert(other.contains("CAN_APPLY 1"), true)
+    @Assert(other.contains("FIELD retentionCount ${retentionId} DRAFT_HEX 37 APPLIED_HEX 37"), true)
+    @Assert(region.fieldsPayload("rule999999"), "")
+    @Assert(domain.version(), snapshot.contextVersion)
+
+    let refused = domain.executeFromExternal(CjguiSharedOperationActionInvocation("APPLY_DRAFT",
+        snapshot.contextVersion, ArrayList<Int64>([bId]), ArrayList<CjguiSharedOperationActionArgument>([
+            CjguiSharedOperationActionArgument("expectedDraftVersion",
+                CjguiSharedOperationValue.integer(snapshot.draftVersion))
+        ])))
+    @Assert(refused.applied, false)
+    @Assert(refused.reason, "invalid_draft")
+    let after = region.fieldsPayload("rule${bId}")
+    @Assert(after.contains("FIELD retentionCount ${retentionId} DRAFT_HEX 313030 APPLIED_HEX 39"), true)
+    @Assert(after.contains("VALIDATION_STATE invalid VALIDATION_MESSAGE_HEX 726574656E74696F6E5F636F756E745F6F75745F6F665F72616E6765"), true)
+}
+
+@Test
+func rulesScopedValidationUsesCurrentOwnerFactBeforeErrorIsShown(): Unit {
+    let domain = CjguiRuleSetEditingDomain.newUntitled()
+    @Assert(domain.createRecordFromHuman("有效名称", true, 7, "cache", "validation-fact").applied, true)
+    let owner = domain.selectedRecordId()
+    let labelId = CjguiRuleSetEditingDomain.formLabelResourceId
+    let controller = CjguiGeneratedRejectionSceneController(domain)
+    let region = controller.generatedRegion()
+    let instance = "rule${owner}"
+    @Assert(region.submitStructure("GENERATED_UI_STRUCTURE 1\nNODE 0 root vertical\n" +
+        "NODE 1 ${instance} retentionIntegerEdit\nEND\n", 0).candidateAccepted, true)
+    let _ = buildGeneratedLayoutScene(controller, region)
+    @Assert(region.prepareSceneRefresh(), true)
+    region.commitSceneRefresh()
+
+    @Assert(domain.editTextForCollectionItemFromHuman(owner, labelId, "", 0, 0).applied, true)
+    let beforeApply = domain.formSnapshotForRecord(owner).getOrThrow()
+    @Assert(beforeApply.fieldForResourceId(labelId).validationError, "")
+    @Assert(beforeApply.canApply, false)
+    let labelLine = rulesLabelFieldLine(region.fieldsPayload(instance))
+    @Assert(labelLine.contains("DRAFT_HEX - APPLIED_HEX "), true)
+    @Assert(labelLine.contains(" ERROR none "), true)
+    @Assert(labelLine.contains("VALIDATION_STATE invalid VALIDATION_MESSAGE_HEX " +
+        "72756C655F6C6162656C5F7265717569726564 VALIDATION_VERSION ${beforeApply.contextVersion}"), true)
+    @Assert(domain.formSnapshotForRecord(owner).getOrThrow().fieldForResourceId(labelId).validationError, "")
+
+    let refused = domain.executeFromExternal(CjguiSharedOperationActionInvocation("APPLY_DRAFT",
+        beforeApply.contextVersion, ArrayList<Int64>([owner]), ArrayList<CjguiSharedOperationActionArgument>([
+            CjguiSharedOperationActionArgument("expectedDraftVersion",
+                CjguiSharedOperationValue.integer(beforeApply.draftVersion))
+        ])))
+    @Assert(refused.applied, false)
+    @Assert(refused.reason, "invalid_draft")
+    let afterRefusal = domain.formSnapshotForRecord(owner).getOrThrow()
+    @Assert(afterRefusal.appliedConfigVersion, beforeApply.appliedConfigVersion)
+    @Assert(afterRefusal.fieldForResourceId(labelId).appliedValue.displayText(), "有效名称")
+    @Assert(afterRefusal.fieldForResourceId(labelId).validationError, "rule_label_required")
+
+    @Assert(domain.editTextForCollectionItemFromHuman(owner, labelId, "修正名称", 0, 0).applied, true)
+    let repaired = domain.formSnapshotForRecord(owner).getOrThrow()
+    @Assert(repaired.fieldForResourceId(labelId).validationError, "")
+    @Assert(repaired.canApply, true)
+    let repairedLabelLine = rulesLabelFieldLine(region.fieldsPayload(instance))
+    @Assert(repairedLabelLine.contains("VALIDATION_STATE valid VALIDATION_MESSAGE_HEX - " +
+        "VALIDATION_VERSION ${repaired.contextVersion}"), true)
+    @Assert(domain.applyDraftForCollectionItemFromHuman(owner, repaired.draftVersion,
+        repaired.baseAppliedConfigVersion).applied, true)
+    @Assert(domain.snapshot().recordById(owner).label, "修正名称")
+}
+
+@Test
+func generatedValidationKeepsLegacyIssuesAndLeavesUnevaluatedFieldsUnknown(): Unit {
+    let catalog = CjguiGeneratedUiCapabilityCatalog()
+    @Assert(catalog.registerField(CjguiGeneratedUiFieldSpec("label", "名称", "TEXT", 1)), true)
+    @Assert(catalog.registerField(CjguiGeneratedUiFieldSpec("notes", "备注", "TEXT", 2)), true)
+    let declarations = CjguiSharedFormBinding(ArrayList<CjguiSharedFormFieldDescriptor>([
+        CjguiSharedFormFieldDescriptor(1, "label", "名称", "TEXT"),
+        CjguiSharedFormFieldDescriptor(2, "notes", "备注", "TEXT")
+    ]))
+    let fields = ArrayList<CjguiSharedFormFieldProjection>([
+        CjguiSharedFormFieldProjection(1, "label", CjguiSharedOperationValue.string("原名"), "", "", 0, false, 0, 0),
+        CjguiSharedFormFieldProjection(2, "notes", CjguiSharedOperationValue.string(""), "?", "bad_note", 0, false, 0, 0)
+    ])
+    let snapshot = CjguiSharedFormSnapshot(1, 0, 0, 0, fields, false, "")
+    let feedback = CjguiGeneratedUiFormFeedback(snapshot, declarations, 5,
+        HashMap<String, CjguiSharedAvailability>(), HashMap<String, CjguiSharedAvailability>())
+    let payload = cjguiGeneratedUiFormFeedbackPayload(catalog, feedback, None)
+    let labelLine = rulesLabelFieldLine(payload)
+    @Assert(labelLine.contains(" ERROR none "), true)
+    @Assert(labelLine.contains("VALIDATION_STATE unknown VALIDATION_MESSAGE_HEX - VALIDATION_VERSION -1"), true)
+    @Assert(payload.contains("VALIDATION_STATE invalid VALIDATION_MESSAGE_HEX 6261645F6E6F7465 VALIDATION_VERSION 1"), true)
+}
+
+private func rulesLabelFieldLine(payload: String): String {
+    for (line in payload.split("\n")) {
+        if (line.startsWith("FIELD label ")) { return line }
+    }
+    return ""
+}
+
+@Test
+func rulesOwnerFieldsDistinguishAmbiguousFromMissing(): Unit {
+    let domain = CjguiRuleSetEditingDomain.newUntitled()
+    @Assert(domain.createRecordFromHuman("甲", true, 7, "cache", "owner-field-a").applied, true)
+    let aId = domain.selectedRecordId()
+    @Assert(domain.createRecordFromHuman("乙", true, 9, "cache", "owner-field-b").applied, true)
+    let bId = domain.selectedRecordId()
+    let controller = CjguiGeneratedRejectionSceneController(domain)
+    let region = controller.generatedRegion()
+    let structure = """
+GENERATED_UI_STRUCTURE 1
+NODE 0 root vertical
+NODE 1 rule${aId} retentionIntegerEdit
+NODE 1 rule${bId} retentionIntegerEdit
+NODE 1 retentionEdit retentionIntegerEdit
+END
+"""
+    @Assert(region.submitStructure(structure, 0).candidateAccepted, true)
+    let _ = buildGeneratedLayoutScene(controller, region)
+    @Assert(region.prepareSceneRefresh(), true)
+    region.commitSceneRefresh()
+    let authorization = CjguiSharedOperationExternalAuthorization("scoped read test", "scoped-read-test",
+        ArrayList<CjguiSharedOperationExternalActionScope>([
+            CjguiSharedOperationExternalActionScope("GET_GENERATED_UI", ArrayList<Int64>(), true)
+        ]))
+    let connection = CjguiSharedOperationExternalConnection(domain, authorization)
+    let _ = connection.enableGeneratedUiProvider(region)
+    let prefix = "PROTOCOL CJGUI_SHARED_OPERATION/2\nAUTH scoped-read-test\nGET_GENERATED_UI_FIELDS "
+    @Assert(connection.dispatchPayload(prefix + "OWNER ${aId}").contains("KIND GENERATED_UI_FIELDS"), true)
+    @Assert(connection.dispatchPayload(prefix + "OWNER 999999").contains("ERROR unknown_owner"), true)
+    @Assert(connection.dispatchPayload(prefix + "OWNER ${bId}").contains("ERROR ambiguous_owner"), true)
+    @Assert(connection.dispatchPayload(prefix + "INSTANCE rule${bId}").contains("KIND GENERATED_UI_FIELDS"), true)
+    @Assert(connection.dispatchPayload(prefix + "INSTANCE notAccepted").contains("ERROR unknown_instance"), true)
+    let limited = CjguiSharedOperationExternalConnection(domain,
+        CjguiSharedOperationExternalAuthorization("one owner", "scoped-read-test",
+            ArrayList<CjguiSharedOperationExternalActionScope>([
+                CjguiSharedOperationExternalActionScope("GET_GENERATED_UI", ArrayList<Int64>([aId]), false)
+            ])))
+    let _ = limited.enableGeneratedUiProvider(region)
+    @Assert(limited.dispatchPayload(prefix + "OWNER ${bId}").contains("ERROR unauthorized_resource"), true)
+    @Assert(limited.dispatchPayload(prefix + "INSTANCE rule${bId}").contains("ERROR unauthorized_resource"), true)
+    @Assert(region.fieldsPayload("rule${bId}", authorizedOwner: aId), "")
+
+    let withoutExtra = structure.replace("NODE 1 retentionEdit retentionIntegerEdit\n", "")
+    @Assert(region.submitStructure(withoutExtra, 1).candidateAccepted, true)
+    let _ = buildGeneratedLayoutScene(controller, region)
+    @Assert(region.prepareSceneRefresh(), true)
+    region.commitSceneRefresh()
+    @Assert(connection.dispatchPayload(prefix + "INSTANCE retentionEdit").contains("ERROR unknown_instance"), true)
+    @Assert(connection.dispatchPayload(prefix + "OWNER ${bId}").contains("KIND GENERATED_UI_FIELDS"), true)
+}
+
+@Test
+func ruleDefinitionMultilineUsesAcceptedTextSlotAndOriginalOwner(): Unit {
+    let domain = CjguiRuleSetEditingDomain.newUntitled()
+    @Assert(domain.createRecordFromHuman("甲", true, 7, "cache", "multiline-a").applied, true)
+    let aId = domain.selectedRecordId()
+    @Assert(domain.createRecordFromHuman("乙", false, 9, "temp", "multiline-b").applied, true)
+    let bId = domain.selectedRecordId()
+    let controller = CjguiGeneratedRejectionSceneController(domain)
+    let region = controller.generatedRegion()
+    let text = """
+GENERATED_UI_STRUCTURE 2
+COMPOSITION notesCard 16 6
+CELEMENT notes field field=notes argument=text label=备注
+CELEMENT enabled field field=enabled argument=value
+CELEMENT apply action action=APPLY_DRAFT label=应用
+CTEMPLATE 0 root vertical gap=4
+CTEMPLATE 1 editor element element=notes presentation=text height=70
+CTEMPLATE 1 toggle element element=enabled presentation=text
+CTEMPLATE 1 commit element element=apply presentation=text
+COMPOSITION_END notesCard
+NODE 0 board vertical
+NODE 1 rule${aId} notesCard
+NODE 1 rule${bId} notesCard
+END
+"""
+    @Assert(region.submitStructure(text, 0).candidateAccepted, true)
+    let original = buildGeneratedLayoutScene(controller, region)
+    @Assert(region.prepareSceneRefresh(), true)
+    region.commitSceneRefresh()
+    let old = ruleDefinitionNotesNode(original, bId)
+    @Assert(old.nodeKind, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+
+    let multiline = text.replace("element=notes presentation=text", "element=notes presentation=multiline")
+    let candidate = region.submitStructure(multiline, 1)
+    println("RULES_MULTILINE_CANDIDATE reason=${candidate.reason}")
+    @Assert(candidate.candidateAccepted, true)
+    let installed = buildGeneratedLayoutScene(controller, region)
+    @Assert(region.prepareSceneRefresh(), true)
+    region.commitSceneRefresh()
+    @Assert(region.acceptedStructurePayload().contains("element=notes presentation=multiline"), true)
+    let left = ruleDefinitionNotesNode(installed, aId)
+    let right = ruleDefinitionNotesNode(installed, bId)
+    @Assert(left.nodeKind, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    @Assert(right.nodeKind, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    @Assert(right.nodeId, old.nodeId)
+    @Assert(right.operationActionName, old.operationActionName)
+    @Assert(right.semanticLabel, "备注")
+    @Assert(right.tabInsertsText, false)
+    let business = domain.contextSnapshot().version
+    @Assert(region.handleEvent(CjguiComposableUiEvent(old,
+        CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED, "迟到", 6, 6, installed.version)).didApply, false)
+    @Assert(domain.contextSnapshot().version, business)
+    @Assert(region.handleEvent(CjguiComposableUiEvent(right,
+        CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED, "甲\n乙", 7, 7, installed.version)).didApply, true)
+    let fieldId = CjguiRuleSetEditingDomain.formNotesResourceId
+    let aField = domain.formSnapshotForRecord(aId).getOrThrow().fieldForResourceId(fieldId)
+    let bField = domain.formSnapshotForRecord(bId).getOrThrow().fieldForResourceId(fieldId)
+    @Assert(aField.draftText, "")
+    @Assert(bField.draftText, "甲\n乙")
+    @Assert(bField.appliedValue.displayText(), "")
+    let draftVersion = domain.contextSnapshot().version
+    let acceptedDefinition = region.acceptedStructurePayload()
+    for (element in ["enabled", "apply", "missing"]) {
+        let invalid = text.replace("element=notes presentation=text",
+            "element=${element} presentation=multiline")
+        let rejected = region.submitStructure(invalid, 2)
+        @Assert(rejected.candidateAccepted, false)
+        @Assert(rejected.reason.contains("composition_multiline_requires_text_field:") ||
+            rejected.reason.contains("composition_unknown_element:"), true)
+        @Assert(region.acceptedStructurePayload(), acceptedDefinition)
+        @Assert(domain.contextSnapshot().version, draftVersion)
+    }
+}
+
+private func ruleDefinitionNotesNode(scene: CjguiComposableUiScene, owner: Int64): CjguiComposableUiLayoutNode {
+    for (node in scene.nodes()) {
+        if (node.fieldId == "notes" && node.operationResourceId == owner) { return node }
+    }
+    throw IllegalStateException("generated notes slot missing for owner ${owner}")
+}
+
 /// Named instances (`rule<recordId>`) must project and act on THEIR OWN owner:
 /// with B selected and A/B holding different drafts, A's generated control
 /// shows A's value, A's step button writes A, and availability/errors come from

@@ -32,3 +32,19 @@ func cjguiMacosOwnerTest(body: () -> Unit): Unit {
     // after both owner cleanup and main-loop servicing have actually finished.
     finished.get()
 }
+
+/// Local platform dispatch for cross-platform tests that need the AppKit main
+/// loop only where the shared owner fixture exists. Other platforms keep their
+/// original direct body route; the macOS-only symbol is never referenced
+/// outside its own @When branch.
+@When[os == "macOS"]
+func cjguiMacosOwnerTestOrDirect(body: () -> Unit): Unit {
+    println("ABA_DISPATCH=macos")
+    cjguiMacosOwnerTest(body)
+}
+
+@When[os != "macOS"]
+func cjguiMacosOwnerTestOrDirect(body: () -> Unit): Unit {
+    println("ABA_DISPATCH=direct")
+    body()
+}

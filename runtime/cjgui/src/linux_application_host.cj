@@ -20,6 +20,7 @@ public class CjguiLinuxApplicationHost {
     private var started: Bool = false
     private var closed: Bool = false
     private var closeRequestedValue: Bool = false
+    private var animationVisible: Bool = true
     // Test-only lifecycle seam: a real native close can be retained by an
     // unsettled ticket/ACK. This models exactly that state without a native
     // session so the group's retention/release contract is testable.
@@ -44,8 +45,11 @@ public class CjguiLinuxApplicationHost {
     }
 
     public func attachExternalConnection(connection: CjguiSharedOperationExternalConnection): Bool {
-        if (started || closed) { return false }
+        if (closed || closeRequestedValue || (started && !composableWindow.isOpen())) { return false }
         if (let Some(_) <- externalConnection) { return false }
+        // A user may enable collaboration after the first scene. Start at
+        // the host turn boundary before transferring shutdown ownership.
+        if (started && !connection.start()) { return false }
         externalConnection = Some(connection)
         return true
     }
@@ -64,6 +68,7 @@ public class CjguiLinuxApplicationHost {
             case _ => failed = false
         }
         if (failed) { close(); return false }
+        serviceAnimations(false)
         if (let Some(connection) <- externalConnection) {
             if (!connection.start()) { close(); return false }
         }
@@ -75,16 +80,18 @@ public class CjguiLinuxApplicationHost {
     public func pumpOneTurn(): Bool {
         if (!started || closed || !composableWindow.isOpen()) { close(); return false }
         beginOrdinaryCostObservation()
+        serviceAnimations(false)
         // Quiet windows block up to 250ms; input, transport, image completion
         // and close still wake the same poll, and active animation/cursor work
-        // is capped to 16ms by the shared owner allowance.
+        // uses the shared owner's shortest useful deadline.
         if (let Some(connection) <- externalConnection) {
             let _ = CjguiComposableUiWindowTurnScheduler.pumpWithExternal(composableWindow, connection,
-                maximumIdleWaitMs: 250u32)
+                maximumIdleWaitMs: idleWaitAllowance(250u32))
         } else {
             let _ = CjguiComposableUiWindowTurnScheduler.pumpWithoutExternal(composableWindow,
-                maximumIdleWaitMs: 250u32)
+                maximumIdleWaitMs: idleWaitAllowance(250u32))
         }
+        serviceAnimations(true)
         finishOrdinaryCostObservation()
         if (!composableWindow.isOpen()) { close(); return false }
         return true
@@ -108,9 +115,35 @@ public class CjguiLinuxApplicationHost {
         } else {
             CjguiComposableUiWindowTurnScheduler.pumpWithoutExternal(composableWindow, maximumIdleWaitMs: 0u32)
         }
+        serviceAnimations(true)
         finishOrdinaryCostObservation()
         if (!composableWindow.isOpen()) { close() }
         return result
+    }
+
+    // Map/Unmap are drained by the ordinary X11 event pump. Apply their
+    // policy on the owner thread, and advance the common driver only while
+    // the window can submit a frame. Hidden windows keep pending terminal
+    // paint for the restore turn.
+    private func serviceAnimations(advance: Bool): Unit {
+        if (!composableWindow.isOpen() || closeRequestedValue) { return }
+        animationVisible = CjguiComposableUiPlatformFacts.windowVisible(composableWindow.windowNumber())
+        let reduce = composableWindow.authoritativeReduceMotion()
+        let _ = composableWindow.setReduceMotionEnabled(reduce || !animationVisible)
+        if (advance && animationVisible && composableWindow.needsAnimationTick()) {
+            let _ = composableWindow.advanceAnimations(atTime: MonoTime.now())
+        }
+    }
+
+    func idleWaitAllowance(requestedMs: UInt32): UInt32 {
+        if (inertForTest || !animationVisible) {
+            return requestedMs
+        }
+        let allowance = composableWindow.ownerIdleWaitAllowance(requestedMs)
+        if (composableWindow.needsAnimationTick()) {
+            return min(allowance, CJGUI_COMPOSABLE_UI_ANIMATION_FRAME_WAIT_MS)
+        }
+        return allowance
     }
 
     // The observation carries the existing outer turn identity; it never
@@ -335,8 +368,43 @@ public class CjguiLinuxApplicationHostGroup {
     // one. Native creation/teardown must never run inside another apply.
     private var applyingLifecycle: Bool = false
     private var exitRequest: ?CjguiLinuxWindowRequest = None
+    private var externalConnection: ?CjguiSharedOperationExternalConnection = None
 
     public init() {}
+
+    /// One connection for the group, pumped at the same owner boundary as
+    /// window input. Its domain schedules changes on the affected windows.
+    /// No individual window owns the connection or its shutdown.
+    public func attachExternalConnection(connection: CjguiSharedOperationExternalConnection): Bool {
+        if (!isOpen() || exitRequested() || externalConnection.isSome()) { return false }
+        if (!connection.start()) { return false }
+        connection.ensureOwnerWorkNotifier(cjguiNotifySchedulingWork)
+        externalConnection = Some(connection)
+        return true
+    }
+
+    private func pumpExternalWork(): Bool {
+        if (exitRequested()) { return false }
+        if (let Some(connection) <- externalConnection) {
+            let started = MonoTime.now()
+            var served = 0
+            while (served < 16 && (served == 0 || (MonoTime.now() - started).toMilliseconds() < 16)) {
+                if (!connection.pump(0u32)) { break }
+                served += 1
+            }
+            let _ = connection.consumeWindowRefreshRequest()
+            return served > 0
+        }
+        return false
+    }
+
+    private func closeExternalIfEmpty(): Unit {
+        if (slots.size > 0 || pendingOpens.size > 0 || closingTickets.size > 0) { return }
+        if (let Some(connection) <- externalConnection) {
+            connection.close()
+            externalConnection = None
+        }
+    }
 
     // Legacy single-window registration. Named/reopenable windows use
     // requestOpen, which assigns an identity and can report duplicate/stale
@@ -360,6 +428,7 @@ public class CjguiLinuxApplicationHostGroup {
                 if (removed.host.windowIsOpen() || hasPendingClose(removed.id)) { return false }
                 let _ = slots.remove(at: index)
                 settleTicketForRemoved(removed.id)
+                closeExternalIfEmpty()
                 return true
             }
             index += 1
@@ -675,6 +744,7 @@ public class CjguiLinuxApplicationHostGroup {
             if (!pending.request.isPending()) { removePendingOpen(pending) }
         }
         settleExitIfDone()
+        closeExternalIfEmpty()
         applyingLifecycle = false
     }
 
@@ -758,9 +828,12 @@ public class CjguiLinuxApplicationHostGroup {
         }
         pumping = true
         try {
-            var anyOpen = false
-            var didWork = false
+            // Capture before draining so a request queued between this turn
+            // and its wait cannot lose the transport's wake.
+            let observedRevision = cjguiSchedulingWorkRevision()
+            var didWork = pumpExternalWork()
             var activeScheduling = false
+            var idleWaitMs = maximumIdleWaitMs
             // A host's input turn can request another window. Iterate a
             // snapshot so lifecycle changes do not mutate the collection
             // being walked; requests are applied after every host has pumped.
@@ -768,7 +841,6 @@ public class CjguiLinuxApplicationHostGroup {
             for (slot in snapshot) {
                 let host = slot.host
                 if (!host.windowIsOpen()) { continue }
-                anyOpen = true
                 if (!host.hasStarted()) {
                     // Start failed before the window settled its close; no
                     // normal pump is allowed, but its native session still
@@ -783,15 +855,15 @@ public class CjguiLinuxApplicationHostGroup {
                     didWork = true
                 }
                 if (!host.isInertForTest() && host.hasActiveScheduling()) { activeScheduling = true }
+                if (host.windowIsOpen()) { idleWaitMs = host.idleWaitAllowance(idleWaitMs) }
             }
             let slotsBeforeLifecycle = slots.size
             applyLifecycleRequests()
             if (slots.size != slotsBeforeLifecycle) { didWork = true }
-            if (!didWork && !activeScheduling && !hasPendingLifecycleWork()) {
+            if (slots.size > 0 && !didWork && !activeScheduling && !hasPendingLifecycleWork()) {
                 // One wait for the whole group; native polls every registered
                 // window's X11 fd and self-pipe in a single call.
-                let revision = cjguiSchedulingWorkRevision()
-                let _ = cjguiWaitIdleSchedulingWork(revision, cjguiIdleSchedulingDeadline(maximumIdleWaitMs))
+                let _ = cjguiWaitIdleSchedulingWork(observedRevision, cjguiIdleSchedulingDeadline(idleWaitMs))
             } else if (hasPendingLifecycleWork() && !didWork && !activeScheduling) {
                 // Settlement/ACK work needs a retried boundary, not a long
                 // sleep; this is active close work, not an idle spin.
@@ -803,6 +875,7 @@ public class CjguiLinuxApplicationHostGroup {
             }
             reapClosedSlots()
             settleExitIfDone()
+            closeExternalIfEmpty()
             return slots.size > 0 || pendingOpens.size > 0 || closingTickets.size > 0
         } finally {
             pumping = false
@@ -830,6 +903,7 @@ public class CjguiLinuxApplicationHostGroup {
             let _ = pumpOneTurn(maximumIdleWaitMs: 50u32)
             if (request.isSettled() && slots.size == 0) { break }
         }
+        closeExternalIfEmpty()
         return request.isSettled() && slots.size == 0 && pendingOpens.size == 0 &&
             closingTickets.size == 0
     }

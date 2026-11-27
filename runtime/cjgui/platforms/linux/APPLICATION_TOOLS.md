@@ -1,6 +1,6 @@
 # Linux 普通应用构建与启动入口
 
-更新：2026-10-22。范围：`scripts/run_linux_application.sh`（Linux 本机入口）、
+更新：2026-11-14。范围：`scripts/run_linux_application.sh`（Linux 本机入口）、
 `scripts/linux_application.py`（实现）、`scripts/build_sidecar.sh`（native 归档）、
 `scripts/linux_guest.sh`（可选 SSH 运输）、`scripts/create_linux_application.sh`
 （ui-only / mixed-form / edit-preview 建项）与 `scripts/resolve_source_closure.py`（显式诊断）。
@@ -13,8 +13,28 @@
 - Linux 本机（`build` 会拒绝其他宿主；跨机请用 `linux_guest.sh` 运输后在 Linux 上执行）。
 - Python 3.11+（`tomllib`）。
 - 仓颉工具链：可 `source` 的 `envsetup.sh`，其中 `cjpm` 可用。
-- `cc`、`ar`、`flock`、`pkg-config`，以及 `vulkan xcb x11 x11-xcb xkbcommon freetype2 harfbuzz fontconfig libpng` 开发包。
+- `cc`、`ar`、`flock`、`pkg-config`，以及 `vulkan xcb x11 x11-xcb xkbcommon freetype2 harfbuzz fontconfig libpng libjpeg dbus-1` 开发包。
+- 目录选择使用桌面会话的 D-Bus 和 XDG FileChooser（接口版本至少为 3）。同步选择期间当前应用暂缓 owner 分派，窗口关闭会终止选择并回到主循环处理。
+  `chooseDirectoryResult()` 返回 `Selected(path)`、`Cancelled` 或 `Failed`，原有 `chooseDirectory()` 直接返回路径或空串。
+- X11 应用可通过会话的 AT-SPI registry 被系统客户端发现。平台从已接受场景投影窗口、控件、状态和文本；焦点、按钮动作及编辑仍走普通 owner 的输入队列。系统目录选择期间可读取已接受状态，变更请求会被拒绝。
 - `run` 需要调用会话里已有显示环境（如桌面会话的 `DISPLAY`，或 `Xvfb :99` 的 `DISPLAY=:99`）。
+
+### X11 动效与单行编辑
+
+普通 Linux 宿主用窗口所属回合推进共同动画驱动。X11 Unmap 后收敛该窗口，Map 后恢复，
+其余窗口、宿主连接和业务 owner 随各自生命周期继续。减少动态优先读取显式进程环境
+`CJGUI_LINUX_REDUCE_MOTION` / `GTK_ENABLE_ANIMATIONS`，再读取 XSETTINGS
+`Gtk/EnableAnimations`。XSETTINGS 属性和管理者变化经既有 X11 事件唤醒；没有该事实时，
+宿主每秒最多检查一次现有 GTK 配置。宿主按 X11 的实际映射状态收敛，覆盖、最小化及系统设置
+具体行为取决于桌面发布的事实。
+
+批量位移和透明度继续用共同动效驱动。`cancelNodeMotion` 可按节点身份一次恢复声明的
+透明度和位移，当前为实验入口。帧回调内提交的终值随下一轮绘制提交。Linux 外阴影使用
+有限轮廓插值，并遵守绘制和命中的同一祖先裁切。阴影覆盖范围独立于点击范围。
+
+原型单行文本的 Home/End 定位完整正文开头和末尾。去往超宽位置时，输入框横向移动其文字视口，
+光标、选区、命中和输入法定位共用塑形坐标。外部提交的 ASCII 换行符和制表符在单行框绘为
+空格，公开读回与正常编辑仍使用完整原输入。
 
 ## 命令
 
@@ -31,8 +51,10 @@ scripts/run_linux_application.sh diagnose --app … --framework … --toolchain 
 ```
 
 - `--app` / `--framework` / `--toolchain` / `--output` 均为 Linux 路径，必需且显式。
-- `--framework-sources FILE`（可选）：只冻结列出的 `src/` 相对 `.cj` 路径；不传则冻结框架
-  `src/` 下全部生产源码（排除 `*_test.cj`）。
+- `--framework-sources FILE` 可用于重放明确列出的 `src/` 相对 `.cj` 路径。普通构建按
+  框架包生产目录派生。Linux 通过 `scripts/legacy_macos_renderer_sources.txt` 排除
+  依赖 AppKit/Metal 旧 ABI 的一组已知文件。开发 SDK 导出用同一选择函数。
+  实际原始输入、所选文件、原目录命中的旧文件及选择模式写入 build receipt。
 - `--gcc-lib-dir`：编译器无法自报 libgcc 目录时显式给出。
 - `--link-option`：追加到生成的链接参数；`--jobs`、`--timeout` 控制编译并发与每步超时。
 - `run` 后的应用参数放在 `--` 之后；`run` 返回应用进程的真实退出码。
@@ -70,26 +92,22 @@ scripts/create_linux_application.sh edit-preview /abs/path/to/new-application \
   仍属共同核心（交 Sol/DS），本轮只在应用/宿主边界延迟。
   证据见 `evidence/font-styled-multiwindow-20261022/public-host-r24-20261022/`。
 
-- 默认 `ui-only` 保持轻量：两个文本字段、按钮、轻量弹层、公共图片节点和状态反馈。
-  `mixed-form` 为显式 opt-in：手写区域与运行时生成区域共用一个通知领域 owner、字段与动作
-  声明；生成结构由独立客户端按公开 catalog 提交，不重新编译。
+- 默认 `ui-only` 提供两个文本字段、按钮、弹层、公共图片节点和状态反馈。
+  `mixed-form` 使用同一份打印预设模板、A/B owner、主详情与摘要生成区和界面文档工作区。
   模板源在 `templates/application/ui_only/`；业务/UI 控制器与公共
   `cjguiCreatePlatformApplicationHost` 共用，平台差异留在宿主和构建适配。
-- ui-only 建项复制 `src/`、Linux `cjpm.toml`、`run.sh`、README 和两张 starter 图片；
-  mixed-form 复制 `src/`、`client.py`、Linux `cjpm.toml`、`run.sh` 和 README，不复制图片。
+- ui-only 建项复制 `src/`、Linux `cjpm.toml`、`run.sh`、README 和两张 starter 图片。
+  mixed-form 直接复制打印预设业务、控制器和 Linux 宿主入口，带同一模板的客户端示例和图片。
   目标已存在时拒绝，不复制 target、`.cjgui` 等构建产物。
-- mixed-form 只消费既有框架与业务资产：`cjgui`、`shared_operation_core`、
-  `examples/notification_threshold_application`。`client.py` 从 `cjpm.toml` 解析框架相对路径，
-  用公开 `GeneratedUiSession`/`SharedOperationClient` 查询 catalog、提交结构、编辑同一草稿；
-  支持 `inspect/create/read/reorder/reject`。生成区域不保存第二份业务状态。
+- mixed-form 的 `client.py` 由建项入口写入框架相对路径，使用随 SDK 提供的
+  `GeneratedUiSession` 和 `SharedOperationClient`。双区域以显式目标发现和修改。
+  路径保存在各自的界面文档工作区，可用绝对路径启动或在窗口中指定文件。
 - 新应用 `run.sh` 用 `CJGUI_CANGJIE_TOOLCHAIN`（envsetup.sh 或工具链目录）显式配置，
   默认 `all`（build + run），也支持 `build/run/package DEST/clean/diagnose`；输出默认为
   应用目录下 `.cjgui/linux`，可用 `CJGUI_LINUX_OUTPUT` 指定。
-- 构建使用 `platforms/linux/framework-sources.txt`（主树显式源码清单）；该清单
-  列出 Linux 普通应用与 mixed-form 消费所需的 66 个 `.cj`（含布局、图片、range、
-  generated form/region/session），不把历史冻结目录当长期核心。本轮按主树 `dc27dff`
-  共同源冻结校准；换框架版本时须同步核对清单。手工构建 edit-preview 时不要误用仓库
-  父目录的 435 行清单：它包含 macOS Metal 源，链接会报 `cjgui_native_bridge_*` 未定义。
+- 默认应用构建不需要额外清单。仓库的 `platforms/linux/framework-sources.txt` 是
+  Windows 物理机导出仍使用的历史清单。已使用显式清单的旧应用可更新其 `run.sh`，
+  省略 `--framework-sources` 走新版默认入口。
 - 两个输入框显式声明 `pointerInteractive: true`，否则共同层会拒绝点击捕获；应用在首个
   accepted 场景（`acceptedNodeCount() > 0`）后一次性聚焦字段 A 并打印
   `CJGUI_UI_ONLY_FOCUS node=6`，`pumpOneTurn()` 返回 true 不算 accepted，之后不在泵循环
@@ -116,8 +134,11 @@ scripts/create_linux_application.sh edit-preview /abs/path/to/new-application \
   `ui-only-beacon-b`，150×96）。Tab 至「替换图片」按 Space/Enter 只递增 A 的版本并
   切换 fit/fill，「移除图片」隐藏 B；owner 回执带
   `image_a_version/image_a_mode/image_b_visible/image_b_version`，应用不持有资源状态机。
-  Linux 图片域用系统 libpng 做有界异步解码（2 worker、pending 4、在途 64 MiB、每请求
-  预留 16 MiB、ready 8 项/32 MiB、记录 16、最大边 2048）；ready 满时只淘汰无引用项，
+  Linux 按文件签名选用系统 libpng 或 libjpeg-turbo 解码 PNG/JPEG，手写与生成图片走同一资源域。
+  单个文件最多 8 MiB，最大边 2048，解码输出最多 16 MiB。损坏或超限的文件进入 FAILED，
+  可用合法的新资源版本恢复。剪贴板与拖放图片使用 PNG 运输。
+  异步图片域有 2 个 worker、4 个待处理项、64 MiB 在途解码输出预算、16 项记录和 8 项/32 MiB ready 缓存。
+  ready 满时只淘汰无引用项，
   仍无空间则该项进入可重试 FAILED（`reason=ready_capacity`），引用释放后自动重试。
   每张图片的上传 staging 在该次上传的 fence 完成后释放，不再随缓存纹理保留；
   退休纹理同时要求“该代上传序号已证明”和“最后使用它的 frame 提交已完成”，
@@ -185,6 +206,17 @@ output/
 本入口只解决 Linux 上普通应用的准备、构建与启动，不改变平台功能范围。它不自动同步
 源码、不推断缺失文件、不清理其他任务或他人输出，也不替代渲染/输入验收；显示环境与
 窗口操作仍由 Linux 会话或测试驱动提供。
+
+## X11 系统输入法
+
+使用桌面已配置的 UTF-8 locale 和 XIM 服务。以 IBus 为例，应用继承 `DISPLAY`、
+`XAUTHORITY`、`LANG` 与 `XMODIFIERS=@im=ibus`，拼音引擎由桌面的 IBus 设置选择。
+每个窗口会在启动和 XIM 服务发布时尝试建立输入上下文。服务退出会取消本次组字，恢复后
+仍可在原窗口和字段继续输入；服务不可用期间可以直接键入英文。
+
+候选窗由系统输入法绘制。CJGUI 随焦点、首次有效预编辑、caret 和窗口几何发布窗口内坐标。IBus 1.5.34
+的 GTK3 候选窗在下一次候选内容刷新时应用新位置。私有 X11 会话验收可用
+`CJGUI_IME_DEBUG=1` 查看 XIC、预编辑和坐标；日志含键入的组字文本，仅在临时测试数据上开启。
 
 ## 已验预览包（2026-10-22）
 

@@ -12,6 +12,7 @@ package cjgui_settings_counter_application
 
 import cjgui.*
 import cjgui_shared_operation_core.*
+import cjgui_ohos_transport.*
 import std.collection.*
 import std.random.*
 import std.sync.*
@@ -398,23 +399,23 @@ class CjguiSettingsFieldCardRowSource <: CjguiComposableUiVariableHeightListSour
         let row = cjguiComposableHorizontal(-1, "settings-field-card-${item.key}",
             CjguiComposableUiStyle(fixedHeight: 30, growX: 1, padding: 4, gap: 6,
                 background: if (selected) {
-                    CjguiComposableUiColor(0.20, 0.32, 0.52, 1.0)
+                    settingsSurface(0.20, 0.32, 0.52, 1.0)
                 } else {
-                    CjguiComposableUiColor(0.09, 0.12, 0.20, 1.0)
+                    settingsSurface(0.09, 0.12, 0.20, 1.0)
                 }, alignY: CJGUI_COMPOSABLE_UI_ALIGN_CENTER),
             identity: Some(root.child("rows").local(item.key)))
         row.add(cjguiComposableButton(-1, "settings-field-card-select-${item.key}", item.title,
             "SELECT_FIELD", item.resourceId,
             CjguiComposableUiStyle(fixedWidth: 70, fixedHeight: 26, fontSize: 11.5,
-                background: CjguiComposableUiColor(0.16, 0.26, 0.44, 1.0),
-                textColor: CjguiComposableUiColor(0.95, 0.97, 1.0, 1.0)),
+                background: settingsSurface(0.16, 0.26, 0.44, 1.0),
+                textColor: settingsText(0.95, 0.97, 1.0, 1.0)),
             identity: Some(root.child("cells").child(item.key).local("select"))))
         row.add(cjguiComposableText(-1, "settings-field-card-value-${item.key}", valueOf(item.key),
             CjguiComposableUiStyle(growX: 1, fixedHeight: 26, fontSize: 11.5,
                 textColor: if (selected) {
-                    CjguiComposableUiColor(1.0, 1.0, 1.0, 1.0)
+                    settingsSurface(1.0, 1.0, 1.0, 1.0)
                 } else {
-                    CjguiComposableUiColor(0.86, 0.89, 0.95, 1.0)
+                    settingsSurface(0.86, 0.89, 0.95, 1.0)
                 }, alignY: CJGUI_COMPOSABLE_UI_ALIGN_CENTER),
             identity: Some(root.child("cells").child(item.key).local("value"))))
         return row
@@ -442,10 +443,15 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
     public static let nodeIdHandScrollDecrement: Int64 = 943
     // 手写滚动视口：与生成 scrollArea 共用核心同一 viewport 机制。
     public let handScrollViewport: CjguiComposableUiScrollViewport = CjguiComposableUiScrollViewport()
+    public let pageScrollViewport: CjguiComposableUiScrollViewport = CjguiComposableUiScrollViewport()
     // C（触摸包指导接续）：屏外 reveal 的显式目标导航——应用内导航按钮经
     // 公共 focusAcceptedSemanticNode 请求滚动区内编辑器（reveal→新 accepted
     // 几何→正确系统上下文→输入→owner）。宿主循环在 pump 后消费挂起请求。
     public static let nodeIdFocusNoteNav: Int64 = 944
+    /// 多行备注编辑器（A 类多行文本）。
+    public static let nodeIdMultilineNote: Int64 = 945
+    /// 多行备注的显式导航按钮（滚动区内 reveal，便于设备验收直接到达）。
+    public static let nodeIdMultilineNav: Int64 = 946
     // 集合/表格：手写滚动区内的字段表（读取既有 owner 字段，不改业务状态）。
     public static let nodeIdFieldTable: Int64 = 950
     public static let nodeIdFieldTableNav: Int64 = 951
@@ -464,6 +470,11 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
     public static let nodeIdUiDocumentNav: Int64 = 899
     // 平台可选的正常退出入口：仅在平台显式开启时出现，动作由平台注入。
     public static let nodeIdExitApp: Int64 = 905
+    // 页面级滚动视口（2026-11-09 鸿蒙竖屏）：整页内容高于手机视口，没有
+    // 页面滚动时名称/别名/启用/字段表/集合/界面文档都落在屏外不可达。
+    // 内容侧按自然高度求解，视口取窗口剩余高度；与生成区/手写区共用同一
+    // 核心 viewport 机制，不新增平台专用滚动实现。
+    public static let nodeIdPageScroll: Int64 = 906
     private let collectionRows: Array<CjguiComposableUiVariableHeightListItem>
     private let collectionViewState: CjguiComposableUiCollectionViewState
     private let collectionWorkspace: CjguiCollectionWorkspace
@@ -499,6 +510,18 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
     private var uiDocumentPathText: String
     private let generatedScrollViewport: CjguiComposableUiScrollViewport = CjguiComposableUiScrollViewport()
     private var localRevision: Int64
+    // 外观是运行期声明：宿主每轮发布到平台包，这里比较打包值，值变才推进版本。
+    private var appliedAppearancePacked: Int64 = cjguiOhosSystemAppearancePacked()
+
+    private func refreshAppearance(): Unit {
+        let packed = cjguiOhosSystemAppearancePacked()
+        if (packed == this.appliedAppearancePacked) {
+            return
+        }
+        this.appliedAppearancePacked = packed
+        settingsThemeDark = cjguiOhosSystemAppearance().dark()
+        this.localRevision += 1
+    }
     private var statusText: String
     private let showExitApp: Bool
     private let exitRequest: () -> Unit
@@ -602,14 +625,14 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
 
     static func collectionTableStyle(): CjguiComposableUiTableStyle {
         return CjguiComposableUiTableStyle(26, 24, 6, 11.5, "system",
-            CjguiComposableUiColor(0.07, 0.10, 0.16, 1.0),
-            CjguiComposableUiColor(0.20, 0.32, 0.52, 1.0),
-            CjguiComposableUiColor(0.12, 0.16, 0.24, 1.0),
-            CjguiComposableUiColor(0.28, 0.34, 0.46, 1.0),
-            CjguiComposableUiColor(0.86, 0.89, 0.95, 1.0),
-            CjguiComposableUiColor(1.0, 1.0, 1.0, 1.0),
-            CjguiComposableUiColor(0.60, 0.64, 0.72, 1.0),
-            CjguiComposableUiColor(0.38, 0.55, 0.78, 1.0))
+            settingsSurface(0.07, 0.10, 0.16, 1.0),
+            settingsSurface(0.20, 0.32, 0.52, 1.0),
+            settingsSurface(0.12, 0.16, 0.24, 1.0),
+            settingsSurface(0.28, 0.34, 0.46, 1.0),
+            settingsSurface(0.86, 0.89, 0.95, 1.0),
+            settingsSurface(1.0, 1.0, 1.0, 1.0),
+            settingsSurface(0.60, 0.64, 0.72, 1.0),
+            settingsSurface(0.38, 0.55, 0.78, 1.0))
     }
 
     public func generatedUiRegion(): CjguiGeneratedUiWindowRegion { return generatedRegion }
@@ -617,6 +640,7 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
     public func uiBusinessOwnerRevision(): Int64 { return domain.counterSnapshot().version }
 
     public func uiSceneVersion(): Int64 {
+        refreshAppearance()
         return localRevision + domain.counterSnapshot().version + generatedRegion.revision()
     }
 
@@ -634,51 +658,67 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         // N2-V 密度修复后布局单位是 vp（模拟器窗口实测 377x487 vp）。头部与手写
         // 视口按 vp 收紧，让生成区与手写视口同屏可见；卡片与 D 夹具的相对几何
         // 保持原样（裁剪/命中负控依赖 50/40/80 的比例），它们位于首屏之下。
-        let heading = CjguiComposableUiStyle(fixedHeight: 24, textColor: CjguiComposableUiColor(0.94, 0.96, 1.0, 1.0),
+        let heading = CjguiComposableUiStyle(fixedHeight: 24, textColor: settingsText(0.94, 0.96, 1.0, 1.0),
             fontSize: 17.0, fontWeight: 700)
-        let body = CjguiComposableUiStyle(fixedHeight: 16, textColor: CjguiComposableUiColor(0.86, 0.89, 0.95, 1.0),
+        let body = CjguiComposableUiStyle(fixedHeight: 16, textColor: settingsText(0.86, 0.89, 0.95, 1.0),
             fontSize: 12.0)
-        let value = CjguiComposableUiStyle(fixedHeight: 84, textColor: CjguiComposableUiColor(1.0, 0.92, 0.55, 1.0),
+        let value = CjguiComposableUiStyle(fixedHeight: 84, textColor: settingsText(1.0, 0.92, 0.55, 1.0),
             fontSize: 54.0, fontWeight: 600)
         // Narrow-window fit: two fixed buttons must fit the 377vp card's
         // remaining width (the old 190vp pair clipped past the right edge).
         let action = CjguiComposableUiStyle(fixedWidth: 130, fixedHeight: 64, gap: 16,
-            background: CjguiComposableUiColor(0.18, 0.32, 0.52, 1.0),
-            border: CjguiComposableUiColor(0.38, 0.55, 0.78, 1.0), borderWidth: 2,
+            background: settingsSurface(0.18, 0.32, 0.52, 1.0),
+            border: settingsBorder(0.38, 0.55, 0.78, 1.0), borderWidth: 2,
             cornerRadius: 14, fontSize: 26.0, fontWeight: 600,
-            textColor: CjguiComposableUiColor(0.95, 0.97, 1.0, 1.0))
+            textColor: settingsText(0.95, 0.97, 1.0, 1.0))
         let card = CjguiComposableUiStyle(growX: 1, padding: 24, gap: 14,
-            background: CjguiComposableUiColor(0.12, 0.16, 0.24, 1.0),
-            border: CjguiComposableUiColor(0.28, 0.34, 0.46, 1.0), borderWidth: 1,
+            background: settingsSurface(0.12, 0.16, 0.24, 1.0),
+            border: settingsBorder(0.28, 0.34, 0.46, 1.0), borderWidth: 1,
             cornerRadius: 18)
 
         let root = cjguiComposableVertical(1, "counter-root",
             CjguiComposableUiStyle(padding: 12, gap: 10,
-                background: CjguiComposableUiColor(0.06, 0.09, 0.15, 1.0)))
+                background: settingsSurface(0.06, 0.09, 0.15, 1.0)))
         root.add(cjguiComposableText(10, "counter-title", "设置与计数", heading))
         // C（h-source-preview-next）：既有第二消费者经同一框架声明消费混合
         // textStyleRuns。run 端点是节点显示文本的 UTF-8 显示字节偏移（与
         // macOS/网格 caret run 同一 wire 契约）："混排 Mixed 0129 样例" 共
+
+/// 混排文本 run 的主题化构造：颜色与背景都过同一套深浅换算，
+/// 否则浅色主题下“白色文字 run”会变成白底白字。
+func settingsRun(start: Int64, end: Int64, size: Float64, weight: Int64, family: String,
+    r: Float64, g: Float64, b: Float64, a: Float64,
+    hasBackground!: Bool = false, backgroundRed!: Float64 = 0.0,
+    backgroundGreen!: Float64 = 0.0, backgroundBlue!: Float64 = 0.0,
+    backgroundAlpha!: Float64 = 1.0): CjguiComposableUiTextStyleRun {
+    let (tr, tg, tb, ta) = settingsTextRgba(r, g, b, a)
+    let (br, bg2, bb, ba) = settingsSurfaceRgba(backgroundRed, backgroundGreen, backgroundBlue, backgroundAlpha)
+    // 注意：这里必须调用框架构造器本身——早期版本把本行也替换成了 settingsRun，导致自递归爆栈。
+    return CjguiComposableUiTextStyleRun(start, end, size, weight, family, tr, tg, tb, ta,
+        hasBackground: hasBackground, backgroundRed: br, backgroundGreen: bg2,
+        backgroundBlue: bb, backgroundAlpha: ba)
+}
+
         // 24 字节——混排 0..6、"Mixed" 7..12、"0129" 13..17。阶段由样式按钮
         // 循环推进（0 混合生效 → 1 修改 → 2 倒置 → 3 重叠 → 4 超 64 → 5 清除），
         // 非法批次在框架渲染器整批拒绝、保留旧 runs；不新增第二编辑面。
         let phase = styleRunsPhase
         let mixedRuns = match (phase) {
             case 1 => [
-                CjguiComposableUiTextStyleRun(0, 6, 12.0, 400, "system", 0.98, 0.85, 0.30, 1.0),
-                CjguiComposableUiTextStyleRun(7, 12, 12.0, 700, "system", 0.35, 0.90, 0.55, 1.0),
-                CjguiComposableUiTextStyleRun(13, 17, 14.0, 600, "monospaced", 1.0, 1.0, 1.0, 1.0,
+                settingsRun(0, 6, 12.0, 400, "system", 0.98, 0.85, 0.30, 1.0),
+                settingsRun(7, 12, 12.0, 700, "system", 0.35, 0.90, 0.55, 1.0),
+                settingsRun(13, 17, 14.0, 600, "monospaced", 1.0, 1.0, 1.0, 1.0,
                     hasBackground: true, backgroundRed: 0.10, backgroundGreen: 0.45,
                     backgroundBlue: 0.42, backgroundAlpha: 1.0)]
             case 2 => [
-                CjguiComposableUiTextStyleRun(9, 3, 12.0, 700, "system", 1.0, 0.0, 0.0, 1.0)]
+                settingsRun(9, 3, 12.0, 700, "system", 1.0, 0.0, 0.0, 1.0)]
             case 3 => [
-                CjguiComposableUiTextStyleRun(0, 8, 12.0, 700, "system", 0.20, 0.40, 1.0, 1.0),
-                CjguiComposableUiTextStyleRun(7, 12, 12.0, 400, "system", 1.0, 0.60, 0.10, 1.0)]
+                settingsRun(0, 8, 12.0, 700, "system", 0.20, 0.40, 1.0, 1.0),
+                settingsRun(7, 12, 12.0, 400, "system", 1.0, 0.60, 0.10, 1.0)]
             case _ => [
-                CjguiComposableUiTextStyleRun(0, 6, 12.0, 700, "system", 1.0, 1.0, 1.0, 1.0),
-                CjguiComposableUiTextStyleRun(7, 12, 12.0, 700, "system", 1.0, 0.30, 0.28, 1.0),
-                CjguiComposableUiTextStyleRun(13, 17, 12.0, 400, "monospaced", 0.92, 0.96, 1.0, 1.0,
+                settingsRun(0, 6, 12.0, 700, "system", 1.0, 1.0, 1.0, 1.0),
+                settingsRun(7, 12, 12.0, 700, "system", 1.0, 0.30, 0.28, 1.0),
+                settingsRun(13, 17, 12.0, 400, "monospaced", 0.92, 0.96, 1.0, 1.0,
                     hasBackground: true, backgroundRed: 0.16, backgroundGreen: 0.22,
                     backgroundBlue: 0.30, backgroundAlpha: 1.0)]
         }
@@ -692,26 +732,26 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         if (phase == 4) {
             var i: Int64 = 0
             while (i < 65) {
-                stressRuns.add(CjguiComposableUiTextStyleRun(i, i + 1, 11.0, 400, "system",
+                stressRuns.add(settingsRun(i, i + 1, 11.0, 400, "system",
                     1.0, 0.50, 0.10, 1.0))
                 i += 1
             }
         } else if (phase != 5) {
-            stressRuns.add(CjguiComposableUiTextStyleRun(0, 10, 11.0, 700, "system", 1.0, 0.45, 0.95, 1.0))
-            stressRuns.add(CjguiComposableUiTextStyleRun(10, 20, 11.0, 400, "monospaced", 0.92, 0.96, 1.0, 1.0,
+            stressRuns.add(settingsRun(0, 10, 11.0, 700, "system", 1.0, 0.45, 0.95, 1.0))
+            stressRuns.add(settingsRun(10, 20, 11.0, 400, "monospaced", 0.92, 0.96, 1.0, 1.0,
                 hasBackground: true, backgroundRed: 0.16, backgroundGreen: 0.22,
                 backgroundBlue: 0.30, backgroundAlpha: 1.0))
         }
         root.add(cjguiComposableText(33, "counter-runs-stress", stressText,
             CjguiComposableUiStyle(fixedHeight: 14, growX: 1,
-                textColor: CjguiComposableUiColor(0.70, 0.74, 0.82, 1.0), fontSize: 11.0),
+                textColor: settingsText(0.70, 0.74, 0.82, 1.0), fontSize: 11.0),
             textStyleRuns: stressRuns.toArray()))
         root.add(cjguiComposableButton(CjguiSettingsCounterController.nodeIdStylePhase,
             "counter-style-phase", "样式阶段 ${phase}", "CYCLE_STYLE_PHASE",
             CjguiSettingsCounterDomain.resourceId,
             CjguiComposableUiStyle(fixedWidth: 150, fixedHeight: 34,
-                background: CjguiComposableUiColor(0.20, 0.24, 0.40, 1.0),
-                textColor: CjguiComposableUiColor(0.95, 0.97, 1.0, 1.0), fontSize: 13.0)))
+                background: settingsSurface(0.20, 0.24, 0.40, 1.0),
+                textColor: settingsText(0.95, 0.97, 1.0, 1.0), fontSize: 13.0)))
         // 生成区提到手写视口之前：487 vp 的首屏里两者必须同时可见，
         // 公开生成视口与手写视口才能在同一个 normal 产物上被消费。
         // 生成树是动态内容：放进有界滚动视口的内容侧（内容高度按自然高度
@@ -721,8 +761,8 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
             CjguiSettingsCounterController.nodeIdGeneratedScroll, "settings-generated-scroll",
             generatedScrollViewport,
             CjguiComposableUiStyle(fixedHeight: 120, growX: 1, cornerRadius: 12, clipsContent: true,
-                background: CjguiComposableUiColor(0.07, 0.10, 0.16, 1.0),
-                border: CjguiComposableUiColor(0.26, 0.34, 0.50, 1.0), borderWidth: 1))
+                background: settingsSurface(0.93, 0.94, 0.96, 1.0),
+                border: settingsBorder(0.46, 0.50, 0.58, 1.0), borderWidth: 1))
         let generatedHost = cjguiComposableVertical(
             CjguiSettingsCounterController.nodeIdGeneratedContent, "settings-generated-content",
             CjguiComposableUiStyle(gap: 0, growX: 1))
@@ -743,8 +783,8 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         imageRow.add(cjguiComposableButton(CjguiSettingsCounterController.nodeIdImageSwitch,
             "counter-image-switch", "切换图片", "SWITCH_IMAGE", CjguiSettingsCounterDomain.resourceId,
             CjguiComposableUiStyle(fixedWidth: 140, fixedHeight: 60, fontSize: 15.0,
-                background: CjguiComposableUiColor(0.23, 0.30, 0.48, 1.0),
-                textColor: CjguiComposableUiColor(0.95, 0.97, 1.0, 1.0))))
+                background: settingsSurface(0.23, 0.30, 0.48, 1.0),
+                textColor: settingsText(0.95, 0.97, 1.0, 1.0))))
         cardBox.add(imageRow)
         let actions = cjguiComposableHorizontal(20, "counter-actions",
             CjguiComposableUiStyle(fixedHeight: 64, gap: 16))
@@ -758,15 +798,15 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         cardBox.add(cjguiComposableBooleanInput(CjguiSettingsCounterController.nodeIdEnabled, "counter-enabled",
             "启用计数", snapshot.enabled, CjguiSettingsCounterDomain.resourceId,
             CjguiComposableUiStyle(fixedHeight: 56, fontSize: 26.0,
-                textColor: CjguiComposableUiColor(0.9, 0.93, 0.98, 1.0)),
+                textColor: settingsText(0.9, 0.93, 0.98, 1.0)),
             fieldId: "enabled", operationActionName: "SET_ENABLED", displayValueRole: "applied"))
         // 名称字段：即时生效模式；人的输入与外部 EDIT_NAME 走同一 owner 入口。
         cardBox.add(cjguiComposableTextInput(CjguiSettingsCounterController.nodeIdName, "counter-name",
             "名称", snapshot.name, CjguiSettingsCounterDomain.resourceId,
             CjguiComposableUiStyle(fixedHeight: 72, growX: 1, fontSize: 28.0,
-                background: CjguiComposableUiColor(0.07, 0.10, 0.16, 1.0),
-                border: CjguiComposableUiColor(0.32, 0.40, 0.54, 1.0), borderWidth: 1,
-                cornerRadius: 10, textColor: CjguiComposableUiColor(0.94, 0.96, 1.0, 1.0)),
+                background: settingsSurface(0.07, 0.10, 0.16, 1.0),
+                border: settingsBorder(0.32, 0.40, 0.54, 1.0), borderWidth: 1,
+                cornerRadius: 10, textColor: settingsText(0.94, 0.96, 1.0, 1.0)),
             fieldId: "name", operationActionName: "EDIT_NAME", displayValueRole: "applied"))
         // 第二个文字字段：与 name 不同的几何（更矮、更小字号、不同配色）与
         // 不同的规则（1-8 个 Unicode scalar），但使用相同的文字代理上下文机制。
@@ -774,10 +814,12 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         cardBox.add(cjguiComposableTextInput(CjguiSettingsCounterController.nodeIdAlias, "counter-alias",
             "别名", snapshot.alias, CjguiSettingsCounterDomain.resourceId,
             CjguiComposableUiStyle(fixedHeight: 56, fontSize: 22.0,
-                background: CjguiComposableUiColor(0.10, 0.13, 0.20, 1.0),
-                border: CjguiComposableUiColor(0.30, 0.36, 0.48, 1.0), borderWidth: 1,
-                cornerRadius: 8, textColor: CjguiComposableUiColor(0.78, 0.90, 0.86, 1.0)),
-            fieldId: "alias", operationActionName: "EDIT_ALIAS", displayValueRole: "applied"))
+                background: settingsSurface(0.10, 0.13, 0.20, 1.0),
+                border: settingsBorder(0.30, 0.36, 0.48, 1.0), borderWidth: 1,
+                cornerRadius: 8, textColor: settingsText(0.78, 0.90, 0.86, 1.0)),
+            fieldId: "alias", operationActionName: "EDIT_ALIAS", displayValueRole: "applied",
+            // 禁用计数时别名转为只读：演示 read-only 的可见反馈（文字弱化、不可编辑、无焦点高亮）。
+            readOnly: !snapshot.enabled))
         cardBox.add(cjguiComposableText(30, "counter-status", statusLine(), body,
             resourceId: CjguiSettingsCounterDomain.resourceId, fieldId: "enabled",
             displayValueRole: "applied"))
@@ -786,19 +828,19 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         // 下边界（仅 10pt 可见）；d-clip-out (y 80..120) 完全在界外（空交集）。
         let clipBox = cjguiComposableVertical(40, "d-clip-box",
             CjguiComposableUiStyle(fixedWidth: 400, fixedHeight: 50, gap: 0,
-                background: CjguiComposableUiColor(0.30, 0.12, 0.12, 1.0),
+                background: settingsSurface(0.30, 0.12, 0.12, 1.0),
                 clipsContent: true))
         clipBox.add(cjguiComposableText(41, "d-clip-in", "界内文字 ABC", body))
         // 42 用专属底色覆盖跨界节点的整块布局，避免只采到别处的同色文字。
         clipBox.add(cjguiComposableText(42, "d-clip-cross", "跨边界文字 DEF",
             CjguiComposableUiStyle(fixedHeight: 40, fontSize: 22.0,
-                background: CjguiComposableUiColor(0.04, 0.82, 0.75, 1.0),
-                textColor: CjguiComposableUiColor(0.95, 0.97, 1.0, 1.0))))
+                background: settingsSurface(0.04, 0.82, 0.75, 1.0),
+                textColor: settingsText(0.95, 0.97, 1.0, 1.0))))
         // 43 必须有正尺寸布局；其专属底色在关闭 clip 的负控里应真实可见。
         clipBox.add(cjguiComposableText(43, "d-clip-out", "界外文字 XYZ",
             CjguiComposableUiStyle(fixedHeight: 40, fontSize: 20.0,
-                background: CjguiComposableUiColor(0.95, 0.45, 0.10, 1.0),
-                textColor: CjguiComposableUiColor(0.95, 0.97, 1.0, 1.0))))
+                background: settingsSurface(0.95, 0.45, 0.10, 1.0),
+                textColor: settingsText(0.95, 0.97, 1.0, 1.0))))
         cardBox.add(clipBox)
         // 透明观察区隔开后续不透明按钮：关闭 clip 时 42/43 的像素不会被遮住。
         cardBox.add(cjguiComposableVertical(48, "d-clip-observation-space",
@@ -810,26 +852,26 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         // 未命中确由裁剪所致，而非几何不可达。
         let clipBtnBox = cjguiComposableVertical(44, "d-clip-btn-box",
             CjguiComposableUiStyle(fixedWidth: 400, fixedHeight: 50, gap: 0,
-                background: CjguiComposableUiColor(0.12, 0.30, 0.14, 1.0),
+                background: settingsSurface(0.12, 0.30, 0.14, 1.0),
                 clipsContent: true))
         clipBtnBox.add(cjguiComposableButton(45, "d-clip-btn", "裁剪增加",
             "INCREMENT", CjguiSettingsCounterDomain.resourceId,
             CjguiComposableUiStyle(fixedWidth: 380, fixedHeight: 80, cornerRadius: 0,
-                background: CjguiComposableUiColor(0.16, 0.44, 0.20, 1.0),
-                textColor: CjguiComposableUiColor(0.90, 0.95, 0.88, 1.0))))
+                background: settingsSurface(0.16, 0.44, 0.20, 1.0),
+                textColor: settingsText(0.90, 0.95, 0.88, 1.0))))
         cardBox.add(clipBtnBox)
         // 被裁按钮下方保留无交互空间；负控点击落在按钮自身布局内且不被孪生按钮覆盖。
         cardBox.add(cjguiComposableVertical(49, "d-clip-hit-observation-space",
             CjguiComposableUiStyle(fixedWidth: 400, fixedHeight: 50)))
         let noclipBtnBox = cjguiComposableVertical(46, "d-noclip-btn-box",
             CjguiComposableUiStyle(fixedWidth: 400, fixedHeight: 50, gap: 0,
-                background: CjguiComposableUiColor(0.30, 0.22, 0.08, 1.0),
+                background: settingsSurface(0.30, 0.22, 0.08, 1.0),
                 clipsContent: false))
         noclipBtnBox.add(cjguiComposableButton(47, "d-noclip-btn", "不裁增加",
             "INCREMENT", CjguiSettingsCounterDomain.resourceId,
             CjguiComposableUiStyle(fixedWidth: 380, fixedHeight: 80, cornerRadius: 0,
-                background: CjguiComposableUiColor(0.44, 0.34, 0.12, 1.0),
-                textColor: CjguiComposableUiColor(0.95, 0.92, 0.85, 1.0))))
+                background: settingsSurface(0.44, 0.34, 0.12, 1.0),
+                textColor: settingsText(0.95, 0.92, 0.85, 1.0))))
         cardBox.add(noclipBtnBox)
         // H 触摸滚动：手写视口（>3 屏有界内容，混排文字/图片/按钮/编辑器）。
         // 滚动经共享 viewport 的 scroll 意图通道，不改 owner；区内按钮与
@@ -838,20 +880,23 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         let handScroll = cjguiComposableScrollArea(CjguiSettingsCounterController.nodeIdHandScroll,
             "settings-hand-scroll", handScrollViewport,
             CjguiComposableUiStyle(fixedHeight: 150, growX: 1, cornerRadius: 12, clipsContent: true,
-                background: CjguiComposableUiColor(0.09, 0.12, 0.20, 1.0),
-                border: CjguiComposableUiColor(0.26, 0.34, 0.50, 1.0), borderWidth: 1))
+                background: settingsSurface(0.09, 0.12, 0.20, 1.0),
+                border: settingsBorder(0.26, 0.34, 0.50, 1.0), borderWidth: 1))
         let handContent = cjguiComposableVertical(901, "settings-hand-scroll-content",
             CjguiComposableUiStyle(padding: 8, gap: 6, growX: 1))
         handContent.add(cjguiComposableText(902, "hand-scroll-head", "手写滚动区（上下拖动查看）",
-            CjguiComposableUiStyle(fixedHeight: 18, textColor: CjguiComposableUiColor(0.94, 0.96, 1.0, 1.0),
+            CjguiComposableUiStyle(fixedHeight: 18, textColor: settingsText(0.94, 0.96, 1.0, 1.0),
                 fontSize: 13.0, fontWeight: 600)))
         let navStyle = CjguiComposableUiStyle(fixedWidth: 100, fixedHeight: 30,
-            background: CjguiComposableUiColor(0.16, 0.26, 0.44, 1.0),
-            textColor: CjguiComposableUiColor(0.95, 0.97, 1.0, 1.0))
+            background: settingsSurface(0.16, 0.26, 0.44, 1.0),
+            textColor: settingsText(0.95, 0.97, 1.0, 1.0))
         let navRow = cjguiComposableHorizontal(952, "hand-nav-row",
             CjguiComposableUiStyle(fixedHeight: 30, gap: 8))
         navRow.add(cjguiComposableButton(CjguiSettingsCounterController.nodeIdFocusNoteNav,
             "settings-focus-note-nav", "定位滚动备注", "FOCUS_SCROLL_NOTE",
+            CjguiSettingsCounterDomain.resourceId, navStyle))
+        navRow.add(cjguiComposableButton(CjguiSettingsCounterController.nodeIdMultilineNav,
+            "settings-focus-multiline-nav", "定位多行备注", "FOCUS_MULTILINE_NOTE",
             CjguiSettingsCounterDomain.resourceId, navStyle))
         navRow.add(cjguiComposableButton(CjguiSettingsCounterController.nodeIdFieldTableNav,
             "settings-focus-field-table", "定位字段表", "FOCUS_FIELD_TABLE",
@@ -877,7 +922,7 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
             handContent.add(cjguiComposableText(rowNodeId, "hand-scroll-row${i}",
                 "滚动行 ${i}：内容超过三屏，行号用于滚动后画面与命中对照",
                 CjguiComposableUiStyle(fixedHeight: 28, growX: 1,
-                    textColor: CjguiComposableUiColor(0.86, 0.89, 0.95, 1.0), fontSize: 12.0)))
+                    textColor: settingsText(0.86, 0.89, 0.95, 1.0), fontSize: 12.0)))
             rowNodeId += 1
             if (i == 4) {
                 // 屏2：图片与切换按钮（复用既有图片资源与 owner 动作）。
@@ -899,13 +944,22 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
                     "hand-scroll-note", "滚动备注", snapshot.scrollNote,
                     CjguiSettingsCounterDomain.resourceId,
                     CjguiComposableUiStyle(fixedHeight: 32, growX: 1, fontSize: 13.0,
-                        background: CjguiComposableUiColor(0.07, 0.10, 0.16, 1.0),
-                        border: CjguiComposableUiColor(0.32, 0.40, 0.54, 1.0), borderWidth: 1,
-                        cornerRadius: 6, textColor: CjguiComposableUiColor(0.94, 0.96, 1.0, 1.0)),
+                        background: settingsSurface(0.07, 0.10, 0.16, 1.0),
+                        border: settingsBorder(0.32, 0.40, 0.54, 1.0), borderWidth: 1,
+                        cornerRadius: 6, textColor: settingsText(0.94, 0.96, 1.0, 1.0)),
                     fieldId: "scrollNote", operationActionName: "EDIT_SCROLL_NOTE",
                     displayValueRole: "applied"))
             }
         }
+        // A 类：多行文本输入（document 角色，绑定既有 owner 字段 scrollNote 与写入口径）。
+        handContent.add(cjguiComposableMultilineTextInput(CjguiSettingsCounterController.nodeIdMultilineNote, "hand-scroll-multiline",
+            "多行备注", snapshot.scrollNote, CjguiSettingsCounterDomain.resourceId,
+            CjguiComposableUiStyle(fixedHeight: 76, growX: 1, fontSize: 13.0,
+                background: settingsSurface(0.07, 0.10, 0.16, 1.0),
+                border: settingsBorder(0.32, 0.40, 0.54, 1.0), borderWidth: 1,
+                cornerRadius: 6, textColor: settingsText(0.94, 0.96, 1.0, 1.0)),
+            fieldId: "scrollNote", operationActionName: "EDIT_SCROLL_NOTE",
+            displayValueRole: "document"))
         handContent.add(cjguiComposableButton(CjguiSettingsCounterController.nodeIdHandScrollDecrement,
             "hand-scroll-decrement", "滚动区减少", "DECREMENT",
             CjguiSettingsCounterDomain.resourceId, action, enabled: snapshot.enabled))
@@ -915,7 +969,13 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         handScroll.add(handContent)
         root.add(handScroll)
         root.add(cardBox)
-        return root
+        let pageScroll = cjguiComposableScrollArea(
+            CjguiSettingsCounterController.nodeIdPageScroll, "settings-page-scroll",
+            pageScrollViewport,
+            CjguiComposableUiStyle(growX: 1, growY: 1, clipsContent: true,
+                background: settingsSurface(0.06, 0.09, 0.15, 1.0)))
+        pageScroll.add(root)
+        return pageScroll
     }
 
     /// 公共表格（CjguiComposableUiTableSource）读取已发布的 owner 字段：
@@ -953,14 +1013,14 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
                 case None => "-"
             } }, { left, right => 0 }, minWidth: 76, maxWidth: 110))
         let style = CjguiComposableUiTableStyle(26, 24, 6, 11.5, "system",
-            CjguiComposableUiColor(0.07, 0.10, 0.16, 1.0),
-            CjguiComposableUiColor(0.20, 0.32, 0.52, 1.0),
-            CjguiComposableUiColor(0.12, 0.16, 0.24, 1.0),
-            CjguiComposableUiColor(0.28, 0.34, 0.46, 1.0),
-            CjguiComposableUiColor(0.86, 0.89, 0.95, 1.0),
-            CjguiComposableUiColor(1.0, 1.0, 1.0, 1.0),
-            CjguiComposableUiColor(0.60, 0.64, 0.72, 1.0),
-            CjguiComposableUiColor(0.38, 0.55, 0.78, 1.0))
+            settingsSurface(0.07, 0.10, 0.16, 1.0),
+            settingsSurface(0.20, 0.32, 0.52, 1.0),
+            settingsSurface(0.12, 0.16, 0.24, 1.0),
+            settingsSurface(0.28, 0.34, 0.46, 1.0),
+            settingsSurface(0.86, 0.89, 0.95, 1.0),
+            settingsSurface(1.0, 1.0, 1.0, 1.0),
+            settingsSurface(0.60, 0.64, 0.72, 1.0),
+            settingsSurface(0.38, 0.55, 0.78, 1.0))
         let selected = selectedFieldKey
         let table = CjguiComposableUiTableSource(source, "settings-field-table-source",
             columns.toArray(), style,
@@ -968,11 +1028,11 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
             rowSelected: { key => key == selected })
         let tableBox = cjguiComposableVertical(CjguiSettingsCounterController.nodeIdFieldTable,
             "settings-field-table", CjguiComposableUiStyle(gap: 4, growX: 1, padding: 4,
-                background: CjguiComposableUiColor(0.07, 0.10, 0.16, 1.0),
-                border: CjguiComposableUiColor(0.26, 0.34, 0.50, 1.0), borderWidth: 1))
+                background: settingsSurface(0.07, 0.10, 0.16, 1.0),
+                border: settingsBorder(0.26, 0.34, 0.50, 1.0), borderWidth: 1))
         tableBox.add(cjguiComposableText(953, "settings-field-table-title",
             "字段表（点行选中）", CjguiComposableUiStyle(fixedHeight: 18, fontSize: 12.0,
-                textColor: CjguiComposableUiColor(0.94, 0.96, 1.0, 1.0))))
+                textColor: settingsText(0.94, 0.96, 1.0, 1.0))))
         tableBox.add(table.buildHeader())
         if (selected.size > 0) {
             fieldTableListState.setSelectedKey(selected)
@@ -997,14 +1057,14 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         let presentation = collectionWorkspace.presentationForMode(mode)
         let box = cjguiComposableVertical(CjguiSettingsCounterController.nodeIdFieldCollection,
             "settings-field-collection", CjguiComposableUiStyle(gap: 4, growX: 1, padding: 4,
-                background: CjguiComposableUiColor(0.07, 0.10, 0.16, 1.0),
-                border: CjguiComposableUiColor(0.26, 0.34, 0.50, 1.0), borderWidth: 1))
+                background: settingsSurface(0.07, 0.10, 0.16, 1.0),
+                border: settingsBorder(0.26, 0.34, 0.50, 1.0), borderWidth: 1))
         box.add(cjguiComposableText(966, "settings-field-collection-title",
             "字段集合 · ${mode}（共同集合/表格）", CjguiComposableUiStyle(fixedHeight: 18, fontSize: 12.0,
-                textColor: CjguiComposableUiColor(0.94, 0.96, 1.0, 1.0))))
+                textColor: settingsText(0.94, 0.96, 1.0, 1.0))))
         let modeStyle = CjguiComposableUiStyle(fixedWidth: 76, fixedHeight: 24, fontSize: 10.5,
-            background: CjguiComposableUiColor(0.16, 0.26, 0.44, 1.0),
-            textColor: CjguiComposableUiColor(0.95, 0.97, 1.0, 1.0))
+            background: settingsSurface(0.16, 0.26, 0.44, 1.0),
+            textColor: settingsText(0.95, 0.97, 1.0, 1.0))
         let modeRow = cjguiComposableHorizontal(967, "settings-field-collection-mode-row",
             CjguiComposableUiStyle(fixedHeight: 24, gap: 6))
         modeRow.add(cjguiComposableButton(963, "settings-collection-mode-list", "列表视图",
@@ -1015,20 +1075,20 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
             if (collectionColumnEditorVisible) { "隐藏列设置" } else { "列设置" },
             "COLLECTION_COLUMNS_TOGGLE", -1,
             CjguiComposableUiStyle(fixedWidth: 96, fixedHeight: 24, fontSize: 10.5,
-                background: CjguiComposableUiColor(0.16, 0.26, 0.44, 1.0),
-                textColor: CjguiComposableUiColor(0.95, 0.97, 1.0, 1.0))))
+                background: settingsSurface(0.16, 0.26, 0.44, 1.0),
+                textColor: settingsText(0.95, 0.97, 1.0, 1.0))))
         box.add(modeRow)
         box.add(collectionWorkspace.buildActionBar(970, CjguiComposableUiStyle(gap: 4),
             collectionViewSnapshot, CjguiComposableUiStyle(fixedHeight: 24, padding: 4, fontSize: 10.5,
-                background: CjguiComposableUiColor(0.12, 0.16, 0.24, 1.0),
-                textColor: CjguiComposableUiColor(0.86, 0.89, 0.95, 1.0),
-                border: CjguiComposableUiColor(0.28, 0.34, 0.46, 1.0), borderWidth: 1,
+                background: settingsSurface(0.12, 0.16, 0.24, 1.0),
+                textColor: settingsText(0.86, 0.89, 0.95, 1.0),
+                border: settingsBorder(0.28, 0.34, 0.46, 1.0), borderWidth: 1,
                 cornerRadius: 6)))
         if (collectionColumnEditorVisible) {
             box.add(collectionWorkspace.buildColumnEditor(1000, CjguiComposableUiStyle(gap: 3),
                 CjguiComposableUiStyle(fixedHeight: 24, fontSize: 10.0, padding: 4,
-                    background: CjguiComposableUiColor(0.14, 0.20, 0.32, 1.0),
-                    textColor: CjguiComposableUiColor(0.90, 0.93, 0.98, 1.0))))
+                    background: settingsSurface(0.14, 0.20, 0.32, 1.0),
+                    textColor: settingsText(0.90, 0.93, 0.98, 1.0))))
         }
         box.add(collectionWorkspace.collection().buildNode(980, "settings-field-collection-view",
             981, "settings-field-collection-content", presentation,
@@ -1044,25 +1104,25 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         let box = cjguiComposableVertical(CjguiSettingsCounterController.nodeIdUiDocumentPanel,
             "settings-ui-document-panel", CjguiComposableUiStyle(gap: 4, growX: 1))
         box.add(uiDocumentWorkspace.build(
-            CjguiComposableUiStyle(background: CjguiComposableUiColor(0.10, 0.14, 0.22, 1.0),
-                border: CjguiComposableUiColor(0.26, 0.34, 0.50, 1.0), borderWidth: 1, cornerRadius: 10),
+            CjguiComposableUiStyle(background: settingsSurface(0.10, 0.14, 0.22, 1.0),
+                border: settingsBorder(0.26, 0.34, 0.50, 1.0), borderWidth: 1, cornerRadius: 10),
             CjguiComposableUiStyle(fixedHeight: 20, fontSize: 13.0, fontWeight: 600,
-                textColor: CjguiComposableUiColor(0.94, 0.96, 1.0, 1.0)),
+                textColor: settingsText(0.94, 0.96, 1.0, 1.0)),
             CjguiComposableUiStyle(fontSize: 11.5,
-                textColor: CjguiComposableUiColor(0.80, 0.84, 0.92, 1.0)),
+                textColor: settingsText(0.80, 0.84, 0.92, 1.0)),
             CjguiComposableUiStyle(fixedWidth: 92, fixedHeight: 26, fontSize: 11.0,
-                background: CjguiComposableUiColor(0.16, 0.26, 0.44, 1.0),
-                textColor: CjguiComposableUiColor(0.95, 0.97, 1.0, 1.0))))
+                background: settingsSurface(0.16, 0.26, 0.44, 1.0),
+                textColor: settingsText(0.95, 0.97, 1.0, 1.0))))
         // 公共 path row：打开/另存都走同一 workspace 命令与受保护写路径；路径
         // 字符串仍由应用持有（沙箱注入），框架不发明默认文件。
         box.add(uiDocumentWorkspace.buildPathRow(uiDocumentPathText,
             CjguiComposableUiStyle(fixedHeight: 30, fontSize: 10.5, growX: 1, padding: 4,
-                background: CjguiComposableUiColor(0.07, 0.10, 0.16, 1.0),
-                textColor: CjguiComposableUiColor(0.86, 0.89, 0.95, 1.0),
-                border: CjguiComposableUiColor(0.28, 0.34, 0.46, 1.0), borderWidth: 1, cornerRadius: 6),
+                background: settingsSurface(0.07, 0.10, 0.16, 1.0),
+                textColor: settingsText(0.86, 0.89, 0.95, 1.0),
+                border: settingsBorder(0.28, 0.34, 0.46, 1.0), borderWidth: 1, cornerRadius: 6),
             CjguiComposableUiStyle(fixedWidth: 76, fixedHeight: 26, fontSize: 10.5,
-                background: CjguiComposableUiColor(0.16, 0.26, 0.44, 1.0),
-                textColor: CjguiComposableUiColor(0.95, 0.97, 1.0, 1.0))))
+                background: settingsSurface(0.16, 0.26, 0.44, 1.0),
+                textColor: settingsText(0.95, 0.97, 1.0, 1.0))))
         return box
     }
 
@@ -1227,6 +1287,12 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
             return CjguiComposableUiDispatchResult(true)
         }
         let snapshot = domain.counterSnapshot()
+        if (event.eventKind == 27 && event.node.nodeId == CjguiSettingsCounterController.nodeIdMultilineNav) {
+            requestFocusSemantic("hand-scroll-multiline")
+            statusText = "已请求定位多行备注"
+            localRevision += 1
+            return CjguiComposableUiDispatchResult(true)
+        }
         if (event.eventKind == 27 && event.node.nodeId == CjguiSettingsCounterController.nodeIdFocusNoteNav) {
             // 显式目标导航：请求聚焦滚动区内编辑器（屏外 reveal→系统输入）。
             requestFocusSemantic("hand-scroll-note")
@@ -1272,6 +1338,10 @@ public class CjguiSettingsCounterController <: CjguiComposableUiController &
         }
         if (event.eventKind == 28 && event.node.nodeId == CjguiSettingsCounterController.nodeIdAlias) {
             return applyAlias(domain.executeFromHuman(invokeAlias(event.text, snapshot.version)))
+        }
+        if (event.eventKind == 28 && event.node.nodeId == CjguiSettingsCounterController.nodeIdMultilineNote) {
+            // 多行编辑（document 角色）：与单行同一个写入口径（applyScrollNote），owner 侧规则不变。
+            return applyScrollNote(domain.executeFromHuman(invokeScrollNote(event.text, snapshot.version)))
         }
         if (event.eventKind == 28 && event.node.nodeId == CjguiSettingsCounterController.nodeIdHandScrollNote) {
             return applyScrollNote(domain.executeFromHuman(invokeScrollNote(event.text, snapshot.version)))

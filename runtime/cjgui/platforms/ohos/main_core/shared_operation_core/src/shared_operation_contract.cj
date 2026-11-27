@@ -1,6 +1,7 @@
 package cjgui_shared_operation_core
 
 import std.collection.*
+import std.sync.*
 import std.time.*
 
 /// Experimental public value carried by a resource field or action argument.
@@ -358,11 +359,41 @@ public interface CjguiSharedOperationWindowProjectionTargetProvider {
     func windowProjectionForTarget(target: String): ?CjguiSharedOperationWindowProjection
 }
 
+/// Optional additive facet for an application that owns multiple live
+/// generated-UI targets. A target is an opaque application token; transport
+/// never substitutes the foreground/last-selected target. Legacy single-target
+/// providers remain valid and use the existing targetless entry points.
+public interface CjguiSharedOperationTargetedGeneratedUiProvider {
+    /// One `TARGET <token> <logical-name> <window> <region>` line per live
+    /// binding. Empty means no live target (not an empty success catalog).
+    func uiTargetsPayload(): String
+    func targetedCapabilitiesPayload(target: String): String
+    func targetedStructurePayload(target: String): String
+    func targetedSubmitStructure(target: String, candidatePayload: String,
+        expectedVersion: Int64): CjguiSharedOperationGeneratedUiSubmit
+    func targetedCandidateTicketPayload(target: String, token: Int64): String
+    /// Resolve ONE live target to its complete generated-UI provider. When the
+    /// application supplies this facet, the transport forwards fields and
+    /// accepted-instance reads through the SAME provider implementation that
+    /// renders and settles the target's scene; the application must not answer
+    /// those operations with a second protocol. None means the target is
+    /// unknown or already retired.
+    func targetedResolve(target: String): ?CjguiSharedOperationGeneratedUiProvider { None }
+}
+
 /// Application-owned generated-UI structure provider. The payload encoding is
 /// chosen by the application/framework pair; the connection bounds and
 /// forwards it, and never interprets structure or business state itself.
 /// Fields, drafts and actions stay with the application's own owner.
 public interface CjguiSharedOperationGeneratedUiProvider {
+    /// Optional document-history facet on the same generated-UI connection.
+    /// Empty payload is UNKNOWN/unsupported on an older provider, not enabled.
+    func uiDocumentHistoryPayload(): String { return "" }
+    func submitUiDocumentHistory(action: String, expectedVersion: Int64, expectedDigest: String,
+        surfaceIdentity: Int64, historyEpoch: Int64): CjguiSharedOperationGeneratedUiSubmit {
+        let current = acceptedStructureVersion()
+        return CjguiSharedOperationGeneratedUiSubmit(false, "ui_document_history_unavailable", "", current, current)
+    }
     /// Typed capability description (components, properties, actions, fields
     /// and the size bounds) that an external client can query.
     func capabilitiesPayload(): String
@@ -856,6 +887,17 @@ public interface CjguiSharedOperationWindowProgressProvider {
     func windowProgress(): CjguiSharedOperationWindowProgress
 }
 
+/// 只读界面发现（2026-11-10）：自绘应用的界面在 ArkUI 侧只是一个 XComponent，
+/// 外部调用方过去只能"盲调动作"（纯手写应用连 `GET_CONTEXT` 都要先知道字段名）。
+/// 这个**可选**提供者把窗口已经提交的场景逐节点交给授权客户端，使手写界面与
+/// 生成界面走同一条公开发现路径。
+///
+/// 边界：只读；不读草稿、不写业务、不触发重建、不改变任何授权。返回的文本是
+/// 窗口**真正提交过**的投影，调用方据此得到的坐标/字段/动作与命中测试一致。
+public interface CjguiSharedOperationUiStructureProvider {
+    func uiStructureDump(): String
+}
+
 /// One explicitly exposed accepted position target. The CAS token is opaque to
 /// clients and carries the window's accepted session, binding incarnation,
 /// scene and motion-request revision. It is never an authorization credential.
@@ -1297,6 +1339,11 @@ public class CjguiSharedOperationExternalAuthorization {
     public let callerId: String
     private let capabilityToken: String
     private let scopes: ArrayList<CjguiSharedOperationExternalActionScope>
+    // A document opened after connection start can be granted explicitly by
+    // the application without rebuilding the connection or widening an
+    // unrelated action. Existing static scopes remain the default policy.
+    private let lock: Mutex
+    private let additionalResourceIds: HashMap<String, ArrayList<Int64>>
 
     public init(
         callerId: String,
@@ -1306,51 +1353,133 @@ public class CjguiSharedOperationExternalAuthorization {
         this.callerId = callerId
         this.capabilityToken = capabilityToken
         this.scopes = ArrayList<CjguiSharedOperationExternalActionScope>(scopes)
+        this.lock = Mutex()
+        this.additionalResourceIds = HashMap<String, ArrayList<Int64>>()
+    }
+
+    /// Grants one already-declared action for one exact resource ID. An
+    /// unknown action or an all-resource scope is left unchanged.
+    public func grantResource(actionName: String, resourceId: Int64): Bool {
+        return synchronized(lock) {
+            var declared = false
+            var alreadyAll = false
+            for (scope in scopes) {
+                if (scope.actionName == actionName) {
+                    declared = true
+                    if (scope.allowsAllResources) { alreadyAll = true }
+                }
+            }
+            if (!declared) { return false }
+            if (alreadyAll || resourceId < 0) { return alreadyAll }
+            var granted = ArrayList<Int64>()
+            if (let Some(value) <- additionalResourceIds.get(actionName)) {
+                granted = value
+            } else {
+                let created = ArrayList<Int64>()
+                let _ = additionalResourceIds.add(actionName, created)
+                granted = created
+            }
+            if (!containsResourceId(granted, resourceId)) { granted.add(resourceId) }
+            return true
+        }
     }
 
     public func actionScopes(): ArrayList<CjguiSharedOperationExternalActionScope> {
-        return ArrayList<CjguiSharedOperationExternalActionScope>(scopes)
+        return synchronized(lock) {
+            let result = ArrayList<CjguiSharedOperationExternalActionScope>()
+            for (scope in scopes) {
+                let merged = scope.allowedResourceIds()
+                if (let Some(extra) <- additionalResourceIds.get(scope.actionName)) {
+                    for (resourceId in extra) {
+                        if (!containsResourceId(merged, resourceId)) { merged.add(resourceId) }
+                    }
+                }
+                result.add(CjguiSharedOperationExternalActionScope(
+                    scope.actionName, merged, scope.allowsAllResources))
+            }
+            return result
+        }
+    }
+
+    /// Removes one previously dynamic grant when its live resource retires.
+    /// Static application scopes are never narrowed here, and an all-resource
+    /// static scope is left unchanged. Returns true only when an exact dynamic
+    /// entry was actually removed.
+    public func revokeResource(actionName: String, resourceId: Int64): Bool {
+        return synchronized(lock) {
+            if (resourceId < 0) { return false }
+            if (let Some(extra) <- additionalResourceIds.get(actionName)) {
+                var index = 0
+                while (index < extra.size) {
+                    if (extra[index] == resourceId) {
+                        let _ = extra.remove(at: index)
+                        if (extra.size == 0) { let _ = additionalResourceIds.remove(actionName) }
+                        return true
+                    }
+                    index += 1
+                }
+            }
+            return false
+        }
     }
 
     public func permitsAction(actionName: String): Bool {
-        for (scope in scopes) {
-            if (scope.actionName == actionName) {
-                return true
+        return synchronized(lock) {
+            for (scope in scopes) {
+                if (scope.actionName == actionName) {
+                    return true
+                }
             }
+            return false
         }
-        return false
     }
 
     public func permitsResource(actionName: String, resourceId: Int64): Bool {
-        for (scope in scopes) {
-            if (scope.actionName == actionName && scope.permitsResource(resourceId)) {
-                return true
+        return synchronized(lock) {
+            for (scope in scopes) {
+                if (scope.actionName == actionName && scope.permitsResource(resourceId)) {
+                    return true
+                }
             }
+            if (let Some(extra) <- additionalResourceIds.get(actionName)) {
+                return containsResourceId(extra, resourceId)
+            }
+            return false
         }
-        return false
     }
 
     public func allowsAllResources(actionName: String): Bool {
-        for (scope in scopes) {
-            if (scope.actionName == actionName && scope.allowsAllResources) {
-                return true
+        return synchronized(lock) {
+            for (scope in scopes) {
+                if (scope.actionName == actionName && scope.allowsAllResources) {
+                    return true
+                }
             }
+            return false
         }
-        return false
     }
 
     public func allowedResourceIds(actionName: String): ArrayList<Int64> {
-        let allowed = ArrayList<Int64>()
-        for (scope in scopes) {
-            if (scope.actionName == actionName) {
-                for (resourceId in scope.allowedResourceIds()) {
+        return synchronized(lock) {
+            let allowed = ArrayList<Int64>()
+            for (scope in scopes) {
+                if (scope.actionName == actionName) {
+                    for (resourceId in scope.allowedResourceIds()) {
+                        if (!containsResourceId(allowed, resourceId)) {
+                            allowed.add(resourceId)
+                        }
+                    }
+                }
+            }
+            if (let Some(extra) <- additionalResourceIds.get(actionName)) {
+                for (resourceId in extra) {
                     if (!containsResourceId(allowed, resourceId)) {
                         allowed.add(resourceId)
                     }
                 }
             }
+            return allowed
         }
-        return allowed
     }
 
     public func matchesCapability(capability: String): Bool {

@@ -58,7 +58,8 @@ class InstallTest(unittest.TestCase):
                                                "actual": "source unavailable; installed helper still works"}))
             result = subprocess.run([sys.executable, "-B", str(installed / "scripts/feedback.py"),
                                      "create", "--app", str(app), "--input", str(observation)],
-                                    text=True, capture_output=True)
+                                    text=True, capture_output=True,
+                                    env={**os.environ,"CJGUI_FEEDBACK_HOME":str(root/'hub')})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((Path(json.loads(result.stdout)["root"]) / "issues").is_dir())
 

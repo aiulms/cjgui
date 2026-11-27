@@ -173,9 +173,24 @@ sys.exit(17)
     def test_explicit_build_isolated_paths_and_true_run_exit(self):
         before = {p: p.read_bytes() for p in [self.framework / "cjpm.toml", self.application / "cjpm.toml",
                                              self.framework / "native/lib/keep"]}
+        sources = self.framework / "src"
+        public = sources / "new_composable_module.cj"
+        shared_renderer = sources / "runtime_renderer_session.cj"
+        future_renderer = sources / "runtime_renderer_new_backend_neutral.cj"
+        legacy_renderer = sources / "runtime_renderer_visible_window_nswindow_harness.cj"
+        self.write(public, "package cjgui\n")
+        self.write(shared_renderer, "package cjgui\n")
+        self.write(future_renderer, "package cjgui\n")
+        self.write(legacy_renderer, "unavailable native ABI")
+        self.write(sources / "demo_support/demo.cj", "separate demo package")
+        self.write(sources / "._native.cj", "AppleDouble sidecar")
         self.assertEqual(self.invoke("build"), 0)
         receipt = json.loads((self.output / "build-receipt.json").read_text())
         self.assertEqual(receipt["application"], str(self.application.resolve()))
+        frozen = {Path(p) for p in receipt["source_files"] if Path(p).is_relative_to(sources.resolve())}
+        self.assertEqual(frozen, {p.resolve() for p in (sources / "core.cj", public, shared_renderer, future_renderer)})
+        self.assertEqual(receipt["framework_source_selection"], "production")
+        self.assertEqual(receipt["framework_source_sets"]["excluded_legacy_renderer"], [legacy_renderer.name])
         self.assertEqual(self.invoke("run"), 17)
         self.assertTrue((self.output / "native/lib/libcjgui_internal_renderer.a").exists())
         for path, data in before.items(): self.assertEqual(path.read_bytes(), data)
@@ -183,6 +198,14 @@ sys.exit(17)
             self.assertNotIn("-framework", path.read_text())
             self.assertNotIn("cjgui_macos_application_launcher", path.read_text())
         self.assertFalse(list((self.output / "inputs").rglob("*_test.cj")))
+
+        selection = self.root / "Explicit replay list"
+        self.write(selection, "core.cj\n")
+        self.assertEqual(self.invoke("build", "--framework-sources", str(selection)), 0)
+        receipt = json.loads((self.output / "build-receipt.json").read_text())
+        self.assertEqual(receipt["framework_source_selection"], "explicit")
+        self.assertEqual(receipt["framework_source_list"], str(selection.resolve()))
+        self.assertNotIn(str(public.resolve()), receipt["source_files"])
 
     def test_failed_build_invalidates_old_run_even_without_undeclared_errors(self):
         self.assertEqual(self.invoke("build"), 0)

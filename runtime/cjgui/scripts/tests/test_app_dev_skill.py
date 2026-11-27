@@ -18,6 +18,11 @@ def run(script, *args, ok=True):
 class Helpers(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.root = Path(self.tmp.name)
+        import os
+        from unittest.mock import patch
+        self.feedback_home=self.root/'feedback-hub'
+        env=patch.dict(os.environ,{'CJGUI_FEEDBACK_HOME':str(self.feedback_home)})
+        env.start(); self.addCleanup(env.stop)
     def tearDown(self): self.tmp.cleanup()
     def package(self, path, name, deps=''):
         path.mkdir(parents=True, exist_ok=True)
@@ -96,7 +101,8 @@ class Helpers(unittest.TestCase):
         with big.open('wb') as out: out.truncate(64*1024*1024+1)
         f.write_text(json.dumps({'goal':'a','expected':'b','actual':'c','evidence':[str(big)]}))
         self.assertNotEqual(run('feedback.py','create','--app',app,'--root',root,'--input',f,ok=False).returncode,0)
-        self.assertEqual(list((root/'issues').iterdir()),[])
+        self.assertFalse((root/'issues').exists())  # Explicit old root is read-only; v8 writes centrally.
+        self.assertEqual(list((self.feedback_home/'projects').glob('*/issues/*')),[])
     def test_event_total_limit_cleans_partial_copies(self):
         import importlib.util
         spec=importlib.util.spec_from_file_location('feedback_under_test', SCRIPTS/'feedback.py')

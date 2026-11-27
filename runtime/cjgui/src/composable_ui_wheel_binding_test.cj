@@ -13,7 +13,7 @@ foreign {
 
 @Test
 func h1AxScrollProxyPreservesFractionalDisplacement(): Unit {
-    cjguiMacosOwnerTest({ => h1AxScrollProxyPreservesFractionalDisplacementBody() })
+    cjguiMacosOwnerTestOrDirect({ => h1AxScrollProxyPreservesFractionalDisplacementBody() })
 }
 
 private func settleH1Scroll(window: CjguiComposableUiWindow): Unit {
@@ -56,7 +56,7 @@ private func h1AxScrollProxyPreservesFractionalDisplacementBody(): Unit {
 
 @Test
 func h1AxScrollOldAnimationCannotFollowSameNodeToNewViewport(): Unit {
-    cjguiMacosOwnerTest({ => h1AxScrollOldAnimationCannotFollowSameNodeToNewViewportBody() })
+    cjguiMacosOwnerTestOrDirect({ => h1AxScrollOldAnimationCannotFollowSameNodeToNewViewportBody() })
 }
 
 private func h1AxScrollOldAnimationCannotFollowSameNodeToNewViewportBody(): Unit {

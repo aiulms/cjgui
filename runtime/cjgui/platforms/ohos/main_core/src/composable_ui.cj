@@ -969,6 +969,12 @@ public class CjguiComposableUiStyle {
     public let idealHeight: Int64
     public let alignX: Int64
     public let alignY: Int64
+    /// Placement of a button's own text inside its content box. This is not
+    /// the node's `alignX`/`alignY` (those place the node itself). Defaults
+    /// keep the legacy top/start text position; action recipes opt in to
+    /// centered content without moving the control or its hit area.
+    public let contentAlignX: Int64
+    public let contentAlignY: Int64
     /// Post-layout translation of this node's whole subtree, in logical
     /// points. Applied after the parent assigns the rect and before children
     /// are laid out, so descendants, hit testing and clipping follow the same
@@ -1071,6 +1077,8 @@ public class CjguiComposableUiStyle {
         idealHeight!: Int64 = 0,
         alignX!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_STRETCH,
         alignY!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_START,
+        contentAlignX!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_START,
+        contentAlignY!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_START,
         offsetX!: Int64 = 0,
         offsetY!: Int64 = 0,
         translateX!: Float64 = 0.0,
@@ -1213,6 +1221,18 @@ public class CjguiComposableUiStyle {
         this.alignY = if (alignY == CJGUI_COMPOSABLE_UI_ALIGN_START || alignY == CJGUI_COMPOSABLE_UI_ALIGN_CENTER ||
             alignY == CJGUI_COMPOSABLE_UI_ALIGN_END || alignY == CJGUI_COMPOSABLE_UI_ALIGN_STRETCH) {
             alignY
+        } else {
+            CJGUI_COMPOSABLE_UI_ALIGN_START
+        }
+        this.contentAlignX = if (contentAlignX == CJGUI_COMPOSABLE_UI_ALIGN_CENTER ||
+            contentAlignX == CJGUI_COMPOSABLE_UI_ALIGN_END) {
+            contentAlignX
+        } else {
+            CJGUI_COMPOSABLE_UI_ALIGN_START
+        }
+        this.contentAlignY = if (contentAlignY == CJGUI_COMPOSABLE_UI_ALIGN_CENTER ||
+            contentAlignY == CJGUI_COMPOSABLE_UI_ALIGN_END) {
+            contentAlignY
         } else {
             CJGUI_COMPOSABLE_UI_ALIGN_START
         }
@@ -1369,8 +1389,9 @@ public func cjguiComposableUiStyleWithPaint(base: CjguiComposableUiStyle, backgr
         fontSize: base.fontSize, fontWeight: base.fontWeight, fontFamily: base.fontFamily, textMaxLines: base.textMaxLines, textOverflow: base.textOverflow, minWidth: base.minWidth,
         letterSpacing: base.letterSpacing, lineHeight: base.lineHeight,
         maxWidth: base.maxWidth, idealWidth: base.idealWidth, minHeight: base.minHeight, maxHeight: base.maxHeight,
-        idealHeight: base.idealHeight, alignX: base.alignX, alignY: base.alignY, offsetX: base.offsetX,
-        offsetY: base.offsetY, translateX: base.translateX, translateY: base.translateY,
+        idealHeight: base.idealHeight, alignX: base.alignX, alignY: base.alignY,
+        contentAlignX: base.contentAlignX, contentAlignY: base.contentAlignY,
+        offsetX: base.offsetX, offsetY: base.offsetY, translateX: base.translateX, translateY: base.translateY,
         scaleX: base.scaleX, scaleY: base.scaleY,
         wheelScrollable: base.wheelScrollable,
         scrollContentAlignY: base.scrollContentAlignY, cornerRadius: base.cornerRadius,
@@ -1392,7 +1413,9 @@ public func cjguiComposableUiStyleWithTranslation(base: CjguiComposableUiStyle,
         letterSpacing: base.letterSpacing, lineHeight: base.lineHeight,
         minWidth: base.minWidth, maxWidth: base.maxWidth, idealWidth: base.idealWidth,
         minHeight: base.minHeight, maxHeight: base.maxHeight, idealHeight: base.idealHeight,
-        alignX: base.alignX, alignY: base.alignY, offsetX: base.offsetX, offsetY: base.offsetY,
+        alignX: base.alignX, alignY: base.alignY,
+        contentAlignX: base.contentAlignX, contentAlignY: base.contentAlignY,
+        offsetX: base.offsetX, offsetY: base.offsetY,
         translateX: translateX, translateY: translateY, scaleX: base.scaleX, scaleY: base.scaleY,
         wheelScrollable: base.wheelScrollable,
         scrollContentAlignY: base.scrollContentAlignY, cornerRadius: base.cornerRadius,
@@ -1401,6 +1424,85 @@ public func cjguiComposableUiStyleWithTranslation(base: CjguiComposableUiStyle,
         shadow: base.shadow, gradient: base.gradient, effectGroup: base.effectGroup,
         effectRejection: base.effectRejection, zIndex: base.zIndex, rotateDegrees: base.rotateDegrees,
         iconTint: base.iconTint)
+}
+
+/// 只替换最小高度（其余字段原样复制）。用于"没有声明高度、但必须有可见高度"的
+/// 修正：布局在文本节点无高度声明时给出 0 高，文字不可见（鸿蒙实测）。
+public func cjguiComposableUiStyleWithMinHeight(base: CjguiComposableUiStyle, minHeight: Int64): CjguiComposableUiStyle {
+    return CjguiComposableUiStyle(background: base.background, border: base.border, textColor: base.textColor,
+        padding: base.padding, gap: base.gap, fixedWidth: base.fixedWidth, fixedHeight: base.fixedHeight,
+        growX: base.growX, growY: base.growY, borderWidth: base.borderWidth,
+        fontSize: base.fontSize, fontWeight: base.fontWeight, fontFamily: base.fontFamily,
+        textMaxLines: base.textMaxLines, textOverflow: base.textOverflow,
+        letterSpacing: base.letterSpacing, lineHeight: base.lineHeight,
+        minWidth: base.minWidth, maxWidth: base.maxWidth, idealWidth: base.idealWidth,
+        minHeight: minHeight, maxHeight: base.maxHeight, idealHeight: base.idealHeight,
+        alignX: base.alignX, alignY: base.alignY,
+        contentAlignX: base.contentAlignX, contentAlignY: base.contentAlignY,
+        offsetX: base.offsetX, offsetY: base.offsetY,
+        translateX: base.translateX, translateY: base.translateY, scaleX: base.scaleX, scaleY: base.scaleY,
+        wheelScrollable: base.wheelScrollable,
+        scrollContentAlignY: base.scrollContentAlignY, cornerRadius: base.cornerRadius,
+        cornerRadii: base.cornerRadii,
+        clipsContent: base.clipsContent, pointerInteractive: base.pointerInteractive,
+        shadow: base.shadow, gradient: base.gradient, effectGroup: base.effectGroup,
+        effectRejection: base.effectRejection, zIndex: base.zIndex, rotateDegrees: base.rotateDegrees,
+        iconTint: base.iconTint)
+}
+
+/// 系统文字缩放的**唯一**换算点（对标 Android sp / iOS Dynamic Type）：把文字
+/// 字号与容纳它、必须同步让出空间的盒子度量按同一比例缩放；颜色、边框、圆角、
+/// 对齐、标识与业务字段一律不动，因此它不是第二套主题，也不改变任何语义。
+///
+/// 只缩放正整数度量（0/负值代表"未声明"，保持原样）；`ratio` 非有限或出界时夹到
+/// [0.8, 2.0]，与系统字体大小的可用范围一致。`ratio == 1.0` 直接返回入参实例，
+/// 因此未接入系统字号的消费者在任何几何上都与之前完全相同。
+public func cjguiComposableUiStyleWithTextScale(base: CjguiComposableUiStyle, ratio: Float64): CjguiComposableUiStyle {
+    var scale = ratio
+    if (scale.isNaN() || scale.isInf() || scale <= 0.0) {
+        scale = 1.0
+    } else if (scale < 0.8) {
+        scale = 0.8
+    } else if (scale > 2.0) {
+        scale = 2.0
+    }
+    if (scale == 1.0) {
+        return base
+    }
+    let scaledFontSize = if (base.fontSize > 0.0) { base.fontSize * scale } else { base.fontSize }
+    let scaledLineHeight = if (base.lineHeight > 0.0) { base.lineHeight * scale } else { base.lineHeight }
+    return CjguiComposableUiStyle(background: base.background, border: base.border, textColor: base.textColor,
+        padding: cjguiComposableUiScaledPoints(base.padding, scale), gap: cjguiComposableUiScaledPoints(base.gap, scale),
+        fixedWidth: base.fixedWidth,
+        fixedHeight: cjguiComposableUiScaledPoints(base.fixedHeight, scale),
+        growX: base.growX, growY: base.growY, borderWidth: base.borderWidth,
+        fontSize: scaledFontSize, fontWeight: base.fontWeight, fontFamily: base.fontFamily,
+        textMaxLines: base.textMaxLines, textOverflow: base.textOverflow,
+        letterSpacing: base.letterSpacing, lineHeight: scaledLineHeight,
+        minWidth: base.minWidth, maxWidth: base.maxWidth, idealWidth: base.idealWidth,
+        minHeight: cjguiComposableUiScaledPoints(base.minHeight, scale),
+        maxHeight: cjguiComposableUiScaledPoints(base.maxHeight, scale), idealHeight: base.idealHeight,
+        alignX: base.alignX, alignY: base.alignY,
+        contentAlignX: base.contentAlignX, contentAlignY: base.contentAlignY,
+        offsetX: base.offsetX, offsetY: base.offsetY,
+        translateX: base.translateX, translateY: base.translateY, scaleX: base.scaleX, scaleY: base.scaleY,
+        wheelScrollable: base.wheelScrollable,
+        scrollContentAlignY: base.scrollContentAlignY, cornerRadius: base.cornerRadius,
+        cornerRadii: base.cornerRadii,
+        clipsContent: base.clipsContent, pointerInteractive: base.pointerInteractive,
+        shadow: base.shadow, gradient: base.gradient, effectGroup: base.effectGroup,
+        effectRejection: base.effectRejection, zIndex: base.zIndex, rotateDegrees: base.rotateDegrees,
+        iconTint: base.iconTint)
+}
+
+/// 文字缩放的整数度量换算：0/负值表示"未声明"，原样保留；其余按比例四舍五入到点，
+/// 且永不缩到 0（0 在布局里会被读成"未声明"，放大后反而更小）。
+func cjguiComposableUiScaledPoints(value: Int64, scale: Float64): Int64 {
+    if (value <= 0) {
+        return value
+    }
+    let rounded = Int64(Float64(value) * scale + 0.5)
+    return if (rounded < 1) { 1 } else { rounded }
 }
 
 public class CjguiComposableUiPaintStyle {
@@ -1433,6 +1535,9 @@ public class CjguiComposableUiInteractionState {
     public static let DISABLED: Int64 = 8
     public static let SELECTED: Int64 = 16
     public static let CHECKED: Int64 = 32
+    /// 只读文本输入：值仍可读、但不可编辑（无焦点高亮、文字弱化）。
+    /// 与 DISABLED 分开：只读字段不是"当前不可用"，不该整块压暗。
+    public static let READ_ONLY: Int64 = 64
     private static let OWNER_MASK: Int64 = SELECTED | CHECKED
 
     public static func ownerBits(value: Int64): Int64 {
@@ -1515,9 +1620,45 @@ public class CjguiComposableUiInteractionStyle {
             result = CjguiComposableUiInteractionStyle.applyPaint(result, pressed)
         }
         if ((state & CjguiComposableUiInteractionState.DISABLED) != 0) {
+            let before = result
             result = CjguiComposableUiInteractionStyle.applyPaint(result, disabled)
+            // 未声明 disabled paint 的组件也要有**可见**的禁用反馈：把背景/边框/文字
+            // 一起压暗，而不是"看起来能点、点了没反应"。声明了 disabled paint 的
+            // 组件保持完全由应用控制（只在没有任何字段被替换时才走默认压暗）。
+            if (CjguiComposableUiInteractionStyle.samePaint(before, result)) {
+                result = CjguiComposableUiInteractionStyle.dimForDisabled(result)
+            }
+        } else if ((state & CjguiComposableUiInteractionState.READ_ONLY) != 0) {
+            // 只读：只弱化文字（保持正文可读），并去掉阴影/渐变带来的"可操作"暗示。
+            let text = result.textColor
+            result = cjguiComposableUiStyleWithPaint(result, result.background, result.border,
+                CjguiComposableUiColor(text.red, text.green, text.blue, text.alpha * 0.78),
+                result.borderWidth, None, None, None)
         }
         return result
+    }
+
+    private static func samePaint(a: CjguiComposableUiStyle, b: CjguiComposableUiStyle): Bool {
+        return sameColor(a.background, b.background) && sameColor(a.border, b.border) &&
+            sameColor(a.textColor, b.textColor) && a.borderWidth == b.borderWidth
+    }
+
+    private static func sameColor(a: CjguiComposableUiColor, b: CjguiComposableUiColor): Bool {
+        return a.red == b.red && a.green == b.green && a.blue == b.blue && a.alpha == b.alpha
+    }
+
+    /// 默认禁用外观：保持色相，把不透明度压到约 45%，并去掉阴影/渐变/动效，
+    /// 让"禁用"一眼可辨且不会与选中/按下混淆。
+    private static func dimForDisabled(style: CjguiComposableUiStyle): CjguiComposableUiStyle {
+        return cjguiComposableUiStyleWithPaint(style,
+            CjguiComposableUiInteractionStyle.dimColor(style.background),
+            CjguiComposableUiInteractionStyle.dimColor(style.border),
+            CjguiComposableUiInteractionStyle.dimColor(style.textColor),
+            style.borderWidth, None, None, None)
+    }
+
+    private static func dimColor(color: CjguiComposableUiColor): CjguiComposableUiColor {
+        return CjguiComposableUiColor(color.red, color.green, color.blue, color.alpha * 0.45)
     }
 }
 
@@ -1538,6 +1679,11 @@ public class CjguiComposableUiTheme {
     /// instead, so secondary commands keep hover/focus/pressed/disabled
     /// feedback without becoming solid primary buttons.
     public let secondaryAction: CjguiComposableUiStyle
+    /// 校验/错误反馈的**主题角色**（2026-11-10）。此前只有固定的
+    /// `cjguiComposableFormValidationStyle()`，一个红在浅色底上只有 3.96:1（不达 AA），
+    /// 在深色底上 4.42:1。错误文字的可读性取决于背景，因此把它做成主题的一部分：
+    /// 浅色主题给深红、深色主题给亮红，应用不需要自己调色。
+    public let validation: CjguiComposableUiStyle
     public let pageInteraction: CjguiComposableUiInteractionStyle
     public let cardInteraction: CjguiComposableUiInteractionStyle
     public let headingInteraction: CjguiComposableUiInteractionStyle
@@ -1548,6 +1694,8 @@ public class CjguiComposableUiTheme {
     public init(page: CjguiComposableUiStyle, card: CjguiComposableUiStyle, heading: CjguiComposableUiStyle,
         body: CjguiComposableUiStyle, input: CjguiComposableUiStyle, primaryAction: CjguiComposableUiStyle,
         secondaryAction!: CjguiComposableUiStyle = CjguiComposableUiStyle(fixedHeight: 30),
+        validation!: CjguiComposableUiStyle = CjguiComposableUiStyle(fixedHeight: 20, fontSize: 13.0,
+            growX: 1, textColor: CjguiComposableUiColor(0.95, 0.45, 0.42, 1.0)),
         pageInteraction!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(),
         cardInteraction!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(),
         headingInteraction!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(),
@@ -1562,6 +1710,7 @@ public class CjguiComposableUiTheme {
         this.input = input
         this.primaryAction = primaryAction
         this.secondaryAction = secondaryAction
+        this.validation = validation
         this.pageInteraction = pageInteraction
         this.cardInteraction = cardInteraction
         this.headingInteraction = headingInteraction
@@ -1588,6 +1737,9 @@ public class CjguiComposableUiTheme {
             CjguiComposableUiStyle(fixedHeight: 34, background: CjguiComposableUiColor(0.20, 0.45, 0.82, 1.0),
                 border: CjguiComposableUiColor(0.36, 0.58, 0.96, 1.0),
                 textColor: CjguiComposableUiColor(0.96, 0.98, 1.0, 1.0), fontWeight: 1),
+            // 深色底上的校验红：亮红保证 ≥4.5:1（实测 (0.95,0.45,0.42) 在深色页 4.7:1）。
+            validation: CjguiComposableUiStyle(fixedHeight: 20, fontSize: 13.0, growX: 1,
+                textColor: CjguiComposableUiColor(0.95, 0.45, 0.42, 1.0)),
             secondaryAction: CjguiComposableUiStyle(fixedHeight: 34,
                 background: CjguiComposableUiColor(0.14, 0.21, 0.34, 1.0),
                 border: CjguiComposableUiColor(0.32, 0.44, 0.66, 1.0),
@@ -1648,6 +1800,10 @@ public class CjguiComposableUiTheme {
             CjguiComposableUiStyle(fixedHeight: 30, background: CjguiComposableUiColor(0.20, 0.45, 0.82, 1.0),
                 border: CjguiComposableUiColor(0.12, 0.32, 0.68, 1.0),
                 textColor: CjguiComposableUiColor(1.0, 1.0, 1.0, 1.0), fontWeight: 1),
+            // 浅色底上的校验红：深红保证 ≥4.5:1（实测 (0.72,0.14,0.12) 在白卡 6.42:1、
+            // 页面底 5.68:1），与旧的固定红 (0.9,0.28,0.25)＝3.96:1 形成对照。
+            validation: CjguiComposableUiStyle(fixedHeight: 20, fontSize: 13.0, growX: 1,
+                textColor: CjguiComposableUiColor(0.72, 0.14, 0.12, 1.0)),
             secondaryAction: CjguiComposableUiStyle(fixedHeight: 30,
                 background: CjguiComposableUiColor(1.0, 1.0, 1.0, 1.0),
                 border: CjguiComposableUiColor(0.64, 0.68, 0.75, 1.0),
@@ -1694,6 +1850,25 @@ public class CjguiComposableUiTheme {
                 selected: CjguiComposableUiPaintStyle(background: Some(CjguiComposableUiColor(0.84, 0.90, 1.0, 1.0))),
                 checked: CjguiComposableUiPaintStyle(border: Some(CjguiComposableUiColor(0.12, 0.62, 0.38, 1.0))))
         )
+    }
+
+    /// 按系统文字缩放返回同一主题的缩放副本（字号 + 随文字让出的盒子度量）。
+    /// 主题是**声明**不是状态：调用方在构建场景时用它一次性取到缩放后的样式，
+    /// 框架不保存"当前主题"，也不存在第二个可写主题来源。
+    public func withTextScale(textScale: Float64): CjguiComposableUiTheme {
+        return CjguiComposableUiTheme(
+            cjguiComposableUiStyleWithTextScale(this.page, textScale),
+            cjguiComposableUiStyleWithTextScale(this.card, textScale),
+            cjguiComposableUiStyleWithTextScale(this.heading, textScale),
+            cjguiComposableUiStyleWithTextScale(this.body, textScale),
+            cjguiComposableUiStyleWithTextScale(this.input, textScale),
+            cjguiComposableUiStyleWithTextScale(this.primaryAction, textScale),
+            secondaryAction: cjguiComposableUiStyleWithTextScale(this.secondaryAction, textScale),
+            validation: cjguiComposableUiStyleWithTextScale(this.validation, textScale),
+            pageInteraction: this.pageInteraction, cardInteraction: this.cardInteraction,
+            headingInteraction: this.headingInteraction, bodyInteraction: this.bodyInteraction,
+            inputInteraction: this.inputInteraction, primaryActionInteraction: this.primaryActionInteraction,
+            secondaryActionInteraction: this.secondaryActionInteraction)
     }
 }
 
@@ -2478,6 +2653,22 @@ public class CjguiComposableUiScrollViewport {
     }
     public func contentExtent(): Int64 {
         return contentExtentValue
+    }
+    /// Candidate facts frozen by the layout solve in flight. They become the
+    /// accepted facts when this scene commits; a rejected candidate is never
+    /// observable through the installed scene, so the accessibility projection
+    /// can carry them without becoming a second state owner.
+    func projectedOffset(): Int64 {
+        return if (stagedSolvedValue) { stagedOffsetValue } else { acceptedOffsetValue }
+    }
+    func projectedContentExtent(): Int64 {
+        return if (stagedSolvedValue) { stagedContentExtentValue } else { contentExtentValue }
+    }
+    func projectedViewportExtent(): Int64 {
+        return if (stagedSolvedValue) { stagedViewportExtentValue } else { viewportExtentValue }
+    }
+    func projectedMinimumOffset(): Int64 {
+        return if (originStagePendingValue) { stagedOriginOffsetValue } else { acceptedOriginOffsetValue }
     }
     /// Smallest absolute request represented by the currently accepted local
     /// coordinate window.
@@ -3267,6 +3458,9 @@ public class CjguiComposableUiVirtualListState {
     private var materializedEndValue: Int64
     private var lastViewportHeight: Int64
     private var lastRowStride: Int64
+    // The last solved range belongs to the same staged/accepted layout state.
+    // -1 means no layout has established a range yet.
+    private var lastMaximumScrollOffset: Int64 = -1
     private var anchorIntraRowOffsetValue: Int64
     // One framework capture lease, never an unbounded keep-alive cache.
     private var variableCaptureSerial: Int64 = 0
@@ -3308,6 +3502,7 @@ public class CjguiComposableUiVirtualListState {
         this.materializedEndValue = source.materializedEndValue
         this.lastViewportHeight = source.lastViewportHeight
         this.lastRowStride = source.lastRowStride
+        this.lastMaximumScrollOffset = source.lastMaximumScrollOffset
         this.anchorIntraRowOffsetValue = source.anchorIntraRowOffsetValue
         this.variableCaptureSerial = source.variableCaptureSerial
         this.variableCaptureToken = source.variableCaptureToken
@@ -3343,6 +3538,7 @@ public class CjguiComposableUiVirtualListState {
         if (materializedEndValue != other.materializedEndValue) { return false }
         if (lastViewportHeight != other.lastViewportHeight) { return false }
         if (lastRowStride != other.lastRowStride) { return false }
+        if (lastMaximumScrollOffset != other.lastMaximumScrollOffset) { return false }
         if (anchorIntraRowOffsetValue != other.anchorIntraRowOffsetValue) { return false }
         if (variableCaptureSerial != other.variableCaptureSerial) { return false }
         if (variableCaptureToken != other.variableCaptureToken) { return false }
@@ -3422,8 +3618,23 @@ public class CjguiComposableUiVirtualListState {
         hasPendingUserScroll = true
     }
 
+    // A successful key reveal owns the viewport request it just issued. Keep
+    // its semantic anchor even if the previous accepted extent clamped that
+    // request; a later wheel/request generation still follows the user path.
+    func completeRevealViewportRequest(viewport: CjguiComposableUiScrollViewport): Unit {
+        sharedViewportIdentityValue = viewport.viewStateIdentity()
+        sharedViewportRequestGenerationValue = viewport.requestGeneration()
+    }
+
     public func scrollOffset(): Int64 {
         return scrollOffsetValue
+    }
+    // Compare actual movement using the last solved range, without committing
+    // the candidate or turning an out-of-range request into accepted geometry.
+    func boundedWheelOffset(): Int64 {
+        if (lastMaximumScrollOffset < 0) { return scrollOffsetValue }
+        let nonnegative = maxValue(0, scrollOffsetValue)
+        return if (nonnegative > lastMaximumScrollOffset) { lastMaximumScrollOffset } else { nonnegative }
     }
     public func selectedKey(): String {
         return selectedKeyValue
@@ -3493,9 +3704,18 @@ public class CjguiComposableUiVirtualListState {
         hasPendingUserScroll = true
     }
 
+    // A rejected reveal must not retire the window's unrelated prepared
+    // candidate. Resolve against the current live source before cancellation.
+    func hasRevealKey(source: CjguiComposableUiVirtualListSource, key: String): Bool {
+        return liveIndexForKey(source, normalizedCount(source.itemCount()), key) >= 0
+    }
+    func hasRevealKey(source: CjguiComposableUiVariableHeightListSource, key: String): Bool {
+        return liveVariableIndexForKey(source, normalizedCount(source.itemCount()), key) >= 0
+    }
+
     public func revealKey(source: CjguiComposableUiVirtualListSource, key: String): Bool {
-        let index = source.indexForKey(key)
-        if (index < 0 || index >= normalizedCount(source.itemCount())) {
+        let index = liveIndexForKey(source, normalizedCount(source.itemCount()), key)
+        if (index < 0) {
             return false
         }
         anchorKeyValue = key
@@ -3605,6 +3825,7 @@ public class CjguiComposableUiVirtualListState {
         } else {
             0
         }
+        lastMaximumScrollOffset = maximumOffset
         if (scrollOffsetValue > maximumOffset) {
             scrollOffsetValue = maximumOffset
         }
@@ -3851,6 +4072,7 @@ public class CjguiComposableUiVirtualListState {
         } else {
             0
         }
+        lastMaximumScrollOffset = maximumOffset
         if (!hasPendingUserScroll && anchorKeyValue.size > 0) {
             let anchorIndex = liveVariableIndexForKey(source, count, anchorKeyValue)
             if (anchorIndex >= 0) {
@@ -4427,7 +4649,7 @@ public class CjguiComposableUiNodeReference {
         return CjguiComposableUiNodeReference(-1, Some(scope.local(localKey)))
     }
 
-    func manualNodeId(): Int64 {
+    public func manualNodeId(): Int64 {
         return manualNodeIdValue
     }
 
@@ -6019,7 +6241,19 @@ public func cjguiComposableText(nodeId: Int64, semanticId: String, value: String
     identity!: ?CjguiComposableUiIdentity = None,
     textStyleRuns!: Array<CjguiComposableUiTextStyleRun> = Array<CjguiComposableUiTextStyleRun>(),
     readOnly!: Bool = false): CjguiComposableUiNode {
-    return CjguiComposableUiNode(nodeId, semanticId, CJGUI_COMPOSABLE_UI_TEXT, "", value, "", resourceId, style,
+    // 没有声明高度的文本节点在不同平台上会得到 0 高（鸿蒙实测：文字不可见）；这里给一条
+    // 按字号推导的最小高度，显式 fixedHeight/minHeight/idealHeight 仍然优先。这样
+    // `cjguiComposableText(...)` 的最简用法在所有后端都可见，应用不必记住这条差异。
+    let visibleStyle = if (style.fixedHeight <= 0 && style.minHeight <= 0 && style.idealHeight <= 0) {
+        cjguiComposableUiStyleWithMinHeight(style, if (Int64(style.fontSize * 1.3) + 4 > 8) {
+            Int64(style.fontSize * 1.3) + 4
+        } else {
+            8
+        })
+    } else {
+        style
+    }
+    return CjguiComposableUiNode(nodeId, semanticId, CJGUI_COMPOSABLE_UI_TEXT, "", value, "", resourceId, visibleStyle,
         textStyleRuns: textStyleRuns, fieldId: fieldId, operationActionName: operationActionName,
         operationResourceId: operationResourceId,
         displayValueRole: displayValueRole, interactionStyle: interactionStyle,
@@ -6176,6 +6410,15 @@ public func cjguiComposableFormValidationStyle(): CjguiComposableUiStyle {
     return CjguiComposableUiStyle(fontSize: 13.0, textColor: CjguiComposableUiColor(0.9, 0.28, 0.25, 1.0), growX: 1)
 }
 
+/// 校验文字样式（**推荐入口**）：跟随主题的 `validation` 角色。浅色主题给深红（白卡 6.42:1）、
+/// 深色主题给亮红（深色页 4.7:1），应用不需要自己挑色。
+///
+/// 保留无参的 `cjguiComposableFormValidationStyle()` 只为兼容旧应用：它用的固定红
+/// (0.9,0.28,0.25) 在浅色卡片/页面上只有 3.96:1（不达 AA 4.5:1），新代码请用这个重载。
+public func cjguiComposableFormValidationStyle(theme: CjguiComposableUiTheme): CjguiComposableUiStyle {
+    return theme.validation
+}
+
 public func cjguiComposableBoundFormField(
     containerNodeId: Int64,
     containerSemanticId: String,
@@ -6198,11 +6441,18 @@ public func cjguiComposableBoundFormField(
     booleanOperationActionName!: String = "EDIT_DRAFT_BOOLEAN",
     interactionStyle!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(),
     editorLabel!: String = "",
-    helpText!: String = "", unavailableReason!: String = ""
+    helpText!: String = "", unavailableReason!: String = "",
+    // R7: explicit visible-label control for the editor. False renders the
+    // editor WITHOUT its own label and does NOT fall back to the descriptor
+    // label (an external label column already draws it); the accessible name
+    // stays the caller's semantic-label assignment. Default true keeps the
+    // historical behaviour: an empty editorLabel falls back to descriptor.label.
+    editorLabelVisible!: Bool = true
 ): CjguiComposableUiNode {
     if (descriptor.resourceId != field.resourceId || descriptor.fieldId != field.fieldId) {
         throw IllegalArgumentException("composable_bound_form_field_identity_mismatch")
     }
+    let effectiveReadOnly = descriptor.readOnly || readOnly
     let group = cjguiComposableVertical(containerNodeId, containerSemanticId, CjguiComposableUiStyle(gap: 3, growX: 1))
     let resolvedEditorSemanticId = if (editorSemanticId.size > 0) {
         editorSemanticId
@@ -6214,26 +6464,32 @@ public func cjguiComposableBoundFormField(
     } else {
         "${containerSemanticId}-validation"
     }
-    let label = if (editorLabel.isEmpty()) { descriptor.label } else { editorLabel }
+    let label = if (!editorLabelVisible) {
+        ""
+    } else if (editorLabel.isEmpty()) {
+        descriptor.label
+    } else {
+        editorLabel
+    }
     if (descriptor.editorKind == "BOOLEAN") {
         // A boolean has no separate read-only platform role.  Keep it visible
         // but non-interactive rather than allowing a visually read-only
         // switch to dispatch an edit intent.
         group.add(
             cjguiComposableBooleanInput(editorNodeId, resolvedEditorSemanticId, label,
-                field.draftText == "true", descriptor.resourceId, editorStyle, enabled: enabled && !readOnly,
+                field.draftText == "true", descriptor.resourceId, editorStyle, enabled: enabled && !effectiveReadOnly,
                 fieldId: descriptor.fieldId, operationActionName: booleanOperationActionName,
                 operationResourceId: operationResourceId, displayValueRole: "draft", interactionStyle: interactionStyle))
     } else if (descriptor.editorKind == "INTEGER") {
         group.add(
             cjguiComposableIntegerInput(editorNodeId, resolvedEditorSemanticId, label, field.draftText,
-                descriptor.resourceId, editorStyle, enabled: enabled, readOnly: readOnly, fieldId: descriptor.fieldId,
+                descriptor.resourceId, editorStyle, enabled: enabled, readOnly: effectiveReadOnly, fieldId: descriptor.fieldId,
                 operationActionName: textOperationActionName, operationResourceId: operationResourceId,
                 displayValueRole: "draft", interactionStyle: interactionStyle))
     } else if (descriptor.editorKind == "TEXT") {
         group.add(
             cjguiComposableTextInput(editorNodeId, resolvedEditorSemanticId, label, field.draftText,
-                descriptor.resourceId, editorStyle, enabled: enabled, readOnly: readOnly, fieldId: descriptor.fieldId,
+                descriptor.resourceId, editorStyle, enabled: enabled, readOnly: effectiveReadOnly, fieldId: descriptor.fieldId,
                 operationActionName: textOperationActionName, operationResourceId: operationResourceId,
                 displayValueRole: "draft", interactionStyle: interactionStyle))
     } else {
@@ -6252,7 +6508,7 @@ public func cjguiComposableBoundFormField(
     let editor = group.children()[0]
     editor.semanticHelp = cjguiComposableFormFieldHelp(descriptor, field,
         validationDisplayMessage: validationDisplayMessage, helpText: helpText,
-        readOnly: readOnly, enabled: enabled, unavailableReason: unavailableReason)
+        readOnly: effectiveReadOnly, enabled: enabled, unavailableReason: unavailableReason)
 
     return group
 }
@@ -6317,13 +6573,16 @@ public func cjguiComposableImageFromTransfer(nodeId: Int64, semanticId: String,
         imageTransferOffer: Some(offer), imageContentMode: contentMode)
 }
 
+/// A scroll area accepts zero or one direct content child. Put multiple rows
+/// inside a single ordinary container; multiple direct children reject the
+/// layout candidate with `scroll_area_requires_at_most_one_child`.
 public func cjguiComposableScrollArea(nodeId: Int64, semanticId: String, scrollOffset: Int64,
     style: CjguiComposableUiStyle, enabled!: Bool = true): CjguiComposableUiNode {
     return CjguiComposableUiNode(nodeId, semanticId, CJGUI_COMPOSABLE_UI_SCROLL_AREA, "", "", "SCROLL", -1, style,
         scrollOffset: scrollOffset, enabled: enabled, semanticRole: CJGUI_COMPOSABLE_UI_SEMANTIC_SCROLL_AREA)
 }
 
-/// The SAME public scroll container bound to a shared viewport state. The build
+/// The same zero-or-one-content container bound to a shared viewport state. The build
 /// reads the viewport's requested offset, and the layout reports the accepted
 /// extents back through the same object, so a wheel gesture, a reveal and a
 /// theme change all flow through ONE definition instead of each author computing
@@ -6348,6 +6607,19 @@ public func cjguiComposableVirtualList(nodeId: Int64, semanticId: String, conten
         semanticRole: CJGUI_COMPOSABLE_UI_SEMANTIC_SCROLL_AREA)
 }
 
+/// Compose an experimental fixed-row list bound to the caller's shared viewport. Requests
+/// stay pending until a scene using that viewport is accepted.
+public func cjguiComposableVirtualList(nodeId: Int64, semanticId: String, contentNodeId: Int64,
+    viewport: CjguiComposableUiScrollViewport, source: CjguiComposableUiVirtualListSource,
+    state: CjguiComposableUiVirtualListState, rowHeight: Int64, rowGap: Int64, overscan: Int64,
+    style: CjguiComposableUiStyle, enabled!: Bool = true): CjguiComposableUiNode {
+    return CjguiComposableUiNode(nodeId, semanticId, CJGUI_COMPOSABLE_UI_SCROLL_AREA, "", "", "SCROLL", -1, style,
+        scrollOffset: state.scrollOffset(), scrollViewport: Some(viewport), enabled: enabled,
+        virtualListSource: Some(source), virtualListState: Some(state), virtualListContentNodeId: contentNodeId,
+        virtualListRowHeight: rowHeight, virtualListRowGap: rowGap, virtualListOverscan: overscan,
+        semanticRole: CJGUI_COMPOSABLE_UI_SEMANTIC_SCROLL_AREA)
+}
+
 /// Compose an experimental variable-height list. The height argument is an
 /// unseen-row estimate only: every revealed row is an ordinary Cangjie
 /// subtree measured by the normal layout path before it is rendered, hit
@@ -6358,6 +6630,20 @@ public func cjguiComposableVariableHeightList(nodeId: Int64, semanticId: String,
     return CjguiComposableUiNode(nodeId, semanticId, CJGUI_COMPOSABLE_UI_SCROLL_AREA, "", "", "SCROLL", -1, style,
         scrollOffset: state.scrollOffset(), enabled: enabled, variableHeightListSource: Some(source),
         virtualListState: Some(state), virtualListContentNodeId: contentNodeId, virtualListRowHeight: estimatedRowHeight,
+        virtualListRowGap: rowGap, virtualListOverscan: overscan,
+        semanticRole: CJGUI_COMPOSABLE_UI_SEMANTIC_SCROLL_AREA)
+}
+
+/// Compose an experimental variable-height list on the caller's shared
+/// viewport; the accepted scene remains the authority for its accepted offset.
+public func cjguiComposableVariableHeightList(nodeId: Int64, semanticId: String, contentNodeId: Int64,
+    viewport: CjguiComposableUiScrollViewport, source: CjguiComposableUiVariableHeightListSource,
+    state: CjguiComposableUiVirtualListState, estimatedRowHeight: Int64, rowGap: Int64, overscan: Int64,
+    style: CjguiComposableUiStyle, enabled!: Bool = true): CjguiComposableUiNode {
+    return CjguiComposableUiNode(nodeId, semanticId, CJGUI_COMPOSABLE_UI_SCROLL_AREA, "", "", "SCROLL", -1, style,
+        scrollOffset: state.scrollOffset(), scrollViewport: Some(viewport), enabled: enabled,
+        variableHeightListSource: Some(source), virtualListState: Some(state),
+        virtualListContentNodeId: contentNodeId, virtualListRowHeight: estimatedRowHeight,
         virtualListRowGap: rowGap, virtualListOverscan: overscan,
         semanticRole: CJGUI_COMPOSABLE_UI_SEMANTIC_SCROLL_AREA)
 }
@@ -6897,6 +7183,16 @@ public class CjguiComposableUiVisualGeometry {
         if (local >= 1000000000.0) { return 1000000000 }
         return Int64(if (local >= 0.0) { floor(local + 0.5) } else { ceil(local - 0.5) })
     }
+    /// The vertical split's counterpart on the main-axis Y: the same accepted
+    /// track-local rule, the same single quantization, so a vertical divider
+    /// drag maps through the geometry exactly like the horizontal one.
+    public func windowToSplitTrackPointY(divider: CjguiComposableUiRect, acceptedFirst: Int64,
+        windowY: Float64, grabOffset: Float64): Int64 {
+        let local = windowToLayoutY(windowY) - Float64(divider.y) + Float64(acceptedFirst) - grabOffset
+        if (local <= -1000000000.0) { return -1000000000 }
+        if (local >= 1000000000.0) { return 1000000000 }
+        return Int64(if (local >= 0.0) { floor(local + 0.5) } else { ceil(local - 0.5) })
+    }
     /// Each clip retains the translation of its creator, independently of a
     /// descendant node's own translation.
     public func visualClipAt(constraints: ArrayList<CjguiComposableUiClipConstraint>,
@@ -7077,10 +7373,11 @@ public class CjguiComposableUiScene {
     private let resolvedVisualGeometry: ArrayList<CjguiComposableUiVisualGeometry>
     private let validValue: Bool
     private let layoutErrorValue: String
+    private let layoutDiagnosticValue: String
     let hasSelectionBackground: Bool
     let hasPlatformSelectionBackground: Bool
     public init(version: Int64, viewport: CjguiComposableUiRect, nodes: ArrayList<CjguiComposableUiLayoutNode>,
-        valid!: Bool = true, layoutError!: String = "") {
+        valid!: Bool = true, layoutError!: String = "", layoutDiagnostic!: String = "") {
         this.version = version
         this.viewport = viewport
         this.resolvedNodes = ArrayList<CjguiComposableUiLayoutNode>(nodes)
@@ -7157,6 +7454,7 @@ public class CjguiComposableUiScene {
         this.hasPlatformSelectionBackground = platformSelectionBackground
         this.validValue = valid && geometryError.size == 0
         this.layoutErrorValue = if (layoutError.size > 0) { layoutError } else { geometryError }
+        this.layoutDiagnosticValue = layoutDiagnostic
     }
     public func nodes(): ArrayList<CjguiComposableUiLayoutNode> {
         return ArrayList<CjguiComposableUiLayoutNode>(resolvedNodes)
@@ -7166,6 +7464,13 @@ public class CjguiComposableUiScene {
     }
     public func layoutError(): String {
         return layoutErrorValue
+    }
+
+    /// Bounded, additive location detail for a layout refusal. Empty when the
+    /// scene is valid or the failure has no structured detail. `layoutError()`
+    /// keeps its exact machine token, so existing consumers are unaffected.
+    public func layoutDiagnostic(): String {
+        return layoutDiagnosticValue
     }
     public func visualGeometryAt(index: Int64): CjguiComposableUiVisualGeometry {
         return resolvedVisualGeometry[index]
@@ -7540,6 +7845,9 @@ private class CjguiComposableUiLayoutWorkCounter {
     /// Hidden tab pages this solve presented WITHOUT measuring or drawing them.
     var hiddenTabPageCount: Int64 = 0
     var clipConstraintCapacityExceeded: Bool = false
+    /// 定位信息：第一个超出裁剪约束容量的节点、当前深度/上限与约束链。
+    /// 只用于诊断，不改变拒绝语义或容量。
+    var clipCapacityDiagnostic: String = ""
     var dynamicIdentityIssue: String = ""
     /// Named fatal layout declaration issue (for example an invalid aspect
     /// ratio). It invalidates the whole candidate scene, never a zero-size
@@ -7760,6 +8068,7 @@ public class CjguiComposableUiLayoutReuseCache {
         for (constraint in parentClipConstraints) {
             appendRect(builder, byteCount, cacheable, constraint.rect)
             appendInt(builder, byteCount, cacheable, constraint.cornerRadius)
+            appendString(builder, byteCount, cacheable, constraint.ownerIdentity)
         }
         // Opt-in keys are only accepted for ordinary regions. The caller
         // must include every relevant descendant input in the key; bounds,
@@ -7770,16 +8079,11 @@ public class CjguiComposableUiLayoutReuseCache {
             CJGUI_COMPOSABLE_UI_LAYER_HOST && node.layerId().size == 0 && node.layerKind().size == 0 &&
             !containsNonCacheableDescendant(node, nodeCount)) {
             appendString(builder, byteCount, cacheable, "layout-region-key-v1")
-            appendInt(builder, byteCount, cacheable, node.nodeId)
-            appendInt(builder, byteCount, cacheable, node.nodeKind)
-            appendString(builder, byteCount, cacheable, node.semanticId)
             appendString(builder, byteCount, cacheable, explicitReuseKey)
-            // The caller's key covers the CONTENT of the region; the region
-            // root's own declaration is engine-owned and must invalidate the
-            // replay on its own. Using the ONE declaration encoding keeps this
-            // list from drifting again (B, 2026-09-28).
-            appendStyle(builder, byteCount, cacheable, node.style)
-        for (run in node.textStyleRuns) { appendString(builder, byteCount, cacheable, run.encoded()) }
+            // The key owns descendant CONTENT; the root declaration itself
+            // remains engine-owned and must be encoded without a second walk.
+            let rootCount = ArrayList<Int64>([0])
+            appendNode(builder, byteCount, rootCount, cacheable, node, includeChildren: false)
         } else {
             if (!permitsStructuralSignatures) {
                 // An explicit key may still have required a descendant scan
@@ -7937,7 +8241,7 @@ public class CjguiComposableUiLayoutReuseCache {
     }
 
     private func appendNode(builder: StringBuilder, byteCount: ArrayList<Int64>, nodeCount: ArrayList<Int64>,
-        cacheable: ArrayList<Bool>, node: CjguiComposableUiNode): Unit {
+        cacheable: ArrayList<Bool>, node: CjguiComposableUiNode, includeChildren!: Bool = true): Unit {
         if (!cacheable[0]) {
             return
         }
@@ -7953,6 +8257,7 @@ public class CjguiComposableUiLayoutReuseCache {
         appendInt(builder, byteCount, cacheable, node.nodeId)
         appendInt(builder, byteCount, cacheable, node.nodeKind)
         appendString(builder, byteCount, cacheable, node.semanticId)
+        appendString(builder, byteCount, cacheable, CjguiComposableUiLayoutNode.identityKeyFor(node))
         appendString(builder, byteCount, cacheable, node.label)
         appendString(builder, byteCount, cacheable, node.value)
         appendString(builder, byteCount, cacheable, node.actionName)
@@ -7975,9 +8280,25 @@ public class CjguiComposableUiLayoutReuseCache {
         appendString(builder, byteCount, cacheable, node.imageResourceId)
         appendInt(builder, byteCount, cacheable, node.imageResourceVersion)
         appendInt(builder, byteCount, cacheable, node.imageContentMode)
+        if (let Some(offer) <- node.imageTransferOffer) {
+            appendInt(builder, byteCount, cacheable, 1)
+            appendInt(builder, byteCount, cacheable, offer.offerIdentity)
+        } else { appendInt(builder, byteCount, cacheable, 0) }
         appendBool(builder, byteCount, cacheable, node.isEnabled)
         appendBool(builder, byteCount, cacheable, node.isReadOnly)
         appendBool(builder, byteCount, cacheable, node.tabInsertsText)
+        appendString(builder, byteCount, cacheable, node.pointerControlRole)
+        appendInt(builder, byteCount, cacheable, node.pointerControlAxis)
+        appendInt(builder, byteCount, cacheable, node.pointerControlMinimum)
+        appendInt(builder, byteCount, cacheable, node.pointerControlMaximum)
+        appendInt(builder, byteCount, cacheable, node.pointerControlStep)
+        appendInt(builder, byteCount, cacheable, node.pointerControlHandleThickness)
+        appendInt(builder, byteCount, cacheable, node.pointerControlFirstSize)
+        appendInt(builder, byteCount, cacheable, node.pointerControlSecondMinimum)
+        appendInt(builder, byteCount, cacheable, node.ownerInteractionState)
+        appendInteractionStyle(builder, byteCount, cacheable, node.interactionStyle)
+        appendInt(builder, byteCount, cacheable, node.textStyleRuns.size)
+        for (run in node.textStyleRuns) { appendString(builder, byteCount, cacheable, run.encoded()) }
         appendInt(builder, byteCount, cacheable, node.scrollOffset)
         // A split's current first-pane size lives in its shared view state, not
         // in the declaration, so a divider size change must invalidate a cached
@@ -8002,10 +8323,33 @@ public class CjguiComposableUiLayoutReuseCache {
         }
         appendString(builder, byteCount, cacheable, node.explicitInputScopeId())
         appendStyle(builder, byteCount, cacheable, node.style)
-        let children = node.children()
-        appendInt(builder, byteCount, cacheable, children.size)
-        for (child in children) {
-            appendNode(builder, byteCount, nodeCount, cacheable, child)
+        if (includeChildren) {
+            let children = node.children()
+            appendInt(builder, byteCount, cacheable, children.size)
+            for (child in children) {
+                appendNode(builder, byteCount, nodeCount, cacheable, child)
+            }
+        }
+    }
+
+    private func appendInteractionPaint(builder: StringBuilder, byteCount: ArrayList<Int64>,
+        cacheable: ArrayList<Bool>, paint: CjguiComposableUiPaintStyle): Unit {
+        for (color in [paint.background, paint.border, paint.textColor]) {
+            if (let Some(value) <- color) {
+                appendInt(builder, byteCount, cacheable, 1)
+                appendColor(builder, byteCount, cacheable, value)
+            } else { appendInt(builder, byteCount, cacheable, 0) }
+        }
+        if (let Some(width) <- paint.borderWidth) {
+            appendInt(builder, byteCount, cacheable, 1)
+            appendInt(builder, byteCount, cacheable, width)
+        } else { appendInt(builder, byteCount, cacheable, 0) }
+    }
+
+    private func appendInteractionStyle(builder: StringBuilder, byteCount: ArrayList<Int64>,
+        cacheable: ArrayList<Bool>, style: CjguiComposableUiInteractionStyle): Unit {
+        for (paint in [style.normal, style.hover, style.pressed, style.focused, style.disabled, style.selected, style.checked]) {
+            appendInteractionPaint(builder, byteCount, cacheable, paint)
         }
     }
 
@@ -8043,6 +8387,8 @@ public class CjguiComposableUiLayoutReuseCache {
         appendInt(builder, byteCount, cacheable, style.idealHeight)
         appendInt(builder, byteCount, cacheable, style.alignX)
         appendInt(builder, byteCount, cacheable, style.alignY)
+        appendInt(builder, byteCount, cacheable, style.contentAlignX)
+        appendInt(builder, byteCount, cacheable, style.contentAlignY)
         // Declaration completeness (B, 2026-09-28): a displacement, wheel
         // eligibility, short-content alignment or pointer-delivery change is a
         // real declaration change. Leaving them out made a cached region replay
@@ -8465,11 +8811,13 @@ private class CjguiComposableUiWrapPlan {
 }
 
 public class CjguiComposableUiLayoutEngine {
-    // Per-node native shaping admission. The range-text seam may request a
-    // larger transport page, but one composable text value must stay within
-    // both the total and unbroken-paragraph work budgets. Native staging has
-    // the same guard for callers that bypass this layout entry point.
-    private static func textLayoutBudgetIssue(node: CjguiComposableUiNode): String {
+    // Validate declarations recursively before cached layout or virtual-list
+    // materialization can hide them. Text shaping admission also keeps one
+    // value within the native total and unbroken-paragraph work budgets.
+    private static func layoutDeclarationIssue(node: CjguiComposableUiNode): String {
+        if (node.nodeKind == CJGUI_COMPOSABLE_UI_SCROLL_AREA && node.children().size > 1) {
+            return "scroll_area_requires_at_most_one_child"
+        }
         if (let Some(issue) <- cjguiOrdinaryTextRunsRejection(node.value, node.textStyleRuns)) { return issue }
         let kind = node.nodeKind
         if (kind == CJGUI_COMPOSABLE_UI_TEXT || kind == CJGUI_COMPOSABLE_UI_BUTTON ||
@@ -8496,7 +8844,7 @@ public class CjguiComposableUiLayoutEngine {
             }
         }
         for (child in node.children()) {
-            let issue = textLayoutBudgetIssue(child)
+            let issue = layoutDeclarationIssue(child)
             if (issue.size > 0) {
                 return issue
             }
@@ -8514,7 +8862,8 @@ public class CjguiComposableUiLayoutEngine {
             a.padding != b.padding || a.fixedWidth != b.fixedWidth || a.fixedHeight != b.fixedHeight ||
             a.minWidth != b.minWidth || a.maxWidth != b.maxWidth || a.idealWidth != b.idealWidth ||
             a.minHeight != b.minHeight || a.maxHeight != b.maxHeight || a.idealHeight != b.idealHeight ||
-            a.alignX != b.alignX || a.alignY != b.alignY || a.offsetX != b.offsetX || a.offsetY != b.offsetY ||
+            a.alignX != b.alignX || a.alignY != b.alignY || a.contentAlignX != b.contentAlignX ||
+            a.contentAlignY != b.contentAlignY || a.offsetX != b.offsetX || a.offsetY != b.offsetY ||
             a.translateX != b.translateX || a.translateY != b.translateY ||
             a.scaleX != b.scaleX || a.scaleY != b.scaleY) {
             return false
@@ -8596,10 +8945,10 @@ public class CjguiComposableUiLayoutEngine {
         let nodes = ArrayList<CjguiComposableUiLayoutNode>()
         let work = CjguiComposableUiLayoutWorkCounter()
         let layoutMeasurer = CjguiComposableUiLayoutMeasurer(measurer, reuseMeasurements: reuseMeasurements)
-        let textBudgetIssue = textLayoutBudgetIssue(root)
-        if (textBudgetIssue.size > 0) {
+        let declarationIssue = layoutDeclarationIssue(root)
+        if (declarationIssue.size > 0) {
             let refused = CjguiComposableUiScene(version, viewport, nodes, valid: false,
-                layoutError: textBudgetIssue)
+                layoutError: declarationIssue)
             return CjguiComposableUiLayoutResult(refused, layoutMeasurer.metrics(work, reuseCache: reuseCache),
                 viewports: work.stagedViewports, splitTracks: work.stagedSplitTracks)
         }
@@ -8643,7 +8992,8 @@ public class CjguiComposableUiLayoutEngine {
                 cache.discardPass()
             }
         }
-        let scene = CjguiComposableUiScene(version, viewport, nodes, valid: error.size == 0, layoutError: error)
+        let scene = CjguiComposableUiScene(version, viewport, nodes, valid: error.size == 0, layoutError: error,
+            layoutDiagnostic: if (error.size > 0) { work.clipCapacityDiagnostic } else { "" })
         return CjguiComposableUiLayoutResult(scene, layoutMeasurer.metrics(work, reuseCache: reuseCache),
             viewports: work.stagedViewports, splitTracks: work.stagedSplitTracks)
         } catch (failure: Exception) {
@@ -8717,12 +9067,37 @@ public class CjguiComposableUiLayoutEngine {
             } else {
                 interior
             }
-            if (childClipConstraints.size >= CJGUI_COMPOSABLE_UI_MAX_CLIP_CONSTRAINTS) {
-                work.clipConstraintCapacityExceeded = true
+            // A clip whose rectangle and radius repeat the effective ancestor clip
+            // changes neither paint nor hit testing. Skipping it keeps deeply
+            // nested scroll areas (page scroll > inner scroll > collection rows)
+            // inside the wire's fixed clip capacity instead of failing the scene
+            // with clip_constraint_capacity. Any real (smaller or rounded) clip is
+            // still appended, so the capacity gate still refuses genuine overflow.
+            let redundant = if (childClipConstraints.size > 0) {
+                let last = childClipConstraints[childClipConstraints.size - 1]
+                last.rect.x == inner.x && last.rect.y == inner.y && last.rect.width == inner.width &&
+                    last.rect.height == inner.height && last.cornerRadius == radius
             } else {
-                childClipConstraints.add(
-                    CjguiComposableUiClipConstraint(inner, cornerRadius: radius,
-                        ownerIdentity: CjguiComposableUiLayoutNode.identityKeyFor(node)))
+                false
+            }
+            if (!redundant) {
+                if (childClipConstraints.size >= CJGUI_COMPOSABLE_UI_MAX_CLIP_CONSTRAINTS) {
+                    work.clipConstraintCapacityExceeded = true
+                    if (work.clipCapacityDiagnostic.isEmpty()) {
+                        var chain = ""
+                        for (constraint in childClipConstraints) {
+                            if (chain.size > 0) { chain += " > " }
+                            chain += constraint.ownerIdentity
+                        }
+                        work.clipCapacityDiagnostic = "node=${node.semanticId};depth=" +
+                            "${childClipConstraints.size + 1};limit=${CJGUI_COMPOSABLE_UI_MAX_CLIP_CONSTRAINTS};chain=" +
+                            (if (chain.size > 0) { "${chain} > " } else { "" }) + node.semanticId
+                    }
+                } else {
+                    childClipConstraints.add(
+                        CjguiComposableUiClipConstraint(inner, cornerRadius: radius,
+                            ownerIdentity: CjguiComposableUiLayoutNode.identityKeyFor(node)))
+                }
             }
         }
         if (node.nodeKind == CJGUI_COMPOSABLE_UI_LAYER_HOST) {
@@ -8732,6 +9107,14 @@ public class CjguiComposableUiLayoutEngine {
             return
         }
         if (node.nodeKind == CJGUI_COMPOSABLE_UI_SCROLL_AREA) {
+            // A virtual-list source may have built this node after the initial
+            // declaration walk. Refuse before materialization can replace its
+            // children and conceal an invalid multi-content declaration.
+            if (node.children().size > 1) {
+                work.layoutIssue = "scroll_area_requires_at_most_one_child"
+                finishSubtreeNode(output, subtreeStartIndex)
+                return
+            }
             work.scrollAreaSolveCount += 1
             materializeVirtualList(node, inner, measurer, work, identityRegistry)
             if (work.dynamicIdentityIssue.size > 0) {
@@ -8796,7 +9179,8 @@ public class CjguiComposableUiLayoutEngine {
                 0
             }
             var originOffset: Int64 = 0
-            var offset = if (node.layoutVariableHeightListSource().isSome() && node.layoutVirtualListState().isSome()) {
+            var offset = if (node.layoutVirtualListState().isSome() &&
+                (node.layoutVariableHeightListSource().isSome() || node.layoutVirtualListSource().isSome())) {
                 node.scrollOffset
             } else if (let Some(viewport) <- node.scrollViewport) {
                 // A viewport-bound scroll area takes its offset from the PUBLIC
@@ -9185,6 +9569,13 @@ public class CjguiComposableUiLayoutEngine {
         }
         if (let Some(source) <- node.layoutVirtualListSource()) {
             if (let Some(state) <- node.layoutVirtualListState()) {
+                if (let Some(viewport) <- node.scrollViewport) {
+                    if (let Some(inputs) <- node.preparedLayoutInputs) {
+                        state.adoptPreparedViewport(inputs.viewportIdentity, inputs.viewportGeneration, inputs.viewportOffset)
+                    } else {
+                        state.adoptSharedViewportRequest(viewport)
+                    }
+                }
                 let totalHeight = state.updateMaterializedRange(source, node.virtualListRowHeight(),
                     node.virtualListRowGap(), inner.height, node.virtualListOverscan())
                 node.scrollOffset = state.scrollOffset()
@@ -9511,13 +9902,11 @@ public class CjguiComposableUiLayoutEngine {
                 definiteAllocation = false
                 break
             }
-            if (child.style.fixedHeight > 0) {
-                fixedTotal += child.style.fixedHeight
-            } else if (flexibleIndex < 0 && child.style.growY > 0 && child.style.minHeight >= 0 && (child
+            if (child.style.fixedHeight <= 0 && child.style.growY > 0 && flexibleIndex < 0 && child.style.minHeight >= 0 && (child
                 .style
                 .maxHeight <= 0 || child.style.maxHeight >= child.style.minHeight)) {
                 flexibleIndex = index
-            } else {
+            } else if (child.style.fixedHeight <= 0 && child.style.growY > 0) {
                 definiteAllocation = false
                 break
             }
@@ -9527,16 +9916,22 @@ public class CjguiComposableUiLayoutEngine {
             index = 0
             while (index < children.size) {
                 let child = children[index]
-                heights.add(if (index == flexibleIndex) {
-                    // With one growable child and only fixed-height siblings,
-                    // growth or shrink always resolves to this bounded space.
-                    // Its intrinsic text height cannot affect the result.
-                    constrainedLength(inner.height - fixedTotal, 0, child.style.minHeight, child.style.maxHeight, 0)
+                if (index == flexibleIndex) {
+                    heights.add(0)
                 } else {
-                    child.style.fixedHeight
-                })
+                    // Inflexible siblings consume their natural heights even
+                    // when they do not declare a fixed height.
+                    let height = preferredHeight(child, widths[index], measurer)
+                    heights.add(height)
+                    fixedTotal += height
+                }
                 index += 1
             }
+            let flexible = children[flexibleIndex]
+            // A unique growable child consumes the remaining space; its
+            // intrinsic text height cannot displace siblings.
+            heights[flexibleIndex] = constrainedLength(inner.height - fixedTotal, 0, flexible.style.minHeight,
+                flexible.style.maxHeight, 0)
         } else {
             var total: Int64 = if (children.size > 1) {
                 gap * (children.size - 1)
@@ -10167,13 +10562,30 @@ public class CjguiComposableUiLayoutEngine {
         }
         let mode = node.layoutMode()
         if (mode == CJGUI_COMPOSABLE_UI_LAYOUT_STACK || mode == CJGUI_COMPOSABLE_UI_LAYOUT_WRAP ||
-            mode == CJGUI_COMPOSABLE_UI_LAYOUT_ASPECT_RATIO) {
+            mode == CJGUI_COMPOSABLE_UI_LAYOUT_ASPECT_RATIO || node.nodeKind == CJGUI_COMPOSABLE_UI_VERTICAL) {
             var maximum: Int64 = 0
             for (child in node.children()) {
                 maximum = maxValue(maximum, preferredWidth(child, measurer))
             }
             return constrainedLength(maximum + node.style.padding * 2, node.style.fixedWidth, node.style.minWidth,
                 node.style.maxWidth, node.style.idealWidth)
+        }
+        // R5: a horizontal container's natural width is its children plus the
+        // inter-child gaps and padding. Without this, an action row of
+        // fixed-width buttons measured as a bare 24pt fallback and overflowed
+        // the viewport. The same calculation serves handwritten and generated
+        // trees because both go through this one measurement.
+        if (node.nodeKind == CJGUI_COMPOSABLE_UI_HORIZONTAL) {
+            var total: Int64 = 0
+            let children = node.children()
+            for (child in children) {
+                total += preferredWidth(child, measurer)
+            }
+            let gaps = if (children.size > 1) { (children.size - 1) * node.style.gap } else {
+                0
+            }
+            return constrainedLength(total + gaps + node.style.padding * 2, node.style.fixedWidth,
+                node.style.minWidth, node.style.maxWidth, node.style.idealWidth)
         }
         let labelWidth = measurer.measure(node.label, node.style, 0).width
         let valueWidth = measureNodeText(node, 0, measurer).width
@@ -10397,7 +10809,14 @@ public class CjguiComposableUiLayoutEngine {
             }
         }
         return if (horizontalAxis) {
-            preferredWidth(node, measurer)
+            let preferred = preferredWidth(node, measurer)
+            // A natural width may wrap within its parent. Explicit fixed and
+            // minimum widths remain authoritative even if they overflow.
+            if (node.style.fixedWidth <= 0 && preferred > crossAxisAvailable) {
+                maxValue(crossAxisAvailable, node.style.minWidth)
+            } else {
+                preferred
+            }
         } else {
             preferredHeight(node, textMeasurementWidth, measurer)
         }

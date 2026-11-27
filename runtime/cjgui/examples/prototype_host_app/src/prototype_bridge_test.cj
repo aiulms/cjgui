@@ -3,6 +3,7 @@ package cjgui_prototype_host
 import cjgui.*
 import cjgui_shared_operation_core.*
 import std.collection.*
+import std.convert.*
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -49,7 +50,7 @@ func prototypeBridgeNewRegionAloneWouldAcceptOldStyleCandidate(): Unit {
 func prototypeBridgeRejectsCrossSessionCandidateEvenAfterReads(): Unit {
     let (_, sessionA) = prototypeBridgeTestProject("c", "项目丙")
     let (_, sessionB) = prototypeBridgeTestProject("d", "项目丁")
-    let bridge = PrototypeHostBridge(sessionA)
+    let bridge = PrototypeHostBridge(session: sessionA)
     // 会话甲期间客户端读到的版本是原始值 0。
     @Assert(bridge.acceptedStructureVersion(), 0)
     bridge.adopt(sessionB)
@@ -75,7 +76,7 @@ func prototypeBridgeBandsAdvanceAcrossMultipleSwitches(): Unit {
     let (_, sessionA) = prototypeBridgeTestProject("e", "项目戊")
     let (_, sessionB) = prototypeBridgeTestProject("f", "项目己")
     let (_, sessionC) = prototypeBridgeTestProject("g", "项目庚")
-    let bridge = PrototypeHostBridge(sessionA)
+    let bridge = PrototypeHostBridge(session: sessionA)
     let aVersion = bridge.acceptedStructureVersion()
     bridge.adopt(sessionB)
     let bVersion = bridge.acceptedStructureVersion()
@@ -99,7 +100,7 @@ func prototypeBridgeBandsAdvanceAcrossMultipleSwitches(): Unit {
 func prototypeBridgeRejectsCrossSessionBusinessCallByVersionBand(): Unit {
     let (_, sessionA) = prototypeBridgeTestProject("h", "项目辛")
     let (_, sessionB) = prototypeBridgeTestProject("i", "项目壬")
-    let bridge = PrototypeHostBridge(sessionA)
+    let bridge = PrototypeHostBridge(session: sessionA)
     // 会话甲期间读到的业务上下文版本。
     let aContextVersion = bridge.contextSnapshot().version
     bridge.adopt(sessionB)
@@ -128,7 +129,7 @@ func prototypeBridgeRejectsCrossSessionBusinessCallByVersionBand(): Unit {
 func prototypeBridgeRejectsCrossSessionHistoryRequestBySessionIdentity(): Unit {
     let (_, sessionA) = prototypeBridgeTestProject("j", "项目癸")
     let (_, sessionB) = prototypeBridgeTestProject("k", "项目子")
-    let bridge = PrototypeHostBridge(sessionA)
+    let bridge = PrototypeHostBridge(session: sessionA)
     // 会话甲期间客户端读到历史基线（无论支持与否，读回的是甲的表面身份）。
     let payloadA = bridge.uiDocumentHistoryPayload()
     @Assert(payloadA.size >= 0, true)
@@ -148,7 +149,7 @@ func prototypeBridgeRejectsCrossSessionHistoryRequestBySessionIdentity(): Unit {
 func prototypeBridgeSnapshotCarriesBandedStructureVersionAndKeepsEditing(): Unit {
     let (_, sessionA) = prototypeBridgeTestProject("s1", "项目一")
     let (_, sessionB) = prototypeBridgeTestProject("s2", "项目二")
-    let bridge = PrototypeHostBridge(sessionA)
+    let bridge = PrototypeHostBridge(session: sessionA)
     // First session band starts at 0, so the published snapshot version is raw.
     let snapshotA = bridge.snapshotPayload()
     @Assert(snapshotA.contains("ACCEPTED_STRUCTURE_VERSION 0"), true)
@@ -173,7 +174,7 @@ func prototypeBridgeSnapshotCarriesBandedStructureVersionAndKeepsEditing(): Unit
 func prototypeBridgeRejectsIdentityFreeBusinessWriteAfterSwitch(): Unit {
     let (_, sessionA) = prototypeBridgeTestProject("b1", "项目甲")
     let (_, sessionB) = prototypeBridgeTestProject("b2", "项目乙")
-    let bridge = PrototypeHostBridge(sessionA)
+    let bridge = PrototypeHostBridge(session: sessionA)
     let unversioned = CjguiSharedOperationActionInvocation("RESTORE_DEFAULTS", -1, ArrayList<Int64>(),
         ArrayList<CjguiSharedOperationActionArgument>())
     // Before any switch, the historical negative-version path is unchanged
@@ -196,4 +197,340 @@ func prototypeBridgeRejectsIdentityFreeBusinessWriteAfterSwitch(): Unit {
     let versionedResult = bridge.executeFromExternal(versioned)
     @Assert(versionedResult.reason, "none")
     @Assert(sessionB.domain.queryText(), "versioned-query")
+}
+
+// ——— §13.3(3)：公开选择/写入与画面消费同一个 owner ———
+
+private func prototypeBridgeRecordSession(): PrototypeSession {
+    let declaration = """
+{ "schema": "cjgui.prototype-project.v1", "id": "select-project", "title": "选择链",
+  "view": "list",
+  "fields": [ { "id": "name", "label": "名称", "kind": "text", "sourceField": "title", "value": "" } ],
+  "records": { "file": "data/records.json", "titleField": "title" } }
+"""
+    let data = """
+{ "records": [ { "id": "r1", "title": "记录一" }, { "id": "r2", "title": "记录二" },
+               { "id": "r3", "title": "记录三" } ] }
+"""
+    let root = prototypeTestTempProject(declaration, dataFileName: "data/records.json", dataContent: data)
+    return PrototypeSession(PrototypeProjectLoader.load(root), false)
+}
+
+private func prototypeKeyedInvocation(action: String, version: Int64, argumentName: String,
+    argumentValue: String): CjguiSharedOperationActionInvocation {
+    let arguments = ArrayList<CjguiSharedOperationActionArgument>()
+    arguments.add(CjguiSharedOperationActionArgument(argumentName,
+        CjguiSharedOperationValue.string(argumentValue)))
+    return CjguiSharedOperationActionInvocation(action, version, ArrayList<Int64>(), arguments)
+}
+
+private func prototypeEditInvocation(bridge: PrototypeHostBridge, target: Int64,
+    text: String): CjguiSharedOperationActionInvocation {
+    let arguments = ArrayList<CjguiSharedOperationActionArgument>()
+    arguments.add(CjguiSharedOperationActionArgument("field", CjguiSharedOperationValue.string("name")))
+    arguments.add(CjguiSharedOperationActionArgument("text", CjguiSharedOperationValue.string(text)))
+    return CjguiSharedOperationActionInvocation("EDIT_DRAFT_TEXT", bridge.contextSnapshot().version,
+        ArrayList<Int64>([target]), arguments)
+}
+
+private func prototypeFormInvocation(bridge: PrototypeHostBridge, action: String,
+    target: Int64): CjguiSharedOperationActionInvocation {
+    return CjguiSharedOperationActionInvocation(action, bridge.contextSnapshot().version,
+        ArrayList<Int64>([target]), ArrayList<CjguiSharedOperationActionArgument>())
+}
+
+private func prototypeCatalogField(snapshot: CjguiSharedOperationContextSnapshot,
+    name: String): CjguiSharedOperationValue {
+    for (resource in snapshot.resources) {
+        if (resource.id != PROTOTYPE_COLLECTION_INDEX_RESOURCE_ID) {
+            continue
+        }
+        for (field in resource.fields) {
+            if (field.name == name) {
+                return field.value
+            }
+        }
+    }
+    return CjguiSharedOperationValue.integer(-1)
+}
+
+// 只走公开读取入口：长度与目录版本取自概览声明的目录资源字段，正文取自
+// READ_RANGE。目录版本由共同投影跟踪器发布（r17 R2 起），只作 READ_RANGE
+// 的 expectedVersion，不等于业务上下文版本；客户端 read_collection_index
+// 同样以声明字段 version 为准。
+private func prototypeReadCatalog(bridge: PrototypeHostBridge): String {
+    let snapshot = bridge.contextSnapshot()
+    let bytes = prototypeCatalogField(snapshot, "indexBytes").integerValue
+    let catalogVersion = prototypeCatalogField(snapshot, "version").integerValue
+    let read = bridge.readRangeFromExternal(PROTOTYPE_COLLECTION_INDEX_RESOURCE_ID, 0, bytes,
+        catalogVersion)
+    if (!read.isAvailable) {
+        return ""
+    }
+    return read.content
+}
+
+private func prototypeCatalogRow(catalog: String, rowIndex: Int64): ArrayList<String> {
+    let result = ArrayList<String>()
+    for (line in catalog.split("\n")) {
+        let parts = line.split("\t")
+        if (parts.size == 4 && parts[0] == "ROW ${rowIndex}") {
+            for (part in parts) {
+                result.add(part)
+            }
+            return result
+        }
+    }
+    return result
+}
+
+@Test
+func prototypeBridgePublicSelectionBindsCatalogAssociationOwner(): Unit {
+    let session = prototypeBridgeRecordSession()
+    let bridge = PrototypeHostBridge(session: session)
+    @Assert(session.binding.currentOwner(), 3000)
+    // 当前对象留下未应用草稿：选择别的记录既不能隐式 Apply，也不能丢草稿。
+    @Assert(bridge.executeFromExternal(prototypeEditInvocation(bridge, 3000, "未应用的旧草稿")).applied, true)
+
+    let catalog = prototypeReadCatalog(bridge)
+    @Assert(catalog.endsWith("END"), true)
+    let row = prototypeCatalogRow(catalog, 2)
+    @Assert(row.size, 4)
+    @Assert(row[1], "r3")
+    let association = try { Int64.parse(row[2]) } catch (_: Exception) { -1 }
+
+    let selected = bridge.executeFromExternal(prototypeKeyedInvocation("SELECT_RECORD",
+        bridge.contextSnapshot().version, "key", row[1]))
+    @Assert(selected.applied, true)
+    @Assert(selected.reason, "none")
+    // RED（换绑前）：owner 仍停在 3000，公开目录给出的 association 写不进去。
+    @Assert(session.binding.currentOwner(), association)
+    @Assert(session.domain.selectedKey(), "r3")
+
+    let edit = bridge.executeFromExternal(prototypeEditInvocation(bridge, association, "公开选择后的草稿"))
+    @Assert(edit.applied, true)
+    @Assert(edit.reason, "none")
+    @Assert(session.binding.draftText("name"), "公开选择后的草稿")
+    // 旧 target 不得写进新选中的对象。
+    let staleTarget = bridge.executeFromExternal(prototypeEditInvocation(bridge, 3000, "越权写入"))
+    @Assert(staleTarget.applied, false)
+    @Assert(staleTarget.reason, "unknown_target")
+    @Assert(session.domain.objectAt(0).draftText("name"), "未应用的旧草稿")
+    @Assert(session.domain.objectAt(0).appliedText("name"), "记录一")
+
+    @Assert(bridge.executeFromExternal(prototypeFormInvocation(bridge, "APPLY_DRAFT", association)).applied, true)
+    @Assert(session.binding.appliedText("name"), "公开选择后的草稿")
+    // Apply 之后继续编辑再 Cancel：草稿回到已应用值，已应用值不变。
+    @Assert(bridge.executeFromExternal(prototypeEditInvocation(bridge, association, "待取消")).applied, true)
+    @Assert(bridge.executeFromExternal(prototypeFormInvocation(bridge, "CANCEL_DRAFT", association)).applied, true)
+    @Assert(session.binding.draftText("name"), "公开选择后的草稿")
+    @Assert(session.binding.appliedText("name"), "公开选择后的草稿")
+    // 前一个对象的未应用草稿仍在，且没有被这次 Apply 带走。
+    @Assert(session.domain.objectAt(0).draftText("name"), "未应用的旧草稿")
+    @Assert(session.domain.objectAt(0).appliedText("name"), "记录一")
+}
+
+@Test
+func prototypeBridgeHumanSelectionAndUnknownKeyKeepOwnerConsistent(): Unit {
+    let session = prototypeBridgeRecordSession()
+    let bridge = PrototypeHostBridge(session: session)
+    let refused = bridge.executeFromExternal(prototypeKeyedInvocation("SELECT_RECORD",
+        bridge.contextSnapshot().version, "key", "r9"))
+    @Assert(refused.applied, false)
+    @Assert(refused.reason, "record_not_found")
+    @Assert(session.binding.currentOwner(), 3000)
+
+    let human = bridge.executeFromHuman(prototypeKeyedInvocation("SELECT_RECORD", -1, "key", "r2"))
+    @Assert(human.applied, true)
+    @Assert(session.binding.currentOwner(), 3001)
+    let edit = bridge.executeFromExternal(prototypeEditInvocation(bridge, 3001, "人侧选择后的草稿"))
+    @Assert(edit.applied, true)
+    @Assert(session.binding.draftText("name"), "人侧选择后的草稿")
+    @Assert(session.domain.objectAt(0).draftText("name"), "记录一")
+}
+
+// ——— §18 P1/P2：项目动作版本保护与选择语义 ———
+// 责任入口：PrototypeProjectDomain.executeAction 在副作用前核对归一化业务版本；
+// selectKey/状态行按稳定选择身份表达，不把已选说成不存在或未选择。
+// RED 原件：guidance-review-20261115/public-collection-r17/public-action-freshness-red.json。
+
+private func prototypeBridgeFreshnessSession(): PrototypeSession {
+    let declaration = """
+{ "schema": "cjgui.prototype-project.v1", "id": "freshness-project", "title": "动作新鲜度",
+  "view": "list",
+  "fields": [
+    { "id": "title", "label": "标题", "kind": "text", "required": true, "maximumLength": 60,
+      "sourceField": "title" },
+    { "id": "quantity", "label": "数量", "kind": "integer", "minimum": 1, "maximum": 999,
+      "sourceField": "quantity" },
+    { "id": "enabled", "label": "启用", "kind": "boolean", "sourceField": "enabled" },
+    { "id": "note", "label": "备注", "kind": "text", "maximumLength": 120, "sourceField": "note" } ],
+  "records": { "file": "data/records.json", "titleField": "title", "filterField": "title" },
+  "actions": [ { "name": "RESTORE_DEFAULTS", "label": "恢复该记录默认值" } ] }
+"""
+    let data = """
+{ "records": [
+  { "id": "r1", "title": "记录一", "quantity": 5, "enabled": true, "note": "备一" },
+  { "id": "r2", "title": "记录二", "quantity": 6, "enabled": false, "note": "备二" } ] }
+"""
+    let root = prototypeTestTempProject(declaration, dataFileName: "data/records.json", dataContent: data)
+    return PrototypeSession(PrototypeProjectLoader.load(root), false)
+}
+
+private func prototypeRestoreInvocation(version: Int64): CjguiSharedOperationActionInvocation {
+    return CjguiSharedOperationActionInvocation("RESTORE_DEFAULTS", version, ArrayList<Int64>(),
+        ArrayList<CjguiSharedOperationActionArgument>())
+}
+
+@Test
+func prototypeBridgeStaleProjectActionsRefuseBeforeSideEffects(): Unit {
+    let session = prototypeBridgeFreshnessSession()
+    let bridge = PrototypeHostBridge(session: session)
+    let observed = bridge.contextSnapshot().version
+    // 当前版本合法选择 r2：选择生效并换绑 owner。
+    let select = bridge.executeFromExternal(prototypeKeyedInvocation("SELECT_RECORD", observed, "key", "r2"))
+    @Assert(select.applied, true)
+    @Assert(session.binding.currentOwner(), 3001)
+    let current = bridge.contextSnapshot().version
+    @Assert(current > observed, true)
+    // 陈旧版本 SELECT_RECORD 指向 r3：副作用前具名拒绝，选择/owner/版本保旧。
+    let staleSelect = bridge.executeFromExternal(prototypeKeyedInvocation("SELECT_RECORD", observed, "key", "r3"))
+    @Assert(staleSelect.applied, false)
+    @Assert(staleSelect.isVersionConflict, true)
+    @Assert(staleSelect.reason, "version_conflict")
+    @Assert(staleSelect.versionAfter, staleSelect.versionBefore)
+    @Assert(session.domain.selectedKey(), "r2")
+    @Assert(bridge.contextSnapshot().version, current)
+    // 未来版本同样拒绝。
+    let future = bridge.executeFromExternal(prototypeKeyedInvocation("SELECT_RECORD", current + 50, "key", "r3"))
+    @Assert(future.applied, false)
+    @Assert(future.reason, "version_conflict")
+    @Assert(session.domain.selectedKey(), "r2")
+    // 陈旧 RESTORE_DEFAULTS：拒绝且当前记录 applied 值逐字段保旧。
+    let titleBefore = session.binding.appliedText("title")
+    let quantityBefore = session.binding.appliedText("quantity")
+    let noteBefore = session.binding.appliedText("note")
+    let staleRestore = bridge.executeFromExternal(prototypeRestoreInvocation(observed))
+    @Assert(staleRestore.applied, false)
+    @Assert(staleRestore.reason, "version_conflict")
+    @Assert(session.binding.appliedText("title"), titleBefore)
+    @Assert(session.binding.appliedText("quantity"), quantityBefore)
+    @Assert(session.binding.appliedText("note"), noteBefore)
+    @Assert(bridge.contextSnapshot().version, current)
+    // 当前版本合法恢复默认继续工作（既有约定：立即应用默认值）。
+    let restore = bridge.executeFromExternal(prototypeRestoreInvocation(bridge.contextSnapshot().version))
+    @Assert(restore.applied, true)
+    @Assert(session.binding.appliedText("title"), "")
+    @Assert(session.binding.appliedText("note"), "")
+}
+
+@Test
+func prototypeBridgeStaleFilterRefusesAndUnversionedHumanPathStillWorks(): Unit {
+    let session = prototypeBridgeFreshnessSession()
+    let bridge = PrototypeHostBridge(session: session)
+    // 陈旧版本的 FILTER_RECORDS：拒绝且筛选词/版本保旧（RED 时无版本校验）。
+    let staleFilter = bridge.executeFromExternal(prototypeKeyedInvocation("FILTER_RECORDS", 0, "query", "记录二"))
+    @Assert(staleFilter.applied, false)
+    @Assert(staleFilter.reason, "version_conflict")
+    @Assert(session.domain.queryText(), "")
+    // 当前版本合法筛选生效。
+    let filter = bridge.executeFromExternal(prototypeKeyedInvocation("FILTER_RECORDS",
+        bridge.contextSnapshot().version, "query", "记录二"))
+    @Assert(filter.applied, true)
+    @Assert(session.domain.queryText(), "记录二")
+    // 无版本（-1）的人侧/界面路径不受版本门影响。
+    let human = bridge.executeFromHuman(prototypeKeyedInvocation("SELECT_RECORD", -1, "key", "r2"))
+    @Assert(human.applied, true)
+    @Assert(session.binding.currentOwner(), 3001)
+}
+
+@Test
+func prototypeBridgeReselectExistingKeyReportsNoChangeWithoutVersionBump(): Unit {
+    let session = prototypeBridgeFreshnessSession()
+    let bridge = PrototypeHostBridge(session: session)
+    let first = bridge.executeFromExternal(prototypeKeyedInvocation("SELECT_RECORD",
+        bridge.contextSnapshot().version, "key", "r2"))
+    @Assert(first.applied, true)
+    let afterFirst = bridge.contextSnapshot().version
+    // 已选中重复选择：成功无变化，版本/owner 不变，不再误报 record_not_found。
+    let again = bridge.executeFromExternal(prototypeKeyedInvocation("SELECT_RECORD",
+        bridge.contextSnapshot().version, "key", "r2"))
+    @Assert(again.applied, true)
+    @Assert(again.reason, "already_selected")
+    @Assert(again.versionBefore, afterFirst)
+    @Assert(again.versionAfter, afterFirst)
+    @Assert(session.binding.currentOwner(), 3001)
+    // 不存在的 key 仍具名拒绝且状态保旧。
+    let missing = bridge.executeFromExternal(prototypeKeyedInvocation("SELECT_RECORD",
+        bridge.contextSnapshot().version, "key", "r9"))
+    @Assert(missing.applied, false)
+    @Assert(missing.reason, "record_not_found")
+    @Assert(session.domain.selectedKey(), "r2")
+    @Assert(bridge.contextSnapshot().version, afterFirst)
+}
+
+@Test
+func prototypeBridgeStatusLineKeepsSelectionIdentityWhenTitleEmpty(): Unit {
+    let session = prototypeBridgeFreshnessSession()
+    let bridge = PrototypeHostBridge(session: session)
+    let _ = bridge.executeFromExternal(prototypeKeyedInvocation("SELECT_RECORD",
+        bridge.contextSnapshot().version, "key", "r2"))
+    @Assert(session.domain.statusLine().contains("已选 记录二"), true)
+    // 沿既有合法恢复默认路径取得空标题：状态行按稳定 key 表达已选，不误报未选择。
+    let restore = bridge.executeFromExternal(prototypeRestoreInvocation(bridge.contextSnapshot().version))
+    @Assert(restore.applied, true)
+    @Assert(session.binding.appliedText("title"), "")
+    let status = session.domain.statusLine()
+    @Assert(status.contains("已选 r2"), true)
+    @Assert(status.contains("未选择记录"), false)
+    // 选中项被筛掉的既有产品策略保持。
+    let filter = bridge.executeFromExternal(prototypeKeyedInvocation("FILTER_RECORDS",
+        bridge.contextSnapshot().version, "query", "记录一"))
+    @Assert(filter.applied, true)
+    @Assert(session.domain.statusLine().contains("选中记录被筛掉"), true)
+}
+
+// ——— §21：记录存在性以 recordsValue 真实命中为准 ——//
+// 复核反例（guidance-review-20261115/public-actions-r18/empty-selection-counterexample.json）：
+// 空记录集把 fallback 表单 owner 当成已选记录，公开 SELECT 不存在 key 返回
+// already_selected。存在性不得用 objects.size 替代真实命中。
+
+private func prototypeBridgeEmptyRecordsSession(): PrototypeSession {
+    let declaration = """
+{ "schema": "cjgui.prototype-project.v1", "id": "empty-records-project", "title": "空记录集",
+  "view": "list",
+  "fields": [
+    { "id": "title", "label": "标题", "kind": "text", "required": true, "maximumLength": 60,
+      "sourceField": "title" } ],
+  "records": { "file": "data/records.json", "titleField": "title" } }
+"""
+    let root = prototypeTestTempProject(declaration,
+        dataFileName: "data/records.json", dataContent: "{ \"records\": [] }")
+    return PrototypeSession(PrototypeProjectLoader.load(root), false)
+}
+
+@Test
+func prototypeBridgeEmptyRecordSetRefusesAbsentKeySelection(): Unit {
+    let session = prototypeBridgeEmptyRecordsSession()
+    let bridge = PrototypeHostBridge(session: session)
+    let before = bridge.contextSnapshot().version
+    let ownerBefore = session.binding.currentOwner()
+    // 空记录集公开选择不存在 key：具名拒绝、版本/owner 保旧，不得 already_selected。
+    let refused = bridge.executeFromExternal(prototypeKeyedInvocation("SELECT_RECORD",
+        before, "key", "review-absent-record"))
+    @Assert(refused.applied, false)
+    @Assert(refused.reason, "record_not_found")
+    @Assert(refused.versionBefore, before)
+    @Assert(refused.versionAfter, before)
+    @Assert(bridge.contextSnapshot().version, before)
+    @Assert(session.binding.currentOwner(), ownerBefore)
+    // 纯表单项目（无 records 声明）同样：fallback owner 不是一条记录。
+    let (_, formSession) = prototypeBridgeTestProject("empty", "纯表单")
+    let formBridge = PrototypeHostBridge(session: formSession)
+    let formBefore = formBridge.contextSnapshot().version
+    let formRefused = formBridge.executeFromExternal(prototypeKeyedInvocation("SELECT_RECORD",
+        formBefore, "key", "any-key"))
+    @Assert(formRefused.applied, false)
+    @Assert(formRefused.reason, "record_not_found")
+    @Assert(formBridge.contextSnapshot().version, formBefore)
 }

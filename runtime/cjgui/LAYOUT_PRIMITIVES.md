@@ -126,6 +126,13 @@ if (showBottom) {
   `Σ行高 + rowGap × (行数 - 1)`。测量和放置调用同一 `wrapPlan` 算法并按
   相同输入分别求值，得到一致分行；不宣称只计算一次，也不缓存该临时 plan。单个子项宽于可用宽度时钳到该行宽度并
   只测量一次。`rowGap` 为 0 时使用 `style.gap`。
+- **AdaptiveRow**：`cjguiComposableAdaptiveRow(id, semanticId, stackBelow, style)`
+  使用父容器实际分配的宽度，扣除自身 padding 后与 `stackBelow` 比较。
+  达到阈值时沿用普通横排的剩余宽度分配，低于阈值时用普通纵排。两种宽度
+  共用同一组子节点、顺序和标识。子项的 grow、对齐、固定尺寸及最小尺寸照常
+  生效。测量高度与放置使用同一阈值。带拖动手柄的分栏继续用 SplitView。
+  普通表单目录在 `horizontal` 发布实验属性 `stackBelow`，可取 1–4096
+  逻辑点，省略时保持横排。超限声明通过现有校验拒绝。
 - **AspectRatio**：只接受一个内容子节点。父宽可用时以宽为主；
   推导高度超过父高时改由高度约束并反推宽度；父宽不可用但父高可用时由高度
   反推宽度；两者都不可用时为 0×0，调用方应为比例框提供至少一个维度。
@@ -143,6 +150,22 @@ if (showBottom) {
   生成使用同一构造器和同一布局引擎。
 - **候选拒绝**：生成式结构中的非法属性、未知属性、比例错误、子节点数量
   错误都走既有候选事务；拒绝时保留上一份 accepted 界面、业务身份与草稿。
+
+## 手写网格的节点 ID
+
+手写 `cjguiComposableGrid(base, ..., spec, ...)` 由 `CjguiGridSpec` 从 base 派生行、
+单元格、列分隔和表头分隔 ID。新增兄弟控件前调用
+`spec.reservedNodeIdRange(base)`。返回的 `Some((first, last))` 包含两个端点，
+空网格只包含 base。留出整个区间，兄弟控件可从 `last + 1` 起分配，同时检查
+同场景其他节点及 `CJGUI_COMPOSABLE_UI_FIRST_SCOPED_NODE_ID`。行列数或表头开关变化后重新
+核对区间。返回 `None` 时为 grid 选择能容纳整个区间的合法手写 base。
+已有 `rowNodeId`、`cellNodeId`、`separatorNodeId` 仍可用于访问具体节点。
+
+重复 ID 仍以 `duplicate_node_id` 拒绝候选，窗口保留上次接受的场景。用
+`window.lastCandidateLayoutDiagnostic()` 读取发生冲突的数值 ID、双方的场景索引、
+节点种类和可用声明身份。直接求解布局时，同一详情位于 `scene.layoutDiagnostic()`。
+虚拟表格 `CjguiComposableUiTableSource` 的表头、行与单元格使用
+`headerReference`、`rowReference`、`cellReference`；它们由作用域身份解析。
 
 ## 固定与变高虚拟列表的共享视口
 
@@ -182,15 +205,93 @@ owner，也不推进业务版本；选择/编辑仍走已有行操作和业务 w
 上述 overload 与 reveal 接缝仍为 experimental；当前实现与正常应用消费的最终
 范围以对应源码锁和消费者结果为准，其他平台及通用可见性保证未验。
 
+## 末尾跟随（应用层配方）
+
+“新内容到达时自动滚到底部”是**应用策略**，不是框架内建状态机：框架只提供
+共享 viewport 的请求/accepted 分离与 accepted extent 事实，何时跟随、何时退出、
+何时恢复由应用决定。同宿主小场景 `prototype_host_app --tail-demo`（手写演示
+入口，与 `--split-demo` 同一接线模式）演示完整四态；本配方适用于任何
+`cjguiComposableScrollArea` 共享 viewport，不要求虚拟列表。
+
+### 状态与转移
+
+应用持有一个 `follow: Bool`（初值由业务决定，例如日志视图默认 true），并记录
+自己最后一次写入的请求值 `selfLastRequestedOffset`（初值取 `viewport.offset()`）：
+
+1. **跟随新增**：仅当 `follow == true`，且新内容**已被接受**后，才请求移到末尾。
+   接受之前不预请求“未来的末尾”。
+2. **用户上滚立即退出**：滚轮/滚动条输入由框架直接应用到同一 viewport 的请求
+   偏移（应用不搬运 delta）。每个空闲回合比较 `viewport.offset()` 与
+   `selfLastRequestedOffset`：不同且**低于 `maximumOffset()`** 才说明用户把视口
+   移离了末尾，立即置 `follow = false`；不等下一次新增，也不要求用户先点“暂停”。
+   注意内容收缩时框架会把请求**夹紧**到新上界（`clampToAccepted`，夹紧是一次
+   真实的请求写入）：这种变化落在上界处、不是用户输入，应采纳为新的
+   `selfLastRequestedOffset` 并继续跟随，否则一次重排就会误退出跟随。
+3. **退出后新增不拉回**：`follow == false` 时，新内容只改变 accepted extent，
+   应用不发出任何滚动请求，用户停留位置保留。
+4. **返回尾部/明确动作恢复跟随**：“返回尾部”按钮或等价明确动作置
+   `follow = true` 并请求当前末尾；此后新增回到状态 1。是否恢复跟随是明确的
+   业务决定，本配方选择由明确动作恢复，不在任何刷新里隐式恢复。
+
+### 按 accepted extent 结算
+
+`requestOffset(offset)` 是**请求值**：按布局**上一次接受**的 extent 夹紧
+（上界见 `maximumOffset()`），与当前请求相同返回 `false`，自身永远不会变成
+accepted；实际移动要等下一次 canonical solve。因此：
+
+- 内容变化（新增行、重排、末尾高度变化）后，先等 viewport 的 accepted 事实
+  变化（`acceptedSolveCount()` / `contentExtent()` 与上次观察不同），再调用一次
+  `requestOffset(maximumOffset())`。在接受前请求只会夹在旧末尾，并白白推进
+  请求代次。
+- 跟随态下每次 accepted extent 变化校正一次；`requestOffset` 对相同请求自行
+  去重，不产生忙循环。内容重排/末尾高度变化与新增走同一条结算路径，不需要
+  单独的定时器或第二次测量。
+- 校正本身也要等接受：`acceptedOffset()` 到达请求值、目标行进入 accepted
+  scene 且有有效几何，是两种不同证据；不能只凭请求值推断“新内容可见”。
+
+```cangjie
+// 空闲回合观察（与宿主 observeSplitDemo 同一模式；事件驱动，无固定定时器）：
+let solves = viewport.acceptedSolveCount()
+let extent = viewport.contentExtent()
+if (follow && viewport.offset() != selfLastRequestedOffset) {
+    if (viewport.offset() < viewport.maximumOffset()) {
+        follow = false                   // 状态 2：用户移离末尾，立即退出
+    } else {
+        selfLastRequestedOffset = viewport.offset()  // 收缩夹紧落在上界：采纳，继续跟随
+    }
+} else if (follow && solves > 0 && (solves != observedSolves || extent != observedExtent)) {
+    let _ = viewport.requestOffset(viewport.maximumOffset())  // 状态 1/4：按 accepted extent 结算
+    selfLastRequestedOffset = viewport.offset()               // 记录夹紧后的请求值
+}
+observedSolves = solves
+observedExtent = extent
+```
+
+### 禁止的替代实现
+
+- **固定周期重投**（例如每 2 秒重新请求一次末尾）：绕过接受结算，与用户输入
+  竞争，并制造与内容变化无关的请求。
+- **全局自动滚到底**：在任何刷新里无条件把所有 viewport 滚到底，会破坏非跟随
+  态的用户滚动位置，违反状态 2/3。
+- 在应用里另存第二份偏移或“是否在底部”缓存：请求/accepted 权威在共享
+  viewport，应用只记录自己最后写入的请求值，用于区分用户输入。
+
+本配方是应用层用法，框架不因此新增跟随模式或自动滚动开关；viewport 的
+请求/accepted 分离与夹紧语义是既有公共契约（`composable_ui.cj`
+`CjguiComposableUiScrollViewport`）。定向显露仍用 `reveal`/revealVirtualListItem，
+不用本配方替代。小场景四态在 macOS 验证，其他平台未验。
+
 ## 支持与已知边界
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
 | Stack 叠放、对齐、zIndex、裁剪 | experimental | macOS 已验；其他后端未验 |
 | 横向 Wrap、按实际宽度换行 | experimental | macOS 已验；仅横向，不是虚拟列表替代品 |
+| AdaptiveRow 随容器宽度横排或纵排 | experimental | 手写与生成共用布局引擎；本轮验收范围为 macOS |
 | AspectRatio 单内容比例 | experimental | macOS 已验；仅一个内容子节点 |
 | Spacer 横向/纵向剩余空间 | experimental | 复用既有 grow/min-size |
 | 生成式四个组件与属性发现 | experimental | 与手写共用实现；公开目录已发布 |
+| 末尾跟随四态（应用层配方） | experimental | macOS 已验；见[末尾跟随](#末尾跟随应用层配方)，同宿主 `--tail-demo` 小场景 |
 
 手写 `AspectRatio` 由调用方保证只添加一个内容子节点（布局只使用第一个）；
 生成式声明在候选校验阶段强制恰好一个子节点。无效比例、未知属性和超限属性

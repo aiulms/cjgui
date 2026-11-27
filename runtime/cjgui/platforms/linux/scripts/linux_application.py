@@ -34,6 +34,7 @@ import tomllib
 
 HERE = Path(__file__).resolve().parent
 MAX_LOG = 64 * 1024 * 1024
+LEGACY_RENDERER_LIST = HERE / "legacy_macos_renderer_sources.txt"
 
 
 def digest(path):
@@ -57,6 +58,22 @@ def manifest(root):
     if "workspace" in data or not isinstance(data.get("package"), dict):
         raise ValueError(f"single-package cjpm.toml required: {root}")
     return data
+
+
+def framework_production_sources(framework, *, exclusion_text=None):
+    if exclusion_text is None:
+        exclusion_text = LEGACY_RENDERER_LIST.read_text()
+    excluded = {line for line in exclusion_text.splitlines() if line and not line.startswith("#")}
+    source_dir = (framework / manifest(framework)["package"].get("src-dir", "src")).resolve()
+    candidates = [path for path in sorted(source_dir.glob("*.cj"))
+                  if not path.name.startswith(".") and not path.name.endswith("_test.cj")]
+    return ([path for path in candidates if path.name not in excluded],
+            [path for path in candidates if path.name in excluded])
+
+
+def linux_native_sources(framework):
+    return [path for path in sorted((framework / "platforms/linux/native").iterdir())
+            if not path.name.startswith(".") and path.suffix in (".c", ".h")]
 
 
 def toml_value(value):
@@ -311,16 +328,23 @@ def prepare(args, env, output):
     originals, prepared, generated, visited = {}, {}, {}, {}
     previous_path = output / "input-index.json"
     previous = json.loads(previous_path.read_text()) if previous_path.exists() else {}
-    allowed = None
+    source_dir = (framework / manifest(framework)["package"].get("src-dir", "src")).resolve()
+    excluded = []
     if args.framework_sources:
-        originals[str(args.framework_sources)] = digest(args.framework_sources)
-        allowed = set(args.framework_sources.read_text().splitlines())
-        if any(not s.endswith(".cj") or Path(s).is_absolute() or ".." in Path(s).parts for s in allowed):
+        selection_bytes = args.framework_sources.read_bytes()
+        originals[str(args.framework_sources)] = hashlib.sha256(selection_bytes).hexdigest()
+        entries = selection_bytes.decode().splitlines()
+        allowed = set(entries)
+        if len(entries) != len(allowed) or any(
+                not s.endswith(".cj") or Path(s).is_absolute() or ".." in Path(s).parts for s in allowed):
             raise ValueError("framework source list needs relative .cj paths within src/")
+    else:
+        selection_bytes = LEGACY_RENDERER_LIST.read_bytes()
+        originals[str(LEGACY_RENDERER_LIST)] = hashlib.sha256(selection_bytes).hexdigest()
+        included, excluded = framework_production_sources(framework, exclusion_text=selection_bytes.decode())
+        allowed = {p.relative_to(source_dir).as_posix() for p in included}
     native_root = output / "inputs/native"
-    native_files = list((framework / "platforms/linux/native").glob("*"))
-    native_files = [p for p in native_files if p.suffix in (".c", ".h")]
-    native_files += [framework / "native/cjgui_internal_renderer.h"]
+    native_files = linux_native_sources(framework) + [framework / "native/cjgui_internal_renderer.h"]
     if not any(p.suffix == ".c" for p in native_files): raise ValueError("Linux native source missing")
     for source in native_files:
         snapshot_file(source, native_root / source.relative_to(framework), originals, prepared)
@@ -334,7 +358,8 @@ def prepare(args, env, output):
         if not libgcc.is_absolute(): raise ValueError("compiler did not locate libgcc; specify --gcc-lib-dir")
         gcc_dir = libgcc.parent
     pkg = subprocess.run(["pkg-config", "--libs", "vulkan", "xcb", "x11", "x11-xcb", "xkbcommon",
-                          "freetype2", "harfbuzz", "fontconfig", "libpng"], env=env, capture_output=True, text=True, check=True)
+                          "freetype2", "harfbuzz", "fontconfig", "libpng", "libjpeg", "dbus-1"],
+                         env=env, capture_output=True, text=True, check=True)
     link = " ".join(["--gc-sections", "-L" + shlex.quote(str(gcc_dir)), pkg.stdout.strip(),
                      "-lm -lpthread -ldl", args.link_option])
     def visit(root):
@@ -348,6 +373,7 @@ def prepare(args, env, output):
         source_dir = (root / data["package"].get("src-dir", "src")).resolve()
         selected = allowed if root == framework else None
         sources = [p for p in sorted(source_dir.rglob("*.cj")) if not p.name.endswith("_test.cj")
+                   and not any(part.startswith(".") for part in p.relative_to(source_dir).parts)
                    and (selected is None or p.relative_to(source_dir).as_posix() in selected)]
         if selected is not None and {p.relative_to(source_dir).as_posix() for p in sources} != selected:
             raise ValueError("framework source list contains missing inputs")
@@ -386,7 +412,10 @@ def prepare(args, env, output):
         if str(path) not in prepared:
             raise ValueError(f"unindexed generated source; inspect before building: {path}")
     save(previous_path, prepared | generated)
-    return app_input, originals, prepared, generated, native_root
+    return app_input, originals, prepared, generated, native_root, {
+        "included": sorted(allowed),
+        "excluded_legacy_renderer": [p.name for p in excluded],
+    }
 
 
 def diagnose(args, output, code):
@@ -415,7 +444,7 @@ def build(args):
                            "framework": str(args.framework), "output": str(output)}
         try:
             env, env_file = toolchain_environment(args.toolchain)
-            app_input, originals, prepared, generated, native_root = prepare(args, env, output)
+            app_input, originals, prepared, generated, native_root, source_selection = prepare(args, env, output)
             originals[str(env_file)] = digest(env_file)
             binary = output / "target/release/bin/main"
             binary.unlink(missing_ok=True)
@@ -436,6 +465,10 @@ def build(args):
                           native_archive=str(archive), native_sha256=digest(archive), executable=str(promoted),
                           executable_sha256=digest(promoted), compiler_executable=str(binary),
                           cjpm=cjpm, toolchain_environment=str(env_file), link_configuration=str(app_input / "cjpm.toml"))
+            record["framework_source_selection"] = ("explicit" if args.framework_sources else "production")
+            record["framework_source_sets"] = source_selection
+            if args.framework_sources:
+                record["framework_source_list"] = str(args.framework_sources)
             save(output / "build-receipt.json", record)
             code = 0
             print(f"CJGUI_LINUX_BUILD id={record['build_id']} executable={promoted} sha256={record['executable_sha256']}")
@@ -584,6 +617,7 @@ def package(args):
             raise ValueError(f"build_input_changed: {binary}")
         attributes = receipt.get("source_files", {}) | receipt.get("prepared_sources", {}) | \
             receipt.get("generated_manifests", {})
+        attributes[receipt["native_archive"]] = receipt["native_sha256"]
         for name, expected in attributes.items():
             if not Path(name).is_file() or digest(name) != expected:
                 raise ValueError(f"build_input_changed: {name}")
@@ -714,11 +748,13 @@ def package(args):
                 "本包由同一 Linux 构建输出打包，二进制与回执哈希见 `manifest.json`。\n"
                 "在原工作区重新构建并打包：\n\n"
                 "```bash\n"
-                f"platforms/linux/scripts/run_linux_application.sh build --app {receipt['application']} "
-                f"--framework {receipt['framework']} --toolchain {receipt['toolchain_environment']} "
-                f"--output {receipt['output']}\n"
-                f"platforms/linux/scripts/run_linux_application.sh package --output {receipt['output']} "
-                f"--destination {destination}\n"
+                f"platforms/linux/scripts/run_linux_application.sh build --app {shlex.quote(receipt['application'])} "
+                f"--framework {shlex.quote(receipt['framework'])} --toolchain {shlex.quote(receipt['toolchain_environment'])} "
+                f"--output {shlex.quote(receipt['output'])}"
+                + (f" --framework-sources {shlex.quote(receipt['framework_source_list'])}"
+                   if receipt.get("framework_source_list") else "") + "\n"
+                f"platforms/linux/scripts/run_linux_application.sh package --output {shlex.quote(receipt['output'])} "
+                f"--destination {shlex.quote(str(destination))}\n"
                 "```\n")
             with tarfile.open(temporary_archive, "w:gz") as bundle:
                 def normalized(info):

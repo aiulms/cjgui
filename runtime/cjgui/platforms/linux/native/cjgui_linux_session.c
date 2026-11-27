@@ -43,6 +43,8 @@
 #include "cjgui_linux_services.h"
 #include "cjgui_linux_installed_range.h"
 #include "cjgui_linux_image.h"
+#include "cjgui_linux_directory.h"
+#include "cjgui_linux_atspi.h"
 
 // Trace switches are opt-in: an explicitly empty or "0" value disables them,
 // unlike a bare getenv() existence check.
@@ -98,6 +100,22 @@ static CjguiLinuxWindow *g_ownerWakeWindows[CJGUI_LINUX_OWNER_WAKE_WINDOW_CAP];
 static uint32_t g_ownerWakeWindowCount = 0u;
 static _Atomic uint64_t g_ownerWorkRevision = 0u;
 static pthread_mutex_t g_ownerWakeLock = PTHREAD_MUTEX_INITIALIZER;
+static CjguiLinuxAtspi *g_atspi = NULL;
+static void cjgui_linux_atspi_owner_pump(int modal);
+static int cjgui_linux_atspi_dispatch_owner(void *context, const CjguiLinuxAtspiCommand *command);
+
+static uint32_t cjgui_linux_atspi_wait_fds(struct pollfd *fds, int *timeout) {
+    CjguiLinuxAtspiPollFd watches[2];
+    int delay = -1;
+    size_t count = g_atspi ? cjgui_linux_atspi_poll_info(g_atspi, watches, 2u, &delay) : 0u;
+    for (size_t i = 0u; i < count; ++i) {
+        fds[i] = (struct pollfd){.fd = watches[i].fd,
+                                .events = (watches[i].readable ? POLLIN : 0) |
+                                          (watches[i].writable ? POLLOUT : 0)};
+    }
+    if (delay >= 0 && (*timeout < 0 || delay < *timeout)) *timeout = delay;
+    return (uint32_t)count;
+}
 
 static void cjgui_linux_owner_bind_window(CjguiLinuxWindow *window) {
     if (window == NULL) return;
@@ -149,6 +167,7 @@ static int cjgui_linux_owner_wait(uint64_t observedRevision, uint64_t absoluteDe
     const uint64_t started = cjgui_linux_now_ns();
     if (outIdleWaitNs != NULL) *outIdleWaitNs = 0u;
     for (;;) {
+        cjgui_linux_atspi_owner_pump(0);
         if (atomic_load_explicit(&g_ownerWorkRevision, memory_order_acquire) != observedRevision) break;
         if (cjgui_linux_now_ns() >= absoluteDeadlineNs) break;
         // Snapshot under the lock, wait outside it: notify must never block on
@@ -163,7 +182,15 @@ static int cjgui_linux_owner_wait(uint64_t observedRevision, uint64_t absoluteDe
         pthread_mutex_unlock(&g_ownerWakeLock);
         if (count == 0u) break;
         uint64_t idle = 0u;
-        (void)cjgui_linux_window_wait_ready_multi(windows, count, absoluteDeadlineNs, &idle);
+        struct pollfd services[2];
+        int serviceDelay = -1;
+        uint32_t serviceCount = cjgui_linux_atspi_wait_fds(services, &serviceDelay);
+        uint64_t deadline = absoluteDeadlineNs;
+        if (serviceDelay >= 0) {
+            uint64_t serviceDeadline = cjgui_linux_now_ns() + (uint64_t)serviceDelay * 1000000u;
+            if (serviceDeadline < deadline) deadline = serviceDeadline;
+        }
+        (void)cjgui_linux_window_wait_ready_multi(windows, count, deadline, &idle, services, serviceCount);
         // Any readiness (X11, owner notify, or image completion) returns to the
         // caller. The next turn pumps events/refresh; sleeping through an image
         // wake would otherwise add a full idle interval to the frame.
@@ -335,6 +362,8 @@ typedef struct CjguiLinuxActiveTextProxy {
     // disagree about which visual line is visible.
     double scrollTop;
     uint64_t scrollNodeId;
+    double scrollLeft;  // Device pixels from the same shaping as the drawn single line.
+    uint64_t acceptedBindingEpoch;
     // A run of Up/Down keeps the caret's original visual column even when a
     // short line clamps the actual x. The focus offset is the validity token:
     // any click/edit/horizontal move changes it and starts a new column.
@@ -354,6 +383,11 @@ typedef struct CjguiLinuxSession {
     CjguiLinuxGpu *gpu;
     CjguiLinuxText *text;
     CjguiLinuxImageDomain *image;
+    char *atspiTitle;
+    CjguiLinuxAtspiNode *atspiNodes;
+    uint32_t atspiNodeCapacity;
+    uint64_t atspiGeometry;
+    int atspiDirty;
 
     uint32_t requestedWidth;
     uint32_t requestedHeight;
@@ -372,6 +406,7 @@ typedef struct CjguiLinuxSession {
     // Keyboard focus identity. It survives a cleared text proxy so Tab can
     // leave a field for a button and Esc still knows which layer owns focus.
     int focusActive;
+    int singleLinePaintDirty;
     uint64_t focusNodeId;
     int64_t focusResourceId;
     uint32_t focusNodeKind;
@@ -397,6 +432,7 @@ typedef struct CjguiLinuxSession {
     uint8_t *transferBytes;
     uint32_t transferByteLength;
     uint64_t transferEventId;
+    uint32_t transferEventKind;
     uint64_t nextTransferEventId;
     // 声明目标的一次异步读取冻结：节点身份、绑定代、owner 版本与类型都在
     // Ctrl+V 当刻捕获；SelectionNotify 迟到、换焦、换绑或删除后只丢弃，
@@ -410,21 +446,6 @@ typedef struct CjguiLinuxSession {
     uint32_t transferPasteFormat;
     // 混合目标：text/plain 读失败时对同一冻结接收者再试一次 image/png。
     int transferPasteRetried;
-    // Xdnd 落点冻结：窗口在 XdndDrop 当刻调用格式 provider，把命中的已接受
-    // 节点身份与两类声明的 bindingEpoch/owner 版本一并保存。载荷返回后只认
-    // 这份身份；换绑、移除、关窗或被新一笔拖入替代后旧载荷不再改投。
-    int dropFreezeActive;
-    uint64_t dropFreezeNodeId;
-    int64_t dropFreezeResourceId;
-    uint32_t dropFreezeNodeKind;
-    double dropFreezeX;
-    double dropFreezeY;
-    int dropFreezeHasText;
-    int dropFreezeHasPng;
-    uint64_t dropFreezeTextEpoch;
-    int64_t dropFreezeTextOwner;
-    uint64_t dropFreezePngEpoch;
-    int64_t dropFreezePngOwner;
     // 单文件 URI 的有界读取任务。队列容量 1，读取在 worker 线程完成；事件泵
     // 只在结果就绪后按提交时冻结的节点/绑定代/owner 版本结算。
     pthread_mutex_t fileReadLock;
@@ -437,11 +458,7 @@ typedef struct CjguiLinuxSession {
     int fileReadResultReady;
     char fileReadPath[CJGUI_LINUX_WINDOW_EVENT_TEXT_CAPACITY];
     uint32_t fileReadLimit;
-    uint64_t fileReadNodeId;
-    int64_t fileReadResourceId;
-    uint32_t fileReadNodeKind;
-    uint64_t fileReadBindingEpoch;
-    int64_t fileReadOwnerVersion;
+    CjguiLinuxDropTarget fileReadTarget;
     uint8_t *fileReadResultBytes;
     uint32_t fileReadResultLength;
     char fileReadResultReason[64];
@@ -617,7 +634,6 @@ typedef struct CjguiLinuxSession {
     uint32_t pendingHead;
     uint64_t pendingOverflowCount;
     uint64_t rangeIntentProduced;
-    int exitRequested;
 } CjguiLinuxSession;
 
 static CjguiLinuxSession g_sessions[CJGUI_LINUX_MAX_SESSIONS];
@@ -736,11 +752,28 @@ static void cjgui_linux_scene_move(CjguiLinuxScene *destination, CjguiLinuxScene
 // 往顶点缓冲追加一个矩形（两个三角形）。坐标为设备像素。
 typedef struct CjguiLinuxPaintPoint CjguiLinuxPaintPoint;
 
+// 场景分组（effectGroup 有效组不透明度）上限。超过上限的组按内联处理，
+// 不做逐节点 alpha 近似。
+#define CJGUI_LINUX_SCENE_GROUP_LEVELS 4u
+
+// 字段顺序与 CjguiLinuxGpuSegment 一致：提交时按同布局直接转换。
 typedef struct CjguiLinuxDrawSegment {
     uint32_t firstVertex;
     uint32_t vertexCount;
+    uint32_t kind;        // 0 = 图集，1 = 图片槽，2 = 组合成
     uint32_t imageSlot;   // UINT32_MAX = 字形图集
+    uint32_t passGroup;   // UINT32_MAX = 场景 pass，否则组索引
+    uint32_t sourceGroup; // kind 2：被合成的组索引
 } CjguiLinuxDrawSegment;
+
+
+typedef struct CjguiLinuxDrawGroup {
+    uint32_t parent;      // UINT32_MAX = 根级组
+} CjguiLinuxDrawGroup;
+_Static_assert(sizeof(CjguiLinuxDrawSegment) == sizeof(CjguiLinuxGpuSegment),
+               "session draw segment must match the GPU segment layout");
+_Static_assert(sizeof(CjguiLinuxDrawGroup) == sizeof(CjguiLinuxGpuGroup),
+               "session draw group must match the GPU group layout");
 
 typedef struct CjguiLinuxVertexBuilder {
     CjguiLinuxGpuVertex *vertices;
@@ -763,11 +796,20 @@ typedef struct CjguiLinuxVertexBuilder {
     // call stack (the same reason textQuads lives here).
     CjguiLinuxPaintPoint *clipA;
     CjguiLinuxPaintPoint *clipB;
+    // 组结构：groups 按先序保存父索引；groupStack 是当前活跃组路径。
+    CjguiLinuxDrawGroup *groups;
+    uint32_t groupCount;
+    uint32_t groupCapacity;
+    uint32_t groupStack[CJGUI_LINUX_SCENE_GROUP_LEVELS];
+    uint32_t groupDepth;
+    uint32_t activeGroup;  // UINT32_MAX = 场景
+    int groupFailed;
 } CjguiLinuxVertexBuilder;
 
 static void cjgui_linux_builder_release(CjguiLinuxVertexBuilder *builder) {
     free(builder->vertices);
     free(builder->segments);
+    free(builder->groups);
     free(builder->textQuads);
     free(builder->styledQuads);
     free(builder->styledSpans);
@@ -776,10 +818,11 @@ static void cjgui_linux_builder_release(CjguiLinuxVertexBuilder *builder) {
     memset(builder, 0, sizeof(*builder));
 }
 
-static int cjgui_linux_builder_touch(CjguiLinuxVertexBuilder *builder) {
+static int cjgui_linux_builder_open_segment(CjguiLinuxVertexBuilder *builder, uint32_t kind,
+                                           uint32_t imageSlot, uint32_t passGroup,
+                                           uint32_t sourceGroup) {
     if (builder->failed) return 0;
     uint32_t last = builder->segmentCount;
-    if (last > 0u && builder->segments[last - 1u].imageSlot == builder->desiredSlot) return 1;
     if (last >= builder->segmentCapacity) {
         uint32_t next = builder->segmentCapacity ? builder->segmentCapacity * 2u : 64u;
         CjguiLinuxDrawSegment *grown = (CjguiLinuxDrawSegment *)realloc(
@@ -793,9 +836,94 @@ static int cjgui_linux_builder_touch(CjguiLinuxVertexBuilder *builder) {
     }
     builder->segments[last].firstVertex = builder->count;
     builder->segments[last].vertexCount = 0u;
-    builder->segments[last].imageSlot = builder->desiredSlot;
+    builder->segments[last].imageSlot = imageSlot;
+    builder->segments[last].kind = kind;
+    builder->segments[last].passGroup = passGroup;
+    builder->segments[last].sourceGroup = sourceGroup;
     builder->segmentCount += 1u;
     return 1;
+}
+
+static int cjgui_linux_builder_touch(CjguiLinuxVertexBuilder *builder) {
+    if (builder->failed) return 0;
+    uint32_t last = builder->segmentCount;
+    uint32_t kind = builder->desiredSlot != UINT32_MAX ? 1u : 0u;
+    if (last > 0u && builder->segments[last - 1u].imageSlot == builder->desiredSlot &&
+        builder->segments[last - 1u].kind == kind &&
+        builder->segments[last - 1u].passGroup == builder->activeGroup &&
+        builder->segments[last - 1u].sourceGroup == UINT32_MAX) {
+        return 1;
+    }
+    return cjgui_linux_builder_open_segment(builder, kind, builder->desiredSlot,
+                                            builder->activeGroup, UINT32_MAX);
+}
+
+// 打开一层组透明度。返回 1 表示已经开始隔离，0 表示按内联处理（深度上限或
+// 分配失败），调用方据此决定是否在结束时合成。组内容仍照常绘制。
+static int cjgui_linux_builder_begin_group(CjguiLinuxVertexBuilder *builder) {
+    if (builder == NULL || builder->failed || builder->groupFailed) return 0;
+    if (builder->groupDepth >= CJGUI_LINUX_SCENE_GROUP_LEVELS) return 0;
+    if (builder->groupCount >= builder->groupCapacity) {
+        uint32_t next = builder->groupCapacity ? builder->groupCapacity * 2u : 8u;
+        CjguiLinuxDrawGroup *grown = (CjguiLinuxDrawGroup *)realloc(
+            builder->groups, sizeof(CjguiLinuxDrawGroup) * (size_t)next);
+        if (grown == NULL) {
+            builder->groupFailed = 1;
+            return 0;
+        }
+        builder->groups = grown;
+        builder->groupCapacity = next;
+    }
+    uint32_t index = builder->groupCount;
+    builder->groups[index].parent = builder->activeGroup;
+    builder->groupCount += 1u;
+    builder->groupStack[builder->groupDepth] = index;
+    builder->groupDepth += 1u;
+    builder->activeGroup = index;
+    return 1;
+}
+
+// 结束一层组并用一个全屏合成四边形收尾：顶点色四通道都等于组不透明度，
+// 预乘 over 混合下等价于"先把子树画进透明离屏，再整体按 alpha 合成一次"。
+static void cjgui_linux_builder_end_group(CjguiLinuxVertexBuilder *builder, double opacity,
+                                          double drawableWidth, double drawableHeight) {
+    if (builder == NULL || builder->failed || builder->groupDepth == 0u) return;
+    builder->groupDepth -= 1u;
+    uint32_t index = builder->groupStack[builder->groupDepth];
+    uint32_t parent = builder->groupDepth > 0u
+                          ? builder->groupStack[builder->groupDepth - 1u]
+                          : UINT32_MAX;
+    builder->activeGroup = parent;
+    if (!(drawableWidth > 0.0) || !(drawableHeight > 0.0)) return;
+    if (builder->count + 6u > builder->capacity) {
+        uint32_t next = builder->capacity ? builder->capacity : 4096u;
+        while (next < builder->count + 6u) next *= 2u;
+        CjguiLinuxGpuVertex *grown = (CjguiLinuxGpuVertex *)realloc(
+            builder->vertices, sizeof(CjguiLinuxGpuVertex) * (size_t)next);
+        if (grown == NULL) {
+            builder->failed = 1;
+            return;
+        }
+        builder->vertices = grown;
+        builder->capacity = next;
+    }
+    if (!cjgui_linux_builder_open_segment(builder, 2u, UINT32_MAX, parent, index)) return;
+    float o = (float)opacity;
+    if (!(o >= 0.0f)) o = 0.0f;
+    if (o > 1.0f) o = 1.0f;
+    float w = (float)drawableWidth;
+    float h = (float)drawableHeight;
+    CjguiLinuxGpuVertex quad[6] = {
+        { 0.0f, 0.0f, 0.0f, 0.0f, o, o, o, o },
+        { w, 0.0f, 1.0f, 0.0f, o, o, o, o },
+        { w, h, 1.0f, 1.0f, o, o, o, o },
+        { 0.0f, 0.0f, 0.0f, 0.0f, o, o, o, o },
+        { w, h, 1.0f, 1.0f, o, o, o, o },
+        { 0.0f, h, 0.0f, 1.0f, o, o, o, o },
+    };
+    memcpy(builder->vertices + builder->count, quad, sizeof(quad));
+    builder->count += 6u;
+    builder->segments[builder->segmentCount - 1u].vertexCount += 6u;
 }
 
 static int cjgui_linux_builder_reserve(CjguiLinuxVertexBuilder *builder, uint32_t extra) {
@@ -1149,7 +1277,7 @@ static void cjgui_linux_builder_text(CjguiLinuxVertexBuilder *builder, CjguiLinu
                                      const CjguiLinuxClipAperture *aperture,
                                      double r, double g, double b, double a,
                                      const CjguiLinuxPaintTransform *transform,
-                                     uint32_t maxLines, int ellipsis) {
+                                     uint32_t maxLines, int ellipsis, int singleLine) {
     if (!text || !value || !value[0] || builder->failed) return;
     if (builder->textQuads == NULL) {
         builder->textQuads = (CjguiLinuxTextQuad *)malloc(sizeof(CjguiLinuxTextQuad) * 1024u);
@@ -1161,15 +1289,19 @@ static void cjgui_linux_builder_text(CjguiLinuxVertexBuilder *builder, CjguiLinu
     CjguiLinuxTextQuad *quads = builder->textQuads;
     uint32_t quadCount = 0u;
     double width = 0.0, height = 0.0, ascent = 0.0;
-    int status = cjgui_linux_text_layout_limited(text, value, strlen(value), fontSize, fontWeight,
+    int status = singleLine
+        ? cjgui_linux_text_single_line_quads(text, value, strlen(value), fontSize, fontWeight,
+                                             fontFamily, originX, originY, clipX, clipRight,
+                                             quads, 1024u, &quadCount)
+        : cjgui_linux_text_layout_limited(text, value, strlen(value), fontSize, fontWeight,
                                                  fontFamily, maxWidth, maxLines, ellipsis, 0.0, 0.0, 1,
                                                  quads, 1024u, &quadCount, &width, &height, &ascent);
     if (status != CJGUI_LINUX_TEXT_OK && status != CJGUI_LINUX_TEXT_BUDGET_EXCEEDED) return;
     if (quadCount > 1024u) quadCount = 1024u;
     for (uint32_t i = 0u; i < quadCount; i += 1u) {
         CjguiLinuxTextQuad *quad = &quads[i];
-        double qx = originX + quad->x;
-        double qy = originY + quad->y;
+        double qx = singleLine ? quad->x : originX + quad->x;
+        double qy = singleLine ? quad->y : originY + quad->y;
         double qw = quad->width;
         double qh = quad->height;
         if (qw <= 0.0 || qh <= 0.0) continue;
@@ -1313,7 +1445,7 @@ static void cjgui_linux_builder_styled_text(CjguiLinuxVertexBuilder *builder, Cj
     if (!cjgui_linux_parse_runs(encodedRuns, value, textLength, &parsed) || parsed.count == 0u) {
         cjgui_linux_builder_text(builder, text, value, fontSize, fontWeight, fontFamily, maxWidth,
                                  originX, originY, clipX, clipY, clipRight, clipBottom, aperture,
-                                 r, g, b, a, transform, maxLines, ellipsis);
+                                 r, g, b, a, transform, maxLines, ellipsis, 0);
         return;
     }
     if (builder->styledQuads == NULL) {
@@ -1341,7 +1473,7 @@ static void cjgui_linux_builder_styled_text(CjguiLinuxVertexBuilder *builder, Cj
     if (status != CJGUI_LINUX_TEXT_OK) {
         cjgui_linux_builder_text(builder, text, value, fontSize, fontWeight, fontFamily, maxWidth,
                                  originX, originY, clipX, clipY, clipRight, clipBottom, aperture,
-                                 r, g, b, a, transform, maxLines, ellipsis);
+                                 r, g, b, a, transform, maxLines, ellipsis, 0);
         return;
     }
     // Emitted quad/span coordinates are already node-relative; the paint loop
@@ -1354,7 +1486,7 @@ static void cjgui_linux_builder_styled_text(CjguiLinuxVertexBuilder *builder, Cj
     if (status != CJGUI_LINUX_TEXT_OK && status != CJGUI_LINUX_TEXT_BUDGET_EXCEEDED) {
         cjgui_linux_builder_text(builder, text, value, fontSize, fontWeight, fontFamily, maxWidth,
                                  originX, originY, clipX, clipY, clipRight, clipBottom, aperture,
-                                 r, g, b, a, transform, maxLines, ellipsis);
+                                 r, g, b, a, transform, maxLines, ellipsis, 0);
         return;
     }
     if (spanCount > 512u) spanCount = 512u;
@@ -1649,6 +1781,96 @@ static void cjgui_linux_builder_shape_triangle(CjguiLinuxVertexBuilder *builder,
     }
     cjgui_linux_builder_emit_clipped_points(builder, points, 3u, clipLeft, clipTop,
                                             clipRight, clipBottom, aperture);
+}
+
+static void cjgui_linux_builder_shadow(CjguiLinuxVertexBuilder *builder,
+                                       const CjguiInternalRendererComposableNode *node,
+                                       const CjguiLinuxPaintTransform *transform, double scale,
+                                       double x, double y, double width, double height,
+                                       double clipLeft, double clipTop, double clipRight, double clipBottom,
+                                       const CjguiLinuxClipAperture *aperture) {
+    if (node->shadowPresent == 0u || !(node->shadowAlpha > 0.0)) return;
+    const double spread = fmin(128.0, fmax(0.0, node->shadowSpread)) * scale;
+    const double blur = fmin(256.0, fmax(0.0, node->shadowBlurRadius)) * scale;
+    const double sigma = fmax(0.5, blur * 0.5);
+    const double white = 0.5 / (double)CJGUI_LINUX_TEXT_ATLAS_SIDE;
+    x += node->shadowOffsetX * scale - spread;
+    y += node->shadowOffsetY * scale - spread;
+    width += spread * 2.0;
+    height += spread * 2.0;
+
+    // Sample the same Gaussian falloff as the macOS shadow. Connect the
+    // contours without overlapping layers so alpha is applied once per node.
+    static const double distances[] = {0.0, 0.7, 1.3, 2.0, 3.6};
+    static const double coverage[] = {1.0, 0.78270454, 0.42955736, 0.13533528, 0.0};
+    const uint32_t contourCount = blur > 0.0 ? 5u : 1u;
+    const double tail = distances[contourCount - 1u] * sigma;
+    const CjguiLinuxPoint2D corners[] = {{x - tail, y - tail}, {x + width + tail, y - tail},
+        {x + width + tail, y + height + tail}, {x - tail, y + height + tail}};
+    double left = INFINITY, top = INFINITY, right = -INFINITY, bottom = -INFINITY;
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        double px, py;
+        cjgui_linux_paint_transform_point(transform, corners[i].x, corners[i].y, &px, &py);
+        left = fmin(left, px); top = fmin(top, py);
+        right = fmax(right, px); bottom = fmax(bottom, py);
+    }
+    if (right <= clipLeft || left >= clipRight || bottom <= clipTop || top >= clipBottom) return;
+    int inside = left >= clipLeft && top >= clipTop && right <= clipRight && bottom <= clipBottom;
+    for (uint32_t i = 0u; aperture->active && i < aperture->count; ++i) {
+        const CjguiLinuxClipPlane *plane = &aperture->planes[i];
+        const double minX = plane->nx >= 0.0 ? left : right;
+        const double minY = plane->ny >= 0.0 ? top : bottom;
+        const double maxX = plane->nx >= 0.0 ? right : left;
+        const double maxY = plane->ny >= 0.0 ? bottom : top;
+        if (plane->nx * maxX + plane->ny * maxY < plane->d) return;
+        if (plane->nx * minX + plane->ny * minY < plane->d) inside = 0;
+    }
+
+    double radii[4];
+    cjgui_linux_node_corner_radii(node, &radii[0], &radii[1], &radii[2], &radii[3]);
+    for (uint32_t i = 0u; i < 4u; ++i) radii[i] = fmin(radii[i] * scale, fmin(width, height) * 0.5);
+    const double centres[4][2] = {{x + radii[0], y + radii[0]},
+        {x + width - radii[1], y + radii[1]}, {x + width - radii[2], y + height - radii[2]},
+        {x + radii[3], y + height - radii[3]}};
+    static const double cosine[] = {1.0, 0.8660254, 0.5, 0.0};
+    static const double sine[] = {0.0, 0.5, 0.8660254, 1.0};
+    const CjguiLinuxPoint2D normals[4][4] = {
+        {{-1.0, 0.0}, {-cosine[1], -sine[1]}, {-cosine[2], -sine[2]}, {0.0, -1.0}},
+        {{0.0, -1.0}, {sine[1], -cosine[1]}, {sine[2], -cosine[2]}, {1.0, 0.0}},
+        {{1.0, 0.0}, {cosine[1], sine[1]}, {cosine[2], sine[2]}, {0.0, 1.0}},
+        {{0.0, 1.0}, {-sine[1], cosine[1]}, {-sine[2], cosine[2]}, {-1.0, 0.0}},
+    };
+    CjguiLinuxPaintPoint contours[2][16];
+    for (uint32_t contour = 0u; contour < contourCount; ++contour) {
+        CjguiLinuxPaintPoint *points = contours[contour % 2u];
+        const double distance = distances[contour] * sigma;
+        for (uint32_t corner = 0u; corner < 4u; ++corner) {
+            const double radius = radii[corner] + distance;
+            for (uint32_t step = 0u; step < 4u; ++step) {
+                CjguiLinuxPaintPoint *point = &points[corner * 4u + step];
+                *point = (CjguiLinuxPaintPoint){.u = white, .v = white,
+                    .r = node->shadowRed, .g = node->shadowGreen, .b = node->shadowBlue,
+                    .a = node->shadowAlpha * coverage[contour]};
+                cjgui_linux_paint_transform_point(transform,
+                    centres[corner][0] + radius * normals[corner][step].x,
+                    centres[corner][1] + radius * normals[corner][step].y, &point->x, &point->y);
+            }
+        }
+        if (contour == 0u) {
+            if (inside) cjgui_linux_builder_append_fan(builder, points, 16u);
+            else cjgui_linux_builder_emit_clipped_points(builder, points, 16u,
+                clipLeft, clipTop, clipRight, clipBottom, aperture);
+            continue;
+        }
+        const CjguiLinuxPaintPoint *inner = contours[(contour - 1u) % 2u];
+        for (uint32_t i = 0u; i < 16u; ++i) {
+            const uint32_t next = (i + 1u) % 16u;
+            const CjguiLinuxPaintPoint strip[4] = {points[i], points[next], inner[next], inner[i]};
+            if (inside) cjgui_linux_builder_append_fan(builder, strip, 4u);
+            else cjgui_linux_builder_emit_clipped_points(builder, strip, 4u,
+                clipLeft, clipTop, clipRight, clipBottom, aperture);
+        }
+    }
 }
 
 static void cjgui_linux_builder_rounded_fill(CjguiLinuxVertexBuilder *builder,
@@ -2232,6 +2454,175 @@ static int cjgui_linux_slot_clip_aperture(const CjguiLinuxNodeSlot *slot, double
     return 1;
 }
 
+static int cjgui_linux_single_line_kind(uint32_t kind) {
+    return kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT ||
+           kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_INTEGER_INPUT;
+}
+
+static int cjgui_linux_text_proxy_at(const CjguiLinuxActiveTextProxy *proxy,
+                                     const CjguiInternalRendererComposableNode *node) {
+    return proxy->active && proxy->nodeId == node->nodeId && proxy->resourceId == node->resourceId &&
+           proxy->nodeKind == node->nodeKind &&
+           (!cjgui_linux_single_line_kind(node->nodeKind) || proxy->acceptedBindingEpoch == node->acceptedBindingEpoch);
+}
+
+static void cjgui_linux_paint_single_line(CjguiLinuxSession *session, CjguiLinuxVertexBuilder *builder,
+                                          const CjguiLinuxNodeSlot *slot, const char *body, double scale,
+                                          double x, double y, double clipLeft, double clipTop,
+                                          double clipRight, double clipBottom,
+                                          const CjguiLinuxPaintTransform *transform,
+                                          const CjguiLinuxClipAperture *aperture) {
+    const CjguiInternalRendererComposableNode *node = &slot->node;
+    CjguiLinuxActiveTextProxy *proxy = &session->proxy;
+    int editing = cjgui_linux_text_proxy_at(proxy, node);
+    const double bar = 1.5 * scale;
+    const double fontSize = (node->fontSize > 0.0 ? node->fontSize : 14.0) * scale;
+    const double inset = 6.0 * scale;
+    const double left = x + inset, right = x + (double)node->width * scale - inset;
+    if (right <= left) return;
+    clipLeft = fmax(clipLeft, left);
+    clipRight = fmin(clipRight, right);
+    clipTop = fmax(clipTop, y);
+    clipBottom = fmin(clipBottom, y + (double)node->height * scale);
+    if (clipRight <= clipLeft || clipBottom <= clipTop) return;
+
+    if (editing && proxy->value) body = proxy->value;
+    size_t length = strlen(body);
+    size_t caretByte = editing ? cjgui_linux_byte_offset_for_utf16(body, length, proxy->selectionEnd16) : 0u;
+    size_t markStart = 0u, markEnd = 0u;
+    char *composed = NULL;
+    if (editing && session->compositionActive && session->compositionTextLength > 0u) {
+        markStart = cjgui_linux_byte_offset_for_utf16(body, length, session->compositionStart16);
+        size_t oldEnd = cjgui_linux_byte_offset_for_utf16(body, length,
+            session->compositionStart16 + session->compositionReplaceLength16);
+        size_t preeditLength = session->compositionTextLength;
+        markEnd = markStart + preeditLength;
+        if (oldEnd >= markStart && markEnd + length - oldEnd < CJGUI_LINUX_FORM_TEXT_CAPACITY) {
+            size_t composedLength = markEnd + length - oldEnd;
+            composed = (char *)malloc(composedLength + 1u);
+            if (composed) {
+                memcpy(composed, body, markStart);
+                memcpy(composed + markStart, session->compositionText, preeditLength);
+                memcpy(composed + markEnd, body + oldEnd, length - oldEnd + 1u);
+                caretByte = markStart + cjgui_linux_byte_offset_for_utf16(
+                    session->compositionText, preeditLength, session->compositionCaret16);
+                body = composed;
+                length = composedLength;
+            }
+        }
+    }
+
+    double caret = 0.0, contentWidth = 0.0, lineHeight = 0.0;
+    if (cjgui_linux_text_single_line_metrics(session->text, body, length, fontSize,
+            node->fontWeight, node->fontFamily, caretByte, &caret, &contentWidth,
+            &lineHeight) != CJGUI_LINUX_TEXT_OK) {
+        free(composed);
+        return;
+    }
+    double available = fmax(0.0, right - left - bar);
+    double offset = 0.0;
+    if (editing) {
+        offset = fmin(proxy->scrollLeft, fmax(0.0, contentWidth - available));
+        double localLeft = clipLeft - left;
+        double localRight = fmax(localLeft, clipRight - left - bar);
+        if (caret - offset < localLeft) offset = fmax(0.0, caret - localLeft);
+        if (caret - offset > localRight) offset = caret - localRight;
+        proxy->scrollLeft = offset;
+    }
+    double originX = left - offset;
+    double originY = y + fmax(0.0, ((double)node->height * scale - lineHeight) * 0.5);
+    if (editing && !composed && proxy->selectionStart16 != proxy->selectionEnd16) {
+        size_t anchor = cjgui_linux_byte_offset_for_utf16(body, length, proxy->selectionStart16);
+        double start = 0.0;
+        if (cjgui_linux_text_single_line_metrics(session->text, body, length, fontSize,
+                node->fontWeight, node->fontFamily, anchor, &start, NULL, NULL) == CJGUI_LINUX_TEXT_OK) {
+            cjgui_linux_builder_rect_painted(builder, transform, originX + fmin(start, caret), originY,
+                fabs(caret - start), lineHeight, clipLeft, clipTop, clipRight, clipBottom,
+                aperture, 0.25, 0.50, 0.85, 0.42);
+        }
+    }
+    cjgui_linux_builder_text(builder, session->text, body, fontSize, node->fontWeight, node->fontFamily,
+        0.0, originX, originY, clipLeft, clipTop, clipRight, clipBottom, aperture, node->textRed,
+        node->textGreen, node->textBlue, node->textAlpha, transform, 0u, 0, 1);
+    if (composed) {
+        double start = 0.0, end = 0.0;
+        if (cjgui_linux_text_single_line_metrics(session->text, body, length, fontSize, node->fontWeight,
+                node->fontFamily, markStart, &start, NULL, NULL) == CJGUI_LINUX_TEXT_OK &&
+            cjgui_linux_text_single_line_metrics(session->text, body, length, fontSize, node->fontWeight,
+                node->fontFamily, markEnd, &end, NULL, NULL) == CJGUI_LINUX_TEXT_OK) {
+            cjgui_linux_builder_rect_painted(builder, transform, originX + start,
+                originY + lineHeight - 2.0 * scale, end - start, 2.0 * scale,
+                clipLeft, clipTop, clipRight, clipBottom, aperture, 0.15, 0.35, 0.90, 1.0);
+        }
+    }
+    if (editing && session->windowKey) {
+        double caretX = fmax(clipLeft, fmin(originX + caret, clipRight - bar));
+        if (composed || proxy->selectionStart16 == proxy->selectionEnd16) {
+            cjgui_linux_builder_rect_painted(builder, transform, caretX, originY, bar, lineHeight,
+                clipLeft, clipTop, clipRight, clipBottom, aperture,
+                node->textRed, node->textGreen, node->textBlue, node->textAlpha);
+        }
+        cjgui_linux_window_set_ime_spot(session->window, caretX / scale, originY / scale, lineHeight / scale);
+        if (cjgui_linux_trace_flag("CJGUI_LINUX_CARET_TRACE")) {
+            fprintf(stderr, "CJGUI_LINUX_SINGLELINE node=%llu caret16=%u anchor16=%u x=%.2f y=%.2f h=%.2f "
+                            "viewport=%.2f:%.2f offset=%.2f bytes=%zu\n",
+                    (unsigned long long)node->nodeId, proxy->selectionEnd16, proxy->selectionStart16, caretX / scale,
+                    originY / scale, lineHeight / scale, clipLeft / scale, clipRight / scale,
+                    offset / scale, length);
+        }
+    }
+    free(composed);
+}
+
+// Clip the image to its own rounded node box in local coordinates first.
+// UVs come from the original fitted/fill rectangle, so clipping crops rather
+// than stretches; the same paint transform then applies to image and outline.
+// The ordinary device-space ancestor clip runs afterwards.
+static void cjgui_linux_builder_image(CjguiLinuxVertexBuilder *builder,
+                                      const CjguiLinuxPaintTransform *transform,
+                                      double x, double y, double width, double height,
+                                      double drawX, double drawY, double drawWidth, double drawHeight,
+                                      double topLeft, double topRight,
+                                      double bottomRight, double bottomLeft,
+                                      double clipLeft, double clipTop, double clipRight, double clipBottom,
+                                      const CjguiLinuxClipAperture *aperture,
+                                      double r, double g, double b, double a) {
+    if (!(drawWidth > 0.0) || !(drawHeight > 0.0)) return;
+    CjguiLinuxPoint2D outline[4u * CJGUI_LINUX_RADIUS_SEGMENTS];
+    uint32_t count = cjgui_linux_rounded_outline(x, y, width, height, topLeft, topRight,
+        bottomRight, bottomLeft, outline, (uint32_t)(sizeof(outline) / sizeof(outline[0])));
+    if (count < 3u) return;
+    if (!cjgui_linux_builder_ensure_clip_scratch(builder)) return;
+    CjguiLinuxPaintPoint *current = builder->clipA, *next = builder->clipB;
+    for (uint32_t i = 0u; i < count; i += 1u) {
+        current[i].x = outline[i].x; current[i].y = outline[i].y;
+        current[i].u = (outline[i].x - drawX) / drawWidth;
+        current[i].v = (outline[i].y - drawY) / drawHeight;
+        current[i].r = r; current[i].g = g; current[i].b = b; current[i].a = a;
+    }
+    CjguiLinuxClipPlane imageBounds[4] = {
+        { 1.0, 0.0, drawX }, { -1.0, 0.0, -(drawX + drawWidth) },
+        { 0.0, 1.0, drawY }, { 0.0, -1.0, -(drawY + drawHeight) },
+    };
+    for (uint32_t i = 0u; i < 4u; i += 1u) {
+        count = cjgui_linux_clip_polygon_plane(current, count, next, &imageBounds[i]);
+        if (count < 3u) return;
+        CjguiLinuxPaintPoint *swap = current; current = next; next = swap;
+    }
+    for (uint32_t i = 0u; i < count; i += 1u) {
+        double px, py;
+        cjgui_linux_paint_transform_point(transform, current[i].x, current[i].y, &px, &py);
+        current[i].x = px; current[i].y = py;
+    }
+    // Allow boundary-vertex duplicates as well as intersections while clipping
+    // the convex outline. Copy before the emitter reuses the builder scratch.
+    CjguiLinuxPaintPoint clipped[4u * CJGUI_LINUX_RADIUS_SEGMENTS + 8u];
+    if (count > sizeof(clipped) / sizeof(clipped[0])) return;
+    memcpy(clipped, current, sizeof(clipped[0]) * count);
+    cjgui_linux_builder_emit_clipped_points(builder, clipped, count,
+        clipLeft, clipTop, clipRight, clipBottom, aperture);
+}
+
 static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVertexBuilder *builder) {
     double scale = cjgui_linux_gpu_scale(session->gpu);
     if (scale <= 0.0) scale = 1.0;
@@ -2239,9 +2630,38 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
     double drawableHeight = (double)cjgui_linux_gpu_drawable_height(session->gpu);
     CjguiLinuxScene *scene = &session->accepted;
     if (!scene->valid) return;
+    // effectGroup 有效组不透明度：按已接受的先序区间开关隔离层。组区间必须落
+    // 在父组区间内；只有 normal 混合、无 mask/backdrop、opacity<1 且嵌套未超限
+    // 的组走离屏合成，其余按内联绘制（不逐节点乘 alpha）。
+    uint32_t openLayers = 0u;
+    uint64_t layerEnds[CJGUI_LINUX_SCENE_GROUP_LEVELS] = {0u};
+    double layerOpacities[CJGUI_LINUX_SCENE_GROUP_LEVELS] = {0.0};
     for (uint32_t i = 0u; i < scene->nodeCount; i += 1u) {
+        while (openLayers > 0u && (uint64_t)i >= layerEnds[openLayers - 1u]) {
+            cjgui_linux_builder_end_group(builder, layerOpacities[openLayers - 1u],
+                                          drawableWidth, drawableHeight);
+            openLayers -= 1u;
+        }
         CjguiLinuxNodeSlot *slot = &scene->slots[i];
         const CjguiInternalRendererComposableNode *node = &slot->node;
+        if (node->effectGroupPresent == 1u) {
+            const double groupOpacity = node->effectGroupOpacity;
+            const uint32_t groupCount = node->effectGroupSubtreeCount;
+            const int blendNormal = node->effectGroupBlendMode == 0u;
+            const int noMask = node->effectMaskPresent == 0u;
+            const int noBackdrop = node->effectBackdropBlurRadiusPoints == 0u;
+            const int contained = openLayers == 0u ||
+                                  (uint64_t)i + groupCount <= layerEnds[openLayers - 1u];
+            if (groupCount > 0u && (uint64_t)i + groupCount <= scene->nodeCount && contained &&
+                blendNormal && noMask && noBackdrop && isfinite(groupOpacity) &&
+                groupOpacity >= 0.0 && groupOpacity < 1.0 &&
+                openLayers < CJGUI_LINUX_SCENE_GROUP_LEVELS &&
+                cjgui_linux_builder_begin_group(builder)) {
+                layerEnds[openLayers] = (uint64_t)i + groupCount;
+                layerOpacities[openLayers] = groupOpacity;
+                openLayers += 1u;
+            }
+        }
         if (node->nodeKind == 0u) continue;
         if (node->width <= 0 || node->height <= 0) continue;
         double x = ((double)node->x + cjgui_linux_slot_translate_x(slot)) * scale;
@@ -2251,25 +2671,18 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
         double clipX = 0.0, clipY = 0.0, clipRight = drawableWidth, clipBottom = drawableHeight;
         if (!cjgui_linux_slot_clip_bounds(slot, scale, drawableWidth, drawableHeight,
                                           &clipX, &clipY, &clipRight, &clipBottom)) continue;
-        // ---- Carried-but-unpainted fields (localized TODO, NOT claimed) ----
-        // iconTint*: this backend never decodes or samples an image resource
-        //   (image decode/upload has no implementation, see the workload
-        //   report's imageDecodeStartCount == 0), so there is no sampled
-        //   RGB/alpha to multiply. A tint gate here would colour nothing;
-        //   implementing it needs an image texture path in
-        //   cjgui_linux_vulkan.c, which is outside this file's write set.
-        //   iconTintAlpha == 0 (the default) therefore stays byte-identical.
-        // effectGroupPresent/effectGroupSubtreeCount/effectGroupOpacity: group
-        //   opacity is a composite, not a paint: the contiguous subtree must be
-        //   rendered into its own target and blended once. This pipeline draws
-        //   every triangle straight into the swapchain image; multiplying each
-        //   vertex alpha would double-blend overlapping group content, so it is
-        //   left unpainted instead of approximated. Needs an offscreen target
-        //   plus a composite pass in cjgui_linux_vulkan.c.
-        // effectBackdropBlurRadiusPoints: needs to sample the already-painted
-        //   backdrop (a framebuffer copy or history target). The only texture
-        //   this pipeline samples is the glyph atlas, so no correct blur exists
-        //   here yet.
+        // ---- 效果字段现状（2026-11-16 更新；旧注释已过期） ----
+        // iconTint*: 图片纹理路径已接通（image domain 解码/上传 + 按 tint 乘色），
+        //   由本函数后面的 image 分支实际消费；iconTintAlpha == 0 时乘系数为 1。
+        // effectGroupPresent/SubtreeCount/Opacity: 有效组不透明度走隔离合成——
+        //   本函数按先序区间开关 builder 层，present 时由 GPU 把子树画进离屏目标
+        //   再整体合成一次（见 cjgui_linux_vulkan.c 的 draw_segments）。仅当
+        //   blendMode=normal、无 effectMask、无 backdrop、opacity < 1 且嵌套在
+        //   CJGUI_LINUX_SCENE_GROUP_LEVELS 内时隔离；其它组合按内联绘制，
+        //   不逐节点乘 alpha 冒充整组合成。
+        // effectBackdropBlurRadiusPoints: 仍需采样已绘背景（framebuffer copy 或
+        //   历史目标），本管线尚未实现；声明的 fallback 只有 unblurred，因此
+        //   不画模糊，也不把未实现写成已支持。
         // Rounded fill/stroke, corner radii and the rounded ancestor aperture
         // are painted by the CPU geometry below; the triangle pipeline itself
         // stays unchanged and samples the same atlas.
@@ -2278,6 +2691,8 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
         (void)cjgui_linux_slot_clip_aperture(slot, scale, clipX, clipY, clipRight, clipBottom,
                                              &aperture);
         if (aperture.empty) continue;
+        cjgui_linux_builder_shadow(builder, node, &transform, scale, x, y, width, height,
+            clipX, clipY, clipRight, clipBottom, &aperture);
         double cornerTopLeft = 0.0, cornerTopRight = 0.0, cornerBottomRight = 0.0, cornerBottomLeft = 0.0;
         cjgui_linux_node_corner_radii(node, &cornerTopLeft, &cornerTopRight,
                                       &cornerBottomRight, &cornerBottomLeft);
@@ -2399,11 +2814,12 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
                 double tintBlue = node->iconTintAlpha > 0.0 ? node->iconTintBlue : 1.0;
                 double tintAlpha = node->iconTintAlpha > 0.0 ? node->iconTintAlpha : 1.0;
                 builder->desiredSlot = imageSlot;
-                cjgui_linux_builder_painted_quad(builder, &transform, drawX, drawY,
-                                                 drawX + drawWidth, drawY + drawHeight,
-                                                 0.0, 0.0, 1.0, 1.0,
-                                                 clipX, clipY, clipRight, clipBottom, &aperture,
-                                                 tintRed, tintGreen, tintBlue, tintAlpha);
+                cjgui_linux_builder_image(builder, &transform, x, y, width, height,
+                                          drawX, drawY, drawWidth, drawHeight,
+                                          cornerTopLeft * scale, cornerTopRight * scale,
+                                          cornerBottomRight * scale, cornerBottomLeft * scale,
+                                          clipX, clipY, clipRight, clipBottom, &aperture,
+                                          tintRed, tintGreen, tintBlue, tintAlpha);
                 builder->desiredSlot = UINT32_MAX;
                 // 图像纹理已覆盖节点内容；文字字段对图片节点没有正文，继续
                 // 走原有文字路径只会是空串。
@@ -2417,6 +2833,11 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
                                       clipBottom, &aperture, &booleanTextLeft);
         }
         const char *body = cjgui_linux_node_body(slot);
+        if (cjgui_linux_single_line_kind(node->nodeKind)) {
+            cjgui_linux_paint_single_line(session, builder, slot, body, scale, x, y, clipX, clipY,
+                                          clipRight, clipBottom, &transform, &aperture);
+            continue;
+        }
         double textAlpha = node->textAlpha;
         if (isBoolean && (node->isInteractive == 0u || node->isReadOnly != 0u)) {
             textAlpha *= 0.55;
@@ -2425,9 +2846,14 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
         // 全部按设备像素做，避免逻辑/设备两套坐标混算：文字模块只把 fontSize 当
         // 像素尺寸用，所以这里直接传 scale 后的值，clip 与 maxWidth 也用设备像素。
         int multiline = node->nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT;
+        int labelText = node->nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT;
         double deviceInset = 6.0 * scale;
-        double textLeft = isBoolean ? booleanTextLeft : (boxLeft + deviceInset);
-        double textRight = boxRight - deviceInset;
+        // The common label layout subtracts 7pt on each side and reserves
+        // 2pt above and below the full wrapped block. Inputs keep their
+        // own padding for the shared caret and selection geometry below.
+        double textInset = labelText ? 7.0 * scale : deviceInset;
+        double textLeft = isBoolean ? booleanTextLeft : (boxLeft + textInset);
+        double textRight = boxRight - textInset;
         if (textRight <= textLeft) continue;
         // maxLines/textOverflow are real paint limits here: the layout prefix is
         // cut at line maxLines and an enabled ellipsis replaces the visible tail
@@ -2440,8 +2866,9 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
         double lineHeightDevice = cjgui_linux_text_line_height(session->text, fontSizePoints,
                                                                node->fontWeight, node->fontFamily) * scale;
         if (lineHeightDevice <= 0.0) lineHeightDevice = fontSizeDevice * 1.2;
-        double originY = multiline ? (boxTop + deviceInset * 0.5)
-                                   : (boxTop + ((boxBottom - boxTop) - lineHeightDevice) * 0.5);
+        double originY = labelText ? (boxTop + 2.0 * scale)
+                                   : (multiline ? (boxTop + deviceInset * 0.5)
+                                                : (boxTop + ((boxBottom - boxTop) - lineHeightDevice) * 0.5));
         if (originY < boxTop) originY = boxTop;
         // Multiline proxy scroll is view state shared by paint, caret, selection
         // and hit-test. It clips inside the node instead of moving the node.
@@ -2450,8 +2877,9 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
             textScrollTop = session->proxy.scrollTop;
         }
         double drawOriginY = originY - textScrollTop * scale;
-        double textClipTop = multiline && clipY < boxTop ? boxTop : clipY;
-        double textClipBottom = multiline && clipBottom > boxBottom ? boxBottom : clipBottom;
+        int clipTextToNode = multiline || labelText;
+        double textClipTop = clipTextToNode && clipY < boxTop ? boxTop : clipY;
+        double textClipBottom = clipTextToNode && clipBottom > boxBottom ? boxBottom : clipBottom;
         // 选区底色：本阶段画的是"native 自己拥有的那份选区"（正在编辑的文本代理）。
         // 消费者经 encodedRuns 声明的预览选区本阶段不解析（见文件头"刻意不做的事"），
         // 所以这里不冒充"所有选区都画了"。
@@ -2515,7 +2943,8 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
                 if (selectionRight > selectionLeft && selectionHeight > 0.0) {
                     cjgui_linux_builder_rect_painted(builder, &transform, selectionLeft, selectionTop,
                                                      selectionRight - selectionLeft, selectionHeight,
-                                                     clipX, clipY, clipRight, clipBottom, &aperture,
+                                                     clipX, clipY, clipRight, clipBottom,
+                                                     &aperture,
                                                      0.25, 0.50, 0.85, 0.42);
                 }
             }
@@ -2563,7 +2992,7 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
                                      textLeft, drawOriginY, clipX, textClipTop, clipRight,
                                      textClipBottom, &aperture, node->textRed, node->textGreen,
                                      node->textBlue, textAlpha,
-                                     transform.active ? &transform : NULL, lineLimit, ellipsis);
+                                     transform.active ? &transform : NULL, lineLimit, ellipsis, 0);
         }
         if (composed != NULL) {
             // preedit 下划线：让用户看得到组合段（系统 IME 的候选窗另有定位）。
@@ -2594,7 +3023,8 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
                     cjgui_linux_builder_rect_painted(builder, &transform, underlineLeft,
                                                      drawOriginY + top0 * scale + lineHeightDevice - 2.0 * scale,
                                                      underlineRight - underlineLeft, 2.0 * scale,
-                                                     clipX, clipY, clipRight, clipBottom, &aperture,
+                                                     clipX, clipY, clipRight, clipBottom,
+                                                     &aperture,
                                                      0.15, 0.35, 0.90, 1.0);
                 }
                 // The preedit caret is a character index inside the preedit,
@@ -2625,7 +3055,8 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
                                                      textLeft + xc * scale,
                                                      drawOriginY + topc * scale,
                                                      1.5 * scale, caretHeightDevice,
-                                                     clipX, clipY, clipRight, clipBottom, &aperture,
+                                                     clipX, clipY, clipRight, clipBottom,
+                                                     &aperture,
                                                      0.10, 0.10, 0.10, 1.0);
                 }
                 // 候选窗定位消费同一份光标几何：使用真实 preedit caret 所在行，
@@ -2642,10 +3073,17 @@ static void cjgui_linux_append_scene(CjguiLinuxSession *session, CjguiLinuxVerte
             free(composed);
         }
     }
+    while (openLayers > 0u) {
+        cjgui_linux_builder_end_group(builder, layerOpacities[openLayers - 1u],
+                                      drawableWidth, drawableHeight);
+        openLayers -= 1u;
+    }
     // 输入光标条：由共同层每轮用已接受布局重新声明；nodeId<0 表示撤回。
     // 组合期间由 preedit caret 条接管，避免在替换段起点再画一条旧 caret，
     // 让用户误以为组合光标在那里。
     if (!session->compositionActive && session->caretNodeId >= 0 &&
+        !(session->proxy.active && cjgui_linux_single_line_kind(session->proxy.nodeKind) &&
+          session->proxy.nodeId == (uint64_t)session->caretNodeId) &&
         session->caretWidth > 0.0 && session->caretHeight > 0.0) {
         cjgui_linux_builder_rect(builder, session->caretX * scale, session->caretY * scale,
                                  session->caretWidth * scale, session->caretHeight * scale,
@@ -2783,6 +3221,9 @@ uint64_t cjgui_internal_renderer_create(const CjguiInternalRendererConfig *confi
     }
     session->token = g_nextToken++;
     session->alive = 1;
+    const char *bus = getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (!g_atspi && bus && bus[0]) g_atspi = cjgui_linux_atspi_create(cjgui_linux_atspi_dispatch_owner, NULL);
+    session->atspiDirty = 1;
     pthread_mutex_init(&session->fileReadLock, NULL);
     pthread_cond_init(&session->fileReadCond, NULL);
     cjgui_linux_aux_on_create(slot);
@@ -2797,6 +3238,9 @@ static void cjgui_linux_paste_clear_target(CjguiLinuxSession *session);
 CjguiInternalRendererStatus cjgui_internal_renderer_destroy(uint64_t sessionToken) {
     int slot = cjgui_linux_session_slot(sessionToken);    if (slot < 0) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
     CjguiLinuxSession *session = &g_sessions[slot];
+    if (g_atspi) cjgui_linux_atspi_retire(g_atspi, sessionToken);
+    cjgui_linux_strfree(&session->atspiTitle);
+    free(session->atspiNodes);
     // 顺序固定：停止图片 worker 并回收其纹理 → 停止提交 → 等待设备空闲 →
     // 销毁交换链与图像 → 管线/图集 → device → surface → instance；窗口在
     // GPU 之后释放（surface 依赖 X 连接）。图片域必须在 GPU/窗口之前销毁，
@@ -2860,6 +3304,10 @@ CjguiInternalRendererStatus cjgui_internal_renderer_destroy(uint64_t sessionToke
     cjgui_linux_paste_clear_target(session);
     cjgui_linux_aux_on_destroy(slot);
     memset(session, 0, sizeof(*session));
+    if (g_atspi && cjgui_internal_renderer_occupied_session_count() == 0u) {
+        cjgui_linux_atspi_destroy(g_atspi);
+        g_atspi = NULL;
+    }
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -2870,6 +3318,10 @@ CjguiInternalRendererStatus cjgui_internal_renderer_set_window_title(uint64_t se
     if (!title) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
     if (cjgui_linux_window_set_title(session->window, title) != 0) {
         return CJGUI_INTERNAL_RENDERER_WINDOW_CREATE_FAILED;
+    }
+    if (g_atspi) {
+        cjgui_linux_replace(&session->atspiTitle, title);
+        session->atspiDirty = 1;
     }
     return CJGUI_INTERNAL_RENDERER_OK;
 }
@@ -2936,6 +3388,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_request_close(uint64_t sessi
     // 只属于 stopApplicationLoop；在这里置位会把另一个窗口的泵变成
     // APPLICATION_EXIT_REQUESTED，多窗口下表现为关掉预览后主窗不再处理输入。
     cjgui_linux_window_request_close(session->window);
+    if (g_atspi) cjgui_linux_atspi_retire(g_atspi, sessionToken);
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -3153,6 +3606,7 @@ static CjguiInternalRendererStatus cjgui_linux_present_scene(
     CjguiLinuxVertexBuilder builder;
     memset(&builder, 0, sizeof(builder));
     builder.desiredSlot = UINT32_MAX;
+    builder.activeGroup = UINT32_MAX;
     cjgui_linux_append_background(session, &builder);
     cjgui_linux_append_scene(session, &builder);
     // 文本整形会在 append_scene 中把本帧首次出现的字形写进图集。上传必须在
@@ -3187,19 +3641,11 @@ static CjguiInternalRendererStatus cjgui_linux_present_scene(
                 session->accepted.valid, session->candidate.valid);
     }
     if (builder.count > 0u) {
-        int drawStatus = CJGUI_LINUX_GPU_OK;
-        for (uint32_t i = 0u; i < builder.segmentCount; i += 1u) {
-            CjguiLinuxDrawSegment *segment = &builder.segments[i];
-            if (segment->vertexCount == 0u) continue;
-            const CjguiLinuxGpuVertex *vertices = builder.vertices + segment->firstVertex;
-            if (segment->imageSlot == UINT32_MAX) {
-                drawStatus = cjgui_linux_gpu_draw_triangles(session->gpu, vertices, segment->vertexCount);
-            } else {
-                drawStatus = cjgui_linux_gpu_draw_image_triangles(session->gpu, segment->imageSlot,
-                                                                  vertices, segment->vertexCount);
-            }
-            if (drawStatus != CJGUI_LINUX_GPU_OK) break;
-        }
+        // 一次提交整帧：段表/组结构按同布局交给 GPU，分层绘制由后端完成。
+        int drawStatus = cjgui_linux_gpu_draw_segments(
+            session->gpu, builder.vertices, builder.count,
+            (const CjguiLinuxGpuSegment *)builder.segments, builder.segmentCount,
+            (const CjguiLinuxGpuGroup *)builder.groups, builder.groupCount);
         if (drawStatus != CJGUI_LINUX_GPU_OK) {
             cjgui_linux_builder_release(&builder);
             cjgui_linux_fill_observation(session, outObservation);
@@ -3213,6 +3659,7 @@ static CjguiInternalRendererStatus cjgui_linux_present_scene(
         return CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE;
     }
     session->frameIndex += 1u;
+    session->singleLinePaintDirty = 0;
     cjgui_linux_fill_observation(session, outObservation);
     return CJGUI_INTERNAL_RENDERER_OK;
 }
@@ -3325,6 +3772,7 @@ static int cjgui_linux_slot_keyboard_focusable(const CjguiLinuxNodeSlot *slot) {
 }
 
 static void cjgui_linux_focus_clear(CjguiLinuxSession *session) {
+    if (session->focusActive) session->atspiDirty = 1;
     session->focusActive = 0;
     session->focusNodeId = 0u;
     session->focusResourceId = -1;
@@ -3332,6 +3780,10 @@ static void cjgui_linux_focus_clear(CjguiLinuxSession *session) {
 }
 
 static void cjgui_linux_focus_set(CjguiLinuxSession *session, const CjguiLinuxNodeSlot *slot) {
+    if (!session->focusActive || session->focusNodeId != slot->node.nodeId ||
+        session->focusResourceId != slot->node.resourceId || session->focusNodeKind != slot->node.nodeKind) {
+        session->atspiDirty = 1;
+    }
     session->focusActive = 1;
     session->focusNodeId = slot->node.nodeId;
     session->focusResourceId = slot->node.resourceId;
@@ -3339,6 +3791,8 @@ static void cjgui_linux_focus_set(CjguiLinuxSession *session, const CjguiLinuxNo
 }
 
 static void cjgui_linux_repaint_composition_frame(CjguiLinuxSession *session);
+static int cjgui_linux_emit_composition(CjguiLinuxSession *session, uint32_t phase,
+                                        const char *text, uint32_t innerCaret16);
 
 // End the preedit identity. A stale terminal must still clear the visible
 // preedit; it may not attach the old start/length to whichever proxy is
@@ -3363,6 +3817,23 @@ static int cjgui_linux_composition_clear(CjguiLinuxSession *session) {
     return wasActive;
 }
 
+static int cjgui_linux_composition_discard(CjguiLinuxSession *session) {
+    int wasActive = session->compositionActive;
+    cjgui_linux_window_cancel_composition(session->window);
+    if (wasActive && session->compositionOwned) {
+        (void)cjgui_linux_emit_composition(session, CJGUI_INTERNAL_RENDERER_TEXT_COMPOSITION_CANCEL, NULL, 0u);
+    }
+    (void)cjgui_linux_composition_clear(session);
+    return wasActive;
+}
+
+static int cjgui_linux_composition_uses_owned_session(const CjguiLinuxSession *session) {
+    return session->ownedTextSessionEnabled &&
+           session->ownedTextSessionNodeId == session->proxy.nodeId &&
+           session->ownedTextSessionResourceId == session->proxy.resourceId &&
+           session->ownedTextSessionNodeKind == session->proxy.nodeKind;
+}
+
 // The frozen target must still be the live proxy, the same declaration epoch,
 // and the same accepted node. A style-only scene refresh keeps all of these;
 // focus switching, rebinding or removal does not.
@@ -3370,30 +3841,26 @@ static int cjgui_linux_composition_target_matches(CjguiLinuxSession *session) {
     if (session == NULL || !session->compositionActive || !session->proxy.active) return 0;
     if (session->proxy.nodeId != session->compositionNodeId ||
         session->proxy.resourceId != session->compositionResourceId ||
-        session->proxy.nodeKind != session->compositionNodeKind ||
-        session->proxy.bindingEpoch != session->compositionBindingEpoch) {
+        session->proxy.nodeKind != session->compositionNodeKind) {
         return 0;
     }
     const CjguiLinuxNodeSlot *slot = cjgui_linux_accepted_slot(session, session->compositionNodeId);
     if (slot == NULL || slot->node.resourceId != session->compositionResourceId ||
-        slot->node.nodeKind != session->compositionNodeKind) {
+        slot->node.nodeKind != session->compositionNodeKind || !slot->node.isInteractive ||
+        slot->node.isReadOnly) {
         return 0;
     }
-    if (session->compositionOwned) {
-        if (!session->ownedTextSessionEnabled ||
-            session->ownedTextSessionNodeId != session->compositionNodeId ||
-            session->ownedTextSessionResourceId != session->compositionResourceId ||
-            session->ownedTextSessionNodeKind != session->compositionNodeKind ||
-            session->ownedTextSessionBindingEpoch != session->compositionBindingEpoch) {
-            return 0;
-        }
-    }
-    return 1;
+    int owned = cjgui_linux_composition_uses_owned_session(session);
+    uint64_t bindingEpoch = owned ? session->ownedTextSessionBindingEpoch : session->proxy.bindingEpoch;
+    return owned == session->compositionOwned && bindingEpoch == session->compositionBindingEpoch;
 }
 
 static void cjgui_linux_proxy_release(CjguiLinuxSession *session) {
     if (!session) return;
-    cjgui_linux_composition_clear(session);
+    if (session->proxy.active && cjgui_linux_single_line_kind(session->proxy.nodeKind)) {
+        session->singleLinePaintDirty = 1;
+    }
+    cjgui_linux_composition_discard(session);
     cjgui_linux_strfree(&session->proxy.value);
     memset(&session->proxy, 0, sizeof(session->proxy));
 }
@@ -3405,8 +3872,7 @@ static void cjgui_linux_proxy_release(CjguiLinuxSession *session) {
 static int cjgui_linux_composition_revalidate(CjguiLinuxSession *session) {
     if (session == NULL || !session->compositionActive) return 0;
     if (cjgui_linux_composition_target_matches(session)) return 0;
-    (void)cjgui_linux_composition_clear(session);
-    return 1;
+    return cjgui_linux_composition_discard(session);
 }
 
 // Ordinary focus installs the same native edit proxy an owned text session gets.
@@ -3416,8 +3882,7 @@ static int cjgui_linux_composition_revalidate(CjguiLinuxSession *session) {
 static void cjgui_linux_sync_ordinary_proxy(CjguiLinuxSession *session) {
     if (!session || !session->proxy.active || !session->proxy.ordinary) return;
     CjguiLinuxNodeSlot *slot = cjgui_linux_accepted_slot(session, session->proxy.nodeId);
-    if (!slot || slot->node.resourceId != session->proxy.resourceId ||
-        slot->node.nodeKind != session->proxy.nodeKind || !slot->node.isInteractive ||
+    if (!slot || !cjgui_linux_text_proxy_at(&session->proxy, &slot->node) || !slot->node.isInteractive ||
         slot->node.isReadOnly || !cjgui_linux_is_editable_text_kind(slot->node.nodeKind)) {
         uint64_t nodeId = session->proxy.nodeId;
         int64_t resourceId = session->proxy.resourceId;
@@ -3437,12 +3902,27 @@ static void cjgui_linux_sync_ordinary_proxy(CjguiLinuxSession *session) {
     }
     const char *accepted = slot->value ? slot->value : "";
     if (!session->proxy.value || strcmp(session->proxy.value, accepted) != 0) {
+        int discarded = cjgui_linux_composition_discard(session);
         cjgui_linux_replace(&session->proxy.value, accepted);
         uint32_t units = cjgui_linux_utf16_length(accepted, strlen(accepted));
-        if (session->proxy.selectionStart16 > units) session->proxy.selectionStart16 = units;
-        if (session->proxy.selectionEnd16 > units) session->proxy.selectionEnd16 = units;
+        if (discarded || session->proxy.selectionStart16 > units) session->proxy.selectionStart16 = units;
+        if (discarded || session->proxy.selectionEnd16 > units) session->proxy.selectionEnd16 = units;
+        if (cjgui_linux_single_line_kind(slot->node.nodeKind)) session->singleLinePaintDirty = 1;
     }
     session->proxy.sceneVersion = session->accepted.projectionVersion;
+}
+
+// An owned proxy is restored by the shared text session. End its mark when
+// the accepted body advances so the shared owner can complete that restore.
+static void cjgui_linux_check_owned_proxy_preedit(CjguiLinuxSession *session) {
+    if (!session->proxy.active || session->proxy.ordinary || !session->compositionActive) return;
+    (void)cjgui_linux_composition_revalidate(session);
+    if (!session->compositionActive) return;
+    const CjguiLinuxNodeSlot *slot = cjgui_linux_accepted_slot(session, session->compositionNodeId);
+    if (!slot->node.preservesActiveLocalText && strcmp(session->proxy.value ? session->proxy.value : "",
+                                                      slot->value ? slot->value : "") != 0) {
+        (void)cjgui_linux_composition_discard(session);
+    }
 }
 
 static void cjgui_linux_request_slot_image(CjguiLinuxSession *session, const CjguiLinuxNodeSlot *slot) {
@@ -3495,22 +3975,33 @@ static void cjgui_linux_prune_run_declarations(CjguiLinuxSession *session) {
     session->runCount = kept;
 }
 
-static int cjgui_linux_drop_format_at(void *user, double x, double y);
+static int cjgui_linux_drop_format_at(void *user, double x, double y, uint32_t format,
+                                      CjguiLinuxDropTarget *target);
 
 static int cjgui_linux_commit_candidate(CjguiLinuxSession *session) {
     if (!session->candidate.valid) return 0;
     cjgui_linux_scene_move(&session->accepted, &session->candidate);
     session->accepted.valid = 1;
+    session->atspiDirty = 1;
+    if (g_atspi && session->proxy.active) {
+        CjguiLinuxNodeSlot *slot = cjgui_linux_accepted_slot(session, session->proxy.nodeId);
+        // The accepted owner can acknowledge the exact live text without
+        // resending it. Snapshot that body at promotion for read-only consumers.
+        if (slot && slot->node.preservesActiveLocalText && cjgui_linux_text_proxy_at(&session->proxy, &slot->node)) {
+            cjgui_linux_replace(&slot->value, session->proxy.value ? session->proxy.value : "");
+        }
+    }
     // 声明与场景同代发布：失败候选不会走到这里，已接受声明不受影响。
     cjgui_linux_aux_commit_transfer(session->token, session->accepted.projectionVersion);
     if (cjgui_linux_trace_flag("CJGUI_LINUX_SCENE_TRACE")) {
         // Bounded geometry record for the exact rects the native hit test uses.
         // Node bounds are layout space; translate is the paint-alignment sidecar.
         uint32_t shown = 0u;
-        for (uint32_t i = 0u; i < session->accepted.nodeCount && shown < 80u; i += 1u) {
+        for (uint32_t i = 0u; i < session->accepted.nodeCount; i += 1u) {
             CjguiLinuxNodeSlot *slot = &session->accepted.slots[i];
             const CjguiInternalRendererComposableNode *node = &slot->node;
             if (node->nodeId == 0u) continue;
+            if (shown >= 80u && !node->isInteractive) continue;
             fprintf(stderr,
                     "CJGUI_LINUX_SCENE node=%llu kind=%u x=%lld y=%lld w=%lld h=%lld "
                     "tx=%.1f ty=%.1f clip=%lld,%lld,%lld,%lld interactive=%d\n",
@@ -3525,26 +4016,13 @@ static int cjgui_linux_commit_candidate(CjguiLinuxSession *session) {
     }
     cjgui_linux_prune_run_declarations(session);
     {
-        uint32_t mask = 0u;
-        int localPngFileAllowed = 0;
-        if (cjgui_linux_aux_transfer_declared(session->token, session->accepted.projectionVersion,
-                                              CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET, 1,
-                                              &localPngFileAllowed)) {
-            mask |= CJGUI_LINUX_DROP_TEXT;
-        }
-        if (cjgui_linux_aux_transfer_declared(session->token, session->accepted.projectionVersion,
-                                              CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET, 2,
-                                              &localPngFileAllowed) && localPngFileAllowed) {
-            mask |= CJGUI_LINUX_DROP_PNG_FILE;
-        }
-        cjgui_linux_window_set_drop_mask(session->window, mask);
-        cjgui_linux_window_set_drop_format_provider(session->window,
-                                                     cjgui_linux_drop_format_at, session);
+        cjgui_linux_window_set_drop_format_provider(session->window, cjgui_linux_drop_format_at, session);
     }
     session->preparationActive = 0;
     session->preparationId = 0u;
     cjgui_linux_refresh_image_references(session);
     cjgui_linux_sync_ordinary_proxy(session);
+    cjgui_linux_check_owned_proxy_preedit(session);
     if (session->focusActive) {
         CjguiLinuxNodeSlot *focus = cjgui_linux_focused_slot(session);
         if (!focus) cjgui_linux_focus_clear(session);
@@ -3955,28 +4433,44 @@ CjguiInternalRendererStatus cjgui_internal_renderer_node_rect(uint64_t sessionTo
     return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND;
 }
 
+static int cjgui_linux_slot_contains_visible_point(const CjguiLinuxNodeSlot *slot, double x, double y,
+                                                    double viewWidth, double viewHeight) {
+    const CjguiInternalRendererComposableNode *node = &slot->node;
+    const double left = (double)node->x + cjgui_linux_slot_translate_x(slot);
+    const double top = (double)node->y + cjgui_linux_slot_translate_y(slot);
+    if (x < left || x >= left + (double)node->width || y < top || y >= top + (double)node->height) return 0;
+
+    // The legacy clip rectangle already intersects the node's untransformed
+    // layout bounds. The renderer's clip chain retains the actual ancestor
+    // apertures and each owner's accepted translation.
+    double clipLeft, clipTop, clipRight, clipBottom;
+    if (!cjgui_linux_slot_clip_bounds(slot, 1.0, viewWidth, viewHeight,
+            &clipLeft, &clipTop, &clipRight, &clipBottom) ||
+        x < clipLeft || x >= clipRight || y < clipTop || y >= clipBottom) return 0;
+    CjguiLinuxClipAperture aperture;
+    (void)cjgui_linux_slot_clip_aperture(slot, 1.0, clipLeft, clipTop, clipRight, clipBottom, &aperture);
+    if (aperture.empty) return 0;
+    for (uint32_t i = 0u; aperture.active && i < aperture.count; ++i) {
+        const CjguiLinuxClipPlane *plane = &aperture.planes[i];
+        if (plane->nx * x + plane->ny * y < plane->d) return 0;
+    }
+    return 1;
+}
+
 // 命中路由：返回最上层（preorder 最后）包含该点的节点。优先可交互节点；
 // 没有可交互节点命中时退回最后一个几何命中节点（容器也要能收到事件）。
 static CjguiLinuxNodeSlot *cjgui_linux_hit_test(CjguiLinuxSession *session, double x, double y) {
     if (!session->accepted.valid) return NULL;
+    const double scale = cjgui_linux_gpu_scale(session->gpu);
+    if (!(scale > 0.0)) return NULL;
+    const double width = cjgui_linux_gpu_drawable_width(session->gpu) / scale;
+    const double height = cjgui_linux_gpu_drawable_height(session->gpu) / scale;
     CjguiLinuxNodeSlot *fallback = NULL;
     CjguiLinuxNodeSlot *interactive = NULL;
     for (uint32_t i = 0u; i < session->accepted.nodeCount; i += 1u) {
         CjguiLinuxNodeSlot *slot = &session->accepted.slots[i];
         const CjguiInternalRendererComposableNode *node = &slot->node;
-        if (node->width <= 0 || node->height <= 0) continue;
-        double left = (double)node->x + cjgui_linux_slot_translate_x(slot);
-        double top = (double)node->y + cjgui_linux_slot_translate_y(slot);
-        double right = left + (double)node->width, bottom = top + (double)node->height;
-        if (node->clipWidth > 0 && node->clipHeight > 0) {
-            double clipLeft = (double)node->clipX, clipTop = (double)node->clipY;
-            double clipRight = clipLeft + (double)node->clipWidth, clipBottom = clipTop + (double)node->clipHeight;
-            if (left < clipLeft) left = clipLeft;
-            if (top < clipTop) top = clipTop;
-            if (right > clipRight) right = clipRight;
-            if (bottom > clipBottom) bottom = clipBottom;
-        }
-        if (x < left || x >= right || y < top || y >= bottom) continue;
+        if (!cjgui_linux_slot_contains_visible_point(slot, x, y, width, height)) continue;
         fallback = slot;
         if (node->isInteractive) interactive = slot;
     }
@@ -3994,6 +4488,10 @@ static CjguiLinuxNodeSlot *cjgui_linux_hit_test(CjguiLinuxSession *session, doub
 // 的滚轮路由拿不到可滚动目标，表现为滚动区 offset 永不变化。
 static CjguiLinuxNodeSlot *cjgui_linux_wheel_target(CjguiLinuxSession *session, double x, double y) {
     if (!session->accepted.valid) return NULL;
+    const double scale = cjgui_linux_gpu_scale(session->gpu);
+    if (!(scale > 0.0)) return NULL;
+    const double width = cjgui_linux_gpu_drawable_width(session->gpu) / scale;
+    const double height = cjgui_linux_gpu_drawable_height(session->gpu) / scale;
     CjguiLinuxNodeSlot *scrollable = NULL;
     for (uint32_t i = 0u; i < session->accepted.nodeCount; i += 1u) {
         CjguiLinuxNodeSlot *slot = &session->accepted.slots[i];
@@ -4001,19 +4499,7 @@ static CjguiLinuxNodeSlot *cjgui_linux_wheel_target(CjguiLinuxSession *session, 
         if (node->nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_SCROLL_AREA && node->wheelScrollable == 0u) {
             continue;
         }
-        if (node->width <= 0 || node->height <= 0) continue;
-        double left = (double)node->x + cjgui_linux_slot_translate_x(slot);
-        double top = (double)node->y + cjgui_linux_slot_translate_y(slot);
-        double right = left + (double)node->width, bottom = top + (double)node->height;
-        if (node->clipWidth > 0 && node->clipHeight > 0) {
-            double clipLeft = (double)node->clipX, clipTop = (double)node->clipY;
-            double clipRight = clipLeft + (double)node->clipWidth, clipBottom = clipTop + (double)node->clipHeight;
-            if (left < clipLeft) left = clipLeft;
-            if (top < clipTop) top = clipTop;
-            if (right > clipRight) right = clipRight;
-            if (bottom > clipBottom) bottom = clipBottom;
-        }
-        if (x < left || x >= right || y < top || y >= bottom) continue;
+        if (!cjgui_linux_slot_contains_visible_point(slot, x, y, width, height)) continue;
         scrollable = slot;
     }
     return scrollable ? scrollable : cjgui_linux_hit_test(session, x, y);
@@ -4408,6 +4894,7 @@ static int cjgui_linux_proxy_insert(CjguiLinuxSession *session, uint32_t replace
     session->proxy.preferredColumnValid = 0;
     session->proxy.lineAffinityPrevious = 0;
     cjgui_linux_reveal_proxy_caret(session);
+    if (cjgui_linux_single_line_kind(session->proxy.nodeKind)) session->singleLinePaintDirty = 1;
     return 1;
 }
 
@@ -4507,6 +4994,7 @@ static int cjgui_linux_emit_selection_changed(CjguiLinuxSession *session,
     routing.node.nodeKind = session->proxy.nodeKind;
     if (!cjgui_linux_pending_push(session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_SELECTION_CHANGED,
                                   &routing, 0, 0, 0, NULL)) return 0;
+    session->atspiDirty = 1;
     // The proxy keeps the real anchor/focus orientation for editing. The
     // published bookmark is an ordered UTF-16 range, like pointer drags and
     // Ctrl+A already publish; an inverted pair would collapse to a caret.
@@ -4517,23 +5005,28 @@ static int cjgui_linux_emit_selection_changed(CjguiLinuxSession *session,
     session->pending[index].event.selectionEnd = (int64_t)orderedEnd;
     session->pending[index].event.bindingEpoch = session->proxy.bindingEpoch;
     cjgui_linux_reveal_proxy_caret(session);
+    if (cjgui_linux_single_line_kind(session->proxy.nodeKind)) session->singleLinePaintDirty = 1;
     return 1;
 }
 
-// UTF-8 完整性检查：粘贴只接受完整字符序列，不把半个字符写进正文。
+// Transfer input is UTF-8. Check scalar boundaries before building a Cangjie string.
 static int cjgui_linux_utf8_complete(const char *text, size_t length) {
     size_t index = 0u;
     while (index < length) {
         unsigned char c = (unsigned char)text[index];
         size_t need = 0u;
         if (c < 0x80u) need = 0u;
-        else if ((c & 0xE0u) == 0xC0u) need = 1u;
-        else if ((c & 0xF0u) == 0xE0u) need = 2u;
-        else if ((c & 0xF8u) == 0xF0u) need = 3u;
+        else if (c >= 0xC2u && c <= 0xDFu) need = 1u;
+        else if (c >= 0xE0u && c <= 0xEFu) need = 2u;
+        else if (c >= 0xF0u && c <= 0xF4u) need = 3u;
         else return 0;
         if (index + need >= length) return 0;
+        if (need > 1u) {
+            unsigned char second = (unsigned char)text[index + 1u];
+            if ((c == 0xE0u && second < 0xA0u) || (c == 0xEDu && second >= 0xA0u) ||
+                (c == 0xF0u && second < 0x90u) || (c == 0xF4u && second >= 0x90u)) return 0;
+        }
         for (size_t i = 1u; i <= need; i++) {
-            if (index + i >= length) return 0;
             if (((unsigned char)text[index + i] & 0xC0u) != 0x80u) return 0;
         }
         index += need + 1u;
@@ -4681,10 +5174,7 @@ static int cjgui_linux_emit_composition(CjguiLinuxSession *session, uint32_t pha
     // while the native proxy already held the text, so the owner never saw the
     // edit. Fold ordinary commits into the same whole-value edit channel used
     // by typed text; cancel stays zero-write.
-    const int ownedSession = session->ownedTextSessionEnabled &&
-        session->ownedTextSessionNodeId == session->proxy.nodeId &&
-        session->ownedTextSessionResourceId == session->proxy.resourceId &&
-        session->ownedTextSessionNodeKind == session->proxy.nodeKind;
+    const int ownedSession = cjgui_linux_composition_uses_owned_session(session);
     if (phase == CJGUI_INTERNAL_RENDERER_TEXT_COMPOSITION_UPDATE) {
         if (session->compositionActive) {
             if (!cjgui_linux_composition_target_matches(session)) {
@@ -4696,8 +5186,7 @@ static int cjgui_linux_emit_composition(CjguiLinuxSession *session, uint32_t pha
                             "CJGUI_LINUX_COMPOSITION_TARGET_CHANGED phase=update node=%llu action=drop\n",
                             (unsigned long long)session->compositionNodeId);
                 }
-                (void)cjgui_linux_composition_clear(session);
-                return 0;
+                return cjgui_linux_composition_discard(session);
             }
         } else {
             session->compositionIdCounter += 1u;
@@ -4714,7 +5203,10 @@ static int cjgui_linux_emit_composition(CjguiLinuxSession *session, uint32_t pha
             session->compositionNodeId = session->proxy.nodeId;
             session->compositionResourceId = session->proxy.resourceId;
             session->compositionNodeKind = session->proxy.nodeKind;
-            session->compositionBindingEpoch = session->proxy.bindingEpoch;
+            // A declaration can precede the shared session's first proxy
+            // restore. Its epoch owns these events as soon as it names this field.
+            session->compositionBindingEpoch =
+                ownedSession ? session->ownedTextSessionBindingEpoch : session->proxy.bindingEpoch;
             session->compositionOwned = ownedSession;
             session->compositionCaret16 = 0u;
             session->compositionActive = 1;
@@ -4890,43 +5382,35 @@ static int cjgui_linux_transfer_find(CjguiLinuxSession *session, CjguiLinuxNodeS
                                          outBytes, outLen);
 }
 
-// Called by the window while negotiating XdndDrop: report only the formats
-// declared by the node under the drop point, so a mixed window does not ask a
-// text target for a file URI (or vice versa).
-static int cjgui_linux_drop_format_at(void *user, double x, double y) {
-    CjguiLinuxSession *session = (CjguiLinuxSession *)user;
-    if (session == NULL) return 0;
-    session->dropFreezeActive = 0;
-    session->dropFreezeHasText = 0;
-    session->dropFreezeHasPng = 0;
+// Position is read-only. Capture the selected format only at XdndDrop.
+static int cjgui_linux_drop_format_at(void *user, double x, double y, uint32_t format,
+                                      CjguiLinuxDropTarget *target) {
+    CjguiLinuxSession *session = user;
     CjguiLinuxNodeSlot *slot = cjgui_linux_hit_test(session, x, y);
     if (slot == NULL) return 0;
-    session->dropFreezeNodeId = slot->node.nodeId;
-    session->dropFreezeResourceId = slot->node.resourceId;
-    session->dropFreezeNodeKind = slot->node.nodeKind;
-    session->dropFreezeX = x;
-    session->dropFreezeY = y;
-    CjguiInternalRendererComposableDataTransferItem item;
-    const char *payload = NULL;
-    const uint8_t *bytes = NULL;
-    uint32_t length = 0u;
-    int format = 0;
-    if (cjgui_linux_transfer_find(session, slot, CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET, 2,
-                                  &item, &payload, &bytes, &length)) {
-        format |= (int)CJGUI_LINUX_DROP_PNG_FILE;
-        session->dropFreezeHasPng = 1;
-        session->dropFreezePngEpoch = item.bindingEpoch;
-        session->dropFreezePngOwner = item.expectedOwnerVersion;
-    }
-    if (cjgui_linux_transfer_find(session, slot, CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET, 1,
-                                  &item, &payload, &bytes, &length)) {
-        format |= (int)CJGUI_LINUX_DROP_TEXT;
-        session->dropFreezeHasText = 1;
-        session->dropFreezeTextEpoch = item.bindingEpoch;
-        session->dropFreezeTextOwner = item.expectedOwnerVersion;
-    }
-    session->dropFreezeActive = format != 0;
-    return format;
+    CjguiInternalRendererComposableDataTransferItem text;
+    CjguiInternalRendererComposableDataTransferItem png;
+    int acceptsText = cjgui_linux_transfer_find(session, slot, CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET,
+                                                1, &text, NULL, NULL, NULL);
+    int acceptsPng = cjgui_linux_transfer_find(session, slot, CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET,
+                                               2, &png, NULL, NULL, NULL) && png.localPngFileAllowed;
+    uint32_t allowed = (acceptsText ? CJGUI_LINUX_DROP_TEXT : 0u) |
+                       (acceptsPng ? CJGUI_LINUX_DROP_PNG_FILE : 0u);
+    if (target == NULL) return (int)allowed;
+    if ((allowed & format) == 0u) return 0;
+    const CjguiInternalRendererComposableDataTransferItem *item =
+        format == CJGUI_LINUX_DROP_TEXT ? &text : &png;
+    *target = (CjguiLinuxDropTarget) {
+        .eventId = cjgui_linux_next_transfer_event_id(session),
+        .nodeId = item->nodeId,
+        .resourceId = item->resourceId,
+        .nodeKind = item->nodeKind,
+        .bindingEpoch = item->bindingEpoch,
+        .expectedOwnerVersion = item->expectedOwnerVersion,
+        .format = format,
+        .maximumBytes = item->maximumPayloadBytes,
+    };
+    return 1;
 }
 
 static CjguiLinuxNodeSlot *cjgui_linux_transfer_keyboard_slot(CjguiLinuxSession *session) {
@@ -4957,29 +5441,22 @@ static int cjgui_linux_transfer_copy_source(CjguiLinuxSession *session, CjguiLin
         want = 2;
     }
     if (want == 0) return 0;
-    int status = -1;
-    if (want == 1) {
-        if (payload == NULL || payload[0] == '\0') return 0;
-        status = cjgui_linux_window_set_clipboard_format(
-            session->window, CJGUI_LINUX_CLIPBOARD_FORMAT_TEXT, payload, strlen(payload));
-    } else {
+    if (want == 2) {
         if (bytes == NULL || byteLength == 0u || byteLength > item.maximumPayloadBytes) return 0;
-        status = cjgui_linux_window_set_clipboard_format(
+        int status = cjgui_linux_window_set_clipboard_format(
             session->window, CJGUI_LINUX_CLIPBOARD_FORMAT_PNG, bytes, byteLength);
-    }
-    if (status != CJGUI_LINUX_WINDOW_OK) {
-        fprintf(stderr, "CJGUI_LINUX_TRANSFER_COPY_REJECTED format=%s status=%d\n",
-                want == 1 ? "text/plain" : "image/png", status);
-        fflush(stderr);
-        return 1;
+        if (status != CJGUI_LINUX_WINDOW_OK) {
+            fprintf(stderr, "CJGUI_LINUX_TRANSFER_COPY_REJECTED format=image/png status=%d\n", status);
+            return 1;
+        }
     }
     uint64_t eventId = cjgui_linux_next_transfer_event_id(session);
-    (void)cjgui_linux_pending_push_transfer(
+    int queued = cjgui_linux_pending_push_transfer(
         session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_COPY, slot,
-        item.bindingEpoch, want == 1 ? payload : "", want == 1 ? "text/plain" : "image/png",
+        item.bindingEpoch, "", want == 1 ? "text/plain" : "image/png",
         "declared_source", "linux", item.sourceId, item.expectedOwnerVersion, NULL, 0u, 0u,
         eventId);
-    if (getenv("CJGUI_LINUX_ABI_TRACE")) {
+    if (queued && cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) {
         fprintf(stderr, "CJGUI_LINUX_TRANSFER_COPY node=%llu epoch=%llu format=%s bytes=%u event=%llu\n",
                 (unsigned long long)slot->node.nodeId, (unsigned long long)item.bindingEpoch,
                 want == 1 ? "text/plain" : "image/png", want == 1 ? (uint32_t)strlen(payload) : byteLength,
@@ -5088,10 +5565,16 @@ static void cjgui_linux_transfer_poll(CjguiLinuxSession *session) {
         free(buffer);
         return;
     }
-    if (want == CJGUI_LINUX_CLIPBOARD_FORMAT_PNG && length > item.maximumPayloadBytes) {
+    if (length > item.maximumPayloadBytes) {
         fprintf(stderr, "CJGUI_LINUX_TRANSFER_PASTE_REJECTED reason=payload_too_large bytes=%zu\n",
                 length);
         fflush(stderr);
+        free(buffer);
+        return;
+    }
+    if (want == CJGUI_LINUX_CLIPBOARD_FORMAT_TEXT &&
+        (memchr(buffer, '\0', length) != NULL || !cjgui_linux_utf8_complete((const char *)buffer, length))) {
+        fputs("CJGUI_LINUX_TRANSFER_PASTE_REJECTED reason=invalid_utf8\n", stderr);
         free(buffer);
         return;
     }
@@ -5246,27 +5729,21 @@ static void *cjgui_linux_file_read_worker(void *user) {
 }
 
 static int cjgui_linux_file_read_submit(CjguiLinuxSession *session, const char *path,
-                                        uint32_t limit, const CjguiLinuxNodeSlot *slot,
-                                        const CjguiInternalRendererComposableDataTransferItem *item) {
-    if (path == NULL || path[0] == '\0' || strlen(path) >= sizeof(session->fileReadPath)) return 0;
+                                        const CjguiLinuxDropTarget *target) {
+    if (path[0] == '\0' || strlen(path) >= sizeof(session->fileReadPath)) return 0;
     int submitted = 0;
     pthread_mutex_lock(&session->fileReadLock);
     if (!session->fileReadJobActive && !session->fileReadJobPending &&
         !session->fileReadResultReady) {
-        if (!session->fileReadThreadStarted) {
-            if (pthread_create(&session->fileReadThread, NULL, cjgui_linux_file_read_worker,
-                               session) == 0) {
-                session->fileReadThreadStarted = 1;
-            }
+        if (!session->fileReadThreadStarted &&
+            pthread_create(&session->fileReadThread, NULL, cjgui_linux_file_read_worker, session) == 0) {
+            session->fileReadThreadStarted = 1;
         }
         if (session->fileReadThreadStarted) {
             memcpy(session->fileReadPath, path, strlen(path) + 1u);
-            session->fileReadLimit = limit;
-            session->fileReadNodeId = slot->node.nodeId;
-            session->fileReadResourceId = slot->node.resourceId;
-            session->fileReadNodeKind = slot->node.nodeKind;
-            session->fileReadBindingEpoch = item->bindingEpoch;
-            session->fileReadOwnerVersion = item->expectedOwnerVersion;
+            session->fileReadLimit = target->maximumBytes > 512u * 1024u
+                                         ? 512u * 1024u : target->maximumBytes;
+            session->fileReadTarget = *target;
             session->fileReadJobPending = 1;
             pthread_cond_signal(&session->fileReadCond);
             submitted = 1;
@@ -5276,137 +5753,65 @@ static int cjgui_linux_file_read_submit(CjguiLinuxSession *session, const char *
     return submitted;
 }
 
-static void cjgui_linux_drop_finish(CjguiLinuxSession *session, int success) {
-    if (session->window != NULL) cjgui_linux_window_finish_drop(session->window, success);
+static int cjgui_linux_queue_drop(CjguiLinuxSession *session, const CjguiLinuxDropTarget *target,
+                                 uint32_t kind, const char *text, const uint8_t *bytes, uint32_t length) {
+    const int png = target->format == CJGUI_LINUX_DROP_PNG_FILE;
+    CjguiLinuxNodeSlot routing = {0};
+    routing.node.nodeId = target->nodeId;
+    routing.node.resourceId = target->resourceId;
+    routing.node.nodeKind = target->nodeKind;
+    int queued = cjgui_linux_pending_push_transfer(session, kind, &routing, target->bindingEpoch,
+        text, png ? "image/png" : "text/plain", png ? "local_file_url" : "external_drop",
+        "x11", 0, target->expectedOwnerVersion, bytes, length,
+        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP, target->eventId);
+    if (queued && cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
+        fprintf(stderr, "CJGUI_LINUX_TRANSFER_DROP event=%llu kind=%u node=%llu resource=%lld "
+                        "epoch=%llu owner=%lld format=%s reason=%s\n",
+                (unsigned long long)target->eventId, kind, (unsigned long long)target->nodeId,
+                (long long)target->resourceId, (unsigned long long)target->bindingEpoch,
+                (long long)target->expectedOwnerVersion, png ? "png" : "text",
+                kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED
+                    ? text : "");
+    }
+    return queued;
 }
 
-static void cjgui_linux_emit_file_rejected(CjguiLinuxSession *session, CjguiLinuxNodeSlot *slot,
-                                           const CjguiInternalRendererComposableDataTransferItem *item,
-                                           const char *reason) {
-    uint64_t eventId = cjgui_linux_next_transfer_event_id(session);
-    (void)cjgui_linux_pending_push_transfer(
-        session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED, slot,
-        item->bindingEpoch, reason != NULL ? reason : "file_rejected", "image/png",
-        "local_file_url", "x11", 0, item->expectedOwnerVersion, NULL, 0u,
-        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP, eventId);
-    fprintf(stderr, "CJGUI_LINUX_TRANSFER_FILE_REJECTED reason=%s node=%llu epoch=%llu event=%llu\n",
-            reason != NULL ? reason : "file_rejected",
-            (unsigned long long)slot->node.nodeId, (unsigned long long)item->bindingEpoch,
-            (unsigned long long)eventId);
-    fflush(stderr);
+static void cjgui_linux_reject_drop(CjguiLinuxSession *session, const CjguiLinuxDropTarget *target,
+                                   const char *reason) {
+    cjgui_linux_window_finish_drop(session->window, target->eventId, 0);
+    (void)cjgui_linux_queue_drop(session, target,
+        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED, reason, NULL, 0u);
 }
 
 static void cjgui_linux_handle_drop_event(CjguiLinuxSession *session,
-                                          const CjguiLinuxWindowEvent *event) {
-    if (event->kind == CJGUI_LINUX_WINDOW_EVENT_DROP_LEAVE) return;
-    // The window froze this drop at XdndDrop time (provider call). Payload
-    // delivery may happen later; only that same accepted node is eligible.
-    if (!session->dropFreezeActive) {
-        fprintf(stderr, "CJGUI_LINUX_TRANSFER_DROP_REJECTED reason=no_frozen_target x=%.1f y=%.1f\n",
-                event->x, event->y);
-        fflush(stderr);
-        cjgui_linux_drop_finish(session, 0);
+                                         const CjguiLinuxWindowEvent *event) {
+    const CjguiLinuxDropTarget *target = &event->drop;
+    if (event->kind == CJGUI_LINUX_WINDOW_EVENT_DROP_BEGIN) {
+        if (!cjgui_linux_queue_drop(session, target,
+                CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_BEGIN, "", NULL, 0u)) {
+            cjgui_linux_window_finish_drop(session->window, target->eventId, 0);
+        }
         return;
     }
-    const uint64_t frozenNodeId = session->dropFreezeNodeId;
-    const int64_t frozenResourceId = session->dropFreezeResourceId;
-    const uint32_t frozenNodeKind = session->dropFreezeNodeKind;
-    const int frozenHasText = session->dropFreezeHasText;
-    const int frozenHasPng = session->dropFreezeHasPng;
-    const uint64_t frozenTextEpoch = session->dropFreezeTextEpoch;
-    const int64_t frozenTextOwner = session->dropFreezeTextOwner;
-    const uint64_t frozenPngEpoch = session->dropFreezePngEpoch;
-    const int64_t frozenPngOwner = session->dropFreezePngOwner;
-    session->dropFreezeActive = 0;
-    CjguiLinuxNodeSlot *slot = cjgui_linux_accepted_slot(session, frozenNodeId);
-    if (slot == NULL || slot->node.resourceId != frozenResourceId ||
-        slot->node.nodeKind != frozenNodeKind) {
-        fprintf(stderr,
-                "CJGUI_LINUX_TRANSFER_DROP_REJECTED reason=stale_target node=%llu epoch=%llu\n",
-                (unsigned long long)frozenNodeId, (unsigned long long)frozenPngEpoch);
-        fflush(stderr);
-        cjgui_linux_drop_finish(session, 0);
+    if (event->kind == CJGUI_LINUX_WINDOW_EVENT_DROP_REJECTED) {
+        cjgui_linux_reject_drop(session, target, event->utf8);
         return;
     }
-    CjguiInternalRendererComposableDataTransferItem item;
-    const char *payload = NULL;
-    const uint8_t *declaredBytes = NULL;
-    uint32_t declaredLength = 0u;
+    if (!cjgui_linux_window_drop_ready(session->window, target->eventId)) return;
     if (event->kind == CJGUI_LINUX_WINDOW_EVENT_DROP_PNG_FILE) {
-        if (!cjgui_linux_transfer_find(session, slot,
-                                       CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET, 2, &item,
-                                       &payload, &declaredBytes, &declaredLength)) {
-            fprintf(stderr, "CJGUI_LINUX_TRANSFER_DROP_REJECTED reason=no_png_target node=%llu\n",
-                    (unsigned long long)slot->node.nodeId);
-            fflush(stderr);
-            cjgui_linux_drop_finish(session, 0);
-            return;
+        if (!cjgui_linux_file_read_submit(session, event->utf8, target)) {
+            cjgui_linux_reject_drop(session, target, "file_read_unavailable");
         }
-        if (!frozenHasPng || item.bindingEpoch != frozenPngEpoch ||
-            item.expectedOwnerVersion != frozenPngOwner) {
-            fprintf(stderr,
-                    "CJGUI_LINUX_TRANSFER_DROP_REJECTED reason=drop_target_rebound node=%llu "
-                    "frozen_epoch=%llu current_epoch=%llu frozen_owner=%lld current_owner=%lld\n",
-                    (unsigned long long)slot->node.nodeId, (unsigned long long)frozenPngEpoch,
-                    (unsigned long long)item.bindingEpoch, (long long)frozenPngOwner,
-                    (long long)item.expectedOwnerVersion);
-            fflush(stderr);
-            cjgui_linux_drop_finish(session, 0);
-            return;
-        }
-        if (!item.localPngFileAllowed) {
-            cjgui_linux_emit_file_rejected(session, slot, &item, "local_png_file_not_allowed");
-            cjgui_linux_drop_finish(session, 0);
-            return;
-        }
-        uint32_t limit = item.maximumPayloadBytes > 512u * 1024u
-                             ? 512u * 1024u : item.maximumPayloadBytes;
-        if (!cjgui_linux_file_read_submit(session, event->utf8, limit, slot, &item)) {
-            cjgui_linux_emit_file_rejected(session, slot, &item, "file_read_busy");
-            cjgui_linux_drop_finish(session, 0);
-            return;
-        }
-        fprintf(stderr,
-                "CJGUI_LINUX_TRANSFER_DROP_FILE_QUEUED node=%llu epoch=%llu limit=%u path=%s\n",
-                (unsigned long long)slot->node.nodeId, (unsigned long long)item.bindingEpoch, limit,
-                event->utf8);
-        fflush(stderr);
-        return;
+    } else if (!cjgui_linux_utf8_complete(event->utf8, event->utf8Length)) {
+        cjgui_linux_reject_drop(session, target, "invalid_utf8");
+    } else if (!cjgui_linux_queue_drop(session, target,
+            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP, event->utf8, NULL, 0u)) {
+        cjgui_linux_reject_drop(session, target, "transfer_queue_full");
     }
-    // text/plain drop
-    if (!cjgui_linux_transfer_find(session, slot, CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET, 1,
-                                   &item, &payload, &declaredBytes, &declaredLength)) {
-        fprintf(stderr, "CJGUI_LINUX_TRANSFER_DROP_REJECTED reason=no_text_target node=%llu\n",
-                (unsigned long long)slot->node.nodeId);
-        fflush(stderr);
-        return;
-    }
-    if (!frozenHasText || item.bindingEpoch != frozenTextEpoch ||
-        item.expectedOwnerVersion != frozenTextOwner) {
-        fprintf(stderr,
-                "CJGUI_LINUX_TRANSFER_DROP_REJECTED reason=drop_target_rebound node=%llu "
-                "frozen_epoch=%llu current_epoch=%llu frozen_owner=%lld current_owner=%lld\n",
-                (unsigned long long)slot->node.nodeId, (unsigned long long)frozenTextEpoch,
-                (unsigned long long)item.bindingEpoch, (long long)frozenTextOwner,
-                (long long)item.expectedOwnerVersion);
-        fflush(stderr);
-        return;
-    }
-    uint64_t eventId = cjgui_linux_next_transfer_event_id(session);
-    (void)cjgui_linux_pending_push_transfer(
-        session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP, slot,
-        item.bindingEpoch, event->utf8, "text/plain", "external_drop", "x11", 0,
-        item.expectedOwnerVersion, NULL, 0u,
-        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP, eventId);
-    fprintf(stderr, "CJGUI_LINUX_TRANSFER_DROP_TEXT node=%llu epoch=%llu bytes=%u event=%llu\n",
-            (unsigned long long)slot->node.nodeId, (unsigned long long)item.bindingEpoch,
-            event->utf8Length, (unsigned long long)eventId);
-    fflush(stderr);
 }
 
-// Owner-thread settlement of the bounded read job. The job froze node/resource/
-// kind, binding epoch and expected owner version at submission; a removed,
-// rebound or replaced receiver drops the bytes instead of retargeting them.
+// The bounded worker never owns the target or the X11 source. Carry the
+// captured identity back to the pump and drop a result if it has retired.
 static void cjgui_linux_file_read_consume(CjguiLinuxSession *session) {
     pthread_mutex_lock(&session->fileReadLock);
     if (!session->fileReadResultReady) {
@@ -5417,74 +5822,20 @@ static void cjgui_linux_file_read_consume(CjguiLinuxSession *session) {
     uint32_t length = session->fileReadResultLength;
     char reason[64];
     snprintf(reason, sizeof(reason), "%s", session->fileReadResultReason);
-    const uint64_t nodeId = session->fileReadNodeId;
-    const int64_t resourceId = session->fileReadResourceId;
-    const uint32_t nodeKind = session->fileReadNodeKind;
-    const uint64_t bindingEpoch = session->fileReadBindingEpoch;
-    const int64_t ownerVersion = session->fileReadOwnerVersion;
+    CjguiLinuxDropTarget target = session->fileReadTarget;
     session->fileReadResultBytes = NULL;
-    session->fileReadResultLength = 0u;
-    session->fileReadResultReason[0] = '\0';
     session->fileReadResultReady = 0;
     pthread_mutex_unlock(&session->fileReadLock);
 
-    CjguiLinuxNodeSlot *slot = cjgui_linux_accepted_slot(session, nodeId);
-    CjguiInternalRendererComposableDataTransferItem item;
-    const char *payload = NULL;
-    const uint8_t *declaredBytes = NULL;
-    uint32_t declaredLength = 0u;
-    int valid = slot != NULL && slot->node.resourceId == resourceId &&
-                slot->node.nodeKind == nodeKind &&
-                cjgui_linux_transfer_find(session, slot,
-                                          CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET, 2, &item,
-                                          &payload, &declaredBytes, &declaredLength) &&
-                item.bindingEpoch == bindingEpoch && item.expectedOwnerVersion == ownerVersion;
-    if (!valid) {
-        fprintf(stderr,
-                "CJGUI_LINUX_TRANSFER_FILE_REJECTED reason=stale_target node=%llu epoch=%llu\n",
-                (unsigned long long)nodeId, (unsigned long long)bindingEpoch);
-        fflush(stderr);
-        free(bytes);
-        cjgui_linux_drop_finish(session, 0);
-        return;
+    if (cjgui_linux_window_drop_ready(session->window, target.eventId)) {
+        if (bytes == NULL) {
+            cjgui_linux_reject_drop(session, &target, reason);
+        } else if (!cjgui_linux_queue_drop(session, &target,
+                CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP, "", bytes, length)) {
+            cjgui_linux_reject_drop(session, &target, "transfer_queue_full");
+        }
     }
-    if (!item.localPngFileAllowed) {
-        free(bytes);
-        cjgui_linux_emit_file_rejected(session, slot, &item, "local_png_file_not_allowed");
-        cjgui_linux_drop_finish(session, 0);
-        return;
-    }
-    if (bytes == NULL) {
-        cjgui_linux_emit_file_rejected(session, slot, &item, reason[0] != '\0' ? reason
-                                                                             : "file_read_failed");
-        cjgui_linux_drop_finish(session, 0);
-        return;
-    }
-    uint64_t eventId = cjgui_linux_next_transfer_event_id(session);
-    int began = cjgui_linux_pending_push_transfer(
-        session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_BEGIN, slot,
-        bindingEpoch, "", "image/png", "local_file_url", "x11", 0, ownerVersion, NULL, 0u,
-        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP, eventId);
-    if (!began) {
-        free(bytes);
-        cjgui_linux_drop_finish(session, 0);
-        return;
-    }
-    int dropped = cjgui_linux_pending_push_transfer(
-        session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP, slot,
-        bindingEpoch, "", "image/png", "local_file_url", "x11", 0, ownerVersion, bytes, length,
-        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP, eventId);
     free(bytes);
-    if (!dropped) {
-        cjgui_linux_emit_file_rejected(session, slot, &item, "file_completion_queue_full");
-        cjgui_linux_drop_finish(session, 0);
-        return;
-    }
-    fprintf(stderr, "CJGUI_LINUX_TRANSFER_DROP_FILE node=%llu epoch=%llu bytes=%u event=%llu\n",
-            (unsigned long long)slot->node.nodeId, (unsigned long long)bindingEpoch, length,
-            (unsigned long long)eventId);
-    fflush(stderr);
-    cjgui_linux_drop_finish(session, 1);
 }
 
 int cjgui_linux_try_declared_transfer_key(CjguiLinuxSession *session, const CjguiLinuxWindowEvent *event) {
@@ -5604,8 +5955,7 @@ static int cjgui_linux_focus_next(CjguiLinuxSession *session, int backwards, int
     return 0;
 }
 
-static int cjgui_linux_activate_focused(CjguiLinuxSession *session, int64_t modifiers) {
-    CjguiLinuxNodeSlot *slot = cjgui_linux_focused_slot(session);
+static int cjgui_linux_activate_slot(CjguiLinuxSession *session, CjguiLinuxNodeSlot *slot, int64_t modifiers) {
     if (!slot || !slot->node.isInteractive || slot->node.isReadOnly) return 0;
     switch (slot->node.nodeKind) {
         case CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON:
@@ -5622,6 +5972,220 @@ static int cjgui_linux_activate_focused(CjguiLinuxSession *session, int64_t modi
         default:
             return 0;
     }
+}
+
+static int cjgui_linux_activate_focused(CjguiLinuxSession *session, int64_t modifiers) {
+    return cjgui_linux_activate_slot(session, cjgui_linux_focused_slot(session), modifiers);
+}
+
+// Wire roles from at-spi2-core's atspi-constants.h. The provider uses the
+// system D-Bus protocol directly; the client headers are not a build input.
+enum {
+    CJGUI_ATSPI_ROLE_CHECK_BOX = 7,
+    CJGUI_ATSPI_ROLE_LABEL = 29,
+    CJGUI_ATSPI_ROLE_PAGE_TAB = 37,
+    CJGUI_ATSPI_ROLE_PANEL = 39,
+    CJGUI_ATSPI_ROLE_PUSH_BUTTON = 43,
+    CJGUI_ATSPI_ROLE_SCROLL_PANE = 49,
+    CJGUI_ATSPI_ROLE_TEXT = 61,
+    CJGUI_ATSPI_ROLE_ENTRY = 79
+};
+
+static uint32_t cjgui_linux_atspi_role(const CjguiLinuxNodeSlot *slot) {
+    switch (slot->node.nodeKind) {
+        case CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON: return CJGUI_ATSPI_ROLE_PUSH_BUTTON;
+        case CJGUI_INTERNAL_RENDERER_COMPOSABLE_BOOLEAN_INPUT: return CJGUI_ATSPI_ROLE_CHECK_BOX;
+        case CJGUI_INTERNAL_RENDERER_COMPOSABLE_TAB_TITLE: return CJGUI_ATSPI_ROLE_PAGE_TAB;
+        case CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT:
+        case CJGUI_INTERNAL_RENDERER_COMPOSABLE_INTEGER_INPUT: return CJGUI_ATSPI_ROLE_ENTRY;
+        case CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT: return CJGUI_ATSPI_ROLE_TEXT;
+        case CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT:
+            return slot->label && slot->label[0] ? CJGUI_ATSPI_ROLE_LABEL : 0u;
+        case CJGUI_INTERNAL_RENDERER_COMPOSABLE_SCROLL_AREA: return CJGUI_ATSPI_ROLE_SCROLL_PANE;
+        case CJGUI_INTERNAL_RENDERER_COMPOSABLE_VERTICAL:
+        case CJGUI_INTERNAL_RENDERER_COMPOSABLE_HORIZONTAL:
+            return slot->semanticLabel && slot->semanticLabel[0] ? CJGUI_ATSPI_ROLE_PANEL : 0u;
+        default: return 0u;
+    }
+}
+
+static int cjgui_linux_atspi_implements_editing(const CjguiLinuxNodeSlot *slot) {
+    return slot->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT ||
+           slot->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT;
+}
+
+static int cjgui_linux_atspi_editable(const CjguiLinuxNodeSlot *slot) {
+    return cjgui_linux_atspi_implements_editing(slot) && cjgui_linux_slot_keyboard_focusable(slot) &&
+           !(slot->node.semanticState & 8u);
+}
+
+static void cjgui_linux_atspi_node_bounds(const CjguiLinuxNodeSlot *slot,
+    const CjguiLinuxAtspiWindow *window, double scale, CjguiLinuxAtspiNode *node) {
+    double left, top, right, bottom;
+    if (!cjgui_linux_slot_clip_bounds(slot, scale, window->width, window->height,
+                                     &left, &top, &right, &bottom)) return;
+    double x = ((double)slot->node.x + cjgui_linux_slot_translate_x(slot)) * scale;
+    double y = ((double)slot->node.y + cjgui_linux_slot_translate_y(slot)) * scale;
+    left = fmax(left, x);
+    top = fmax(top, y);
+    right = fmin(right, x + (double)slot->node.width * scale);
+    bottom = fmin(bottom, y + (double)slot->node.height * scale);
+    if (right <= left || bottom <= top) return;
+    node->window_x = (int32_t)floor(left);
+    node->window_y = (int32_t)floor(top);
+    node->screen_x = window->screen_x + node->window_x;
+    node->screen_y = window->screen_y + node->window_y;
+    node->width = (int32_t)ceil(right) - node->window_x;
+    node->height = (int32_t)ceil(bottom) - node->window_y;
+    node->flags |= CJGUI_ATSPI_SHOWING;
+}
+
+static void cjgui_linux_atspi_publish_session(CjguiLinuxSession *session) {
+    uint64_t geometry = cjgui_linux_window_geometry_revision(session->window);
+    if (!session->atspiDirty && geometry == session->atspiGeometry) return;
+    session->atspiDirty = 0;
+    session->atspiGeometry = geometry;
+    CjguiLinuxAtspiWindow window = {.token = session->token,
+                                  .title = session->atspiTitle ? session->atspiTitle : "CJGUI"};
+    int x, y, width, height;
+    if (!cjgui_linux_window_screen_bounds(session->window, &x, &y, &width, &height)) {
+        cjgui_linux_atspi_retire(g_atspi, session->token);
+        return;
+    }
+    window.screen_x = x;
+    window.screen_y = y;
+    window.width = width;
+    window.height = height;
+    double scale = cjgui_linux_window_scale(session->window);
+    int mapped = cjgui_linux_window_is_mapped(session->window);
+    const CjguiLinuxNodeSlot *focused = session->windowKey ? cjgui_linux_focused_slot(session) : NULL;
+    uint64_t activeScope = cjgui_linux_default_focus_scope(session);
+    // Reuse the bounded scene capacity off the Cangjie owner stack. The
+    // provider copies the view synchronously before this scratch is reused.
+    if (session->atspiNodeCapacity < session->accepted.nodeCount) {
+        uint32_t capacity = session->accepted.capacity;
+        CjguiLinuxAtspiNode *nodes = realloc(session->atspiNodes, capacity * sizeof(*nodes));
+        if (!nodes) {
+            cjgui_linux_atspi_retire(g_atspi, session->token);
+            return;
+        }
+        session->atspiNodes = nodes;
+        session->atspiNodeCapacity = capacity;
+    }
+    window.nodes = session->atspiNodes;
+    for (uint32_t i = 0u; i < session->accepted.nodeCount; ++i) {
+        const CjguiLinuxNodeSlot *slot = &session->accepted.slots[i];
+        uint32_t role = cjgui_linux_atspi_role(slot);
+        if (!role || !slot->node.nodeId) continue;
+        CjguiLinuxAtspiNode *node = &session->atspiNodes[window.node_count++];
+        *node = (CjguiLinuxAtspiNode){.id = {.window_token = session->token,
+            .node_id = slot->node.nodeId, .binding_generation = slot->node.semanticIncarnation,
+            .resource_id = slot->node.resourceId, .node_kind = slot->node.nodeKind,
+            .binding_key = slot->bindingKey}, .role = role, .text = "", .caret_utf16 = -1, .anchor_utf16 = -1};
+        const char *semantic = slot->semanticLabel;
+        const char *label = slot->label;
+        node->name = semantic && semantic[0] ? semantic : (label && label[0] ? label :
+                     (slot->semanticId ? slot->semanticId : ""));
+        int text = role == CJGUI_ATSPI_ROLE_ENTRY || role == CJGUI_ATSPI_ROLE_TEXT;
+        int action = role == CJGUI_ATSPI_ROLE_CHECK_BOX || role == CJGUI_ATSPI_ROLE_PUSH_BUTTON ||
+            role == CJGUI_ATSPI_ROLE_PAGE_TAB;
+        int enabled = !(slot->node.semanticState & 8u) && slot->node.inputScope == activeScope &&
+            (!(text || action) || slot->node.isInteractive || slot->node.isReadOnly);
+        if (mapped) node->flags |= CJGUI_ATSPI_VISIBLE;
+        if (enabled) node->flags |= CJGUI_ATSPI_ENABLED;
+        if (enabled && cjgui_linux_slot_keyboard_focusable(slot)) node->flags |= CJGUI_ATSPI_FOCUSABLE;
+        if (slot == focused) node->flags |= CJGUI_ATSPI_FOCUSED;
+        if (slot->node.tabSelected || (slot->node.semanticState & 1u)) node->flags |= CJGUI_ATSPI_SELECTED;
+        if (action) node->flags |= CJGUI_ATSPI_ACTION;
+        if (role == CJGUI_ATSPI_ROLE_CHECK_BOX) {
+            node->flags |= CJGUI_ATSPI_CHECKABLE;
+            if ((slot->node.semanticState & 16u) || (slot->value && !strcmp(slot->value, "true"))) {
+                node->flags |= CJGUI_ATSPI_CHECKED;
+            }
+        }
+        if (text) {
+            node->flags |= CJGUI_ATSPI_TEXT;
+            if (cjgui_linux_atspi_implements_editing(slot)) node->flags |= CJGUI_ATSPI_EDITABLE_TEXT;
+            if (enabled && cjgui_linux_atspi_editable(slot)) node->flags |= CJGUI_ATSPI_EDITABLE;
+            node->text = slot->value ? slot->value : "";
+            node->text_length = strlen(node->text);
+            if (session->proxy.active && cjgui_linux_text_proxy_at(&session->proxy, &slot->node) &&
+                session->proxy.value && !strcmp(session->proxy.value, node->text)) {
+                node->caret_utf16 = (int32_t)session->proxy.selectionEnd16;
+                node->anchor_utf16 = (int32_t)session->proxy.selectionStart16;
+            }
+        }
+        if (mapped) cjgui_linux_atspi_node_bounds(slot, &window, scale, node);
+    }
+    (void)cjgui_linux_atspi_publish(g_atspi, &window);
+}
+
+static void cjgui_linux_atspi_owner_pump(int modal) {
+    if (!g_atspi) return;
+    for (uint32_t i = 0u; i < CJGUI_LINUX_MAX_SESSIONS; ++i) {
+        if (g_sessions[i].alive) cjgui_linux_atspi_publish_session(&g_sessions[i]);
+    }
+    cjgui_linux_atspi_pump(g_atspi, modal);
+}
+
+static int cjgui_linux_atspi_edit(CjguiLinuxSession *session, CjguiLinuxNodeSlot *slot,
+                                 const CjguiLinuxAtspiCommand *command) {
+    if (!cjgui_linux_atspi_editable(slot) || session->compositionActive) return 0;
+    const char *body = slot->value ? slot->value : "";
+    size_t length = strlen(body);
+    uint32_t start = command->start_utf16, end = command->end_utf16;
+    size_t first = cjgui_linux_byte_offset_for_utf16(body, length, start);
+    size_t last = cjgui_linux_byte_offset_for_utf16(body, length, end);
+    if (cjgui_linux_utf16_for_byte_offset(body, length, first) != start ||
+        cjgui_linux_utf16_for_byte_offset(body, length, last) != end) return 0;
+    int replace = command->kind == CJGUI_ATSPI_REPLACE;
+    if (replace) {
+        const char *text = command->replacement;
+        if (end < start || !text || command->replacement_length >= CJGUI_LINUX_FORM_TEXT_CAPACITY ||
+            length - (last - first) + command->replacement_length >= CJGUI_LINUX_FORM_TEXT_CAPACITY ||
+            (cjgui_linux_single_line_kind(slot->node.nodeKind) && strpbrk(text, "\r\n"))) return 0;
+    }
+    if (!session->proxy.active || !cjgui_linux_text_proxy_at(&session->proxy, &slot->node)) {
+        if (!cjgui_linux_window_focus(session->window) || !cjgui_linux_focus_slot(session, slot, 1, 0)) return 0;
+    }
+    if (!session->proxy.value || strcmp(session->proxy.value, body)) return 0;
+    if (replace) return cjgui_linux_emit_text_edit(session, start, end - start, command->replacement);
+    session->proxy.selectionStart16 = start;
+    session->proxy.selectionEnd16 = end;
+    session->proxy.preferredColumnValid = 0;
+    session->proxy.lineAffinityPrevious = 0;
+    session->singleLinePaintDirty = 1;
+    return cjgui_linux_emit_selection_changed(session, start, end);
+}
+
+static int cjgui_linux_atspi_dispatch_owner(void *context, const CjguiLinuxAtspiCommand *command) {
+    (void)context;
+    if (g_stopRequested) return 0;
+    CjguiLinuxSession *session = cjgui_linux_lookup(command->id.window_token);
+    if (!session || session->pendingCount || !cjgui_linux_window_is_mapped(session->window)) return 0;
+    CjguiLinuxNodeSlot *slot = cjgui_linux_accepted_slot(session, command->id.node_id);
+    if (!slot || slot->node.resourceId != command->id.resource_id ||
+        slot->node.nodeKind != command->id.node_kind ||
+        slot->node.semanticIncarnation != command->id.binding_generation ||
+        strcmp(slot->bindingKey ? slot->bindingKey : "", command->id.binding_key ? command->id.binding_key : "") ||
+        !slot->node.isInteractive || slot->node.isReadOnly || (slot->node.semanticState & 8u) ||
+        slot->node.inputScope != cjgui_linux_default_focus_scope(session)) return 0;
+    int accepted = 0;
+    switch (command->kind) {
+        case CJGUI_ATSPI_FOCUS:
+            accepted = cjgui_linux_slot_keyboard_focusable(slot) && cjgui_linux_window_focus(session->window) &&
+                cjgui_linux_focus_slot(session, slot, 1, 0);
+            break;
+        case CJGUI_ATSPI_PRESS:
+            accepted = cjgui_linux_activate_slot(session, slot, 0);
+            break;
+        case CJGUI_ATSPI_SET_SELECTION:
+        case CJGUI_ATSPI_REPLACE:
+            accepted = cjgui_linux_atspi_edit(session, slot, command);
+            break;
+    }
+    if (accepted) cjgui_internal_renderer_owner_notify_work_linux();
+    return accepted;
 }
 
 static int cjgui_linux_dismiss_layer(CjguiLinuxSession *session, int64_t modifiers) {
@@ -6322,7 +6886,7 @@ static void cjgui_linux_handle_key(CjguiLinuxSession *session, const CjguiLinuxW
         case CJGUI_LINUX_XK_END: {
             int toEnd = event->keySym == CJGUI_LINUX_XK_END;
             uint32_t target = toEnd ? units16 : 0u;
-            int documentBoundary =
+            int documentBoundary = cjgui_linux_single_line_kind(session->proxy.nodeKind) ||
                 (event->modifiers & CJGUI_LINUX_MOD_CONTROL) != 0u;
             if (!documentBoundary &&
                 !cjgui_linux_proxy_line_boundary16(session, current, length, focus16, toEnd,
@@ -6371,8 +6935,7 @@ static CjguiLinuxNodeSlot *cjgui_linux_pointer_text_slot(CjguiLinuxSession *sess
     for (uint32_t i = 0u; i < session->accepted.nodeCount; i += 1u) {
         CjguiLinuxNodeSlot *slot = &session->accepted.slots[i];
         if (slot->node.nodeId == session->pointerTextNodeId &&
-            slot->node.resourceId == session->pointerTextResourceId &&
-            slot->node.nodeKind == session->pointerTextNodeKind) return slot;
+            cjgui_linux_text_proxy_at(&session->proxy, &slot->node)) return slot;
     }
     return NULL;
 }
@@ -6418,9 +6981,15 @@ static void cjgui_linux_pointer_drag_text(CjguiLinuxSession *session, const Cjgu
         fprintf(stderr, "CJGUI_LINUX_ABI text_drag x=%.1f y=%.1f byte=%u anchor=%u sel=%u:%u\n",
                 event->x, event->y, byteOffset, anchor, start, end);
     }
-    if (start == session->proxy.selectionStart16 && end == session->proxy.selectionEnd16) return;
-    session->proxy.selectionStart16 = start;
-    session->proxy.selectionEnd16 = end;
+    int singleLine = cjgui_linux_single_line_kind(slot->node.nodeKind);
+    uint32_t nextAnchor = singleLine ? anchor : start;
+    uint32_t nextFocus = singleLine ? caret : end;
+    if (nextAnchor == session->proxy.selectionStart16 && nextFocus == session->proxy.selectionEnd16) return;
+    session->proxy.selectionStart16 = nextAnchor;
+    session->proxy.selectionEnd16 = nextFocus;
+    if (singleLine) {
+        session->singleLinePaintDirty = 1;
+    }
     session->proxy.preferredColumnValid = 0;
     session->proxy.lineAffinityPrevious = 0;
     CjguiInternalRendererPointerEventGeometry geometry;
@@ -6462,10 +7031,13 @@ static CjguiLinuxNodeSlot *cjgui_linux_captured_pointer_slot(CjguiLinuxSession *
 
 static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const CjguiLinuxWindowEvent *event) {
     switch (event->kind) {
-        case CJGUI_LINUX_WINDOW_EVENT_CLOSE:
-            session->exitRequested = 1;
+        case CJGUI_LINUX_WINDOW_EVENT_CLOSE_REQUEST:
+            cjgui_linux_pending_push(session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COLLECTION_CLOSE,
+                                     NULL, 0, 0, 0, NULL);
+            break;
+        case CJGUI_LINUX_WINDOW_EVENT_DESTROYED:
+            if (g_atspi) cjgui_linux_atspi_retire(g_atspi, session->token);
             cjgui_linux_pending_push(session, CJGUI_INTERNAL_RENDERER_EVENT_CLOSE_REQUESTED, NULL, 0, 0, 0, NULL);
-            cjgui_linux_pending_push(session, CJGUI_INTERNAL_RENDERER_EVENT_APPLICATION_EXIT_REQUESTED, NULL, 0, 0, 0, NULL);
             break;
         case CJGUI_LINUX_WINDOW_EVENT_RESIZE: {
             uint32_t width = (uint32_t)(event->x > 0.0 ? event->x : 0.0);
@@ -6480,7 +7052,8 @@ static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const Cj
         }
         case CJGUI_LINUX_WINDOW_EVENT_DROP_TEXT:
         case CJGUI_LINUX_WINDOW_EVENT_DROP_PNG_FILE:
-        case CJGUI_LINUX_WINDOW_EVENT_DROP_LEAVE:
+        case CJGUI_LINUX_WINDOW_EVENT_DROP_BEGIN:
+        case CJGUI_LINUX_WINDOW_EVENT_DROP_REJECTED:
             cjgui_linux_handle_drop_event(session, event);
             break;
         case CJGUI_LINUX_WINDOW_EVENT_EXPOSE: {
@@ -6680,11 +7253,19 @@ static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const Cj
             if (event->keyCode != 0u || event->utf8Length > 0u) cjgui_linux_handle_key(session, event);
             break;
         case CJGUI_LINUX_WINDOW_EVENT_FOCUS_IN:
+            session->atspiDirty = 1;
             session->windowAppActive = 1;
             session->windowKey = 1;
+            if (session->proxy.active && cjgui_linux_single_line_kind(session->proxy.nodeKind)) {
+                session->singleLinePaintDirty = 1;
+            }
             break;
         case CJGUI_LINUX_WINDOW_EVENT_FOCUS_OUT:
+            session->atspiDirty = 1;
             session->windowKey = 0;
+            if (session->proxy.active && cjgui_linux_single_line_kind(session->proxy.nodeKind)) {
+                session->singleLinePaintDirty = 1;
+            }
             break;
         case CJGUI_LINUX_WINDOW_EVENT_COMPOSITION_UPDATE:
             if (cjgui_linux_emit_composition(session, CJGUI_INTERNAL_RENDERER_TEXT_COMPOSITION_UPDATE,
@@ -6714,6 +7295,7 @@ static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const Cj
 static CjguiInternalRendererStatus cjgui_linux_pump_translated(CjguiLinuxSession *session, uint32_t timeoutMs,
                                                               CjguiInternalRendererEvent *outEvent,
                                                               uint64_t *outIdleWaitNs) {
+    cjgui_linux_atspi_owner_pump(0);
     // 每轮泵都先结算已完成的图片准备；worker 的窗口唤醒只负责把阻塞的
     // window_pump 叫醒，真正的纹理上传/状态发布仍在主线程发生。
     cjgui_linux_image_pump(session->image);
@@ -6730,6 +7312,20 @@ static CjguiInternalRendererStatus cjgui_linux_pump_translated(CjguiLinuxSession
         CjguiLinuxWindowEvent event;
         uint32_t count = 0u;
         uint64_t waitStart = cjgui_linux_now_ns();
+        if (g_atspi && timeoutMs > 0u) {
+            int delay = timeoutMs > 2147483647u ? 2147483647 : (int)timeoutMs;
+            struct pollfd services[2];
+            uint32_t serviceCount = cjgui_linux_atspi_wait_fds(services, &delay);
+            uint64_t deadline = waitStart + (uint64_t)delay * 1000000u;
+            (void)cjgui_linux_window_wait_ready_multi(&session->window, 1u, deadline, NULL,
+                                                     services, serviceCount);
+            cjgui_linux_atspi_owner_pump(0);
+            if (session->pendingCount != 0u) {
+                idle += cjgui_linux_now_ns() - waitStart;
+                break;
+            }
+            timeoutMs = 0u;
+        }
         int status = cjgui_linux_window_pump(session->window, &event, 1u, timeoutMs, &count);
         idle += cjgui_linux_now_ns() - waitStart;
         if (status != 0) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
@@ -6738,6 +7334,13 @@ static CjguiInternalRendererStatus cjgui_linux_pump_translated(CjguiLinuxSession
         cjgui_linux_transfer_poll(session);
         cjgui_linux_file_read_consume(session);
         if (count == 0u) {
+            if (session->pendingCount != 0u) break;
+            if (session->singleLinePaintDirty && cjgui_linux_window_is_mapped(session->window)) {
+                // Selection and focus can change without a domain refresh.
+                // Repaint the accepted scene after the current input batch.
+                session->singleLinePaintDirty = 0;
+                cjgui_linux_repaint_composition_frame(session);
+            }
             if (outIdleWaitNs) *outIdleWaitNs = idle;
             if (outEvent) memset(outEvent, 0, sizeof(*outEvent));
             return CJGUI_INTERNAL_RENDERER_OK;   // READY NONE：超时，无事件
@@ -6778,7 +7381,9 @@ static CjguiInternalRendererStatus cjgui_linux_pump_translated(CjguiLinuxSession
         }
         session->transferByteLength = 0u;
         session->transferEventId = 0u;
+        session->transferEventKind = 0u;
         if (session->pending[index].hasTransfer) {
+            session->transferEventKind = session->pending[index].event.kind;
             session->transferDeliveryOrdinal += 1u;
             if (session->transferDeliveryOrdinal == 0u) session->transferDeliveryOrdinal = 1u;
             snprintf(session->transferFormat, sizeof(session->transferFormat), "%s",
@@ -6914,9 +7519,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_focus_composable_node(uint64
     // declaration decides the class; ordinary refocus keeps a legitimate local
     // body when the accepted packet carries the preserve hint, or when the
     // accepted body and the current caret range are unchanged.
-    if (session->proxy.active &&
-        session->proxy.nodeId == nodeId && session->proxy.resourceId == node->resourceId &&
-        session->proxy.nodeKind == node->nodeKind) {
+    if (cjgui_linux_text_proxy_at(&session->proxy, node)) {
         if (!session->proxy.ordinary) {
             if (cjgui_linux_declared_owned_target(session, nodeId, node->resourceId, node->nodeKind)) {
                 session->pointerNodeId = nodeId;
@@ -6953,10 +7556,12 @@ CjguiInternalRendererStatus cjgui_internal_renderer_focus_composable_node(uint64
     session->proxy.nodeId = nodeId;
     session->proxy.resourceId = node->resourceId;
     session->proxy.nodeKind = node->nodeKind;
+    session->proxy.acceptedBindingEpoch = node->acceptedBindingEpoch;
     session->proxy.sceneVersion = session->accepted.projectionVersion;
     session->proxy.value = copy;
     session->proxy.selectionStart16 = units;
     session->proxy.selectionEnd16 = units;
+    if (cjgui_linux_single_line_kind(node->nodeKind)) session->singleLinePaintDirty = 1;
     session->pointerNodeId = nodeId;
     cjgui_linux_focus_set(session, slot);
     if (hadComposition) cjgui_linux_repaint_composition_frame(session);
@@ -7092,7 +7697,9 @@ CjguiInternalRendererStatus cjgui_internal_renderer_restore_composable_selection
     // bookmarks. Only the current binding declaration makes this proxy owned.
     int owned = cjgui_linux_declared_owned_target(session, nodeId, resourceId, effectiveKind);
     uint64_t binding = owned ? session->ownedTextSessionBindingEpoch : 0u;
+    int discarded = 0;
     if (!session->proxy.active || session->proxy.nodeId != nodeId) {
+        discarded = session->compositionActive;
         cjgui_linux_proxy_release(session);
         session->proxy.active = 1;
         session->proxy.ordinary = owned ? 0 : 1;
@@ -7104,11 +7711,23 @@ CjguiInternalRendererStatus cjgui_internal_renderer_restore_composable_selection
     } else if (!cjgui_linux_proxy_matches(session, nodeId, resourceId, effectiveKind, NULL)) {
         return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND;
     } else {
+        if (!session->proxy.value || strcmp(session->proxy.value, expectedValue) != 0) {
+            discarded = cjgui_linux_composition_discard(session);
+        }
         session->proxy.ordinary = owned ? 0 : 1;
         session->proxy.bindingEpoch = binding;
         cjgui_linux_replace(&session->proxy.value, expectedValue);
     }
     session->proxy.sceneVersion = sceneVersion;
+    CjguiLinuxNodeSlot *restored = cjgui_linux_accepted_slot(session, nodeId);
+    if (restored && (resourceId < 0 || restored->node.resourceId == resourceId) &&
+        (effectiveKind == 0u || restored->node.nodeKind == effectiveKind)) {
+        if (session->proxy.acceptedBindingEpoch != restored->node.acceptedBindingEpoch) {
+            session->proxy.scrollLeft = 0.0;
+        }
+        session->proxy.acceptedBindingEpoch = restored->node.acceptedBindingEpoch;
+        cjgui_linux_focus_set(session, restored);
+    }
     uint32_t units = cjgui_linux_utf16_length(expectedValue, strlen(expectedValue));
     if (selectionStart > units) selectionStart = units;
     if (selectionEnd > units) selectionEnd = units;
@@ -7117,17 +7736,9 @@ CjguiInternalRendererStatus cjgui_internal_renderer_restore_composable_selection
     session->proxy.selectionEnd16 = selectionEnd;
     session->proxy.preferredColumnValid = 0;
     session->proxy.lineAffinityPrevious = 0;
-    {
-        CjguiLinuxNodeSlot *restored = cjgui_linux_accepted_slot(session, nodeId);
-        if (restored && (resourceId < 0 || restored->node.resourceId == resourceId) &&
-            (effectiveKind == 0u || restored->node.nodeKind == effectiveKind)) {
-            cjgui_linux_focus_set(session, restored);
-        }
-    }
-    // Restore also runs for style-only refreshes of the same binding. Only an
-    // identity or binding-epoch change may end the live preedit; the body hash
-    // is not the target identity.
-    if (cjgui_linux_composition_revalidate(session))
+    if (cjgui_linux_single_line_kind(effectiveKind)) session->singleLinePaintDirty = 1;
+    // A style-only refresh keeps the same body and binding.
+    if (cjgui_linux_composition_revalidate(session) || discarded)
         cjgui_linux_repaint_composition_frame(session);
     if (cjgui_linux_trace_flag("CJGUI_LINUX_PUMP_TRACE")) {
         fprintf(stderr, "CJGUI_LINUX_RESTORE_SEL node=%llu epoch=%llu sel=%u:%u kind=%u\n",
@@ -7232,9 +7843,113 @@ void cjgui_linux_session_range_intent_view(uint64_t token, CjguiLinuxRangeIntent
 
 // ---------------------------------------------------------------- 数据搬运事件载荷
 
-// 这几个 getter 读的是"最近一次事件携带的值载荷"，契约是"借用到下一次事件泵"。
-// 本阶段 Linux 不从 X11 selection 产生框架级 transfer 事件，所以它们返回的是
-// "没有事件"的真实答案（空串 / 0 / 空字节），而不是对某个真实事件的假否定。
+// The common owner loop reads these values from the last dequeued intent.
+int32_t cjgui_internal_renderer_linux_drop_ready(uint64_t sessionToken, uint64_t eventId) {
+    CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
+    return session != NULL && session->transferEventId == eventId &&
+           session->transferEventKind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP &&
+           cjgui_linux_window_drop_ready(session->window, eventId);
+}
+
+void cjgui_internal_renderer_linux_finish_drop(uint64_t sessionToken, uint64_t eventId, uint8_t accepted) {
+    CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
+    if (session == NULL || session->transferEventId != eventId) return;
+    uint32_t kind = session->transferEventKind;
+    if (kind != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP &&
+        kind != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_BEGIN) return;
+    int success = accepted && kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_DROP;
+    cjgui_linux_window_finish_drop(session->window, eventId, success);
+}
+
+int32_t cjgui_internal_renderer_linux_publish_text_copy(uint64_t sessionToken, uint64_t eventId,
+                                                        const char *text, uint32_t length) {
+    CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
+    if (session == NULL || eventId == 0u || session->transferEventId != eventId ||
+        session->transferEventKind != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_COPY ||
+        strcmp(session->transferFormat, "text/plain") != 0 || text == NULL || strlen(text) != length) return 0;
+    int status = cjgui_linux_window_set_clipboard_format(session->window,
+        CJGUI_LINUX_CLIPBOARD_FORMAT_TEXT, text, length);
+    if (cjgui_linux_trace_flag("CJGUI_LINUX_CLIPBOARD_TRACE")) {
+        fprintf(stderr, "CJGUI_LINUX_TEXT_COPY_PUBLISH event=%llu bytes=%u status=%d\n",
+                (unsigned long long)eventId, length, status);
+    }
+    return status == CJGUI_LINUX_WINDOW_OK;
+}
+
+// These convenience calls have no Linux platform service yet. The normal
+// selection path above uses the live per-window X11 connection.
+int32_t cjgui_internal_renderer_observed_reduce_motion(uint64_t *outSeq, int32_t *outValue) {
+    CjguiLinuxWindow *window = NULL;
+    for (int i = 0; i < (int)CJGUI_LINUX_MAX_SESSIONS; i++) {
+        if (g_sessions[i].alive) {
+            window = g_sessions[i].window;
+            if (window) break;
+        }
+    }
+    cjgui_linux_window_reduce_motion(window, outSeq, outValue);
+    return 1;
+}
+
+int32_t cjgui_macos_reduce_motion_enabled(void) {
+    int32_t value = 0;
+    cjgui_internal_renderer_observed_reduce_motion(NULL, &value);
+    return value;
+}
+
+int32_t cjgui_macos_window_visible(int64_t windowNumber) {
+    CjguiLinuxSession *session = cjgui_linux_lookup((uint64_t)windowNumber);
+    return session != NULL && cjgui_linux_window_is_mapped(session->window);
+}
+
+static int cjgui_linux_directory_wait(void *context, int busFd, int busWritePending, int timeoutMs) {
+    uint64_t token = *(const uint64_t *)context;
+    if (g_stopRequested || !cjgui_linux_lookup(token)) return -1;
+    CjguiLinuxWindow *windows[CJGUI_LINUX_MAX_SESSIONS];
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < CJGUI_LINUX_MAX_SESSIONS; ++i) {
+        if (g_sessions[i].alive) windows[count++] = g_sessions[i].window;
+    }
+    // The common owner is suspended on the chooser call. Keep lifecycle
+    // events queued for it, including close requests on a sibling window.
+    cjgui_linux_atspi_owner_pump(1);
+    struct pollfd services[3] = {{.fd = busFd, .events = POLLIN | (busWritePending ? POLLOUT : 0)}};
+    uint32_t serviceCount = 1u + cjgui_linux_atspi_wait_fds(services + 1, &timeoutMs);
+    int ready = cjgui_linux_window_wait_modal(windows, count, services, serviceCount, timeoutMs);
+    cjgui_linux_atspi_owner_pump(1);
+    return g_stopRequested ? -1 : ready;
+}
+
+CjguiInternalRendererStatus cjgui_internal_renderer_choose_directory(uint64_t sessionToken,
+    char *outPath, uint32_t capacity, uint8_t *outChosen) {
+    if (outChosen) *outChosen = 0u;
+    if (outPath && capacity > 0u) outPath[0] = '\0';
+    CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
+    if (!session) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
+    unsigned long xid = 0;
+    if (!outPath || capacity == 0u || !outChosen ||
+        cjgui_linux_window_native(session->window, NULL, &xid, NULL, NULL) != CJGUI_LINUX_WINDOW_OK) {
+        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    }
+    for (uint32_t i = 0u; i < CJGUI_LINUX_MAX_SESSIONS; ++i) {
+        CjguiLinuxSession *sibling = &g_sessions[i];
+        if (sibling->alive && sibling->pointerDown) {
+            CjguiLinuxWindowEvent leave = {.kind = CJGUI_LINUX_WINDOW_EVENT_POINTER_LEAVE};
+            cjgui_linux_handle_window_event(sibling, &leave);
+        }
+    }
+    CjguiLinuxDirectoryResult result = cjgui_linux_directory_choose(
+        xid, outPath, capacity, cjgui_linux_directory_wait, &sessionToken);
+    if (result == CJGUI_LINUX_DIRECTORY_FAILED) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    *outChosen = result == CJGUI_LINUX_DIRECTORY_SELECTED;
+    return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+CjguiInternalRendererStatus cjgui_internal_renderer_copy_to_pasteboard(const char *text) {
+    (void)text;
+    fputs("CJGUI_LINUX_SESSIONLESS_CLIPBOARD unavailable\n", stderr);
+    return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+}
+
 const char *cjgui_internal_renderer_data_transfer_event_format(uint64_t sessionToken) {
     CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
     if (!session) return "";
@@ -7448,17 +8163,29 @@ static CjguiInternalRendererStatus cjgui_linux_hit_test_text_body(CjguiLinuxSess
                                                                   const char *body, double x, double y,
                                                                   uint32_t *outByteOffset,
                                                                   uint32_t *outAffinity) {
-    if (!body || !body[0]) return CJGUI_INTERNAL_RENDERER_GEOMETRY_EMPTY;
-
     double localX = x - (double)slot->node.x - cjgui_linux_slot_translate_x(slot);
     double localY = y - (double)slot->node.y - cjgui_linux_slot_translate_y(slot);
+    double fontSize = slot->node.fontSize > 0.0 ? slot->node.fontSize : 14.0;
+    if (cjgui_linux_single_line_kind(slot->node.nodeKind)) {
+        if (!body) body = "";
+        double scale = cjgui_linux_window_scale(session->window);
+        if (scale <= 0.0) scale = 1.0;
+        double offset = cjgui_linux_text_proxy_at(&session->proxy, &slot->node) ? session->proxy.scrollLeft : 0.0;
+        size_t byte = 0u;
+        int status = cjgui_linux_text_single_line_hit(session->text, body, strlen(body), fontSize * scale,
+            slot->node.fontWeight, slot->node.fontFamily, (localX - 6.0) * scale + offset, &byte);
+        if (status != CJGUI_LINUX_TEXT_OK) return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED;
+        if (outByteOffset) *outByteOffset = (uint32_t)byte;
+        if (outAffinity) *outAffinity = 0u;
+        return CJGUI_INTERNAL_RENDERER_OK;
+    }
+    if (!body || !body[0]) return CJGUI_INTERNAL_RENDERER_GEOMETRY_EMPTY;
     if (slot->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT &&
         session->proxy.active && session->proxy.nodeId == slot->node.nodeId) {
         // The painted text starts higher by the view scroll; hit-testing must
         // move through the same coordinate or clicks land on the wrong line.
         localY += session->proxy.scrollTop;
     }
-    double fontSize = slot->node.fontSize > 0.0 ? slot->node.fontSize : 14.0;
     double maxWidth = (double)slot->node.width - 12.0;
     if (maxWidth <= 0.0) maxWidth = 0.0;
     size_t length = strlen(body);
@@ -7534,7 +8261,9 @@ CjguiInternalRendererStatus cjgui_internal_renderer_hit_test_composable_text(
         if (session->accepted.slots[i].node.nodeId == nodeId) { slot = &session->accepted.slots[i]; break; }
     }
     if (!slot) return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND;
-    return cjgui_linux_hit_test_text_body(session, slot, cjgui_linux_node_body(slot), x, y,
+    const char *body = cjgui_linux_single_line_kind(slot->node.nodeKind) &&
+        cjgui_linux_text_proxy_at(&session->proxy, &slot->node) ? session->proxy.value : cjgui_linux_node_body(slot);
+    return cjgui_linux_hit_test_text_body(session, slot, body, x, y,
                                           outByteOffset, outAffinity);
 }
 
@@ -7571,6 +8300,7 @@ static int cjgui_linux_pointer_focus_text(CjguiLinuxSession *session, CjguiLinux
     }
     session->proxy.selectionStart16 = caret;
     session->proxy.selectionEnd16 = caret;
+    if (cjgui_linux_single_line_kind(node->nodeKind)) session->singleLinePaintDirty = 1;
     session->proxy.preferredColumnValid = 0;
     session->proxy.lineAffinityPrevious = 0;
     session->textSelectionAnchor16 = caret;

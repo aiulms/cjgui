@@ -1276,6 +1276,7 @@ public class CjguiComposableUiAnimationDriver {
                 if (nowMs < existing.lastTime()) {
                     return false
                 }
+                let presentedBefore = existing.presented()
                 if (!existing.matchesSpec(spec)) {
                     if (!existing.respecify(spec, nowMs)) {
                         return false
@@ -1288,7 +1289,9 @@ public class CjguiComposableUiAnimationDriver {
                     existing.converge()
                 }
                 existing.markSeen(projectionEpochValue)
-                presentationMutationRevisionValue += 1
+                if (existing.presented() != presentedBefore) {
+                    presentationMutationRevisionValue += 1
+                }
                 return true
             }
             // 换绑：同 key 已指向新的槽位身份（新代际或同槽换 resource/action/

@@ -75,9 +75,13 @@ public class CjguiGeneratedUiFormBinding <: CjguiGeneratedUiRegionBinding {
         let catalog = CjguiGeneratedUiCapabilityCatalog(maxDepth: maxDepth, maxNodes: maxNodes, maxPropertiesPerNode: 16,
             maxStringLength: maxStringLength)
         for (kind in ["vertical", "horizontal"]) {
+            let properties = if (kind == "horizontal") {
+                CjguiGeneratedUiPresentation.horizontalContainerProperties()
+            } else {
+                CjguiGeneratedUiPresentation.containerStyleProperties()
+            }
             let _ = catalog.registerComponent(
-                CjguiGeneratedUiComponentSpec(kind, CjguiGeneratedUiPresentation.containerStyleProperties(), true,
-                    childLimit: 12))
+                CjguiGeneratedUiComponentSpec(kind, properties, true, childLimit: 12))
         }
         let _ = catalog.registerComponent(
             CjguiGeneratedUiComponentSpec("label",
@@ -112,7 +116,9 @@ public class CjguiGeneratedUiFormBinding <: CjguiGeneratedUiRegionBinding {
             // declaration rendering exactly as before.
             leafProperties.add(
                 CjguiGeneratedUiPropertySpec("labelVisible", "BOOLEAN", defaultValue: "true"))
-            if (kind == "integerInput") {
+            if (kind == "textInput") {
+                leafProperties.add(CjguiGeneratedUiPresentation.multilineTextProperty())
+            } else if (kind == "integerInput") {
                 // R9: opt-in numeric stepper presentation over the SAME field,
                 // draft and Apply/Cancel path (CjguiNumericStepper is reused).
                 leafProperties.add(
@@ -297,6 +303,22 @@ public class CjguiGeneratedUiFormBinding <: CjguiGeneratedUiRegionBinding {
     }
     public func actionAvailable(actionName: String): Bool {
         return actionAvailability(actionName).isAvailable
+    }
+    public func actionOperationResourceId(actionName: String, instanceKey: String): Int64 {
+        return if (instanceKey.isEmpty() && (actionName == "APPLY_DRAFT" || actionName == "CANCEL_DRAFT")) {
+            ownerResourceId
+        } else {
+            -1
+        }
+    }
+    public func executeAction(actionName: String, nodeKey: String, instanceKey: String,
+        ownerTargetResourceId: Int64, instanceIncarnation: Int64): CjguiGeneratedUiActionResult {
+        let _ = instanceIncarnation
+        if (ownerTargetResourceId >= 0 &&
+            actionOperationResourceId(actionName, instanceKey) != ownerTargetResourceId) {
+            return CjguiGeneratedUiActionResult(false, "owner_target_retired")
+        }
+        return executeAction(actionName, nodeKey)
     }
     public func executeAction(actionName: String, nodeKey: String): CjguiGeneratedUiActionResult {
         let _ = nodeKey

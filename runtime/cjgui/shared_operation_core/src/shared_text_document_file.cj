@@ -36,6 +36,7 @@ public class CjguiTextDocumentFileOpenResult {
 /// baseline, never a second editable document.
 public class CjguiTextDocumentFileBinding {
     private let lock: Mutex
+    private let ordinaryMaximumBytes: Int64
     private var currentPathValue: String
     private var lastPersistedPayload: String
     private var hasPersistedPayload: Bool
@@ -45,8 +46,13 @@ public class CjguiTextDocumentFileBinding {
     // cleared when the live owner is retired.
     private var claimedDocumentIdValue: Int64
 
-    public init() {
+    public init() { this(maximumBytes: -1) }
+
+    /// Opt in to a bounded ordinary open and save for this file binding.
+    public init(maximumBytes!: Int64) {
+        if (maximumBytes < -1) { throw IllegalArgumentException("invalid_byte_limit") }
         this.lock = Mutex()
+        this.ordinaryMaximumBytes = maximumBytes
         this.currentPathValue = ""; this.lastPersistedPayload = ""; this.hasPersistedPayload = false
         this.persistedDocumentId = -1
         this.claimedDocumentIdValue = -1
@@ -117,7 +123,7 @@ public class CjguiTextDocumentFileBinding {
     }
 
     public func saveFromHuman(snapshot: CjguiTextDocumentSnapshot, path: String): CjguiTextDocumentFileSaveResult {
-        return synchronized(lock) { saveUnlocked(snapshot, path, -1) }
+        return synchronized(lock) { saveUnlocked(snapshot, path, ordinaryMaximumBytes) }
     }
 
     /// Bounded counterpart for callers that store a framed application state.
@@ -134,7 +140,7 @@ public class CjguiTextDocumentFileBinding {
         if (maximumBytes < -1) {
             return CjguiTextDocumentFileSaveResult(false, path, "invalid_byte_limit")
         }
-        if (maximumBytes >= 0 && snapshot.content.toArray().size > maximumBytes) {
+        if (maximumBytes >= 0 && snapshot.content.size > maximumBytes) {
             return CjguiTextDocumentFileSaveResult(false, path, "payload_too_large")
         }
         let target = Path(path)
@@ -179,32 +185,27 @@ public class CjguiTextDocumentFileBinding {
             try {
                 File.writeTo(temporaryPath, snapshot.content.toArray())
                 if (!isExistingBinding && exists(path)) {
-                    let _ = removeIfExists(temporaryDirectory, recursive: true)
                     return CjguiTextDocumentFileSaveResult(false, path, "save_target_exists")
                 }
                 if (isExistingBinding && (!exists(path) || !matchesPersistedBaseline(path, maximumBytes))) {
-                    let _ = removeIfExists(temporaryDirectory, recursive: true)
                     return CjguiTextDocumentFileSaveResult(false, path, "external_file_conflict")
                 }
-                try {
-                    // A new target is never overwritten. If another writer
-                    // creates it after the preceding observation, this atomic
-                    // no-overwrite rename fails rather than clobbering it.
-                    rename(temporaryPath, to: target, overwrite: isExistingBinding)
-                } catch (_) {
-                    let _ = removeIfExists(temporaryDirectory, recursive: true)
-                    if (!isExistingBinding && exists(path)) {
-                        return CjguiTextDocumentFileSaveResult(false, path, "save_target_exists")
-                    }
-                    return CjguiTextDocumentFileSaveResult(false, path, "file_write_failed")
+                if (isExistingBinding) {
+                    rename(temporaryPath, to: target, overwrite: true)
+                } else {
+                    cjguiPublishNewFile(temporaryPath, target)
                 }
-                let _ = removeIfExists(temporaryDirectory, recursive: true)
+                // Record the committed publication before best-effort cleanup.
                 currentPathValue = path; lastPersistedPayload = snapshot.content; hasPersistedPayload = true
                 persistedDocumentId = snapshot.documentId
                 return CjguiTextDocumentFileSaveResult(true, path, "saved")
             } catch (_) {
-                try { let _ = removeIfExists(temporaryDirectory, recursive: true) } catch (_) {}
+                if (!isExistingBinding && exists(path)) {
+                    return CjguiTextDocumentFileSaveResult(false, path, "save_target_exists")
+                }
                 return CjguiTextDocumentFileSaveResult(false, path, "file_write_failed")
+            } finally {
+                try { let _ = removeIfExists(temporaryDirectory, recursive: true) } catch (_) {}
             }
         } catch (_) {
             return CjguiTextDocumentFileSaveResult(false, path, "file_write_failed")
@@ -287,6 +288,9 @@ public class CjguiTextDocumentFileBinding {
     }
 
     private func openUnlocked(documentId: Int64, title: String, path: String): CjguiTextDocumentFileOpenResult {
+        if (ordinaryMaximumBytes >= 0) {
+            return openValidatedWithReasonUnlocked(documentId, title, path, ordinaryMaximumBytes, { _ => "" })
+        }
         if (path.size == 0) { return CjguiTextDocumentFileOpenResult(false, None, path, "no_file_path") }
         try {
             let payload = String.fromUtf8(File.readFrom(path))
@@ -315,7 +319,9 @@ private func readBoundedUtf8(path: String, maximumBytes: Int64): (Bool, String, 
     if (maximumBytes < 0) { return (false, "invalid_byte_limit", "") }
     var declared: Int64 = 0
     try {
-        declared = FileInfo(path).size
+        let info = FileInfo(path)
+        if (!info.isRegular()) { return (false, "not_regular_file", "") }
+        declared = info.size
     } catch (_) {
         return (false, "file_read_failed", "")
     }

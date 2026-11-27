@@ -1,0 +1,20 @@
+[
+  {
+    "origin": "runtime/cjgui/src/runtime_renderer_session.cj",
+    "reason": "Remove duplicate Windows declaration; same fix applied to the shared main tree.",
+    "before": "// Windows draws the frozen scene value and has no empty-string proxy protocol.\n// Preserve still controls input continuity; it does not omit display bytes.\n@When[os == \"Windows\"]\nfunc internalRendererComposableDisplayValue(value: String, preserve: Bool): String {\n    return value\n}\n// Linux 显式并入 Windows 支：判据就是本支注释里写死的那条后端事实——「渲染器自己\n// 画冻结的场景值、没有空串代理协议」。X11+Vulkan Linux 侧与 Windows 一样自绘正文，\n// 没有 AppKit text proxy；留在上面那条会把 (preserve && value==\"\")\n// 解释成\"保留原生正文\"，Linux 上表现为焦点文本框正文消失。审计文档 §3.7。\n",
+    "after": "// Windows and Linux draw the frozen scene value without an AppKit text proxy.\n// Preserve controls input continuity; it must not omit the displayed bytes.\n"
+  },
+  {
+    "origin": "runtime/cjgui/src/composable_ui_window.cj",
+    "reason": "Route bare Home and End for owned single-line fields to the existing document boundary intents.",
+    "before": "                    } else if (sessionSurface && (nativeEvent.modifierFlags & 0x040000) != 0 &&\n                        (titleKeyboardText == \"home\" || titleKeyboardText == \"end\")) {\n",
+    "after": "                    } else if (sessionSurface &&\n                        (titleKeyboardText == \"home\" || titleKeyboardText == \"end\") &&\n                        ((nativeEvent.modifierFlags & 0x040000) != 0 ||\n                            resolved.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT ||\n                            resolved.nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT)) {\n                        // A single-line field has the same line and document boundaries.\n"
+  },
+  {
+    "origin": "runtime/cjgui/src/composable_ui_window.cj",
+    "reason": "Generated single-line field edits may carry an unavailable (-1) selection/resource/kind; converting to UInt64 overflows before the source-gesture decision. Preserve the accepted Windows package guard as a named narrow backport.",
+    "before": "    private func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,\n        acceptedSourceChoice: Bool): Unit {\n        let fact = cjguiWindowsSelectionGestureNative(sessionToken, 1u32)",
+    "after": "    private func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,\n        acceptedSourceChoice: Bool): Unit {\n        // Generated single-line field edits can arrive with an unavailable\n        // selection (-1). The gesture decision speaks in UInt64 native facts;\n        // converting a negative selection would overflow before any owner is\n        // consulted. Such an event has no source-gesture choice to settle.\n        if (event.selectionStart < 0 || event.selectionEnd < 0 ||\n            event.resourceId < 0 || event.nodeKind < 0) { return }\n        let fact = cjguiWindowsSelectionGestureNative(sessionToken, 1u32)"
+  }
+]

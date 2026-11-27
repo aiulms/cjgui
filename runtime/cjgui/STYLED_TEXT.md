@@ -25,9 +25,22 @@ v1 wire 每项 `start:end:size:weight:fontKey:fontVersion:color`，以分号分�
 
 ## 排版与资源
 
+macOS 普通只读 TEXT 的自动高度同样使用实际限行排版。两行混排的字形 fallback
+可使用不同的行高。显式固定高度与祖先滚动裁剪按各自的布局约束执行。
+
 复用有界共同测量缓存、prepared layout 和异步 job；冻结输入持有原字体代际，完成、取消与配额沿用原通道。几何身份包含正文、范围、字体代际/字号/字重、宽高、字距、行高、行数/省略、缩放和外观；纯颜色/选择背景不参与测量几何身份。Mac 被动 TEXT 配色候选共享已接受几何，以作用域内临时颜色绘制并在 finally 恢复。输入代理的布局生命周期保持原契约。
 
 字体文件从同一已打开描述符分块有界读取，并核对读取前后身份、大小及变化；保留配额按实际字节计。窗口销毁退役自己的 overlay、AX 节点引用和布局缓存；其他窗口及在途冻结 job 的代际租约继续有效。原生租约获取使用明确的 ARC retained 返回契约，弱注册表查询的临时引用在局部作用域内结束；最后持有者结束不依赖进程退出或调用者排空外层 autoreleasepool。
+
+## 读取已提交的文字排版
+
+对声明省略的 macOS 只读 TEXT，取 `window.diagnosticSnapshot()` 同一页的节点和身份，
+调用 `window.diagnosticTextLayout(node, snapshot.sessionIdentity, snapshot.acceptedSceneVersion)`。
+Inspector 的文字节点详情也使用这个入口。查询复用生产绘制记录，读取时无需 TextKit 排版。
+`status == "available"` 时，`contentRect` 是左上为原点、y 向下的节点局部点坐标，
+`lineCount` 与 `ellipsized` 描述祖先裁剪之前的实际排版。滚动裁剪继续从快照的
+`clipBounds` 与 `clipConstraints` 读取。帧号对应原生提交。过期身份、未提交、
+没有绘制结果或类型超出支持范围时返回具名状态。
 
 ## 正常消费
 

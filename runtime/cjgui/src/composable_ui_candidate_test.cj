@@ -400,3 +400,50 @@ func ordinaryHolderSupersededCarrierCannotSettleReplacement(): Unit {
     @Assert(generatedCommit(holder, provider), true)
     @Assert(holder.candidateTicketPayload(next.candidateToken).contains("TERMINAL_STATE ACCEPTED"), true)
 }
+
+@Test
+func ownerChangeRetiresPendingCandidateWithoutTouchingAcceptedScene(): Unit {
+    let controller = TailRollbackWindowController()
+    let window = CjguiComposableUiWindow(controller)
+    @Assert(window.start(), true)
+    controller.region.attachWindow(window)
+    let accepted = window.acceptedSceneDump()
+    let budget = CjguiOwnerTurnBudget()
+    window.useOwnerTurnBudget(budget)
+    let reply = controller.region.submitStructure("""
+GENERATED_UI_STRUCTURE 1
+NODE 0 ownerPanel vertical
+NODE 1 ownerLabel label
+PROPERTY 1 ownerLabel text pending
+END
+""", 0)
+    @Assert(reply.candidateAccepted, true)
+    @Assert(budget.begin(), true)
+    let _ = window.refreshIfNeeded()
+    @Assert(budget.hasPreparedWork(), true)
+    @Assert(controller.region.candidateTicketPayload(reply.candidateToken).contains("TERMINAL_STATE PENDING"), true)
+    let revision = controller.region.revision()
+    controller.region.rejectPendingOnOwnerChange()
+    let ticket = controller.region.candidateTicketPayload(reply.candidateToken)
+    @Assert(ticket.contains("TERMINAL_STATE REJECTED"), true)
+    @Assert(ticket.contains("REASON owner_rebound"), true)
+    @Assert(controller.region.revision() > revision, true)
+    @Assert(controller.region.acceptedStructureVersion(), 0)
+    @Assert(window.acceptedSceneDump(), accepted)
+    budget.end()
+    window.close()
+    @Assert(controller.region.candidateTicketPayload(reply.candidateToken), ticket)
+}
+
+@Test
+func ownerChangeWithoutPendingKeepsSceneRevision(): Unit {
+    let controller = TailRollbackWindowController()
+    let window = CjguiComposableUiWindow(controller)
+    @Assert(window.start(), true)
+    controller.region.attachWindow(window)
+    let revision = controller.region.revision()
+    controller.region.rejectPendingOnOwnerChange()
+    @Assert(controller.region.revision(), revision)
+    @Assert(controller.region.acceptedStructureVersion(), 0)
+    window.close()
+}

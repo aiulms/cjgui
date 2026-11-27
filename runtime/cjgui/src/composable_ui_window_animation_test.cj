@@ -908,3 +908,113 @@ func windowPausedAcceptedRebindClearsPendingWithoutStrayTick(): Unit {
     @Assert(window.needsAnimationTick(), false)
     window.close()
 }
+
+/// §13 C：持续动效回调。窗口只在动效推进帧上回调注册的处理函数；应用可以从
+/// 回调里续挂下一段补间，形成有界的持续动画（粒子/辉光），而无需每帧重建界面。
+/// 回调接收单调时钟毫秒值；静止、暂停、减少动态效果与关闭后都不再回调。
+private class WindowMotionTickProbe {
+    var calls: Int64 = 0
+    var lastNowMs: Float64 = -1.0
+    var reArmLimit: Int64 = 0
+    var reArmOk: Bool = true
+    var window: ?CjguiComposableUiWindow = None
+    var key: String = ""
+
+    func tick(nowMs: Float64): Unit {
+        calls += 1
+        lastNowMs = nowMs
+        if (calls <= reArmLimit) {
+            if (let Some(window) <- this.window) {
+                reArmOk = reArmOk && window.animateNodeOpacity(key, 0.5,
+                    spec: CjguiComposableUiAnimationSpec.tween(durationMs: 5000), atTime: MonoTime.now())
+            }
+        }
+    }
+}
+
+@Test
+func windowMotionTickHandlerDrivesBoundedContinuousLoop(): Unit {
+    let controller = WindowAnimationTestController()
+    let window = CjguiComposableUiWindow(controller)
+    @Assert(window.start(), true)
+    @Assert(window.refresh(), true)
+    let key = "semantic:anim-panel"
+    let slow = CjguiComposableUiAnimationSpec.tween(durationMs: 5000)
+    @Assert(window.animateNodeOpacity(key, 0.5, spec: slow, atTime: MonoTime.now()), true)
+
+    let probe = WindowMotionTickProbe()
+    probe.window = Some(window)
+    probe.key = key
+    probe.reArmLimit = 3
+    window.setMotionTickHandler(Some({ nowMs => probe.tick(nowMs) }))
+
+    // 每次推进回调一次；回调内续挂同一身份的新补间，活动状态延续。
+    for (attempt in 0..3) {
+        @Assert(window.advanceAnimations(atTime: MonoTime.now()), true)
+    }
+    @Assert(probe.calls, 3)
+    @Assert(probe.reArmOk, true)
+    @Assert(probe.lastNowMs >= 0.0, true)
+    @Assert(window.hasActiveAnimations(), true)
+
+    // 移除回调后不再回调；活动通道仍可正常推进。
+    window.setMotionTickHandler(None)
+    let calls = probe.calls
+    let _ = window.advanceAnimations(atTime: MonoTime.now())
+    @Assert(probe.calls, calls)
+    window.close()
+}
+
+@Test
+func windowMotionTickHandlerSilentWhenIdlePausedOrReduced(): Unit {
+    let controller = WindowAnimationTestController()
+    let window = CjguiComposableUiWindow(controller)
+    @Assert(window.start(), true)
+    @Assert(window.refresh(), true)
+    let key = "semantic:anim-panel"
+    let probe = WindowMotionTickProbe()
+    probe.window = Some(window)
+    probe.key = key
+    window.setMotionTickHandler(Some({ nowMs => probe.tick(nowMs) }))
+
+    // 无活动通道：静止帧不回调。
+    let _ = window.advanceAnimations(atTime: MonoTime.now())
+    @Assert(probe.calls, 0)
+
+    let slow = CjguiComposableUiAnimationSpec.tween(durationMs: 5000)
+    @Assert(window.animateNodeOpacity(key, 0.5, spec: slow, atTime: MonoTime.now()), true)
+    // 暂停：不推进、不回调。
+    window.setAnimationsPaused(true)
+    @Assert(window.advanceAnimations(atTime: MonoTime.now()), false)
+    @Assert(probe.calls, 0)
+    window.setAnimationsPaused(false)
+
+    // 减少动态效果：通道直接收敛到终值，不回调。
+    @Assert(window.setReduceMotionEnabled(true), true)
+    @Assert(window.advanceAnimations(atTime: MonoTime.now()), false)
+    @Assert(probe.calls, 0)
+    window.setReduceMotionEnabled(false)
+    window.close()
+}
+
+@Test
+func windowMotionTickHandlerStopsAfterClose(): Unit {
+    let controller = WindowAnimationTestController()
+    let window = CjguiComposableUiWindow(controller)
+    @Assert(window.start(), true)
+    @Assert(window.refresh(), true)
+    let key = "semantic:anim-panel"
+    let probe = WindowMotionTickProbe()
+    probe.window = Some(window)
+    probe.key = key
+    window.setMotionTickHandler(Some({ nowMs => probe.tick(nowMs) }))
+    let slow = CjguiComposableUiAnimationSpec.tween(durationMs: 5000)
+    @Assert(window.animateNodeOpacity(key, 0.5, spec: slow, atTime: MonoTime.now()), true)
+    @Assert(window.advanceAnimations(atTime: MonoTime.now()), true)
+    @Assert(probe.calls, 1)
+
+    // 关闭后推进直接拒绝，不再回调；回调引用随窗口销毁清除。
+    window.close()
+    @Assert(window.advanceAnimations(atTime: MonoTime.now()), false)
+    @Assert(probe.calls, 1)
+}

@@ -7,6 +7,8 @@
 package cjgui
 
 import std.collection.*
+import std.sync.*
+import cjgui_shared_operation_core.*
 
 public let CJGUI_UI_DOCUMENT_ACTION_SAVE = "UI_DOC_SAVE"
 public let CJGUI_UI_DOCUMENT_ACTION_PREVIEW = "UI_DOC_PREVIEW"
@@ -15,6 +17,8 @@ public let CJGUI_UI_DOCUMENT_ACTION_CANCEL = "UI_DOC_CANCEL"
 public let CJGUI_UI_DOCUMENT_ACTION_RESTORE = "UI_DOC_RESTORE"
 public let CJGUI_UI_DOCUMENT_ACTION_OPEN = "UI_DOC_OPEN"
 public let CJGUI_UI_DOCUMENT_ACTION_SAVE_AS = "UI_DOC_SAVE_AS"
+public let CJGUI_UI_DOCUMENT_ACTION_UNDO = "UI_DOC_UNDO"
+public let CJGUI_UI_DOCUMENT_ACTION_REDO = "UI_DOC_REDO"
 
 /// One stable command/node fact. `nodeOffset` is relative to a MANUAL
 /// workspace's container id; scoped workspaces do not use it (their nodes
@@ -55,6 +59,10 @@ public class CjguiUiDocumentWorkspace {
         this.semanticPrefixValue = semanticPrefix
         this.titleValue = title
         this.scopedValue = None
+        if (session.historyEnabled()) {
+            let issue = surface.attachUiDocumentWorkspace(this)
+            if (issue.size > 0) { throw IllegalArgumentException(issue) }
+        }
     }
 
     /// Normal scoped mount: the caller supplies ONE identity scope; command
@@ -74,6 +82,10 @@ public class CjguiUiDocumentWorkspace {
         this.semanticPrefixValue = CjguiUiDocumentWorkspace.scopedSemanticPrefix(child)
         this.titleValue = title
         this.scopedValue = Some(child)
+        if (session.historyEnabled()) {
+            let issue = surface.attachUiDocumentWorkspace(this)
+            if (issue.size > 0) { throw IllegalArgumentException(issue) }
+        }
     }
 
     /// Machine command prefix from the canonical scope path. The transform
@@ -139,8 +151,59 @@ public class CjguiUiDocumentWorkspace {
         return result
     }
 
+    private static func addressableEntries(): ArrayList<CjguiUiDocumentWorkspaceEntry> {
+        let result = CjguiUiDocumentWorkspace.entries()
+        result.add(CjguiUiDocumentWorkspaceEntry(CJGUI_UI_DOCUMENT_ACTION_UNDO, "撤销界面改动", "undo", 14))
+        result.add(CjguiUiDocumentWorkspaceEntry(CJGUI_UI_DOCUMENT_ACTION_REDO, "重做界面改动", "redo", 15))
+        return result
+    }
+
+    // Disabled legacy workspaces retain their original five visible actions.
+    private func mountedEntries(): ArrayList<CjguiUiDocumentWorkspaceEntry> {
+        return if (sessionValue.historyEnabled()) { CjguiUiDocumentWorkspace.addressableEntries() }
+            else { CjguiUiDocumentWorkspace.entries() }
+    }
+
+    public func historyState(): CjguiUiDocumentHistoryState { return sessionValue.historyState(surfaceValue) }
+
+    /// Public facts and human action availability share this session snapshot.
+    public func historyPayload(): String {
+        let state = historyState()
+        let undo = if (state.undoReason.size == 0) { "-" } else {
+            CjguiSharedOperationFrame.encodeUtf8Hex(state.undoReason) }
+        let redo = if (state.redoReason.size == 0) { "-" } else {
+            CjguiSharedOperationFrame.encodeUtf8Hex(state.redoReason) }
+        let boundary = if (state.boundaryReason.size == 0) { "-" } else {
+            CjguiSharedOperationFrame.encodeUtf8Hex(state.boundaryReason) }
+        return "UI_DOCUMENT_HISTORY 1\nSUPPORTED 1\nENABLED ${state.enabled}\n" +
+            "SURFACE_ID ${state.surfaceIdentity}\nACCEPTED_VERSION ${state.acceptedVersion}\n" +
+            "ACCEPTED_DIGEST ${if (state.acceptedDigest.size > 0) { state.acceptedDigest } else { "-" }}\n" +
+            "HISTORY_EPOCH ${state.epoch}\nHEAD_VERSION ${state.headVersion}\n" +
+            "CAN_UNDO ${state.canUndo}\nCAN_REDO ${state.canRedo}\n" +
+            "UNDO_DEPTH ${state.undoDepth}\nREDO_DEPTH ${state.redoDepth}\n" +
+            "RETAINED_BYTES ${state.retainedSerializedBytes}\nTRANSACTION_LIMIT ${state.maximumTransactions}\n" +
+            "BYTE_LIMIT ${state.maximumSerializedBytes}\nPENDING_TOKEN ${state.pendingToken}\n" +
+            "PENDING_ACTION ${if (state.pendingAction.size > 0) { state.pendingAction } else { "none" }}\n" +
+            "UNDO_REASON_HEX ${undo}\nREDO_REASON_HEX ${redo}\nBOUNDARY_REASON_HEX ${boundary}\nEND"
+    }
+
+    public func handleHistoryAction(action: String, expectedVersion: Int64,
+        expectedDigest: String, expectedEpoch!: Int64 = -1): CjguiUiDocumentSessionResult {
+        return sessionValue.historyAction(surfaceValue, action, expectedVersion, expectedDigest,
+            expectedEpoch: expectedEpoch)
+    }
+
+    public func resetHistory(expectedVersion: Int64, expectedDigest: String): CjguiUiDocumentSessionResult {
+        return sessionValue.resetHistory(surfaceValue, expectedVersion, expectedDigest)
+    }
+
+    public func closeHistory(): Unit {
+        sessionValue.closeHistory(surfaceValue)
+        surfaceValue.detachUiDocumentWorkspace(this)
+    }
+
     public func commandId(action: String): String {
-        for (entry in CjguiUiDocumentWorkspace.entries()) {
+        for (entry in CjguiUiDocumentWorkspace.addressableEntries()) {
             if (entry.action == action) {
                 return "${commandPrefixValue}.${entry.suffix}"
             }
@@ -157,7 +220,7 @@ public class CjguiUiDocumentWorkspace {
     /// MANUAL constructor only: numeric button node id. A scoped workspace
     /// has no numeric id before the accepted scene resolves its identities.
     public func nodeId(action: String): Int64 {
-        for (entry in CjguiUiDocumentWorkspace.entries()) {
+        for (entry in CjguiUiDocumentWorkspace.addressableEntries()) {
             if (entry.action == action) {
                 return nodeBaseValue + entry.nodeOffset
             }
@@ -176,7 +239,7 @@ public class CjguiUiDocumentWorkspace {
     public func nodeReference(action: String): CjguiComposableUiNodeReference {
         match (scopedValue) {
             case Some(scope) =>
-                for (entry in CjguiUiDocumentWorkspace.entries()) {
+                for (entry in CjguiUiDocumentWorkspace.addressableEntries()) {
                     if (entry.action == action) {
                         return CjguiComposableUiNodeReference.scoped(scope, entry.suffix)
                     }
@@ -196,7 +259,7 @@ public class CjguiUiDocumentWorkspace {
     /// never answer the same command id, and a bare action token
     /// (`UI_DOC_SAVE`) is not a command id for either branch.
     public func ownsCommand(commandId: String): Bool {
-        for (suffix in ["save", "preview", "confirm", "cancel", "restore", "open", "save-as"]) {
+        for (suffix in ["save", "preview", "confirm", "cancel", "restore", "open", "save-as", "undo", "redo"]) {
             if (commandId == "${commandPrefixValue}.${suffix}") {
                 return true
             }
@@ -205,7 +268,7 @@ public class CjguiUiDocumentWorkspace {
     }
 
     public func handleCommand(commandId: String): ?CjguiUiDocumentSessionResult {
-        for (entry in CjguiUiDocumentWorkspace.entries()) {
+        for (entry in CjguiUiDocumentWorkspace.addressableEntries()) {
             if (commandId == "${commandPrefixValue}.${entry.suffix}") {
                 return handleAction(entry.action)
             }
@@ -242,7 +305,7 @@ public class CjguiUiDocumentWorkspace {
     /// re-deriving entries -> commands.
     public func commandDeclarations(menuGroup!: String = "File"): ArrayList<CjguiComposableUiCommand> {
         let result = ArrayList<CjguiComposableUiCommand>()
-        for (entry in CjguiUiDocumentWorkspace.entries()) {
+        for (entry in mountedEntries()) {
             let state = actionState(entry.action)
             let enabled = match (state) {
                 case Some(value) => value.enabled
@@ -268,7 +331,7 @@ public class CjguiUiDocumentWorkspace {
     /// stays the public action name; the command id is the routing key.
     public func commandMetadata(resourceId: Int64): ArrayList<CjguiCommandToolbarMetadata> {
         let result = ArrayList<CjguiCommandToolbarMetadata>()
-        for (entry in CjguiUiDocumentWorkspace.entries()) {
+        for (entry in mountedEntries()) {
             let state = actionState(entry.action)
             let reason = match (state) {
                 case Some(value) => value.disabledReason
@@ -329,7 +392,7 @@ public class CjguiUiDocumentWorkspace {
     /// `CJGUICOMMAND:` activation action instead and route through
     /// `ownsCommand`/`handleCommand`.
     public func isAction(actionName: String): Bool {
-        for (entry in CjguiUiDocumentWorkspace.entries()) {
+        for (entry in CjguiUiDocumentWorkspace.addressableEntries()) {
             if (entry.action == actionName) {
                 return true
             }
@@ -341,6 +404,9 @@ public class CjguiUiDocumentWorkspace {
     /// preview followed by the ordinary confirm; it never silently reports a
     /// merge as a full restore.
     public func handleAction(actionName: String): ?CjguiUiDocumentSessionResult {
+        if (actionName == CJGUI_UI_DOCUMENT_ACTION_UNDO || actionName == CJGUI_UI_DOCUMENT_ACTION_REDO) {
+            return Some(sessionValue.performHistoryAction(surfaceValue, actionName))
+        }
         if (actionName == CJGUI_UI_DOCUMENT_ACTION_SAVE) {
             return Some(sessionValue.save(surfaceValue))
         }
@@ -410,7 +476,7 @@ public class CjguiUiDocumentWorkspace {
             -1, CjguiComposableUiStyle(gap: 6),
             layoutSpec: Some(CjguiComposableUiLayoutSpec(CJGUI_COMPOSABLE_UI_LAYOUT_WRAP, rowGap: 4)),
             identity: Some(scope.local("actions")))
-        for (entry in CjguiUiDocumentWorkspace.entries()) {
+        for (entry in mountedEntries()) {
             let state = actionState(entry.action)
             let enabled = match (state) {
                 case Some(value) => value.enabled
@@ -460,7 +526,7 @@ public class CjguiUiDocumentWorkspace {
         container.add(cjguiComposableText(nodeBaseValue + 1, "${semanticPrefixValue}-title", titleValue, titleStyle))
         let bar = cjguiComposableWrap(nodeBaseValue + 2, "${semanticPrefixValue}-actions",
             CjguiComposableUiStyle(gap: 6), rowGap: 4)
-        for (entry in CjguiUiDocumentWorkspace.entries()) {
+        for (entry in mountedEntries()) {
             let state = actionState(entry.action)
             let enabled = match (state) {
                 case Some(value) => value.enabled
@@ -539,6 +605,30 @@ public class CjguiUiDocumentWorkspace {
 /// window close; this guard only settles document facts honestly and offers
 /// the ordinary save / discard / cancel actions. It never writes business
 /// data, never applies a business draft, and never invents a path.
+private class CjguiUiDocumentCloseDiscardFact {
+    let surfaceIdentity: Int64
+    let version: Int64
+    let digest: String
+    let path: String
+    let savedDigest: String
+    let savedBaseline: Int64
+
+    init(surfaceIdentity: Int64, state: CjguiUiDocumentSessionState) {
+        this.surfaceIdentity = surfaceIdentity
+        this.version = state.acceptedVersion
+        this.digest = state.acceptedDigest
+        this.path = state.path
+        this.savedDigest = state.savedDigest
+        this.savedBaseline = state.savedBaseline
+    }
+
+    func matches(surfaceIdentity: Int64, state: CjguiUiDocumentSessionState): Bool {
+        return surfaceIdentity > 0 && this.surfaceIdentity == surfaceIdentity && state.mode == "idle" &&
+            version == state.acceptedVersion && digest == state.acceptedDigest && path == state.path &&
+            savedDigest == state.savedDigest && savedBaseline == state.savedBaseline
+    }
+}
+
 public class CjguiUiDocumentCloseGuard {
     private let workspaces = ArrayList<CjguiUiDocumentWorkspace>()
     /// ONE-SHOT: the user chose "discard UI changes and close". Unsaved UI
@@ -546,6 +636,7 @@ public class CjguiUiDocumentCloseGuard {
     /// refuses; the flag is consumed by the next report so a later close after
     /// a cancelled business policy cannot silently discard again.
     private var discardUnsavedOnce = false
+    private let discardFacts = ArrayList<CjguiUiDocumentCloseDiscardFact>()
 
     public init() {}
 
@@ -558,7 +649,18 @@ public class CjguiUiDocumentCloseGuard {
     }
 
     public func discardUnsaved(): Unit {
+        discardFacts.clear()
+        for (workspace in workspaces) {
+            discardFacts.add(CjguiUiDocumentCloseDiscardFact(workspace.surface().uiDocumentSurfaceIdentity(),
+                workspace.session().stateFor(workspace.surface())))
+        }
         discardUnsavedOnce = true
+    }
+
+    /// Revoke a pending discard when the close intent is cancelled or fails.
+    public func cancelDiscard(): Unit {
+        discardUnsavedOnce = false
+        discardFacts.clear()
     }
 
     /// Settles submitted tickets through their own surfaces, cancels
@@ -568,13 +670,22 @@ public class CjguiUiDocumentCloseGuard {
     /// visible settlement is an explicit refusal to leave, never a silent
     /// rollback.
     public func settleAndReport(): String {
-        let discardUnsaved = discardUnsavedOnce
-        discardUnsavedOnce = false
+        return reportClose(consumeDiscard: true)
+    }
+
+    /// Inspect one participant of an application-wide close without consuming
+    /// its decision before the other participants have been checked.
+    public func inspectAndReport(): String {
+        return reportClose(consumeDiscard: false)
+    }
+
+    private func reportClose(consumeDiscard!: Bool): String {
         for (workspace in workspaces) {
             let state = workspace.session().stateFor(workspace.surface())
             if (state.mode == "submitted") {
                 let settled = workspace.finish()
                 if (settled.reason == "ui_document_pending" || settled.reason == "ui_document_ticket_mismatch") {
+                    cancelDiscard()
                     return "${workspace.title()}：界面载入仍在结算" +
                         "（${settled.reason}），请稍后重试或取消关闭"
                 }
@@ -589,11 +700,24 @@ public class CjguiUiDocumentCloseGuard {
         for (workspace in workspaces) {
             let state = workspace.session().stateFor(workspace.surface())
             if (state.mode == "mismatch") {
+                cancelDiscard()
                 return "${workspace.title()}：界面会话与区域身份不符（ui_document_surface_mismatch）"
             }
         }
-        if (discardUnsaved) {
-            return ""
+        if (discardUnsavedOnce) {
+            var valid = discardFacts.size == workspaces.size
+            if (valid) {
+                for (index in 0..workspaces.size) {
+                    let workspace = workspaces[index]
+                    if (!discardFacts[index].matches(workspace.surface().uiDocumentSurfaceIdentity(),
+                        workspace.session().stateFor(workspace.surface()))) {
+                        valid = false
+                        break
+                    }
+                }
+            }
+            if (!valid || consumeDiscard) { cancelDiscard() }
+            if (valid) { return "" }
         }
         for (workspace in workspaces) {
             let decision = workspace.closeDecision()
@@ -629,14 +753,87 @@ public class CjguiUiDocumentCloseGuard {
             } else {
                 let path = pathFor(workspace)
                 if (path.size == 0) {
+                    cancelDiscard()
                     return "ui_document_path_empty"
                 }
                 workspace.session().saveAs(workspace.surface(), path)
             }
             if (!result.applied) {
+                cancelDiscard()
                 return result.reason
             }
         }
         return ""
+    }
+}
+
+/// Experimental provider adapter for an existing UI-document workspace.
+/// Custom/handwritten consumers and the standard generated region share this
+/// mount and protocol projection. The workspace/session remains the sole
+/// history owner; this adapter has no history, candidate queue or writer.
+public class CjguiUiDocumentHistoryAccess {
+    private let surfaceValue: CjguiUiDocumentSurface
+    private let lock = Mutex()
+    private var workspaceValue: ?CjguiUiDocumentWorkspace = None
+
+    public init(surface: CjguiUiDocumentSurface) { surfaceValue = surface }
+
+    public static func capabilitiesPayload(described: String): String {
+        return described[0..described.size - 3] +
+            "UI_DOCUMENT_HISTORY version=1 supported=1 stability=experimental scope=session\nEND"
+    }
+
+    public func attach(workspace: CjguiUiDocumentWorkspace): String {
+        if (workspace.surface().uiDocumentSurfaceIdentity() != surfaceValue.uiDocumentSurfaceIdentity()) {
+            return "ui_document_surface_mismatch"
+        }
+        if (!workspace.historyState().enabled) { return "ui_document_history_disabled" }
+        return synchronized(lock) {
+            if (let Some(previous) <- workspaceValue) {
+                if (refEq(previous.session(), workspace.session()) &&
+                    previous.semanticPrefix() == workspace.semanticPrefix()) { return "" }
+                return "ui_document_workspace_already_attached"
+            }
+            workspaceValue = Some(workspace)
+            ""
+        }
+    }
+
+    public func detach(workspace: CjguiUiDocumentWorkspace): Unit {
+        synchronized(lock) {
+            if (let Some(previous) <- workspaceValue) {
+                if (refEq(previous.session(), workspace.session())) { workspaceValue = None }
+            }
+        }
+    }
+
+    public func payload(): String {
+        let workspace = synchronized(lock) { workspaceValue }
+        if (let Some(value) <- workspace) { return value.historyPayload() }
+        let reason = CjguiSharedOperationFrame.encodeUtf8Hex("ui_document_history_disabled")
+        return "UI_DOCUMENT_HISTORY 1\nSUPPORTED 1\nENABLED false\n" +
+            "SURFACE_ID ${surfaceValue.uiDocumentSurfaceIdentity()}\nCAN_UNDO false\nCAN_REDO false\n" +
+            "UNDO_REASON_HEX ${reason}\nREDO_REASON_HEX ${reason}\nEND"
+    }
+
+    public func submit(action: String, expectedVersion: Int64, expectedDigest: String,
+        surfaceIdentity: Int64, historyEpoch: Int64): CjguiSharedOperationGeneratedUiSubmit {
+        let before = surfaceValue.acceptedUiDocumentVersion()
+        if (surfaceIdentity != surfaceValue.uiDocumentSurfaceIdentity()) {
+            return CjguiSharedOperationGeneratedUiSubmit(false, "ui_document_surface_mismatch", "", before, before)
+        }
+        let workspace = synchronized(lock) { workspaceValue }
+        let value = match (workspace) {
+            case Some(mounted) => mounted
+            case None => return CjguiSharedOperationGeneratedUiSubmit(false, "ui_document_history_disabled", "", before, before)
+        }
+        let result = value.handleHistoryAction(action, expectedVersion, expectedDigest, expectedEpoch: historyEpoch)
+        return CjguiSharedOperationGeneratedUiSubmit(result.submitted, result.reason, "", before,
+            surfaceValue.acceptedUiDocumentVersion(), sceneAccepted: false,
+            // The submitted plan owns this version. A later candidate cannot
+            // lend its current version to this operation's receipt.
+            candidateVersion: if (result.submitted) { result.version } else { 0 },
+            candidateToken: result.token,
+            receipt: if (result.token > 0) { CjguiGeneratedUiStructureHolder.receiptForToken(result.token) } else { "none" })
     }
 }

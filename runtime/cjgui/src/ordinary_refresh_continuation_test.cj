@@ -25,7 +25,7 @@ private class OrdinaryRefreshContinuationController <: CjguiComposableUiControll
 @When[os == "macOS"]
 @Test
 func ordinaryPacketBudgetYieldSchedulesReadyOwnerWork(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = OrdinaryRefreshContinuationController()
         let window = CjguiComposableUiWindow(controller)
         let budget = CjguiOwnerTurnBudget()

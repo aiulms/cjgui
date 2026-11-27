@@ -53,8 +53,16 @@ private func themeRoleMix(a: CjguiComposableUiColor, b: CjguiComposableUiColor, 
 }
 
 private func themeRoleInteraction(base: CjguiComposableUiStyle, accent: CjguiComposableUiColor,
-    surface: CjguiComposableUiColor, foreground: CjguiComposableUiColor, selectable!: Bool = false): CjguiComposableUiInteractionStyle {
+    surface: CjguiComposableUiColor, foreground: CjguiComposableUiColor, selectable!: Bool = false,
+    disabledForeground!: ?CjguiComposableUiColor = None): CjguiComposableUiInteractionStyle {
     let soft = themeRoleMix(surface, accent, 0.12)
+    // 禁用底色是 surface，不是 base.background：禁用文字必须与 surface 对比，
+    // 而不是与 accent 底对比。主动作传入的 foreground 是 accent 上的文字色，
+    // 直接拿它混 surface 会得到≈surface 的不可读文字，所以允许单独指定禁用墨色。
+    let disabledInk = match (disabledForeground) {
+        case Some(value) => value
+        case None => foreground
+    }
     return CjguiComposableUiInteractionStyle(
         // Normal is the declared base: a local geometry override cannot repaint
         // a secondary command as primary, and switching palettes is one value.
@@ -67,8 +75,8 @@ private func themeRoleInteraction(base: CjguiComposableUiStyle, accent: CjguiCom
         selected: CjguiComposableUiPaintStyle(background: Some(soft), textColor: Some(accent)),
         checked: CjguiComposableUiPaintStyle(background: Some(soft), textColor: Some(accent)),
         disabled: CjguiComposableUiPaintStyle(background: Some(surface),
-            textColor: Some(themeRoleMix(surface, foreground, 0.44)),
-            border: Some(themeRoleMix(surface, foreground, 0.14)), borderWidth: Some(1)))
+            textColor: Some(themeRoleMix(surface, disabledInk, 0.44)),
+            border: Some(themeRoleMix(surface, disabledInk, 0.14)), borderWidth: Some(1)))
 }
 
 /// A small desktop vocabulary on the existing Theme, NamedStyle and BoundStyle
@@ -95,7 +103,7 @@ extend CjguiComposableUiTheme {
             CjguiComposableUiStyle(textColor: ink, fontSize: 20.0, fontWeight: 600),
             CjguiComposableUiStyle(textColor: muted, fontSize: 13.0), input, primary, secondaryAction: secondary,
             inputInteraction: themeRoleInteraction(input, accent, panel, ink),
-            primaryActionInteraction: themeRoleInteraction(primary, ink, panel, paper),
+            primaryActionInteraction: themeRoleInteraction(primary, ink, panel, paper, disabledForeground: Some(ink)),
             secondaryActionInteraction: themeRoleInteraction(secondary, accent, panel, ink))
     }
 
@@ -152,7 +160,7 @@ extend CjguiComposableUiTheme {
                 primaryAction.textColor
             } else {
                 heading.textColor
-            }), purpose: "Desktop command")
+            }, disabledForeground: Some(heading.textColor)), purpose: "Desktop command")
     }
 
     public func fieldStyle(): CjguiComposableUiNamedStyle {

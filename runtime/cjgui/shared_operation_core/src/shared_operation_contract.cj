@@ -359,6 +359,28 @@ public interface CjguiSharedOperationWindowProjectionTargetProvider {
     func windowProjectionForTarget(target: String): ?CjguiSharedOperationWindowProjection
 }
 
+/// Optional additive facet for an application that owns multiple live
+/// generated-UI targets. A target is an opaque application token; transport
+/// never substitutes the foreground/last-selected target. Legacy single-target
+/// providers remain valid and use the existing targetless entry points.
+public interface CjguiSharedOperationTargetedGeneratedUiProvider {
+    /// One `TARGET <token> <logical-name> <window> <region>` line per live
+    /// binding. Empty means no live target (not an empty success catalog).
+    func uiTargetsPayload(): String
+    func targetedCapabilitiesPayload(target: String): String
+    func targetedStructurePayload(target: String): String
+    func targetedSubmitStructure(target: String, candidatePayload: String,
+        expectedVersion: Int64): CjguiSharedOperationGeneratedUiSubmit
+    func targetedCandidateTicketPayload(target: String, token: Int64): String
+    /// Resolve ONE live target to its complete generated-UI provider. When the
+    /// application supplies this facet, the transport forwards fields,
+    /// instances, snapshots, changes, sections and UI-document history through
+    /// the SAME provider implementation that renders and settles the target's
+    /// scene; the application must not answer those operations with a second
+    /// protocol. None means the target is unknown or already retired.
+    func targetedResolve(target: String): ?CjguiSharedOperationGeneratedUiProvider { None }
+}
+
 /// Application-owned generated-UI structure provider. The payload encoding is
 /// chosen by the application/framework pair; the connection bounds and
 /// forwards it, and never interprets structure or business state itself.
@@ -387,10 +409,21 @@ public interface CjguiSharedOperationGeneratedUiProvider {
         let _ = instanceKey
         return ""
     }
+    /// Experimental. A provider with rebindable instances should check this
+    /// authorized owner against the accepted binding while reading its fields.
+    func fieldsPayload(instanceKey: String, authorizedOwner!: Int64): String {
+        let _ = authorizedOwner
+        return fieldsPayload(instanceKey)
+    }
     /// The same projection addressed by the instance's accepted owner id.
     func fieldsPayloadForOwner(ownerResourceId: Int64): String {
         let _ = ownerResourceId
         return ""
+    }
+    /// Experimental. Opaque field payload and whether multiple distinct
+    /// accepted instance keys match this owner, resolved in one provider read.
+    func readFieldsForOwner(ownerResourceId: Int64): (String, Bool) {
+        return (fieldsPayloadForOwner(ownerResourceId), false)
     }
     /// Accepted owner target bound to one instance key, or -1 when unknown.
     /// The transport uses it only to authorize a per-instance read.
@@ -605,6 +638,9 @@ public class CjguiSharedOperationWindowWorkload {
     public let textLayoutPreparations: Int64
     public let imageDecodeStarts: Int64
     public let reusableResourceBytes: Int64
+    /// "none" means no observed attempt. "accepted" published the result and
+    /// "unchanged" found no change to publish. "rejected" records a refusal
+    /// and "cancelled" records an attempt retired before acceptance.
     public let lastAttemptResult: String
     public let lastAttemptNodeWrites: Int64
     public let lastAttemptNodeClones: Int64
@@ -630,6 +666,12 @@ public class CjguiSharedOperationWindowWorkload {
     public static func disabled(): CjguiSharedOperationWindowWorkload {
         return CjguiSharedOperationWindowWorkload("disabled", -1, -1, -1, -1, -1, -1, -1,
             "none", -1, -1, -1, -1, -1)
+    }
+
+    func hasKnownLastAttemptResult(): Bool {
+        return lastAttemptResult == "none" || lastAttemptResult == "accepted" ||
+            lastAttemptResult == "rejected" || lastAttemptResult == "unchanged" ||
+            lastAttemptResult == "cancelled"
     }
 
     public func factsPayload(): String {
@@ -863,6 +905,89 @@ public class CjguiSharedOperationWindowProgress {
 /// in separately rather than paying to build a complete window projection.
 public interface CjguiSharedOperationWindowProgressProvider {
     func windowProgress(): CjguiSharedOperationWindowProgress
+}
+
+/// One accepted layout node. Parent indices refer to the accepted preorder,
+/// with -1 for a root. Text and bindings retain their original field boundaries.
+public class CjguiSharedOperationUiStructureNode {
+    public let nodeId: Int64
+    public let kind: Int64
+    public let parentIndex: Int64
+    public let semanticId: String
+    public let label: String
+    public let value: String
+    public let fieldId: String
+    public let actionName: String
+    public let operationActionName: String
+    public let operationResourceId: Int64
+    public let resourceId: Int64
+    public let displayValueRole: String
+    public let gap: Int64
+    public let padding: Int64
+    public let x: Int64
+    public let y: Int64
+    public let width: Int64
+    public let height: Int64
+    public let enabled: Bool
+    public let readOnly: Bool
+
+    public init(nodeId: Int64, kind: Int64, parentIndex!: Int64, semanticId!: String, label!: String,
+        value!: String, fieldId!: String, actionName!: String, operationActionName!: String,
+        operationResourceId!: Int64, resourceId!: Int64, displayValueRole!: String, gap!: Int64,
+        padding!: Int64, x!: Int64, y!: Int64, width!: Int64, height!: Int64, enabled!: Bool, readOnly!: Bool) {
+        this.nodeId = nodeId
+        this.kind = kind
+        this.parentIndex = parentIndex
+        this.semanticId = semanticId
+        this.label = label
+        this.value = value
+        this.fieldId = fieldId
+        this.actionName = actionName
+        this.operationActionName = operationActionName
+        this.operationResourceId = operationResourceId
+        this.resourceId = resourceId
+        this.displayValueRole = displayValueRole
+        this.gap = gap
+        this.padding = padding
+        this.x = x
+        this.y = y
+        this.width = width
+        this.height = height
+        this.enabled = enabled
+        this.readOnly = readOnly
+    }
+}
+
+/// Facts from one accepted scene. The supplied nodes are a bounded prefix
+/// of the preorder. totalCount includes any nodes beyond that prefix.
+public class CjguiSharedOperationUiStructureSnapshot {
+    public let sceneVersion: Int64
+    public let sceneValid: Bool
+    public let totalCount: Int64
+    private let nodes: Array<CjguiSharedOperationUiStructureNode>
+
+    public init(sceneVersion: Int64, sceneValid: Bool, totalCount: Int64,
+        nodes: ArrayList<CjguiSharedOperationUiStructureNode>) {
+        this.sceneVersion = sceneVersion
+        this.sceneValid = sceneValid
+        this.totalCount = totalCount
+        this.nodes = nodes.toArray()
+    }
+
+    public func nodeCount(): Int64 { return nodes.size }
+    public func nodeAt(index: Int64): CjguiSharedOperationUiStructureNode { return nodes[index] }
+}
+
+/// Optional read-only provider for the same accepted scene used by the window.
+public interface CjguiSharedOperationUiStructureProvider {
+    /// Historical pipe-separated rows for providers implementing the bare request.
+    func uiStructureDump(): String
+
+    /// Return the accepted preorder prefix, up to maxNodes, without refreshing
+    /// the window or touching domain state. Legacy providers may omit this method.
+    func uiStructureSnapshot(maxNodes: Int64): ?CjguiSharedOperationUiStructureSnapshot {
+        return None
+    }
 }
 
 /// One explicitly exposed accepted position target. The CAS token is opaque to

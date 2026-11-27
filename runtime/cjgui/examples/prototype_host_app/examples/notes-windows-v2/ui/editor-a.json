@@ -1,0 +1,25 @@
+{
+  "format": "cjgui.ui-document",
+  "format_version": 1,
+  "requirements": {
+    "actions": [
+      "APPLY_DRAFT"
+    ],
+    "components": [
+      "action",
+      "label",
+      "textInput",
+      "vertical"
+    ],
+    "fields": [
+      "body"
+    ],
+    "fonts": [],
+    "image_resources": [],
+    "runtime_compositions": [],
+    "styles": []
+  },
+  "structure": "GENERATED_UI_STRUCTURE 1\nNODE 0 ai-root vertical\nPROPERTY 0 ai-root gap 8\nPROPERTY 0 ai-root padding 10\nPROPERTY 0 ai-root growX 1\nNODE 1 ai-title label\nPROPERTY 1 ai-title text AI 续编：冷启动后\nPROPERTY 1 ai-title style caption\nNODE 1 ai-body textInput field=body\nPROPERTY 1 ai-body label 正文\nPROPERTY 1 ai-body style input\nPROPERTY 1 ai-body growX 1\nPROPERTY 1 ai-body fixedHeight 30\nPROPERTY 1 ai-body labelVisible false\nNODE 1 ai-apply action action=APPLY_DRAFT\nPROPERTY 1 ai-apply label 应用\nPROPERTY 1 ai-apply style primary_action\nPROPERTY 1 ai-apply fixedWidth 88\nEND",
+  "structure_format": 1,
+  "structure_sha256": "a5c9696bd19af54a9d1b8de7cfc976b724790b3ad29e6488c5bc6b337546a7ae"
+}

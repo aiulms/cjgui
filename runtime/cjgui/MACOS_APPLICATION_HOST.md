@@ -318,6 +318,42 @@ owner 后，宿主在原无刷新事件泵的尾部消费该窗口的 deferred w
 当前回调完成，选区及精确编辑范围仍进入原 owner 队列；多行／呈现正文沿用安装源票据。
 
 <a id="business-work-sessions"></a>
+## 窗口绑定的系统选文件（Experimental）
+
+在窗口的 owner 回合内调用 `CjguiComposableUiWindow.beginFileChoice(onCompleted)`，为已经打开的 macOS 窗口呈现单文件系统面板。返回 `CjguiFileChoiceStart.Pending` 后 owner 继续运行。面板终结时唤醒原 owner，回调在它的正常窗口泵中只收到一次 `Selected(path)`、`Cancelled` 或 `Failed(reason)`。同窗请求在完成并交付前独占，重复调用返回 `Failed("busy")`。窗口退役会取消未交付的请求并移除回调。
+
+未就绪窗口返回 `window_not_ready`。其他平台的已打开窗口返回 `unsupported_platform`。选中结果只提供系统返回的绝对路径，打开、格式与大小校验、保存和外部授权由应用处理。此接口与既有同步目录选择接口各自独立。
+
+`CjguiComposableUiWindow.beginSaveFileChoice(suggestedName, onCompleted)` 是同范围的异步新文件目标选择。Open 和 Save 使用同一窗口槽和结果类型，直到交付或退役才可再申请。可传空名称采用系统默认值，或传最多 255 个 UTF-8 字节的文件名。面板完成后，应用继续负责文件写入和权限。纯文本工作区可调用 `saveFirstDocumentFromHuman(documentId, path, maximumBytes: ...)`，在首次写入成功后绑定原文档。
+
+## 从 Finder 打开文档（Experimental）
+
+在普通 runner 使用的 `cjgui_macos_app.sh` 中声明该应用能打开的文档类型。
+同一组 UTI 使用一个 Finder 类型名称。下面是 UTF-8 纯文本文档示例。
+
+```zsh
+CJGUI_MACOS_APP_DOCUMENT_TYPE_NAME='UTF-8 文本'
+CJGUI_MACOS_APP_DOCUMENT_CONTENT_TYPES=(public.plain-text)
+```
+
+runner 将类型写入签名前的 `CFBundleDocumentTypes`。角色为 `Editor`，
+排序为 `Alternate`。用户可以明确选择该应用打开文档。省略类型时，继续使用原包配置。
+应用若声明 `public.plain-text`，仍须验证自己实际支持的编码和大小。
+[Apple 的文档类型属性](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundledocumenttypes)
+
+普通 AppKit launcher 在运行前安装文档接收入口。冷启动早到的请求与运行中的请求按顺序
+暂存，入队会唤醒正常 owner 回合。已有宿主委托继续由嵌入方持有。应用指定一个 owner
+在文档工作区和目标窗口就绪后，调用 `cjguiMacosTakeDocumentOpenRequest()` 至返回 `None`，
+并在后续 owner 回合继续取用。
+
+- `File(path)` 提供已复制的本地绝对路径。应用用原有打开操作决定如何验证、绑定和保存。
+- `Rejected(reason)` 表示路径无效、路径超出 4096 字节，或待处理队列已满。队列最多保留
+  32 项，满时按序通知一次拒绝。应用应显示原因并保留现有文档。
+
+共享文档消费者以同一 owner 处理 Finder 与窗口选择器，用现有文件绑定读取 UTF-8，
+沿用 8 MiB 交互限额。只有用户或应用的既有授权流程才能让外部协作端操作资源。
+[共享文档示例](examples/shared_document_window_app/README.md)
+
 ## 可选业务工作会话（Experimental）
 
 `CjguiComposableUiWorkSession(path, schema, maximumBytes, validatePayload)` 为应用选择的业务载荷提供
@@ -369,6 +405,17 @@ public interface CjguiComposableUiCurrentCommandAvailabilityProvider {
         target: CjguiComposableUiLayoutNode): ?Bool
 }
 ```
+
+`CjguiMacosApplication` 未配置 `exitDecisionProvider` 时，原生 ⌘Q／Quit 进入应用的退出请求流程。
+`requestApplicationExit()` 返回 `false`，窗口和连接保持可用。需要由宿主处理保存、放弃或取消决策时，
+显式传入 provider（见下文单窗示例与[开发预览快速开始](preview/MACOS_DEVELOPER_QUICKSTART.md)的多窗示例）。
+
+未配置 provider 的单窗 `CjguiMacosApplicationHost` 保留消费方管理的退出意图。正常泵送后，应用可用
+`window().consumeApplicationExitRequest()` 领取一次意图，按业务许可调用 `host.requestClose()`，
+或在自己完成授权决策后调用 `host.close()`。在应用作出决定之前，窗口与连接保持可用。
+原生有 key 窗口时将意图投递给该窗。无 key 窗口时，仅在该 Host 是唯一生命周期所有者时
+交给同一消费入口。多个所有者且无 key 时意图继续待决。有 provider 的 Host 由现有应用退出流程裁决。
+所有宿主退休并完成清理后，AppKit 可按正常无所有者路径退出。
 
 退出仍经过原有 Bool 请求／业务许可边界。`CjguiMacosApplication.requestApplicationExit(): Bool` 表示提出或推进退出意图；
 `CjguiMacosApplicationExitDecisionProvider.requestApplicationExit(): Bool` 是应用给该意图的许可。任一都不表示窗口已经关闭。

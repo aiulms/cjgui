@@ -32,7 +32,7 @@ private class OrdinaryHostBudgetController <: CjguiComposableUiController {
 @When[os == "macOS"]
 @Test
 func ordinaryHostOwnsDefaultRoundAndBorrowsActiveCallerRound(): Unit {
-    cjguiMacosOwnerTest({ => ordinaryHostOwnsDefaultRoundAndBorrowsActiveCallerRoundBody() })
+    cjguiMacosOwnerTestOrDirect({ => ordinaryHostOwnsDefaultRoundAndBorrowsActiveCallerRoundBody() })
 }
 
 private func ordinaryHostOwnsDefaultRoundAndBorrowsActiveCallerRoundBody(): Unit {
@@ -88,7 +88,7 @@ private class OrdinaryBudgetThrowObserver <: CjguiMacosApplicationPostRefreshObs
 @When[os == "macOS"]
 @Test
 func ordinaryBudgetExceptionsAndSupportedWindowReopen(): Unit {
-    cjguiMacosOwnerTest({ => ordinaryBudgetExceptionsAndSupportedWindowReopenBody() })
+    cjguiMacosOwnerTestOrDirect({ => ordinaryBudgetExceptionsAndSupportedWindowReopenBody() })
 }
 
 private func ordinaryBudgetExceptionsAndSupportedWindowReopenBody(): Unit {
@@ -163,7 +163,7 @@ private func ordinaryBudgetExceptionsAndSupportedWindowReopenBody(): Unit {
 @When[os == "macOS"]
 @Test
 func ordinarySingleHostDefaultBudgetAndFinalClose(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = OrdinaryHostBudgetController()
         let host = CjguiMacosApplicationHost(controller, configuration:
             CjguiMacosApplicationWindowConfiguration("single host budget",400u32,300u32))

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "kind": "windows-mixed-form",
+  "sdk": "__CJGUI_SDK_RELATIVE__",
+  "sdkManifestSha256": "__CJGUI_SDK_MANIFEST_SHA256__",
+  "frameworkOptimization": 0,
+  "readyMarker": "CJGUI_APP_READY",
+  "closedMarker": "CJGUI_APP_CLOSED",
+  "evidence": true
+}

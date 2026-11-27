@@ -197,6 +197,10 @@ public class CjguiCompositeElementBinding {
     public let instanceOwnerTargetResourceId: Int64
     public let bindingResourceId: Int64
     public let editorKind: String
+    // The accepted kind of a plain runtime TEXT slot. Custom composites and
+    // choice presentations keep their existing event routes.
+    let runtimeTextNodeKind: Int64
+    let fieldReadOnly: Bool
     public let presetValue: String
     /// role action: the declared action and whether the owner currently allows it.
     public let actionName: String
@@ -243,7 +247,8 @@ public class CjguiCompositeElementBinding {
                 draftBoolean!: Bool = false, ownerAvailable!: Bool = true,
                 blockedReason!: String = "", projectionText!: String = "",
                 projectionSource!: String = "", selectBinding!: ?CjguiSelectFieldBinding = None,
-                choiceOptions!: ArrayList<CjguiSelectOption> = ArrayList<CjguiSelectOption>()) {
+                choiceOptions!: ArrayList<CjguiSelectOption> = ArrayList<CjguiSelectOption>(),
+                runtimeTextNodeKind!: Int64 = -1, fieldReadOnly!: Bool = false) {
         this.instanceKey = instanceKey
         this.instanceIncarnation = instanceIncarnation
         this.elementKey = elementKey
@@ -258,6 +263,8 @@ public class CjguiCompositeElementBinding {
         this.instanceOwnerTargetResourceId = instanceOwnerTargetResourceId
         this.bindingResourceId = bindingResourceId
         this.editorKind = editorKind
+        this.runtimeTextNodeKind = runtimeTextNodeKind
+        this.fieldReadOnly = fieldReadOnly
         this.presetValue = presetValue
         this.actionName = actionName
         this.actionEnabled = actionEnabled

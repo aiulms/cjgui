@@ -35,7 +35,7 @@ private class ReadyContinuationController <: CjguiComposableUiController {
 @When[os == "macOS"]
 @Test
 func macosReadyPaintIsConsumedAtExistingWaitTailBeforeReturningToCaller(): Unit {
-    cjguiMacosOwnerTest({ => macosReadyPaintIsConsumedAtExistingWaitTailBeforeReturningToCallerBody() })
+    cjguiMacosOwnerTestOrDirect({ => macosReadyPaintIsConsumedAtExistingWaitTailBeforeReturningToCallerBody() })
 }
 
 private func macosReadyPaintIsConsumedAtExistingWaitTailBeforeReturningToCallerBody(): Unit {

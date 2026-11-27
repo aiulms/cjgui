@@ -1,0 +1,29 @@
+{
+  "format": "cjgui.ui-document",
+  "format_version": 1,
+  "requirements": {
+    "actions": [
+      "APPLY_DRAFT",
+      "CANCEL_DRAFT"
+    ],
+    "components": [
+      "action",
+      "horizontal",
+      "label",
+      "textInput",
+      "vertical"
+    ],
+    "fields": [
+      "body",
+      "status",
+      "title"
+    ],
+    "fonts": [],
+    "image_resources": [],
+    "runtime_compositions": [],
+    "styles": []
+  },
+  "structure": "GENERATED_UI_STRUCTURE 1\nNODE 0 readonly-root vertical\nPROPERTY 0 readonly-root padding 12\nPROPERTY 0 readonly-root gap 12\nPROPERTY 0 readonly-root growX 1\nPROPERTY 0 readonly-root growY 1\nNODE 1 readonly-title-label label\nPROPERTY 1 readonly-title-label text 只读投影 B\nPROPERTY 1 readonly-title-label style heading\nNODE 1 field-title textInput field=title\nPROPERTY 1 field-title label 标题\nPROPERTY 1 field-title style input\nPROPERTY 1 field-title growX 1\nNODE 1 field-body textInput field=body\nPROPERTY 1 field-body label 正文\nPROPERTY 1 field-body style input\nPROPERTY 1 field-body growX 1\nNODE 1 field-status textInput field=status\nPROPERTY 1 field-status label 状态\nPROPERTY 1 field-status style input\nPROPERTY 1 field-status growX 1\nNODE 1 readonly-actions horizontal\nPROPERTY 1 readonly-actions gap 8\nPROPERTY 1 readonly-actions alignX end\nPROPERTY 1 readonly-actions growX 1\nNODE 2 readonly-action-cancel action action=CANCEL_DRAFT\nPROPERTY 2 readonly-action-cancel label 取消\nPROPERTY 2 readonly-action-cancel style secondary_action\nPROPERTY 2 readonly-action-cancel fixedWidth 96\nNODE 2 readonly-action-apply action action=APPLY_DRAFT\nPROPERTY 2 readonly-action-apply label 应用\nPROPERTY 2 readonly-action-apply style primary_action\nPROPERTY 2 readonly-action-apply fixedWidth 96\nEND",
+  "structure_format": 1,
+  "structure_sha256": "042edf51170bff325e33b1c2bc123ac29fc7946c1a2f9bb39aadd645b12f7c39"
+}

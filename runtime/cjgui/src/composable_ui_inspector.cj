@@ -9,6 +9,7 @@ public class CjguiComposableUiInspectorPanel <: CjguiComposableUiController {
     private var source: ?CjguiComposableUiWindow
     private var snapshotValue: ?CjguiComposableUiDiagnosticSnapshot = None
     private var selected: ?CjguiComposableUiDiagnosticNode = None
+    private var selectedTextLayout: ?CjguiComposableUiDiagnosticTextLayout = None
     private var filtered: ?CjguiComposableUiFilteredListSource = None
     private var listState = CjguiComposableUiVirtualListState()
     private var revision: Int64 = 1
@@ -90,6 +91,7 @@ public class CjguiComposableUiInspectorPanel <: CjguiComposableUiController {
         let _ = window.clearDiagnosticOverlay(overlayOwnerKey)
         snapshotValue = Some(page)
         selected = None
+        selectedTextLayout = None
         listState = CjguiComposableUiVirtualListState()
         let projection = CjguiComposableUiFilteredListSource(CjguiInspectorRows(page), {item => item.title})
         let _ = projection.setQuery(query)
@@ -344,6 +346,9 @@ public class CjguiComposableUiInspectorPanel <: CjguiComposableUiController {
                     "resource=${node.resourceId} field=${node.fieldId}\naction=${node.actionName} owner=${node.ownerTargetResourceId} incarnation=${node.semanticIncarnation}",
                     body))
             detail.add(cjguiComposableText(19, "inspector-style", "${node.styleSummary}", body))
+            if (let Some(textLayout) <- selectedTextLayout) {
+                detail.add(cjguiComposableText(120, "inspector-text-layout", textLayout.summary(), body))
+            }
             if (let Some(layout) <- node.layout) {
                 detail.add(cjguiComposableText(119, "inspector-constraints",
                     "声明 / 父内容区\n${layout.constraintSummary()}\n状态 ${layout.stateSummary()}", body))
@@ -439,6 +444,13 @@ public class CjguiComposableUiInspectorPanel <: CjguiComposableUiController {
                             if (node.sceneIndex == event.node.resourceId && event.node.semanticId ==
                                 CjguiInspectorRows.semantic(page, node)) {
                                 selected = Some(node)
+                                selectedTextLayout = None
+                                if (node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
+                                    if (let Some(window) <- source) {
+                                        selectedTextLayout = Some(window.diagnosticTextLayout(node,
+                                            page.sessionIdentity, page.acceptedSceneVersion))
+                                    }
+                                }
                                 listState.setSelectedKey("${node.sceneIndex}")
                                 let _ = highlight();
                                 revision += 1

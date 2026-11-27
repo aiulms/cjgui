@@ -224,7 +224,7 @@ private func assertWidePacketFullValueReads(window: CjguiComposableUiWindow, con
 @When[os == "macOS"]
 @Test
 func mixedKind9WidePacketRetriesSameCandidateWithinEightNodePackets(): Unit {
-    cjguiMacosOwnerTest({=> mixedKind9WidePacketBody()})
+    cjguiMacosOwnerTestOrDirect({=> mixedKind9WidePacketBody()})
 }
 
 private func mixedKind9WidePacketBody(): Unit {

@@ -11,6 +11,7 @@
 package cjgui
 
 import std.collection.*
+import std.time.*
 
 // A horizontal parent's cross axis is controlled by alignment. `growY`
 // alone does not turn the scroll area's 120-point intrinsic height into the
@@ -175,17 +176,32 @@ private class HomeDuplicateController <: CjguiComposableUiController {
     }
 }
 
+// Refresh requests a candidate; ordinary host turns settle preparation and
+// present, so the refusal fact is read after the turn that services it.
+private func settleDuplicateRefusalTurns(window: CjguiComposableUiWindow, until: () -> Bool): Int64 {
+    var turns: Int64 = 0
+    let deadline = MonoTime.now() + 5 * Duration.second
+    while (window.isOpen() && !until() && turns < 240 && MonoTime.now() < deadline) {
+        let _ = CjguiComposableUiWindowTurnScheduler.pumpWithoutExternal(window)
+        turns += 1
+    }
+    return turns
+}
+
 @Test
 func duplicateScrollContentIsNamedRefusalThroughTheWindowPath(): Unit {
     let controller = HomeDuplicateController()
     let window = CjguiComposableUiWindow(controller)
     @Assert(window.start(), true)
-    @Assert(window.refresh(), true)
+    let _ = window.refresh()
+    let _ = settleDuplicateRefusalTurns(window, {=> window.windowProgress().acceptedSceneVersion >= 1})
+    @Assert(window.windowProgress().acceptedSceneVersion >= 1, true)
     @Assert(window.windowProgress().lastNativeFailure, "none")
     @Assert(window.acceptedSceneNodes().size > 0, true)
 
     controller.markDuplicate()
     let _ = window.refresh()
+    let _ = settleDuplicateRefusalTurns(window, {=> window.windowProgress().lastNativeFailure != "none"})
     // Named refusal in the progress fact: the defect can be diagnosed from the
     // window alone, without reading stdout or re-running the layout by hand.
     @Assert(window.windowProgress().lastNativeFailure, "duplicate_node_id")

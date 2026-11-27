@@ -1,6 +1,6 @@
 # 仓颉问题判定、上游倒推与贡献账本
 
-最后更新：2026-10-28
+最后更新：2026-11-18
 
 性质：toolchain issue ledger / upstream feedback loop / contribution evidence / recheck list
 状态：生效中  
@@ -505,6 +505,32 @@ Hello, clang
 - 本地兼容处理：同一DFS先从末槽明确读取String name与Int64 phase，再删槽且不消费remove返回的tuple；未知引用、真环、finished/visiting集合及整批拒绝保旧契约保持。[独立函数前后文本、局部补丁与输入身份](../../runtime/cjgui/artifacts/ds51-normal-workspace-delivery-20261024/section-18-20261028/shared-graph/)保留。Mac原先可通过，不制造Mac RED；H真实失败按原身份复用，Mac定向检查不冒充OHOS修复。
 - 复现/验证入口：`verify_cjpm_mac_testing_link.py --runtime <DS私有9e输入> --source-lock <shared-graph/source-lock.json> --output <shared-graph/mac-check> --filter '*compositionGraphFrame*'`，同时复用既有嵌套图合法/拒绝检查。H只重放函数hunk，随后须证明目标core真实重编、故障机器码取值路径改变及原单叶子/正常组合消费；本项未由DS运行OHOS。
 - 移除条件：新工具链/目标核心在不依赖该绕行的原最小图函数上恢复name/phase取值，并经同目标机器码与标准入口反例确认；未取得此前保留等价绕行。第一新目标若失败保原件交指导，不扩大优化级矩阵、跳过环或永久App副本。
+
+### CJ-20261110-001：OHOS CLI 缺少 Cangjie 启用环境，旧 daemon 保留未启用状态
+
+- 状态：`RESOLVED_LOCAL_ENVIRONMENT`（schema/sync 及新工程冷建）；本次 schema 拒绝没有编译器或插件安装损坏的证据，未对外提交。
+- 版本：本机 Cangjie SDK `26.0.0.105`、`@ohos/cangjie-build-support` `7.0.821`、CJGUI SDK `20261110l-final`。完整构建终态与候选身份见[恢复记录](../../work/harmonyos-port-20261109/REPORT.md#schema-recovery-20261110)。
+- 现象：新工程真实 sync 报 `buildOption.cangjieOptions` 非法；热缓存曾掩盖该失败。重开 IDE 后裸 CLI 仍复现，不足以归因为需要重装 DevEco/Cangjie。
+- 责任边界：实际插件的 `isPluginEnabled()` 要求有效 `DEVECO_CANGJIE_PATH`（目录带 `oh-uni-package.json`/`uni-package.json`），或 `DEVECO_CANGJIE_PLUGIN_ENABLED=true`；否则 `handleSchema()` 主动走禁用分支。旧项目 daemon 的实际启动环境无二者，后续给 CLI 补路径仍失败。
+- 可区分结果：同一工程不改配置，裸 CLI 与仅补路径但复用旧 daemon 均失败；携正确 SDK 路径的 `--sync --no-daemon` 成功；只停该工程旧 daemon 后，携同一路径启动正常 daemon，真实 sync 成功。原件：[命令/退出码](../../work/harmonyos-port-20261109/evidence/schema-recovery-20261110/fresh-daemon-sync.json)、[环境观测](../../work/harmonyos-port-20261109/evidence/schema-recovery-20261110/daemon-environment-observations.json)。
+- 处理：使用同版 SDK 的 `tools/build-and-run.sh`，它已加载正确 `env.sh`。必须直跑 CLI 时先加载同版环境；错误环境已启动的项目 daemon 只做一次项目级停止并在正确环境重启。不修改系统配置、插件或 schema，不清全局缓存，不绕过校验。此为正确调用方式，不是新增框架 workaround。
+- 反馈：`a278ae72a34940deb976a6e8a23be0ac`，根目录 `work/harmonyos-port-20261109/evidence/feedback/`。后续 SDK/插件升级改变启用契约时再按实际版本复查；该结果不覆盖既有 llc 崩溃或物理设备验收。
+
+### CJ-20261111-001：Windows 1.1.3 运行库模块枚举在最小程序启动时 AV
+
+- 状态：`UPSTREAM_FIX_LOCAL_1_1_5_VERIFIED`（工具链启动与四入口 hello/cjpm）；CJGUI 正常消费的完整结果见[本轮报告](../../work/windows-physical-20261111/REPORT.md)，不从 hello 推断 GUI 已完成。
+- 平台：物理 x64 Windows 11 Pro 26300；官方 Windows 1.1.3 ZIP SHA-256 `8bb65499c1b30271eaca422568bc9537677bd25debd8f5208e780a22c917da72`。最小程序可编译，但 exe 与 `cjpm --version` 都在 main 前以 `0xc0000005` 退出；干净 PATH、SSH 与交互会话均复现。
+- 证据：GDB 捕获 `msvcrt!wcslen` 的 RCX=`0x620026`，调用方 `MapleRuntime::WinModuleManager::ReadWinModuleAtInit`；[原始堆栈](../../work/windows-physical-20261111/evidence/runtime-wcslen-trace.txt)、[官方源码核对](../../work/windows-physical-20261111/evidence/runtime-upstream/RESULT.md)。1.1.3 源使用 PEB 首模块作为终止值，可能把链表哨兵当模块；与[上游 #2](https://github.com/cangjielanguage/cangjie_runtime/issues/2) 的错误地址和路径一致。本机未单独证明 Windows 结构布局变化，源码标签与发行二进制的精确构建对应亦未确认。
+- 上游：1.1 分支 [dc0c8b5e](https://github.com/cangjielanguage/cangjie_runtime/commit/dc0c8b5e9611853d582b2488f299b1d9dd119d6e) 改为有失败/容量检查的 `EnumProcessModules`；1.1.5 标签含该修复。本轮未发外部 issue、未二进制打补丁或混装运行库。
+- 处理：用户明确授权仅 Windows 并置并切换官方 1.1.5，ZIP SHA-256 `28b72a653ebe206ee03d3fe1d521cdd8dc319d2e5912d6f5bc76f61c1b4f8739`。Mac 1.1.3 基线、Windows 原 1.1.3 安装与失败原件保留；[四入口证据与带冲突检查的回退方法](../../work/windows-physical-20261111/evidence/global-sdk/RESULT.md)。此选择是完整官方版本切换，不是 CJGUI 公共语义 workaround。
+
+<a id="cj-20261118-001"></a>
+### CJ-20261118-001 macOS 新文件发布存在并发覆盖窗口
+
+- 状态为 `UPSTREAM_SUSPECTED / LOCAL_COMPATIBILITY_WORKAROUND`。实测范围为本机 macOS arm64、Cangjie 1.1.3 cjnative。
+- 同一个拦截器在实际发布调用前创建目标。旧 `std.fs.rename(overwrite:false)` 仍调用普通 rename，正文文件和界面文档各自覆盖了竞争字节并报告保存成功。界面文档同时切换关联并清除 dirty。原失败二进制、实际目标内容和调用证据随阶段保留。[正文反例](../../work/prototype-public-observation-20261114/r66-first-document-save/tests/race-red.log) · [界面文档反例](../../work/prototype-public-observation-20261114/r67-generated-action-shortcuts/safety/red/run-result.json)
+- 两个消费者共用 `cjguiPublishNewFile(Path, Path)`。macOS 的新目标在同一文件系统用 `renamex_np(RENAME_EXCL)` 发布。相同测试保住竞争者的 16 字节，界面文档保留原路径、摘要和 dirty。已有目标的协作基线比较继续使用原替换边界。非 macOS 发布仍沿现有 stdlib 调用，其原子性待各平台验证。[通过原件](../../work/prototype-public-observation-20261114/r67-generated-action-shortcuts/safety/green/run-result.json)
+- 移除时须在升级后的本机工具链用原竞争时序直接验证标准库调用。正文和界面文档均需拒绝冲突、保住竞争字节及原绑定，无竞争的新目标保存仍需通过。关联反馈为正文 `6376d27617bd42fdab29e376294efed3` 和界面文档 `c7a154888b6949cba06ed477a1beed2c`。
 
 ## 8. 不进入本账本的问题
 

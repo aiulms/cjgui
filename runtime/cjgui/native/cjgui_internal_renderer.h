@@ -130,7 +130,11 @@ typedef enum CjguiInternalRendererStatus {
     // An extended private style run has an unknown tag or malformed fields.
     // No candidate using it may become accepted or fall back to ordinary runs.
     CJGUI_INTERNAL_RENDERER_STYLE_RUN_INVALID = 36,
-    CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR = 99
+    CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR = 99,
+    // The caller-supplied output buffer was too small for the chosen path.
+    CJGUI_INTERNAL_RENDERER_BUFFER_TOO_SMALL = 100,
+    // A user-assistance bridge call received a null/empty required argument.
+    CJGUI_INTERNAL_RENDERER_INVALID_ARGUMENT = 101
 } CjguiInternalRendererStatus;
 
 // Lifecycle / event kinds returned by pumpEvent.
@@ -424,6 +428,14 @@ typedef struct CjguiInternalRendererDiagnosticNodeGeometry {
     uint32_t flags;
     uint32_t reserved;
 } CjguiInternalRendererDiagnosticNodeGeometry;
+
+typedef struct CjguiInternalRendererDiagnosticTextLayout {
+    uint64_t sceneVersion;
+    uint64_t frameIndex;
+    double contentX, contentY, contentWidth, contentHeight;
+    uint32_t lineCount;
+    uint32_t ellipsized;
+} CjguiInternalRendererDiagnosticTextLayout;
 
 typedef struct CjguiInternalRendererDiagnosticResources {
     uint64_t sceneVersion;
@@ -1124,8 +1136,12 @@ CjguiInternalRendererStatus cjgui_internal_renderer_parked_text_input_focus(uint
 // Returns non-zero only for a pending standard Quit that had no key CJGUI
 // window and has at least one application-lifecycle owner. The Cangjie
 // application layer must establish that it is the unique active owner before
-// consuming it, then acknowledge through complete_application_exit_request.
+// claiming delivery, then acknowledge through complete_application_exit_request.
 uint8_t cjgui_internal_renderer_has_unkeyed_application_exit_request(void);
+
+// macOS only. Takes delivery of the unkeyed intent once while keeping standard
+// Quit coalesced until its Cangjie consumer acknowledges it.
+uint8_t cjgui_internal_renderer_take_unkeyed_application_exit_request(void);
 
 // create(config) -> session token.
 // Returns CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN on failure; status is
@@ -1138,6 +1154,65 @@ uint64_t cjgui_internal_renderer_create(const CjguiInternalRendererConfig *confi
 // The string is consumed during the call; no Cangjie pointer is retained.
 CjguiInternalRendererStatus
 cjgui_internal_renderer_set_window_title(uint64_t session, const char *title);
+
+// Narrow user-assistance bridge (experimental, macOS-only).
+// choose_directory runs a directory NSOpenPanel on the main thread and copies the
+// chosen absolute path (UTF-8, NUL-terminated) into out_path. *out_chosen is 1 when
+// the user confirmed a directory, 0 on cancel. The session argument only gates the
+// call to an alive window's session; no project or model state is touched.
+CjguiInternalRendererStatus
+cjgui_internal_renderer_choose_directory(uint64_t session,
+                                         char *out_path,
+                                         uint32_t capacity,
+                                         uint8_t *out_chosen);
+
+#if defined(__APPLE__)
+// Mac AppKit sheet. Admission and take never wait for the main queue.
+// A live request stays exclusive until taken or retired with its session.
+typedef enum {
+    CJGUI_FILE_CHOICE_NONE = 0,
+    CJGUI_FILE_CHOICE_PENDING = 1,
+    CJGUI_FILE_CHOICE_SELECTED = 2,
+    CJGUI_FILE_CHOICE_CANCELLED = 3,
+    CJGUI_FILE_CHOICE_BUSY = 4,
+    CJGUI_FILE_CHOICE_WINDOW_NOT_READY = 5,
+    CJGUI_FILE_CHOICE_PANEL_FAILED = 6,
+    CJGUI_FILE_CHOICE_INVALID_SELECTION = 7,
+    CJGUI_FILE_CHOICE_PATH_TOO_LONG = 8,
+    CJGUI_FILE_CHOICE_INVALID_SUGGESTED_NAME = 9,
+} CjguiInternalFileChoiceStatus;
+
+#define CJGUI_FILE_CHOICE_PATH_CAPACITY 4096u
+CjguiInternalFileChoiceStatus
+cjgui_internal_renderer_begin_file_choice(uint64_t session, uint64_t *out_request);
+// Shares the Open slot. Copies up to 255 UTF-8 bytes of a basename before
+// returning. Zero bytes let the system provide its default name.
+CjguiInternalFileChoiceStatus
+cjgui_internal_renderer_begin_save_file_choice(uint64_t session, const char *suggested_name,
+                                               uint32_t length, uint64_t *out_request);
+// A selected path is copied as out_length UTF-8 bytes, without a terminator.
+// Terminal states consume this exact request. NONE and PENDING carry no bytes.
+CjguiInternalFileChoiceStatus
+cjgui_internal_renderer_take_file_choice(uint64_t session, uint64_t request,
+                                         char *out_path, uint32_t capacity, uint32_t *out_length);
+
+// The bundled launcher calls this on the main thread before starting AppKit's
+// event loop, when document types were declared by the application.
+void cjgui_internal_renderer_prepare_document_open_requests(void);
+// Cheap, nonconsuming presence check from the application owner.
+uint8_t cjgui_internal_renderer_has_document_open_requests(void);
+// Process-level requests in AppKit delivery order. A positive value copies
+// exactly that many UTF-8 bytes. Zero leaves an empty queue or an undersized
+// caller buffer untouched. Negative values pop a refusal: -1 invalid or
+// nonlocal URL, -2 queue full, -3 path exceeds CJGUI_FILE_CHOICE_PATH_CAPACITY.
+int32_t cjgui_internal_renderer_take_document_open_request(uint8_t *path, uint32_t capacity);
+#endif
+
+// copy_to_pasteboard writes one UTF-8 string to the general pasteboard (cleared
+// first). It is a convenience for handing the generated connection document path
+// to another app; it never reads the pasteboard.
+CjguiInternalRendererStatus
+cjgui_internal_renderer_copy_to_pasteboard(const char *text);
 
 // Opt in to explicit text edit deltas for composable text nodes. When
 // enabled, each human edit is additionally delivered as
@@ -1240,7 +1315,7 @@ enum {
     CJGUI_PREPARATION_STOP_COMPLETE = 0,
     CJGUI_PREPARATION_STOP_CACHE_MISS = 1,
     CJGUI_PREPARATION_STOP_DEADLINE = 2,
-    CJGUI_PREPARATION_STOP_FAILED = 3
+    CJGUI_PREPARATION_STOP_FAILED = 3,
 };
 typedef struct CjguiInternalRendererPreparationOperation {
     uint32_t kind, firstIndex, count, stringCount;
@@ -1490,6 +1565,11 @@ cjgui_internal_renderer_composable_display_progress(
 CjguiInternalRendererStatus
 cjgui_internal_renderer_diagnostic_node_geometry(
     uint64_t session, uint32_t nodeIndex, CjguiInternalRendererDiagnosticNodeGeometry *outGeometry);
+// The exact limited-label painter's node-local point geometry. No TextKit
+// access or additional graph retention at query time.
+CjguiInternalRendererStatus
+cjgui_internal_renderer_diagnostic_text_layout(uint64_t session, uint64_t sceneVersion,
+    uint32_t nodeIndex, uint64_t nodeId, CjguiInternalRendererDiagnosticTextLayout *outLayout);
 CjguiInternalRendererStatus
 cjgui_internal_renderer_diagnostic_resources(
     uint64_t session, CjguiInternalRendererDiagnosticResources *outResources);
@@ -3260,6 +3340,13 @@ cjgui_internal_renderer_pumped_pointer_geometry(uint64_t session,
 CjguiInternalRendererStatus
 cjgui_internal_renderer_focus_composable_node(uint64_t session, uint64_t nodeId);
 
+// macOS ordinary editor selection on an exact accepted node and body.
+// Positions are UTF-16. Success means the proxy read back the requested range.
+CjguiInternalRendererStatus
+cjgui_internal_renderer_locate_composable_multiline(uint64_t session, uint64_t nodeId,
+    int64_t resourceId, uint64_t sceneVersion, const char *expectedValue, uint64_t expectedBytes,
+    uint32_t selectionStart, uint32_t selectionEnd);
+
 // Restores a UTF-16 selection only on the already focused, committed text node
 // and exact current owner value. Returns the composed-character-safe range
 // actually installed in the input proxy; it never changes focus or text.
@@ -3269,6 +3356,20 @@ cjgui_internal_renderer_restore_composable_selection(uint64_t session, uint64_t 
                                                      uint64_t sceneVersion, const char *expectedValue,
                                                      uint32_t selectionStart, uint32_t selectionEnd,
                                                      uint32_t *outSelectionStart, uint32_t *outSelectionEnd);
+
+#if defined(__APPLE__)
+// The macOS page return paths preserve the target document's reading viewport.
+// The first installs an explicit opening selection. The second restores a
+// page bookmark on a proxy that already received focus.
+CjguiInternalRendererStatus
+cjgui_internal_renderer_restore_composable_multiline(uint64_t session, uint64_t nodeId,
+    int64_t resourceId, uint64_t sceneVersion, const char *expectedValue, uint64_t expectedBytes,
+    uint32_t selectionStart, uint32_t selectionEnd);
+CjguiInternalRendererStatus
+cjgui_internal_renderer_restore_composable_page_selection(uint64_t session, uint64_t nodeId,
+    int64_t resourceId, uint32_t nodeKind, uint64_t sceneVersion, const char *expectedValue,
+    uint32_t selectionStart, uint32_t selectionEnd, uint32_t *outSelectionStart, uint32_t *outSelectionEnd);
+#endif
 
 // Windows ordinary-restore paint observation, frozen by the same dispatcher
 // command. facts[10]: request, command, renderer generation, native binding,

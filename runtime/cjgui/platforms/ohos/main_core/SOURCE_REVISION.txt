@@ -1,2 +1,8 @@
-c590b3189803b212d4958011999f33d73ee0214d
-frozen at 2026-10-27T08:25:48Z
+2258623f6c77b77717afd0ae678cf54b12bc87ff
+frozen at 2026-11-10T22:27:48Z
+source=/Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/src
+shared_source=/Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src
+source_state=working-tree-differs
+source_cj=602
+shared_cj=35
+manifest_sha256=81a1a58aee45ed8c92d0507a45438937faafad937c54c1cf888e10dfa13ddb86

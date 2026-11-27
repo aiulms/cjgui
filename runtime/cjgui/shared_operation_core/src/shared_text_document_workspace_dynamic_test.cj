@@ -26,6 +26,98 @@ private func dynamicReplace(workspace: CjguiTextDocumentWorkspace, documentId: I
 }
 
 @Test
+func firstSaveKeepsTheInitiatingOwnerCurrentBodyAndHistory(): Unit {
+    let directory = Directory.createTemp("/tmp")
+    try {
+        let target = directory.join("首份 文档.txt").toString()
+        let next = directory.join("不可改址.txt").toString()
+        let first = CjguiTextDocument(6701, "新文档", "")
+        let other = CjguiTextDocument(6702, "另一份", "原样")
+        let workspace = CjguiTextDocumentWorkspace(ArrayList<CjguiTextDocument>([first, other]))
+        let startedId = workspace.selection().documentId
+        @Assert(workspace.replaceProjectionTextFromHuman(startedId, "草稿").applied, true)
+        @Assert(workspace.selectDocumentFromHuman(6702).applied, true)
+        @Assert(workspace.replaceProjectionTextFromHuman(startedId, "保存时的正文 🌱").applied, true)
+        let prior = workspace.contextSnapshot()
+        let content = first.snapshot()
+        let saved = workspace.saveFirstDocumentFromHuman(startedId, target, maximumBytes: 4096)
+        @Assert(saved.applied, true)
+        @Assert(saved.versionBefore, prior.version)
+        @Assert(saved.versionAfter, prior.version + 1)
+        @Assert(workspace.contextSnapshot().streamIdentity, prior.streamIdentity)
+        @Assert(workspace.selection().documentId, 6702)
+        @Assert(other.snapshot().content, "原样")
+        @Assert(workspace.fileBindingForDocument(6702).isNone(), true)
+        @Assert(first.version(), content.version)
+        @Assert(first.undoDepth(), 2)
+        @Assert(workspace.filePathForDocument(startedId), target)
+        let binding = workspace.fileBindingForDocument(startedId).getOrThrow()
+        @Assert(binding.claimedDocumentId(), startedId)
+        @Assert(binding.persistedState(first.snapshot(), target), "clean")
+        @Assert(String.fromUtf8(File.readFrom(target)), content.content)
+        @Assert(workspace.undoDocumentFromHuman(startedId).applied, true)
+        @Assert(first.snapshot().content, "草稿")
+        @Assert(binding.persistedState(first.snapshot(), target), "dirty")
+        @Assert(String.fromUtf8(File.readFrom(target)), content.content)
+        let alreadyBound = workspace.saveFirstDocumentFromHuman(startedId, next, maximumBytes: 4096)
+        @Assert(alreadyBound.applied, false)
+        @Assert(alreadyBound.reason, "file_already_bound")
+        @Assert(exists(next), false)
+        @Assert(workspace.filePathForDocument(startedId), target)
+    } finally {
+        let _ = removeIfExists(directory, recursive: true)
+    }
+}
+
+@Test
+func firstSaveFailuresLeaveNoAssociationAndRetirementRejectsCompletion(): Unit {
+    let directory = Directory.createTemp("/tmp")
+    try {
+        let occupied = directory.join("later.txt").toString()
+        let missingParent = directory.join("missing").join("file.txt").toString()
+        let free = directory.join("free.txt").toString()
+        let first = CjguiTextDocument(6801, "新文档", "")
+        let workspace = CjguiTextDocumentWorkspace(ArrayList<CjguiTextDocument>([first]))
+        @Assert(workspace.replaceProjectionTextFromHuman(6801, "正文🌱").applied, true)
+        let prior = workspace.contextSnapshot()
+        File.writeTo(occupied, "他方".toArray())
+        let conflict = workspace.saveFirstDocumentFromHuman(6801, occupied, maximumBytes: 4096)
+        @Assert(conflict.applied, false)
+        @Assert(conflict.reason, "save_target_exists")
+        @Assert(String.fromUtf8(File.readFrom(occupied)), "他方")
+        let writeFailure = workspace.saveFirstDocumentFromHuman(6801, missingParent, maximumBytes: 4096)
+        @Assert(writeFailure.applied, false)
+        @Assert(writeFailure.reason, "file_write_failed")
+        let tooLarge = workspace.saveFirstDocumentFromHuman(6801, free, maximumBytes: 3)
+        @Assert(tooLarge.reason, "payload_too_large")
+        @Assert(workspace.fileBindingForDocument(6801).isNone(), true)
+        @Assert(workspace.filePathForDocument(6801), "")
+        @Assert(workspace.contextSnapshot().version, prior.version)
+        @Assert(workspace.selection().documentId, 6801)
+        @Assert(first.snapshot().content, "正文🌱")
+        @Assert(first.version(), 1)
+        @Assert(first.undoDepth(), 1)
+        @Assert(exists(missingParent), false)
+        @Assert(exists(free), false)
+
+        let retry = workspace.saveFirstDocumentFromHuman(6801, free, maximumBytes: 4096)
+        @Assert(retry.applied, true)
+        @Assert(String.fromUtf8(File.readFrom(free)), "正文🌱")
+        @Assert(workspace.openDocumentFromHuman("退役前", "私有").applied, true)
+        let retired = workspace.selection().documentId
+        @Assert(retired != 6801, true)
+        @Assert(workspace.closeDocumentFromHuman(retired).applied, true)
+        let retiredPath = directory.join("retired.txt").toString()
+        let stale = workspace.saveFirstDocumentFromHuman(retired, retiredPath, maximumBytes: 4096)
+        @Assert(stale.reason, "document_closed")
+        @Assert(stale.applied, false)
+        @Assert(exists(retiredPath), false)
+    } finally {
+        let _ = removeIfExists(directory, recursive: true)
+    }
+}
+
+@Test
 func dynamicWorkspaceReopeningTheSameVersionStillRejectsTheOldTarget(): Unit {
     let directory = Directory.createTemp("/tmp")
     let path = directory.join("same-version.txt").toString()

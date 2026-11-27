@@ -54,6 +54,46 @@ private func probeScene(controller: MixedFormController, width: Int64, height: I
     return scene
 }
 
+private func workspaceTestNode(scene: CjguiComposableUiScene, semanticId: String): CjguiComposableUiLayoutNode {
+    for (node in scene.nodes()) {
+        if (node.semanticId == semanticId) {
+            return node
+        }
+    }
+    throw IllegalStateException("workspace node not found: ${semanticId}")
+}
+
+@Test
+func mixedFormViewportBackgroundFollowsThemeAndKeepsNaturalHeight(): Unit {
+    let controller = MixedFormController(PrintPresetDomain())
+    try {
+        let light = probeScene(controller, 1000, 900, 1)
+        @Assert(controller.applyUiEvent(helpEvent(76, "preset-theme", "TOGGLE_THEME")).didApply, true)
+        let dark = probeScene(controller, 1000, 900, 2)
+        for (scene in [light, dark]) {
+            @Assert(scene.layoutError(), "")
+            let viewport = workspaceTestNode(scene, "preset-scroll-row")
+            let content = workspaceTestNode(scene, "preset-root")
+            let scroll = workspaceTestNode(scene, "preset-scroll")
+            @Assert(viewport.bounds.width, 1000)
+            @Assert(viewport.bounds.height, 900)
+            @Assert(scroll.bounds.height, viewport.bounds.height)
+            @Assert(content.bounds.height < scroll.bounds.height, true)
+            let background = viewport.style.background
+            let page = content.style.background
+            @Assert(background.alpha > 0.0, true)
+            @Assert(background.alpha, page.alpha)
+            @Assert(background.red, page.red)
+            @Assert(background.green, page.green)
+            @Assert(background.blue, page.blue)
+        }
+        @Assert(workspaceTestNode(light, "preset-scroll-row").style.background.red !=
+            workspaceTestNode(dark, "preset-scroll-row").style.background.red, true)
+    } finally {
+        controller.closeResources()
+    }
+}
+
 /// The RED scenario from the located event chain: the developer fold is NOT
 /// mounted (default state) and there is NO text focus, yet opening the help
 /// must present the dialog. The old wiring kept the initial anchor manual(101)

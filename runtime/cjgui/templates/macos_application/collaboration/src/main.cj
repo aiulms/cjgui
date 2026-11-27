@@ -11,7 +11,8 @@ private let TASK_RESOURCE_ID: Int64 = 8101
 /// A small normal-window consumer.  Its task content and submitted state are
 /// fields on one CjguiSharedOperationList resource: controller state holds
 /// only presentation revision/status and never a second writable task copy.
-class CollaborationStarterController <: CjguiComposableUiController & CjguiComposableUiSceneRefreshParticipant {
+class CollaborationStarterController <: CjguiComposableUiController & CjguiComposableUiSceneRefreshParticipant &
+    CjguiMacosApplicationExitDecisionProvider {
     private let domain: CjguiSharedOperationList
     private let components: CjguiComposableUiComponentRegistry
     private var revision: Int64 = 1
@@ -24,6 +25,10 @@ class CollaborationStarterController <: CjguiComposableUiController & CjguiCompo
     }
 
     public func uiSceneVersion(): Int64 { return revision + domain.snapshot().version }
+
+    // This starter keeps its task in memory. The Host commits the quit and
+    // retires the connection after the normal owner turn.
+    public func requestApplicationExit(): Bool { return true }
 
     public func buildUi(): CjguiComposableUiNode {
         let theme = CjguiComposableUiTheme.beaconDark()
@@ -153,9 +158,11 @@ main(args: Array<String>): Int64 {
     let domain = CjguiSharedOperationList(ArrayList<CjguiSharedOperationRecord>([
         CjguiSharedOperationRecord(TASK_RESOURCE_ID, "", false)
     ]))
+    let controller = CollaborationStarterController(domain)
     let host = CjguiMacosApplicationHost(
-        CollaborationStarterController(domain),
-        configuration: CjguiMacosApplicationWindowConfiguration("协作任务板", 840u32, 520u32)
+        controller,
+        configuration: CjguiMacosApplicationWindowConfiguration("协作任务板", 840u32, 520u32),
+        exitDecisionProvider: Some(controller)
     )
     let window = host.window()
     let connection = CjguiSharedOperationExternalConnection(domain, authorization(), window)
@@ -170,16 +177,16 @@ main(args: Array<String>): Int64 {
     // A consumer-level close probe uses the same controller decision and
     // Host cleanup as the visible close button. It is intentionally separate
     // from any external client or model claim.
+    try {
+        if (verifiesNormalClose && !host.requestClose()) { return 3 }
+        while (host.isOpen()) { let _ = host.pumpOneTurn() }
+    } finally {
+        host.close()
+    }
+    if (connection.connectionInfo().isSome()) { return 3 }
     if (verifiesNormalClose) {
-        if (!host.requestClose() || host.isOpen() || connection.connectionInfo().isSome()) {
-            host.close()
-            return 3
-        }
         getStdOut().writeln("CJGUI_COLLABORATION_NORMAL_CLOSE endpoint=cleared")
         getStdOut().flush()
-        return 0
     }
-    while (host.isOpen()) { let _ = host.pumpOneTurn() }
-    host.close()
     return 0
 }

@@ -30,8 +30,6 @@ public struct CjguiTextSelectionTicket {
     }
 }
 
-
-
 /// 一次会话编辑的判决结果。`contextEpoch` + `ticket` 一起构成回执身份:代次不同的
 /// 回执不得校准任何当前状态(重绑后 nodeId 可能被复用,身份由代次区分)。
 public class CjguiTextSessionEdit {
@@ -50,8 +48,8 @@ public class CjguiTextSessionEdit {
     /// describe the current proxy. The window must leave that proxy untouched.
     public let proxyRecoveryRequired: Bool
 
-    init(seq: Int64, ticket: Int64, accepted: Bool, versionAfter: Int64, mirrorRevision: Int64,
-        contextEpoch: Int64, reason: String, proxyRecoveryRequired!: Bool = true) {
+    init(seq: Int64, ticket: Int64, accepted: Bool, versionAfter: Int64, mirrorRevision: Int64, contextEpoch: Int64,
+        reason: String, proxyRecoveryRequired!: Bool = true) {
         this.seq = seq
         this.ticket = ticket
         this.accepted = accepted
@@ -75,8 +73,8 @@ public class CjguiPreparedSourceRange {
     private let submitter: (String, Bool, () -> Bool) -> CjguiTextSessionEdit
     private var consumed: Bool = false
 
-    init(contentVersion: Int64, startByte: Int64, endByte: Int64, contextEpoch: Int64,
-        mirrorRevision: Int64, submitter: (String, Bool, () -> Bool) -> CjguiTextSessionEdit) {
+    init(contentVersion: Int64, startByte: Int64, endByte: Int64, contextEpoch: Int64, mirrorRevision: Int64,
+        submitter: (String, Bool, () -> Bool) -> CjguiTextSessionEdit) {
         this.contentVersion = contentVersion
         this.startByte = startByte
         this.endByte = endByte
@@ -90,17 +88,16 @@ public class CjguiPreparedSourceRange {
     /// its edit does not mutate the source proxy before the Sink responds.
     public func replace(text: String, sourceProxyChanged!: Bool = false): CjguiTextSessionEdit {
         if (this.consumed) {
-            return CjguiTextSessionEdit(-1, -1, false, this.contentVersion,
-                this.mirrorRevision, this.contextEpoch, "prepared_range_consumed")
+            return CjguiTextSessionEdit(-1, -1, false, this.contentVersion, this.mirrorRevision, this.contextEpoch,
+                "prepared_range_consumed")
         }
         this.consumed = true
-        return this.submitter(text, sourceProxyChanged, { => true })
+        return this.submitter(text, sourceProxyChanged, {=> true})
     }
-    public func replaceAuthorized(text: String, choiceIsCurrent: () -> Bool,
-        sourceProxyChanged!: Bool = false): CjguiTextSessionEdit {
+    public func replaceAuthorized(text: String, choiceIsCurrent: () -> Bool, sourceProxyChanged!: Bool = false): CjguiTextSessionEdit {
         if (this.consumed) {
-            return CjguiTextSessionEdit(-1, -1, false, this.contentVersion,
-                this.mirrorRevision, this.contextEpoch, "prepared_range_consumed")
+            return CjguiTextSessionEdit(-1, -1, false, this.contentVersion, this.mirrorRevision, this.contextEpoch,
+                "prepared_range_consumed")
         }
         this.consumed = true
         return this.submitter(text, sourceProxyChanged, choiceIsCurrent)
@@ -119,17 +116,22 @@ public class CjguiWholeDocumentSelection {
     private let current: () -> Bool
     private let submitter: (String, Bool) -> CjguiTextSessionEdit
     private var consumed: Bool = false
-    init(version: Int64, total: Int64, context: Int64, revision: Int64, choice: Int64,
-        current: () -> Bool, submitter: (String, Bool) -> CjguiTextSessionEdit) {
-        contentVersion = version; byteLength = total; contextEpoch = context
-        selectionRevision = revision; choiceId = choice
-        this.current = current; this.submitter = submitter
+    init(version: Int64, total: Int64, context: Int64, revision: Int64, choice: Int64, current: () -> Bool,
+        submitter: (String, Bool) -> CjguiTextSessionEdit) {
+        contentVersion = version
+        byteLength = total
+        contextEpoch = context
+        selectionRevision = revision
+        choiceId = choice
+        this.current = current
+        this.submitter = submitter
     }
-    public func isCurrent(): Bool { return current() }
+    public func isCurrent(): Bool {
+        return current()
+    }
     public func replace(text: String, sourceProxyChanged!: Bool = false): CjguiTextSessionEdit {
         if (consumed) {
-            return CjguiTextSessionEdit(-1, -1, false, contentVersion, -1,
-                contextEpoch, "whole_choice_consumed")
+            return CjguiTextSessionEdit(-1, -1, false, contentVersion, -1, contextEpoch, "whole_choice_consumed")
         }
         consumed = true
         return submitter(text, sourceProxyChanged)
@@ -144,8 +146,7 @@ class CjguiTextSessionPending {
     let edit: CjguiTextSessionEdit
     let sourceProxyChanged: Bool
 
-    init(ticket: Int64, baseMirrorRevision: Int64, edit: CjguiTextSessionEdit,
-        sourceProxyChanged!: Bool = true) {
+    init(ticket: Int64, baseMirrorRevision: Int64, edit: CjguiTextSessionEdit, sourceProxyChanged!: Bool = true) {
         this.ticket = ticket
         this.baseMirrorRevision = baseMirrorRevision
         this.edit = edit
@@ -168,21 +169,25 @@ class CjguiSelectionInputMemo {
     let focusByte: Int64
     let replacement: String
     let edit: CjguiTextSessionEdit
-    init(transferId: UInt64, inputId: UInt64, sequence: UInt64, previousSequence: UInt64,
-        expectedVersion: Int64, choiceRevision: Int64, anchorByte: Int64, focusByte: Int64,
-        replacement: String, edit: CjguiTextSessionEdit) {
-        this.transferId = transferId; this.inputId = inputId; this.sequence = sequence
-        this.previousSequence = previousSequence; this.expectedVersion = expectedVersion
-        this.choiceRevision = choiceRevision; this.anchorByte = anchorByte; this.focusByte = focusByte
-        this.replacement = replacement; this.edit = edit
+    init(transferId: UInt64, inputId: UInt64, sequence: UInt64, previousSequence: UInt64, expectedVersion: Int64,
+        choiceRevision: Int64, anchorByte: Int64, focusByte: Int64, replacement: String, edit: CjguiTextSessionEdit) {
+        this.transferId = transferId
+        this.inputId = inputId
+        this.sequence = sequence
+        this.previousSequence = previousSequence
+        this.expectedVersion = expectedVersion
+        this.choiceRevision = choiceRevision
+        this.anchorByte = anchorByte
+        this.focusByte = focusByte
+        this.replacement = replacement
+        this.edit = edit
     }
     func matches(transferId: UInt64, inputId: UInt64, sequence: UInt64, previousSequence: UInt64,
-        expectedVersion: Int64, choiceRevision: Int64, anchorByte: Int64, focusByte: Int64,
-        replacement: String): Bool {
+        expectedVersion: Int64, choiceRevision: Int64, anchorByte: Int64, focusByte: Int64, replacement: String): Bool {
         return this.transferId == transferId && this.inputId == inputId && this.sequence == sequence &&
             this.previousSequence == previousSequence && this.expectedVersion == expectedVersion &&
-            this.choiceRevision == choiceRevision && this.anchorByte == anchorByte &&
-            this.focusByte == focusByte && this.replacement == replacement
+            this.choiceRevision == choiceRevision && this.anchorByte == anchorByte && this.focusByte == focusByte &&
+            this.replacement == replacement
     }
 }
 
@@ -201,9 +206,8 @@ public class CjguiTextSessionMirrorSnapshot {
     public let complete: Bool
     public let pendingReason: String
 
-    init(contextEpoch: Int64, mirrorRevision: Int64, contentVersion: Int64, sourceVersion: Int64,
-        startByte: Int64, sourceByteLength: Int64,
-        text: String, prepared: Bool, complete: Bool, pendingReason: String) {
+    init(contextEpoch: Int64, mirrorRevision: Int64, contentVersion: Int64, sourceVersion: Int64, startByte: Int64,
+        sourceByteLength: Int64, text: String, prepared: Bool, complete: Bool, pendingReason: String) {
         this.contextEpoch = contextEpoch
         this.mirrorRevision = mirrorRevision
         this.contentVersion = contentVersion
@@ -245,9 +249,9 @@ public class CjguiTextSessionRecoveryDraft {
     public let reason: String
     public let cause: String
 
-    init(draftId: Int64, content: String, sourceStartByte: Int64, sourceEndByte: Int64,
-        sourceVersion: Int64, contextEpoch: Int64, compositionId: Int64, token: Int64,
-        bindingIdentity: String, surface: Int64, reason: String, cause: String) {
+    init(draftId: Int64, content: String, sourceStartByte: Int64, sourceEndByte: Int64, sourceVersion: Int64,
+        contextEpoch: Int64, compositionId: Int64, token: Int64, bindingIdentity: String, surface: Int64,
+        reason: String, cause: String) {
         this.draftId = draftId
         this.content = content
         this.sourceStartByte = sourceStartByte
@@ -362,14 +366,12 @@ public class CjguiTextSession {
     /// 独立恢复草稿(见 `CjguiTextSessionRecoveryDraft`);生命周期与活动组合解耦。
     /// 有界队列:每份草稿有稳定身份,A 未处理时 B 的中断**追加**而不是覆盖;
     /// 容量在**接纳下一组合之前**检查(begin 具名拒绝),中断发生后绝不静默丢弃。
-    private var recoveryDrafts: ArrayList<CjguiTextSessionRecoveryDraft> =
-        ArrayList<CjguiTextSessionRecoveryDraft>()
+    private var recoveryDrafts: ArrayList<CjguiTextSessionRecoveryDraft> = ArrayList<CjguiTextSessionRecoveryDraft>()
     private var recoveryDraftSeq: Int64 = 0
     // Separately admitted native caret-prefix inputs. Their UTF-8 bytes and
     // slots stay charged until explicit discard/consume/ownership handoff.
-    private var caretRecoveryDrafts: ArrayList<(CjguiTextSessionRecoveryDraft,
-        InternalRendererCaretRecovery)> = ArrayList<(CjguiTextSessionRecoveryDraft,
-        InternalRendererCaretRecovery)>()
+    private var caretRecoveryDrafts: ArrayList<(CjguiTextSessionRecoveryDraft, InternalRendererCaretRecovery)> = ArrayList<(CjguiTextSessionRecoveryDraft, 
+            InternalRendererCaretRecovery)>()
     private var caretRecoveryBytes: Int64 = 0
     /// 防御性计账:begin 闸门使溢出不可达;若仍发生,最旧草稿被挤出的次数在此
     /// 如实计数(公开可读),绝不静默。
@@ -396,8 +398,7 @@ public class CjguiTextSession {
     private var compositionReanchors: Int64 = 0
 
     private var pending: ArrayList<CjguiTextSessionPending> = ArrayList<CjguiTextSessionPending>()
-    private var selectionInputMemos: ArrayList<CjguiSelectionInputMemo> =
-        ArrayList<CjguiSelectionInputMemo>()
+    private var selectionInputMemos: ArrayList<CjguiSelectionInputMemo> = ArrayList<CjguiSelectionInputMemo>()
     private var selectionInputLastTransferId: UInt64 = 0u64
     private var selectionInputLastSequence: UInt64 = 0u64
     private var selectionInputRetiredId: UInt64 = 0u64
@@ -541,20 +542,53 @@ public class CjguiTextSession {
         return this.window.text()
     }
 
+    // OHOS private producer basis, frozen with the mirror declaration.
+    func ohosInputSourceBasis(): String {
+        let m = this.mirrorSnapshot()
+        if (!m.prepared || !this.bound) {
+            return ""
+        }
+        if (this.selectionStartByte < 0 || this.selectionEndByte < this.selectionStartByte) {
+            return ""
+        }
+        // The owner keeps the directed choice; these bytes only project it.
+        // A collapsed selection has no direction to preserve.
+        let reversed = this.selectionAnchor16 >= 0 && this.selectionFocus16 >= 0 && this.selectionAnchor16 > this
+            .selectionFocus16
+        let anchorByte = if (reversed) {
+            this.selectionEndByte
+        } else {
+            this.selectionStartByte
+        }
+        let focusByte = if (reversed) {
+            this.selectionStartByte
+        } else {
+            this.selectionEndByte
+        }
+        if (let Some(owner) <- this.window.selectionOwner()) {
+            let c = owner.sourceSelectionSnapshot()
+            if (c.version != this.selectionVersion || c.revision != this.selectionRevision || c.anchorByte != anchorByte ||
+                c.focusByte != focusByte) {
+                return ""
+            }
+        }
+        return "${m.contextEpoch},${m.mirrorRevision},${m.contentVersion},${m.sourceVersion},${m.startByte},${m.sourceByteLength}," +
+            "${this.selectionVersion},${this.selectionRevision},${anchorByte},${focusByte}," +
+            "${this.selStart16},${this.selEnd16}"
+    }
+
+    func ohosVerifyPostimage(version: Int64, origin: Int64, text: String): Bool {
+        return this.bound && !this.needsCalibration && !this.compositionActive && this
+            .window
+            .ohosVerifyPostimage(version, origin, text)
+    }
+
     /// Atomically capture the session-owned bounded mirror and the metadata used
     /// to interpret its text. This is a projection snapshot, not document truth.
     public func mirrorSnapshot(): CjguiTextSessionMirrorSnapshot {
-        return CjguiTextSessionMirrorSnapshot(
-            this.contextEpoch,
-            this.mirrorRevision,
-            this.window.contentVersion(),
-            this.window.sourceVersion(),
-            this.window.windowStartByte(),
-            this.window.sourceByteLength(),
-            this.window.text(),
-            this.window.isPrepared(),
-            this.window.isComplete(),
-            this.window.unpreparedReason())
+        return CjguiTextSessionMirrorSnapshot(this.contextEpoch, this.mirrorRevision, this.window.contentVersion(),
+            this.window.sourceVersion(), this.window.windowStartByte(), this.window.sourceByteLength(),
+            this.window.text(), this.window.isPrepared(), this.window.isComplete(), this.window.unpreparedReason())
     }
 
     /// 镜像覆盖的绝对文档字节范围;平台需要判断请求是否越出已准备上下文。
@@ -576,10 +610,8 @@ public class CjguiTextSession {
         let wasVersion = this.window.contentVersion()
         var rebased: ?(Int64, Int64, Int64) = None
         let externalChange = this.window.sourceVersion() != wasVersion
-        if (externalChange && this.selectionVersion >= 0 &&
-            this.selectionStartByte >= 0 && !this.compositionActive) {
-            rebased = this.window.rebaseSelection(this.selectionVersion, this.selectionStartByte,
-                this.selectionEndByte)
+        if (externalChange && this.selectionVersion >= 0 && this.selectionStartByte >= 0 && !this.compositionActive) {
+            rebased = this.window.rebaseSelection(this.selectionVersion, this.selectionStartByte, this.selectionEndByte)
         }
         var changed = this.window.refresh()
         if (changed) {
@@ -598,7 +630,9 @@ public class CjguiTextSession {
                     if (selected.anchorByte >= 0 && selected.focusByte >= 0) {
                         let start = if (selected.anchorByte < selected.focusByte) {
                             selected.anchorByte
-                        } else { selected.focusByte }
+                        } else {
+                            selected.focusByte
+                        }
                         let coverStart = this.window.windowStartByte()
                         let coverEnd = coverStart + cjguiUtf8Length(this.window.text())
                         if (!this.window.isPrepared() || start < coverStart || start > coverEnd) {
@@ -619,8 +653,7 @@ public class CjguiTextSession {
         }
         if (externalChange) {
             if (let Some(mapped) <- rebased) {
-                if (mapped[0] == this.window.contentVersion() &&
-                    this.projectSourceSelection(mapped[1], mapped[2])) {
+                if (mapped[0] == this.window.contentVersion() && this.projectSourceSelection(mapped[1], mapped[2])) {
                     this.selectionVersion = mapped[0]
                     this.selectionStartByte = mapped[1]
                     this.selectionEndByte = mapped[2]
@@ -655,19 +688,34 @@ public class CjguiTextSession {
         }
         let snapshot = this.mirrorSnapshot()
         if (acceptedText == snapshot.text && snapshot.contentVersion == snapshot.sourceVersion) {
+            if (this.selectionVersion >= 0) {
+                if (let Some(chain) <- this.installedRangeChain) {
+                    if (chain.acceptedVersion != snapshot.sourceVersion) {
+                        this.selectionNeedsNativeRestore = true
+                    }
+                }
+            }
             return false
         }
         let start = this.window.windowStartByte()
         let candidate = this.window.peekSource(start, this.window.materializeLimitBytes())
         let currentSourceVersion = this.window.sourceVersion()
-        if (candidate.actualStart != start || candidate.content != acceptedText ||
-            candidate.contentVersion != currentSourceVersion) {
+        if (candidate.actualStart != start || candidate.content != acceptedText || candidate.contentVersion !=
+            currentSourceVersion) {
             // The accepted frame is older than the source. Wait for the scene
             // that publishes the newer bytes; never use the latest source as
             // evidence for this frame.
             return false
         }
-        return this.refreshMirror()
+        let refreshed = this.refreshMirror()
+        if (this.selectionVersion >= 0) {
+            if (let Some(chain) <- this.installedRangeChain) {
+                if (chain.acceptedVersion != this.window.sourceVersion()) {
+                    this.selectionNeedsNativeRestore = true
+                }
+            }
+        }
+        return refreshed
     }
 
     private func invalidateSourceSelection(reason: String): Unit {
@@ -678,8 +726,7 @@ public class CjguiTextSession {
         this.lastReason = reason
     }
 
-    private func retainUnprojectedSourceSelection(version: Int64, startByte: Int64,
-        endByte: Int64, reason: String): Unit {
+    private func retainUnprojectedSourceSelection(version: Int64, startByte: Int64, endByte: Int64, reason: String): Unit {
         this.selectionRevision += 1
         this.selectionVersion = version
         this.selectionStartByte = startByte
@@ -713,8 +760,16 @@ public class CjguiTextSession {
                 let reverse = this.selectionFocus16 < this.selectionAnchor16
                 this.selStart16 = a
                 this.selEnd16 = b
-                this.selectionAnchor16 = if (reverse) { b } else { a }
-                this.selectionFocus16 = if (reverse) { a } else { b }
+                this.selectionAnchor16 = if (reverse) {
+                    b
+                } else {
+                    a
+                }
+                this.selectionFocus16 = if (reverse) {
+                    a
+                } else {
+                    b
+                }
                 return true
             }
         }
@@ -732,9 +787,10 @@ public class CjguiTextSession {
     // Installation provenance has its own frozen basis and does not use this
     // current-mirror proof to reinterpret an older installed range.
     func selectionCoordinatesMatchMirror(): Bool {
-        if (!this.bound || !this.window.isPrepared() ||
-            this.selectionVersion != this.window.contentVersion() ||
-            this.selectionStartByte < 0 || this.selectionEndByte < this.selectionStartByte) { return false }
+        if (!this.bound || !this.window.isPrepared() || this.selectionVersion != this.window.contentVersion() ||
+            this.selectionStartByte < 0 || this.selectionEndByte < this.selectionStartByte) {
+            return false
+        }
         return match (this.window.documentRangeForUtf16(this.selStart16, this.selEnd16 - this.selStart16)) {
             case Some(range) => range[0] == this.selectionStartByte && range[1] == this.selectionEndByte
             case None => false
@@ -743,17 +799,18 @@ public class CjguiTextSession {
 
     public func confirmNativeSelectionRestored(version: Int64, start16: Int64, end16: Int64): Bool {
         if (!this.selectionNeedsNativeRestore || this.needsCalibration || !this.window.isPrepared() ||
-            !this.selectionCoordinatesMatchMirror() ||
-            version != this.selectionVersion ||
-            version != this.window.contentVersion() || start16 != this.selStart16 ||
-            end16 != this.selEnd16) {
+            !this.selectionCoordinatesMatchMirror() || version != this.selectionVersion || version !=
+            this.window.contentVersion() || start16 != this.selStart16 || end16 != this.selEnd16) {
             return false
         }
-        if (!this.window.confirmContentVersion({ =>
-            this.selectionNeedsNativeRestore = false
-            this.lastReason = ""
-            return true
-        })) {
+        if (!this.window.confirmContentVersion(
+            {
+                =>
+                    this.selectionNeedsNativeRestore = false
+                    this.lastReason = ""
+                    return true
+            }
+        )) {
             this.lastReason = "selection_restore_source_stale"
             return false
         }
@@ -784,8 +841,8 @@ public class CjguiTextSession {
     /// 解除校准锁的**唯一**入口:平台在取到新镜像、重新投影并恢复输入代理(含选区)之后,
     /// 带它实际恢复到的上下文代次与镜像修订回来。身份不符即维持锁并具名报告 ——
     /// 用旧世代的恢复回执解开新世代的锁,正是原来"落字但正文没变"的那个形状。
-    public func confirmProxyRestored(contextEpoch: Int64, mirrorRevision: Int64,
-        selectionStart16!: Int64 = -1, selectionEnd16!: Int64 = -1): Bool {
+    public func confirmProxyRestored(contextEpoch: Int64, mirrorRevision: Int64, selectionStart16!: Int64 = -1,
+        selectionEnd16!: Int64 = -1): Bool {
         if (!this.needsCalibration) {
             return true
         }
@@ -798,12 +855,20 @@ public class CjguiTextSession {
             return false
         }
         if (this.selectionNeedsNativeRestore) {
-            let start16 = if (selectionStart16 >= 0) { selectionStart16 } else { this.selStart16 }
-            let end16 = if (selectionEnd16 >= 0) { selectionEnd16 } else { this.selEnd16 }
+            let start16 = if (selectionStart16 >= 0) {
+                selectionStart16
+            } else {
+                this.selStart16
+            }
+            let end16 = if (selectionEnd16 >= 0) {
+                selectionEnd16
+            } else {
+                this.selEnd16
+            }
             let installedSource = this.window.documentRangeForUtf16(start16, end16 - start16)
             let matches = match (installedSource) {
-                case Some(range) => this.selectionVersion == this.window.contentVersion() &&
-                    range[0] == this.selectionStartByte && range[1] == this.selectionEndByte
+                case Some(range) => this.selectionVersion == this.window.contentVersion() && range[0] == this
+                    .selectionStartByte && range[1] == this.selectionEndByte
                 case None => false
             }
             if (!this.calibrationRecalibrated || !matches) {
@@ -811,36 +876,46 @@ public class CjguiTextSession {
                 return false
             }
         }
-        if (!this.window.confirmContentVersion({ =>
-            // Source runs this tiny state change in the same boundary as its
-            // owner-version check. Native work and mirror reads are outside it.
-            this.needsCalibration = false
-            this.calibrationRecalibrated = false
-            // The platform has installed this exact mirror and its actual
-            // selection. The native result, when available, is authoritative;
-            // direct pure-session consumers keep their explicit local range.
-            if (selectionStart16 >= 0 && selectionEnd16 >= selectionStart16) {
-                // 方向端点（anchor/focus）是会话侧状态：原生回执只确认范围。
-                // 若回执范围与当前选择一致，保留既有方向，避免 Shift 扩选在
-                // 代理往返后被折叠（anchor/focus 被 lo/hi 顺序覆盖）。
-                let priorAnchor = this.selectionAnchor16
-                let priorFocus = this.selectionFocus16
-                this.setSelection16(selectionStart16, selectionEnd16)
-                let confirmedLo = if (selectionStart16 <= selectionEnd16) { selectionStart16 } else { selectionEnd16 }
-                let confirmedHi = if (selectionStart16 <= selectionEnd16) { selectionEnd16 } else { selectionStart16 }
-                if (priorAnchor >= confirmedLo && priorAnchor <= confirmedHi &&
-                    priorFocus >= confirmedLo && priorFocus <= confirmedHi &&
-                    priorAnchor != priorFocus) {
-                    this.selectionAnchor16 = priorAnchor
-                    this.selectionFocus16 = priorFocus
-                }
-            } else {
-                this.setSelection16(this.selStart16, this.selEnd16)
+        if (!this.window.confirmContentVersion(
+            {
+                =>
+                    // Source runs this tiny state change in the same boundary as its
+                    // owner-version check. Native work and mirror reads are outside it.
+                    this.needsCalibration = false
+                    this.calibrationRecalibrated = false
+                    // The platform has installed this exact mirror and its actual
+                    // selection. The native result, when available, is authoritative;
+                    // direct pure-session consumers keep their explicit local range.
+                    if (selectionStart16 >= 0 && selectionEnd16 >= selectionStart16) {
+                        // 方向端点（anchor/focus）是会话侧状态：原生回执只确认范围。
+                        // 若回执范围与当前选择一致，保留既有方向，避免 Shift 扩选在
+                        // 代理往返后被折叠（anchor/focus 被 lo/hi 顺序覆盖）。
+                        let priorAnchor = this.selectionAnchor16
+                        let priorFocus = this.selectionFocus16
+                        this.setSelection16(selectionStart16, selectionEnd16)
+                        let confirmedLo = if (selectionStart16 <= selectionEnd16) {
+                            selectionStart16
+                        } else {
+                            selectionEnd16
+                        }
+                        let confirmedHi = if (selectionStart16 <= selectionEnd16) {
+                            selectionEnd16
+                        } else {
+                            selectionStart16
+                        }
+                        if (priorAnchor >= confirmedLo && priorAnchor <= confirmedHi && priorFocus >= confirmedLo &&
+                            priorFocus <= confirmedHi && priorAnchor != priorFocus) {
+                            this.selectionAnchor16 = priorAnchor
+                            this.selectionFocus16 = priorFocus
+                        }
+                    } else {
+                        this.setSelection16(this.selStart16, this.selEnd16)
+                    }
+                    this.selectionNeedsNativeRestore = false
+                    this.lastReason = ""
+                    return true
             }
-            this.selectionNeedsNativeRestore = false
-            this.lastReason = ""
-            return true
-        })) {
+        )) {
             this.lastReason = "restore_source_stale"
             return false
         }
@@ -872,62 +947,109 @@ public class CjguiTextSession {
     /// The owner keeps the only directed source choice. These fields are a
     /// bounded UTF-16 projection and may be unavailable outside this mirror.
     private func refreshOwnerSelectionProjection(): Unit {
-        let owner = match (this.window.selectionOwner()) { case Some(value) => value; case None => return }
+        let owner = match (this.window.selectionOwner()) {
+            case Some(value) => value;
+            case None => return
+        }
         let value = owner.sourceSelectionSnapshot()
         let changed = value.revision != this.selectionRevision || value.version != this.selectionVersion
         this.selectionRevision = value.revision
         this.selectionVersion = value.version
         if (value.anchorByte < 0 || value.focusByte < 0) {
-            this.selectionStartByte = -1; this.selectionEndByte = -1
-            this.selectionAnchor16 = 0; this.selectionFocus16 = 0
-            this.selStart16 = 0; this.selEnd16 = 0
+            this.selectionStartByte = -1
+            this.selectionEndByte = -1
+            this.selectionAnchor16 = 0
+            this.selectionFocus16 = 0
+            this.selStart16 = 0
+            this.selEnd16 = 0
             this.selectionNeedsNativeRestore = false
             return
         }
-        this.selectionStartByte = if (value.anchorByte < value.focusByte) { value.anchorByte } else { value.focusByte }
-        this.selectionEndByte = if (value.anchorByte > value.focusByte) { value.anchorByte } else { value.focusByte }
+        this.selectionStartByte = if (value.anchorByte < value.focusByte) {
+            value.anchorByte
+        } else {
+            value.focusByte
+        }
+        this.selectionEndByte = if (value.anchorByte > value.focusByte) {
+            value.anchorByte
+        } else {
+            value.focusByte
+        }
         if (value.version == this.window.contentVersion()) {
             let a = cjguiUtf8OffsetToUtf16(this.window.text(), value.anchorByte - this.window.windowStartByte())
             let b = cjguiUtf8OffsetToUtf16(this.window.text(), value.focusByte - this.window.windowStartByte())
             if (a.isSome() && b.isSome()) {
-                this.selectionAnchor16 = a.getOrThrow(); this.selectionFocus16 = b.getOrThrow()
-                this.selStart16 = if (this.selectionAnchor16 < this.selectionFocus16) { this.selectionAnchor16 } else { this.selectionFocus16 }
-                this.selEnd16 = if (this.selectionAnchor16 > this.selectionFocus16) { this.selectionAnchor16 } else { this.selectionFocus16 }
+                this.selectionAnchor16 = a.getOrThrow()
+                this.selectionFocus16 = b.getOrThrow()
+                this.selStart16 = if (this.selectionAnchor16 < this.selectionFocus16) {
+                    this.selectionAnchor16
+                } else {
+                    this.selectionFocus16
+                }
+                this.selEnd16 = if (this.selectionAnchor16 > this.selectionFocus16) {
+                    this.selectionAnchor16
+                } else {
+                    this.selectionFocus16
+                }
             }
         }
-        if (changed) { this.selectionNeedsNativeRestore = true }
+        if (changed) {
+            this.selectionNeedsNativeRestore = true
+        }
     }
 
     // Reading-position transport only: no selection write or native callback.
     // Identity reads stay outside the owner's short version-confirmation lock.
-    func rebaseReadingAnchorPoint(fromVersion: Int64, sourceByte: Int64, targetVersion: Int64):
-        ?(CjguiSourceSelectionSnapshot, Int64) {
-        if (!this.bound || sourceByte < 0 || targetVersion <= fromVersion) { return None }
-        let epoch = this.contextEpoch
-        let before = match (this.sourceSelectionSnapshot()) { case Some(value) => value; case None => return None }
-        let mapped = match (this.window.rebaseSelection(fromVersion, sourceByte, sourceByte)) {
-            case Some(value) => value; case None => return None
+    func rebaseReadingAnchorPoint(fromVersion: Int64, sourceByte: Int64, targetVersion: Int64): ?(CjguiSourceSelectionSnapshot,
+        Int64) {
+        if (!this.bound || sourceByte < 0 || targetVersion <= fromVersion) {
+            return None
         }
-        let after = match (this.sourceSelectionSnapshot()) { case Some(value) => value; case None => return None }
-        if (mapped[0] != targetVersion || mapped[1] < 0 || mapped[1] != mapped[2] ||
-            after.version != targetVersion || after.documentId.size == 0 || after.sessionEpoch <= 0 ||
-            before.documentId != after.documentId || before.sessionEpoch != after.sessionEpoch ||
-            before.viewGeneration != after.viewGeneration) { return None }
-        let confirmed = this.window.confirmSourceVersion(targetVersion,
-            { => this.bound && this.contextEpoch == epoch })
-        return if (confirmed) { Some((after, mapped[1])) } else { None }
+        let epoch = this.contextEpoch
+        let before = match (this.sourceSelectionSnapshot()) {
+            case Some(value) => value;
+            case None => return None
+        }
+        let mapped = match (this.window.rebaseSelection(fromVersion, sourceByte, sourceByte)) {
+            case Some(value) => value;
+            case None => return None
+        }
+        let after = match (this.sourceSelectionSnapshot()) {
+            case Some(value) => value;
+            case None => return None
+        }
+        if (mapped[0] != targetVersion || mapped[1] < 0 || mapped[1] != mapped[2] || after.version != targetVersion ||
+            after.documentId.size == 0 || after.sessionEpoch <= 0 || before.documentId != after.documentId ||
+            before.sessionEpoch != after.sessionEpoch || before.viewGeneration != after.viewGeneration) {
+            return None
+        }
+        let confirmed = this.window.confirmSourceVersion(targetVersion, {=> this.bound && this.contextEpoch == epoch})
+        return if (confirmed) {
+            Some((after, mapped[1]))
+        } else {
+            None
+        }
     }
 
     func readingAnchorOwnerIsCurrent(expected: CjguiSourceSelectionSnapshot, epoch: Int64): Bool {
-        if (!this.bound || this.contextEpoch != epoch) { return false }
-        let current = match (this.sourceSelectionSnapshot()) { case Some(value) => value; case None => return false }
+        if (!this.bound || this.contextEpoch != epoch) {
+            return false
+        }
+        let current = match (this.sourceSelectionSnapshot()) {
+            case Some(value) => value;
+            case None => return false
+        }
         if (current.documentId != expected.documentId || current.sessionEpoch != expected.sessionEpoch ||
-            current.viewGeneration != expected.viewGeneration || current.version != expected.version) { return false }
-        return this.window.confirmSourceVersion(expected.version, { => this.bound && this.contextEpoch == epoch })
+            current.viewGeneration != expected.viewGeneration || current.version != expected.version) {
+            return false
+        }
+        return this.window.confirmSourceVersion(expected.version, {=> this.bound && this.contextEpoch == epoch})
     }
 
     public func sourceSelectionSnapshot(): ?CjguiSourceSelectionSnapshot {
-        if (let Some(owner) <- this.window.selectionOwner()) { return Some(owner.sourceSelectionSnapshot()) }
+        if (let Some(owner) <- this.window.selectionOwner()) {
+            return Some(owner.sourceSelectionSnapshot())
+        }
         return None
     }
 
@@ -936,25 +1058,49 @@ public class CjguiTextSession {
     public func setSelection16(start16: Int64, end16: Int64): Unit {
         let a = this.clamp16(start16)
         let b = this.clamp16(end16)
-        let lo = if (a < b) { a } else { b }
-        let hi = if (a > b) { a } else { b }
+        let lo = if (a < b) {
+            a
+        } else {
+            b
+        }
+        let hi = if (a > b) {
+            a
+        } else {
+            b
+        }
         let source = this.window.documentRangeForUtf16(lo, hi - lo)
         if (let Some(owner) <- this.window.selectionOwner()) {
-            let bytes = match (source) { case Some(value) => value; case None => return }
-            if (!owner.setSourceSelection(this.window.contentVersion(),
-                if (a <= b) { bytes[0] } else { bytes[1] },
-                if (a <= b) { bytes[1] } else { bytes[0] })) { return }
+            let bytes = match (source) {
+                case Some(value) => value;
+                case None => return
+            }
+            if (!owner.setSourceSelection(this.window.contentVersion(), if (a <= b) {
+                bytes[0]
+            } else {
+                bytes[1]
+            }, if (a <= b) {
+                bytes[1]
+            } else {
+                bytes[0]
+            })) {
+                return
+            }
             this.refreshOwnerSelectionProjection()
         } else {
             this.selectionRevision += 1
             if (let Some(bytes) <- source) {
                 this.selectionVersion = this.window.contentVersion()
-                this.selectionStartByte = bytes[0]; this.selectionEndByte = bytes[1]
-            } else { this.invalidateSourceSelection("selection_not_utf8_boundary") }
+                this.selectionStartByte = bytes[0]
+                this.selectionEndByte = bytes[1]
+            } else {
+                this.invalidateSourceSelection("selection_not_utf8_boundary")
+            }
         }
         this.wholeDocumentChoice = None
-        this.selectionAnchor16 = a; this.selectionFocus16 = b
-        this.selStart16 = lo; this.selEnd16 = hi
+        this.selectionAnchor16 = a
+        this.selectionFocus16 = b
+        this.selStart16 = lo
+        this.selEnd16 = hi
     }
 
     /// The accepted source span represented by the current UTF-16 selection.
@@ -962,9 +1108,8 @@ public class CjguiTextSession {
     /// the replacement still performs its own same-version owner arbitration.
     public func selectedSourceRange(): ?(Int64, Int64, Int64) {
         this.refreshOwnerSelectionProjection()
-        if (!this.bound || this.selectionVersion < 0 ||
-            this.selectionStartByte < 0 || this.selectionEndByte < this.selectionStartByte ||
-            this.selectionNeedsNativeRestore || !this.selectionCoordinatesMatchMirror()) {
+        if (!this.bound || this.selectionVersion < 0 || this.selectionStartByte < 0 || this.selectionEndByte < this
+            .selectionStartByte || this.selectionNeedsNativeRestore || !this.selectionCoordinatesMatchMirror()) {
             return None
         }
         return Some((this.selectionVersion, this.selectionStartByte, this.selectionEndByte))
@@ -976,9 +1121,8 @@ public class CjguiTextSession {
     /// same complete ticket again.
     public func sourceRangeForSelectionTicket(ticket: CjguiTextSelectionTicket): ?(Int64, Int64, Int64) {
         if (!this.selectionTicketMatches(ticket) || this.needsCalibration || this.selectionVersion < 0 ||
-            this.selectionStartByte < 0 || this.selectionEndByte < this.selectionStartByte ||
-            this.selectionVersion != this.window.contentVersion() ||
-            this.window.sourceVersion() != this.window.contentVersion()) {
+            this.selectionStartByte < 0 || this.selectionEndByte < this.selectionStartByte || this.selectionVersion !=
+            this.window.contentVersion() || this.window.sourceVersion() != this.window.contentVersion()) {
             return None
         }
         return Some((this.selectionVersion, this.selectionStartByte, this.selectionEndByte))
@@ -1005,77 +1149,105 @@ public class CjguiTextSession {
         return (this.selStart16, this.selEnd16)
     }
 
-    public func selectionRevisionValue(): Int64 { this.refreshOwnerSelectionProjection(); return this.selectionRevision }
+    public func selectionRevisionValue(): Int64 {
+        this.refreshOwnerSelectionProjection();
+        return this.selectionRevision
+    }
 
     public func freezeSelectionTicket(): CjguiTextSelectionTicket {
         this.refreshOwnerSelectionProjection()
-        return CjguiTextSelectionTicket(this.contextEpoch, this.mirrorRevision,
-            this.window.contentVersion(), this.window.sourceVersion(), this.selectionRevision)
+        return CjguiTextSelectionTicket(this.contextEpoch, this.mirrorRevision, this.window.contentVersion(),
+            this.window.sourceVersion(), this.selectionRevision)
     }
 
     public func selectionTicketMatches(ticket: CjguiTextSelectionTicket): Bool {
         this.refreshOwnerSelectionProjection()
-        return this.bound && !this.compositionActive &&
-            ticket.contextEpoch == this.contextEpoch && ticket.mirrorRevision == this.mirrorRevision &&
-            ticket.contentVersion == this.window.contentVersion() &&
-            ticket.sourceVersion == this.window.sourceVersion() &&
-            ticket.selectionRevision == this.selectionRevision
+        return this.bound && !this.compositionActive && ticket.contextEpoch == this.contextEpoch &&
+            ticket.mirrorRevision == this.mirrorRevision && ticket.contentVersion == this.window.contentVersion() &&
+            ticket.sourceVersion == this.window.sourceVersion() && ticket.selectionRevision == this.selectionRevision
     }
 
     func settleReservedSelectionRevision(revision: Int64): Unit {
-        if (revision < 0) { return }
-        if (let Some(owner) <- this.window.selectionOwner()) { owner.settleSourceSelection(revision) }
+        if (revision < 0) {
+            return
+        }
+        if (let Some(owner) <- this.window.selectionOwner()) {
+            owner.settleSourceSelection(revision)
+        }
         this.refreshOwnerSelectionProjection()
     }
 
     /// Reserve immutable A/B under the owner lock. The native installer owns the
     /// only terminal decision, and runs outside that lock. Once committed, later
     /// writes or projection failure cannot turn this accepted choice into refusal.
-    func commitReservedSelectionTicket(ticket: CjguiTextSelectionTicket, anchor16: Int64,
-        focus16: Int64, decision: CjguiSelectionDecision, installAndSettle: (Int64) -> Unit): Bool {
+    func commitReservedSelectionTicket(ticket: CjguiTextSelectionTicket, anchor16: Int64, focus16: Int64,
+        decision: CjguiSelectionDecision, installAndSettle: (Int64) -> Unit): Bool {
         let bytes = match (this.sourceBytesForSelection16(anchor16, focus16)) {
-            case Some(value) => value; case None => return false
+            case Some(value) => value;
+            case None => return false
         }
         return this.commitReservedSourceSelectionTicket(ticket, bytes[0], bytes[1], decision, installAndSettle)
     }
 
     func sourceBytesForSelection16(anchor16: Int64, focus16: Int64): ?(Int64, Int64) {
-        let lo = if (anchor16 < focus16) { anchor16 } else { focus16 }
-        let hi = if (anchor16 > focus16) { anchor16 } else { focus16 }
-        let bytes = match (this.window.documentRangeForUtf16(lo, hi - lo)) {
-            case Some(value) => value; case None => return None
+        let lo = if (anchor16 < focus16) {
+            anchor16
+        } else {
+            focus16
         }
-        return Some(if (anchor16 <= focus16) { bytes } else { (bytes[1], bytes[0]) })
+        let hi = if (anchor16 > focus16) {
+            anchor16
+        } else {
+            focus16
+        }
+        let bytes = match (this.window.documentRangeForUtf16(lo, hi - lo)) {
+            case Some(value) => value;
+            case None => return None
+        }
+        return Some(if (anchor16 <= focus16) {
+            bytes
+        } else {
+            (bytes[1], bytes[0])
+        })
     }
 
     // Global source endpoints do not require materializing the interior. The
     // owner validates both byte boundaries and the frozen version/revision;
     // the same native decision still commits the bounded input surface.
-    func reserveSourceSelectionTicket(ticket: CjguiTextSelectionTicket, anchorByte: Int64,
-        focusByte: Int64, decision: CjguiSelectionDecision): ?CjguiSourceSelectionReservation {
-        let owner = match (this.window.selectionOwner()) { case Some(value) => value; case None => return None }
-        if (anchorByte < 0 || focusByte < 0 || !this.selectionTicketMatches(ticket)) { return None }
-        let revision = owner.reserveSourceSelection(ticket.contentVersion, ticket.selectionRevision,
-            anchorByte, focusByte, decision)
+    func reserveSourceSelectionTicket(ticket: CjguiTextSelectionTicket, anchorByte: Int64, focusByte: Int64,
+        decision: CjguiSelectionDecision): ?CjguiSourceSelectionReservation {
+        let owner = match (this.window.selectionOwner()) {
+            case Some(value) => value;
+            case None => return None
+        }
+        if (anchorByte < 0 || focusByte < 0 || !this.selectionTicketMatches(ticket)) {
+            return None
+        }
+        let revision = owner.reserveSourceSelection(ticket.contentVersion, ticket.selectionRevision, anchorByte,
+            focusByte, decision)
         return if (revision >= 0) {
             Some(CjguiSourceSelectionReservation(owner, ticket, anchorByte, focusByte, revision, decision))
-        } else { None }
+        } else {
+            None
+        }
     }
 
     func settleSourceSelectionReservation(reservation: CjguiSourceSelectionReservation): Bool {
         let committed = reservation.settle()
         this.refreshOwnerSelectionProjection()
-        if (committed && this.selectionRevision == reservation.revision &&
-            this.selectionVersion == reservation.semantic.contentVersion) {
+        if (committed && this.selectionRevision == reservation.revision && this.selectionVersion == reservation
+            .semantic
+            .contentVersion) {
             this.selectionNeedsNativeRestore = false
         }
         return committed
     }
 
-    func commitReservedSourceSelectionTicket(ticket: CjguiTextSelectionTicket, anchorByte: Int64,
-        focusByte: Int64, decision: CjguiSelectionDecision, installAndSettle: (Int64) -> Unit): Bool {
+    func commitReservedSourceSelectionTicket(ticket: CjguiTextSelectionTicket, anchorByte: Int64, focusByte: Int64,
+        decision: CjguiSelectionDecision, installAndSettle: (Int64) -> Unit): Bool {
         let reservation = match (this.reserveSourceSelectionTicket(ticket, anchorByte, focusByte, decision)) {
-            case Some(value) => value; case None => return false
+            case Some(value) => value;
+            case None => return false
         }
         installAndSettle(reservation.revision)
         return this.settleSourceSelectionReservation(reservation)
@@ -1083,17 +1255,16 @@ public class CjguiTextSession {
 
     /// Convert directed document bytes only in the mirror named by this ticket.
     /// Display-proxy coordinates remain the installer's independent arguments.
-    func commitSourceSelectionInMirrorTicket(ticket: CjguiTextSelectionTicket,
-        anchorByte: Int64, focusByte: Int64, install: () -> Bool): Bool {
+    func commitSourceSelectionInMirrorTicket(ticket: CjguiTextSelectionTicket, anchorByte: Int64, focusByte: Int64,
+        install: () -> Bool): Bool {
         if (!this.selectionTicketMatches(ticket)) {
             this.lastReason = "source_selection_ticket_stale"
             return false
         }
         let mirror = this.mirrorSnapshot()
-        if (!mirror.prepared || mirror.contextEpoch != ticket.contextEpoch ||
-            mirror.mirrorRevision != ticket.mirrorRevision ||
-            mirror.contentVersion != ticket.contentVersion ||
-            mirror.sourceVersion != ticket.sourceVersion || mirror.sourceVersion != mirror.contentVersion) {
+        if (!mirror.prepared || mirror.contextEpoch != ticket.contextEpoch || mirror.mirrorRevision != ticket
+            .mirrorRevision || mirror.contentVersion != ticket.contentVersion || mirror.sourceVersion != ticket
+            .sourceVersion || mirror.sourceVersion != mirror.contentVersion) {
             this.lastReason = "source_selection_mirror_stale"
             return false
         }
@@ -1109,11 +1280,15 @@ public class CjguiTextSession {
         }
         let anchor16 = match (cjguiUtf8OffsetToUtf16(mirror.text, anchorLocal)) {
             case Some(value) => value
-            case None => this.lastReason = CJGUI_RANGE_TEXT_REASON_NOT_BOUNDARY; return false
+            case None =>
+                this.lastReason = CJGUI_RANGE_TEXT_REASON_NOT_BOUNDARY
+                return false
         }
         let focus16 = match (cjguiUtf8OffsetToUtf16(mirror.text, focusLocal)) {
             case Some(value) => value
-            case None => this.lastReason = CJGUI_RANGE_TEXT_REASON_NOT_BOUNDARY; return false
+            case None =>
+                this.lastReason = CJGUI_RANGE_TEXT_REASON_NOT_BOUNDARY
+                return false
         }
         return this.commitSelectionTicket(ticket, anchor16, focus16, install)
     }
@@ -1121,23 +1296,42 @@ public class CjguiTextSession {
     /// Owner guards contain only pure session work. Native installation may
     /// synchronously enter AppKit, so it must run outside the owner's lock.
     /// Revalidate the original ticket and owner version after installation.
-    func commitSelectionTicket(ticket: CjguiTextSelectionTicket, anchor16: Int64,
-        focus16: Int64, install: () -> Bool): Bool {
-        if (!this.selectionTicketMatches(ticket)) { return false }
-        let lo = if (anchor16 < focus16) { anchor16 } else { focus16 }
-        let hi = if (anchor16 < focus16) { focus16 } else { anchor16 }
-        if (lo < 0 || hi > this.mirrorUtf16Length ||
-            this.window.documentRangeForUtf16(lo, hi - lo).isNone()) { return false }
-        if (!this.window.confirmContentVersion({ => this.selectionTicketMatches(ticket) })) { return false }
-        if (!install()) { return false }
-        return this.window.confirmContentVersion({ =>
-            if (!this.selectionTicketMatches(ticket)) { return false }
-            this.setSelection16(anchor16, focus16)
-            this.selectionAnchor16 = anchor16
-            this.selectionFocus16 = focus16
-            this.selectionNeedsNativeRestore = false
-            return true
-        })
+    func commitSelectionTicket(ticket: CjguiTextSelectionTicket, anchor16: Int64, focus16: Int64, install: () -> Bool): Bool {
+        if (!this.selectionTicketMatches(ticket)) {
+            return false
+        }
+        let lo = if (anchor16 < focus16) {
+            anchor16
+        } else {
+            focus16
+        }
+        let hi = if (anchor16 < focus16) {
+            focus16
+        } else {
+            anchor16
+        }
+        if (lo < 0 || hi > this.mirrorUtf16Length || this.window.documentRangeForUtf16(lo, hi - lo).isNone()) {
+            return false
+        }
+        if (!this.window.confirmContentVersion({=> this.selectionTicketMatches(ticket)})) {
+            return false
+        }
+        if (!install()) {
+            return false
+        }
+        return this.window.confirmContentVersion(
+            {
+                =>
+                    if (!this.selectionTicketMatches(ticket)) {
+                        return false
+                    }
+                    this.setSelection16(anchor16, focus16)
+                    this.selectionAnchor16 = anchor16
+                    this.selectionFocus16 = focus16
+                    this.selectionNeedsNativeRestore = false
+                    return true
+            }
+        )
     }
 
     // ---- 普通文字意图共同处理器（Astra Q5；E/macOS B 切片） ----
@@ -1149,20 +1343,20 @@ public class CjguiTextSession {
     public func handlePlainIntent(intent: CjguiTextPlainIntent): CjguiPlainIntentOutcome {
         let (failA, failB) = this.selection16()
         if (!this.bound) {
-            return CjguiPlainIntentOutcome(handled: false, reason: "session_unbound",
-                wroteOwner: false, start16: failA, end16: failB)
+            return CjguiPlainIntentOutcome(handled: false, reason: "session_unbound", wroteOwner: false, start16: failA,
+                end16: failB)
         }
         if (this.compositionActive) {
-            return CjguiPlainIntentOutcome(handled: false, reason: "composition_busy",
-                wroteOwner: false, start16: failA, end16: failB)
+            return CjguiPlainIntentOutcome(handled: false, reason: "composition_busy", wroteOwner: false, start16: failA,
+                end16: failB)
         }
         if (this.needsCalibration) {
-            return CjguiPlainIntentOutcome(handled: false, reason: "recalibration_required",
-                wroteOwner: false, start16: failA, end16: failB)
+            return CjguiPlainIntentOutcome(handled: false, reason: "recalibration_required", wroteOwner: false,
+                start16: failA, end16: failB)
         }
         if (!this.window.isPrepared()) {
-            return CjguiPlainIntentOutcome(handled: false, reason: this.window.unpreparedReason(),
-                wroteOwner: false, start16: failA, end16: failB)
+            return CjguiPlainIntentOutcome(handled: false, reason: this.window.unpreparedReason(), wroteOwner: false,
+                start16: failA, end16: failB)
         }
         // 写入路径保留完整对齐门（版本+边界+代理恢复未决）；纯选区意图对选区
         // 自身是权威的，只要求版本与字节边界已对齐——上一次移动的代理推送尚未
@@ -1184,21 +1378,35 @@ public class CjguiTextSession {
                 case _ => false
             }
             let edge = this.mirrorEdgeRefusalReason(atStart: atStart)
-            if (edge != if (atStart) { "at_document_start" } else { "at_document_end" }) {
-                return CjguiPlainIntentOutcome(handled: false, reason: edge,
-                    wroteOwner: false, start16: lo, end16: hi)
+            if (edge != if (atStart) {
+                "at_document_start"
+            } else {
+                "at_document_end"
+            }) {
+                return CjguiPlainIntentOutcome(handled: false, reason: edge, wroteOwner: false, start16: lo, end16: hi)
             }
-            let target = if (atStart) { 0 } else { total16 }
+            let target = if (atStart) {
+                0
+            } else {
+                total16
+            }
             if (match (intent) {
                 case ExtendDocumentStart | ExtendDocumentEnd => true
                 case _ => false
             }) {
-                let anchor = if (this.selectionAnchor16 >= 0) { this.selectionAnchor16 } else { hi }
+                let anchor = if (this.selectionAnchor16 >= 0) {
+                    this.selectionAnchor16
+                } else {
+                    hi
+                }
                 return this.applyDirectedSelection(anchor, target)
             }
             return this.applyPlainSelection(target, target)
         }
-        if (match (intent) { case DeleteBackward | DeleteForward => true case _ => false }) {
+        if (match (intent) {
+            case DeleteBackward | DeleteForward => true
+            case _ => false
+        }) {
             if (this.selectionNeedsNativeRestore) {
                 return CjguiPlainIntentOutcome(handled: false, reason: "selection_native_alignment_required",
                     wroteOwner: false, start16: failA, end16: failB)
@@ -1214,14 +1422,16 @@ public class CjguiTextSession {
             }
             let caretByte = match (cjguiUtf16OffsetToUtf8(text, lo)) {
                 case Some(byte) => byte
-                case None =>
-                    return CjguiPlainIntentOutcome(handled: false, reason: "selection_not_utf8_boundary",
-                        wroteOwner: false, start16: lo, end16: hi)
+                case None => return CjguiPlainIntentOutcome(handled: false, reason: "selection_not_utf8_boundary",
+                    wroteOwner: false, start16: lo, end16: hi)
             }
-            if (match (intent) { case DeleteBackward => true case _ => false }) {
+            if (match (intent) {
+                case DeleteBackward => true
+                case _ => false
+            }) {
                 if (lo == 0 || caretByte == 0) {
-                    return CjguiPlainIntentOutcome(handled: false, reason: "at_document_start",
-                        wroteOwner: false, start16: lo, end16: hi)
+                    return CjguiPlainIntentOutcome(handled: false, reason: "at_document_start", wroteOwner: false,
+                        start16: lo, end16: hi)
                 }
                 match (cjguiGraphemeClusterRangeUtf8(text, caretByte - 1)) {
                     case Some((clusterStart, clusterEnd)) =>
@@ -1233,104 +1443,111 @@ public class CjguiTextSession {
                                 wroteOwner: false, start16: lo, end16: hi)
                         }
                         return this.submitPlainDelete(clusterStart16, clusterEnd16)
-                    case None =>
-                        return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
-                            wroteOwner: false, start16: lo, end16: hi)
+                    case None => return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
+                        wroteOwner: false, start16: lo, end16: hi)
                 }
             }
             if (lo >= total16 || caretByte >= Int64(bytes.size)) {
-                return CjguiPlainIntentOutcome(handled: false, reason: "at_document_end",
-                    wroteOwner: false, start16: lo, end16: hi)
+                return CjguiPlainIntentOutcome(handled: false, reason: "at_document_end", wroteOwner: false, start16: lo,
+                    end16: hi)
             }
             match (cjguiGraphemeClusterRangeUtf8(text, caretByte)) {
                 case Some((clusterStart, clusterEnd)) =>
                     if (clusterStart != caretByte) {
-                        return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_interior",
-                            wroteOwner: false, start16: lo, end16: hi)
+                        return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_interior", wroteOwner: false,
+                            start16: lo, end16: hi)
                     }
                     let clusterEnd16 = cjguiUtf16Length(String.fromUtf8(bytes[0..clusterEnd]))
                     return this.submitPlainDelete(lo, clusterEnd16)
-                case None =>
-                    return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
-                        wroteOwner: false, start16: lo, end16: hi)
+                case None => return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
+                    wroteOwner: false, start16: lo, end16: hi)
             }
         }
-        if (match (intent) { case MoveLeft | MoveRight => true case _ => false }) {
+        if (match (intent) {
+            case MoveLeft | MoveRight => true
+            case _ => false
+        }) {
             // 普通移动：非空选区先**折叠**到目标端（指导反例 3：[0,2) 在文首按
             // Left、[1,4) 在文尾按 Right 都必须折叠成功，不因端点贴边被拒），
             // 折叠是零事务且不做边界判断；已折叠才判移动边界。
             if (hi > lo) {
-                let target = cjguiNonemptySelectionCollapseEndpoint(lo, hi,
-                    match (intent) { case MoveRight => true case _ => false }).getOrThrow()
+                let target = cjguiNonemptySelectionCollapseEndpoint(lo, hi, match (intent) {
+                    case MoveRight => true
+                    case _ => false
+                }).getOrThrow()
                 return this.applyPlainSelection(target, target)
             }
-            if (match (intent) { case MoveLeft => true case _ => false }) {
+            if (match (intent) {
+                case MoveLeft => true
+                case _ => false
+            }) {
                 if (lo == 0) {
-                    return CjguiPlainIntentOutcome(handled: false,
-                        reason: this.mirrorEdgeRefusalReason(atStart: true),
+                    return CjguiPlainIntentOutcome(handled: false, reason: this.mirrorEdgeRefusalReason(atStart: true),
                         wroteOwner: false, start16: lo, end16: hi)
                 }
                 let clusterStart16 = match (this.clusterStartLeftOf16(text, bytes, lo)) {
                     case Some(start) => start
-                    case None =>
-                        return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
-                            wroteOwner: false, start16: lo, end16: hi)
+                    case None => return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
+                        wroteOwner: false, start16: lo, end16: hi)
                 }
                 return this.applyPlainSelection(clusterStart16, clusterStart16)
             }
             if (hi >= total16) {
-                return CjguiPlainIntentOutcome(handled: false,
-                    reason: this.mirrorEdgeRefusalReason(atStart: false),
+                return CjguiPlainIntentOutcome(handled: false, reason: this.mirrorEdgeRefusalReason(atStart: false),
                     wroteOwner: false, start16: lo, end16: hi)
             }
             let clusterEnd16 = match (this.clusterEndRightOf16(text, bytes, hi)) {
                 case Some(end) => end
-                case None =>
-                    return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
-                        wroteOwner: false, start16: lo, end16: hi)
+                case None => return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
+                    wroteOwner: false, start16: lo, end16: hi)
             }
             return this.applyPlainSelection(clusterEnd16, clusterEnd16)
         }
-        if (match (intent) { case ExtendLeft | ExtendRight => true case _ => false }) {
+        if (match (intent) {
+            case ExtendLeft | ExtendRight => true
+            case _ => false
+        }) {
             // 扩选（指导反例 2）：Shift 只移动 **focus**，anchor 不动；越过 anchor
             // 后选区收缩/翻转连续正确（abcd caret2 → Shift+Left [1,2) anchor=2 →
             // Shift+Right 应回 [2,2)，不是 [1,3)）。focus 缺省取选区活动端/折叠点。
-            let anchor = if (this.selectionAnchor16 >= 0) { this.selectionAnchor16 } else { hi }
-            let focus = if (this.selectionFocus16 >= 0 &&
-                this.selectionFocus16 >= lo && this.selectionFocus16 <= hi) {
+            let anchor = if (this.selectionAnchor16 >= 0) {
+                this.selectionAnchor16
+            } else {
+                hi
+            }
+            let focus = if (this.selectionFocus16 >= 0 && this.selectionFocus16 >= lo && this.selectionFocus16 <= hi) {
                 this.selectionFocus16
             } else {
                 hi
             }
-            if (match (intent) { case ExtendLeft => true case _ => false }) {
+            if (match (intent) {
+                case ExtendLeft => true
+                case _ => false
+            }) {
                 if (focus == 0) {
-                    return CjguiPlainIntentOutcome(handled: false,
-                        reason: this.mirrorEdgeRefusalReason(atStart: true),
+                    return CjguiPlainIntentOutcome(handled: false, reason: this.mirrorEdgeRefusalReason(atStart: true),
                         wroteOwner: false, start16: lo, end16: hi)
                 }
                 let newFocus = match (this.clusterStartLeftOf16(text, bytes, focus)) {
                     case Some(start) => start
-                    case None =>
-                        return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
-                            wroteOwner: false, start16: lo, end16: hi)
+                    case None => return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
+                        wroteOwner: false, start16: lo, end16: hi)
                 }
                 return this.applyDirectedSelection(anchor, newFocus)
             }
             if (focus >= total16) {
-                return CjguiPlainIntentOutcome(handled: false,
-                    reason: this.mirrorEdgeRefusalReason(atStart: false),
+                return CjguiPlainIntentOutcome(handled: false, reason: this.mirrorEdgeRefusalReason(atStart: false),
                     wroteOwner: false, start16: lo, end16: hi)
             }
             let newFocus = match (this.clusterEndRightOf16(text, bytes, focus)) {
                 case Some(end) => end
-                case None =>
-                    return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
-                        wroteOwner: false, start16: lo, end16: hi)
+                case None => return CjguiPlainIntentOutcome(handled: false, reason: "grapheme_boundary_unavailable",
+                    wroteOwner: false, start16: lo, end16: hi)
             }
             return this.applyDirectedSelection(anchor, newFocus)
         }
-        return CjguiPlainIntentOutcome(handled: false, reason: "intent_unknown",
-            wroteOwner: false, start16: lo, end16: hi)
+        return CjguiPlainIntentOutcome(handled: false, reason: "intent_unknown", wroteOwner: false, start16: lo,
+            end16: hi)
     }
 
     /// x16 是否为字素边界（0/镜像末端天然合法；否则含该偏移字节的簇必须恰从 x16 起）。
@@ -1360,8 +1577,7 @@ public class CjguiTextSession {
             return None
         }
         match (cjguiGraphemeClusterRangeUtf8(text, byte - 1)) {
-            case Some((clusterStart, _)) =>
-                return Some(cjguiUtf16Length(String.fromUtf8(bytes[0..clusterStart])))
+            case Some((clusterStart, _)) => return Some(cjguiUtf16Length(String.fromUtf8(bytes[0..clusterStart])))
             case None => return None
         }
     }
@@ -1376,8 +1592,7 @@ public class CjguiTextSession {
             return None
         }
         match (cjguiGraphemeClusterRangeUtf8(text, byte)) {
-            case Some((_, clusterEnd)) =>
-                return Some(cjguiUtf16Length(String.fromUtf8(bytes[0..clusterEnd])))
+            case Some((_, clusterEnd)) => return Some(cjguiUtf16Length(String.fromUtf8(bytes[0..clusterEnd])))
             case None => return None
         }
     }
@@ -1390,13 +1605,20 @@ public class CjguiTextSession {
         let atDocumentEdge = if (atStart) {
             this.window.windowStartByte() <= 0
         } else {
-            this.window.windowStartByte() + Int64(this.window.text().toArray().size) >=
-                this.window.sourceByteLength()
+            this.window.windowStartByte() + Int64(this.window.text().toArray().size) >= this.window.sourceByteLength()
         }
         return if (atDocumentEdge) {
-            if (atStart) { "at_document_start" } else { "at_document_end" }
+            if (atStart) {
+                "at_document_start"
+            } else {
+                "at_document_end"
+            }
         } else {
-            if (atStart) { "at_window_start" } else { "at_window_end" }
+            if (atStart) {
+                "at_window_start"
+            } else {
+                "at_window_end"
+            }
         }
     }
 
@@ -1404,8 +1626,7 @@ public class CjguiTextSession {
         this.setSelection16(start16, end16)
         this.selectionNeedsNativeRestore = true
         let (a, b) = this.selection16()
-        return CjguiPlainIntentOutcome(handled: true, reason: "", wroteOwner: false,
-            start16: a, end16: b)
+        return CjguiPlainIntentOutcome(handled: true, reason: "", wroteOwner: false, start16: a, end16: b)
     }
 
     /// 普通意图的方向事实只读入口（窗口垂直导航等需要移动 focus）。
@@ -1424,8 +1645,16 @@ public class CjguiTextSession {
         if (!this.bound || this.compositionActive) {
             return false
         }
-        let lo = if (anchor16 <= focus16) { anchor16 } else { focus16 }
-        let hi = if (anchor16 <= focus16) { focus16 } else { anchor16 }
+        let lo = if (anchor16 <= focus16) {
+            anchor16
+        } else {
+            focus16
+        }
+        let hi = if (anchor16 <= focus16) {
+            focus16
+        } else {
+            anchor16
+        }
         if (lo < 0 || hi > this.mirrorUtf16Length) {
             return false
         }
@@ -1437,16 +1666,23 @@ public class CjguiTextSession {
     private func applyDirectedSelection(anchor16: Int64, focus16: Int64): CjguiPlainIntentOutcome {
         this.selectionAnchor16 = anchor16
         this.selectionFocus16 = focus16
-        let lo = if (anchor16 <= focus16) { anchor16 } else { focus16 }
-        let hi = if (anchor16 <= focus16) { focus16 } else { anchor16 }
+        let lo = if (anchor16 <= focus16) {
+            anchor16
+        } else {
+            focus16
+        }
+        let hi = if (anchor16 <= focus16) {
+            focus16
+        } else {
+            anchor16
+        }
         this.setSelection16(anchor16, focus16)
         // The owner received the directed endpoints; this is only its projection.
         this.selectionAnchor16 = anchor16
         this.selectionFocus16 = focus16
         this.selectionNeedsNativeRestore = true
         let (a, b) = this.selection16()
-        return CjguiPlainIntentOutcome(handled: true, reason: "", wroteOwner: false,
-            start16: a, end16: b)
+        return CjguiPlainIntentOutcome(handled: true, reason: "", wroteOwner: false, start16: a, end16: b)
     }
 
     private func submitPlainDelete(start16: Int64, end16: Int64): CjguiPlainIntentOutcome {
@@ -1457,11 +1693,9 @@ public class CjguiTextSession {
             // 时代理旧选区的钳制事件（kind 33）被拒，窗口在 accepted 边界把会话
             // caret 推回代理后才放行。
             this.selectionNeedsNativeRestore = true
-            return CjguiPlainIntentOutcome(handled: true, reason: "", wroteOwner: true,
-                start16: a, end16: b)
+            return CjguiPlainIntentOutcome(handled: true, reason: "", wroteOwner: true, start16: a, end16: b)
         }
-        return CjguiPlainIntentOutcome(handled: false, reason: decision.reason, wroteOwner: false,
-            start16: a, end16: b)
+        return CjguiPlainIntentOutcome(handled: false, reason: decision.reason, wroteOwner: false, start16: a, end16: b)
     }
 
     // ---- 组合(IME marked) ----
@@ -1476,7 +1710,11 @@ public class CjguiTextSession {
 
     /// 组合基版本(开始组字时的 owner 内容版本);无组合时为 -1。
     public func compositionBaseVersionValue(): Int64 {
-        return if (this.compositionActive) { this.compositionBaseVersion } else { -1 }
+        return if (this.compositionActive) {
+            this.compositionBaseVersion
+        } else {
+            -1
+        }
     }
 
     public func markedRange16(): (Int64, Int64) {
@@ -1497,17 +1735,17 @@ public class CjguiTextSession {
         }
         if (this.compositionSurface == 1) {
             // 呈现面:冻结范围本就是 owner 源字节,无镜像换算;UTF-16 端点不适用(-1)。
-            return Some((this.activeCompositionId, this.compositionBaseVersion, -1, -1,
-                this.compositionSourceStartByte, this.compositionSourceEndByte))
+            return Some(
+                (this.activeCompositionId, this.compositionBaseVersion, -1, -1, this.compositionSourceStartByte, this
+                        .compositionSourceEndByte))
         }
         if (!this.window.isPrepared()) {
             return None
         }
-        if (let Some(bytes) <- this.window.documentRangeForUtf16(
-            this.replacementStart16, this.replacementLength16)) {
-            return Some((this.activeCompositionId, this.compositionBaseVersion,
-                this.replacementStart16, this.replacementStart16 + this.replacementLength16,
-                bytes[0], bytes[1]))
+        if (let Some(bytes) <- this.window.documentRangeForUtf16(this.replacementStart16, this.replacementLength16)) {
+            return Some(
+                (this.activeCompositionId, this.compositionBaseVersion, this.replacementStart16,
+                    this.replacementStart16 + this.replacementLength16, bytes[0], bytes[1]))
         }
         return None
     }
@@ -1526,8 +1764,7 @@ public class CjguiTextSession {
     /// 起点一致)或 NS_NOT_FOUND,但显式给出**不同起点**的范围表达的是另一个替换段,
     /// 映射不到 owner 的原始文本上,只能具名拒绝并由平台按新镜像重建组合。
     public func updateComposition(text: String, replacementStart16: Int64, replacementLength16: Int64,
-        markedStart16: Int64, innerAnchor16: Int64, innerFocus16: Int64,
-        compositionId!: Int64 = -1): CjguiTextSessionEdit {
+        markedStart16: Int64, innerAnchor16: Int64, innerFocus16: Int64, compositionId!: Int64 = -1): CjguiTextSessionEdit {
         if (!this.bound) {
             this.lastReason = "session_unbound"
             return this.edit(this.editSeq, false, -1, this.lastReason)
@@ -1558,14 +1795,13 @@ public class CjguiTextSession {
         // 写入正文时,旧替换范围会被重新标成新基版本,提交时看似合法而它表达的是过时正文。
         // 基版本只在组合开始时冻结一次;期间 owner 推进就是具名拒绝,由平台重新组字。
         if (this.compositionActive && (this.window.sourceVersion() != this.compositionBaseVersion ||
-                this.mirrorRevision != this.compositionBaseMirror)) {
+            this.mirrorRevision != this.compositionBaseMirror)) {
             // 同一 Q4 恢复契约:被外部写打断的组合要保留可取回的 preedit,否则用户
             // 刚打出的字随组合一起消失(各表面四个 stale 分支共用同一份保留实现)。
             // 先保留(它按精确 token 结束 claim 并把 token 记进草稿),再按名字锁死
             // 这次组合——顺序反过来草稿只能记下 -1,丢失 claim 身份。
-            this.retainInterruptedCompositionDraft(this.compositionSurface,
-                "composition_base_stale", "owner_version_advanced", this.activeCompositionId,
-                clear: false)
+            this.retainInterruptedCompositionDraft(this.compositionSurface, "composition_base_stale",
+                "owner_version_advanced", this.activeCompositionId, clear: false)
             this.invalidateCompositionClaim("composition_base_stale")
             return this.refuseCompositionIntent("composition_base_stale", true)
         }
@@ -1582,13 +1818,11 @@ public class CjguiTextSession {
         }
         // 恢复草稿容量闸门:未处理草稿占满时,先让用户取回/放弃再组新字——
         // 中断发生后绝不静默丢草稿,所以准入放在组合开始之前。
-        if (startingComposition &&
-            Int64(this.recoveryDrafts.size) >= CJGUI_TEXT_SESSION_MAX_RECOVERY_DRAFTS) {
+        if (startingComposition && Int64(this.recoveryDrafts.size) >= CJGUI_TEXT_SESSION_MAX_RECOVERY_DRAFTS) {
             return this.refuseCompositionIntent("recovery_draft_capacity", false)
         }
         if (startingComposition) {
-            if (resolvedStart < 0 || resolvedLength < 0 ||
-                resolvedStart + resolvedLength > this.mirrorUtf16Length) {
+            if (resolvedStart < 0 || resolvedLength < 0 || resolvedStart + resolvedLength > this.mirrorUtf16Length) {
                 return this.refuseCompositionIntent(CJGUI_RANGE_TEXT_REASON_OUTSIDE_WINDOW, true)
             }
             if (this.compositionArbitration) {
@@ -1663,8 +1897,7 @@ public class CjguiTextSession {
             }
             return this.refuseCompositionIntent("composition_not_active", true)
         }
-        if (compositionId >= 0 && this.activeCompositionId >= 0 &&
-            compositionId != this.activeCompositionId) {
+        if (compositionId >= 0 && this.activeCompositionId >= 0 && compositionId != this.activeCompositionId) {
             // A delayed terminal from A must never consume B's frozen range.
             // It cannot describe B's proxy state, so leave B and its ticket
             // untouched for its own terminal phase.
@@ -1683,16 +1916,16 @@ public class CjguiTextSession {
         if (this.compositionInvalidReason != "") {
             // 该组合的 claim 已经结束:终态不得再落到任何写入路径。
             let reason = this.compositionInvalidReason
-            this.retainInterruptedCompositionDraft(this.compositionSurface, reason,
-                "terminal_after_invalid_update", this.activeCompositionId)
+            this.retainInterruptedCompositionDraft(this.compositionSurface, reason, "terminal_after_invalid_update",
+                this.activeCompositionId)
             return this.refuseCompositionIntent(reason, true)
         }
-        if (this.window.sourceVersion() != this.compositionBaseVersion ||
-            this.mirrorRevision != this.compositionBaseMirror) {
+        if (this.window.sourceVersion() != this.compositionBaseVersion || this.mirrorRevision != this
+            .compositionBaseMirror) {
             // Agent/另一窗口在组合期间改过基版本:旧回调不猜新坐标,具名拒绝并要
             // 求平台按新镜像重新组字。草稿保留,由用户决定重打还是放弃。
-            this.retainInterruptedCompositionDraft(this.compositionSurface,
-                "composition_base_stale", "owner_version_advanced", this.activeCompositionId)
+            this.retainInterruptedCompositionDraft(this.compositionSurface, "composition_base_stale",
+                "owner_version_advanced", this.activeCompositionId)
             return this.refuseCompositionIntent("composition_base_stale", true)
         }
         // 统一恢复确认门(在既有具名判定之后):恢复未确认期间,任何仍活动的组合
@@ -1710,8 +1943,8 @@ public class CjguiTextSession {
             // (自锁),也绕开"恰好一次"的 token 记账。
             return this.commitOwnerClaim(committed, compositionId)
         }
-        let result = this.submitRange16(this.replacementStart16,
-            this.replacementStart16 + this.replacementLength16, committed)
+        let result = this.submitRange16(this.replacementStart16, this.replacementStart16 + this.replacementLength16,
+            committed)
         if (result.accepted) {
             this.lastTerminalCompositionId = compositionId
             this.clearComposition()
@@ -1729,8 +1962,7 @@ public class CjguiTextSession {
     /// `compositionId` 命中最近一次真正结束的组合时按重复终态处理(幂等)。
     public func cancelComposition(compositionId!: Int64 = -1): Unit {
         if (this.compositionActive) {
-            if (compositionId >= 0 && this.activeCompositionId >= 0 &&
-                compositionId != this.activeCompositionId) {
+            if (compositionId >= 0 && this.activeCompositionId >= 0 && compositionId != this.activeCompositionId) {
                 this.lastReason = if (compositionId == this.lastTerminalCompositionId) {
                     "composition_terminal_duplicate"
                 } else {
@@ -1755,15 +1987,13 @@ public class CjguiTextSession {
     /// 已接受的 Agent 事务原样保留;本路径自身零正文写入、零新撤销记录,也不会把
     /// 草稿静默提交 —— 取回/放弃由消费方的明确用户动作决定(`consumeRecoveryDraft`)。
     /// 返回值是本次扰乱判决(意图票据),供窗口按同一 acknowledge 结算留痕。
-    public func disruptComposition(compositionId: Int64, reason: String,
-        cause: String): CjguiTextSessionEdit {
+    public func disruptComposition(compositionId: Int64, reason: String, cause: String): CjguiTextSessionEdit {
         let surface = this.compositionSurface
         if (!this.compositionActive) {
             // 没有活动组合:重复/迟到的扰乱取消按重复终态处理,不产生新草稿。
             return this.refuseCompositionIntent("composition_terminal_duplicate", false)
         }
-        if (compositionId >= 0 && this.activeCompositionId >= 0 &&
-            compositionId != this.activeCompositionId) {
+        if (compositionId >= 0 && this.activeCompositionId >= 0 && compositionId != this.activeCompositionId) {
             return this.refuseCompositionIntent("composition_id_mismatch", false)
         }
         this.retainInterruptedCompositionDraft(surface, reason, cause, compositionId)
@@ -1786,8 +2016,8 @@ public class CjguiTextSession {
     /// `compositionId` 同时充当"这次组合已保留过"的判据:同一次中断的迟到相位
     /// (先 stale 拒绝、后取消相位)不得产生第二份草稿。空 preedit(用户尚未输入
     /// 任何内容)不产生草稿,只有 claim 收尾与恢复门关闭。
-    private func retainInterruptedCompositionDraft(surface: Int64, reason: String,
-        cause: String, compositionId: Int64, clear!: Bool = true): Unit {
+    private func retainInterruptedCompositionDraft(surface: Int64, reason: String, cause: String, compositionId: Int64,
+        clear!: Bool = true): Unit {
         if (this.compositionDraftRetained) {
             // 这次组合的 preedit 已经保留过:迟到相位只收尾,不产生第二份。
             if (clear) {
@@ -1812,16 +2042,16 @@ public class CjguiTextSession {
         if (surface == 1) {
             startByte = this.compositionSourceStartByte
             endByte = this.compositionSourceEndByte
-        } else if (let Some(bytes) <- this.window.documentRangeForUtf16(
-            this.replacementStart16, this.replacementLength16)) {
+        } else if (let Some(bytes) <- this
+            .window
+            .documentRangeForUtf16(this.replacementStart16, this.replacementLength16)) {
             startByte = bytes[0]
             endByte = bytes[1]
         }
         this.recoveryDraftSeq += 1
-        let draft = CjguiTextSessionRecoveryDraft(
-            this.recoveryDraftSeq, this.compositionDraft, startByte, endByte,
-            this.compositionBaseVersion, this.contextEpoch, this.activeCompositionId,
-            this.compositionToken, this.compositionBindingIdentity(), surface, reason, cause)
+        let draft = CjguiTextSessionRecoveryDraft(this.recoveryDraftSeq, this.compositionDraft, startByte, endByte,
+            this.compositionBaseVersion, this.contextEpoch, this.activeCompositionId, this.compositionToken,
+            this.compositionBindingIdentity(), surface, reason, cause)
         // 追加而非覆盖;容量闸门在组合 begin 处,这里防御性地保界并如实计数。
         if (Int64(this.recoveryDrafts.size) >= CJGUI_TEXT_SESSION_MAX_RECOVERY_DRAFTS) {
             this.recoveryDrafts.remove(at: 0)
@@ -2012,10 +2242,9 @@ public class CjguiTextSession {
     /// (`CjguiPreparedSourceRange` 的身份字段)。仲裁绑定的组合在这里登记 owner
     /// claim;未声明仲裁的绑定不得使用本入口(继续走既有普通替换路径)。
     /// 冻结范围是**源字节**:呈现坐标属于消费方投影,不经镜像换算。
-    public func beginPresentationComposition(contentVersion: Int64, startByte: Int64,
-        endByte: Int64, contextEpoch: Int64, mirrorRevision: Int64, compositionId: Int64,
-        firstPreedit!: String = "", firstInnerAnchor16!: Int64 = 0,
-        firstInnerFocus16!: Int64 = 0): CjguiTextSessionEdit {
+    public func beginPresentationComposition(contentVersion: Int64, startByte: Int64, endByte: Int64,
+        contextEpoch: Int64, mirrorRevision: Int64, compositionId: Int64, firstPreedit!: String = "",
+        firstInnerAnchor16!: Int64 = 0, firstInnerFocus16!: Int64 = 0): CjguiTextSessionEdit {
         if (!this.bound) {
             return this.refuseCompositionIntent("session_unbound", false)
         }
@@ -2033,8 +2262,8 @@ public class CjguiTextSession {
         // 相位完成。外部扰乱恰在唯一一次 marked update 之后到来时,保存的草稿必须
         // 与刚显示的文字一致——begin 后草稿为空的旧形状做不到这一点。
         let preeditUnits = cjguiUtf16Length(firstPreedit)
-        if (firstInnerAnchor16 < 0 || firstInnerFocus16 < 0 ||
-            firstInnerAnchor16 > preeditUnits || firstInnerFocus16 > preeditUnits) {
+        if (firstInnerAnchor16 < 0 || firstInnerFocus16 < 0 || firstInnerAnchor16 > preeditUnits || firstInnerFocus16 >
+            preeditUnits) {
             return this.refuseCompositionIntent("composition_inner_range_invalid", false)
         }
         if (contextEpoch != this.contextEpoch || mirrorRevision != this.mirrorRevision) {
@@ -2046,18 +2275,16 @@ public class CjguiTextSession {
         if (this.compositionArbitration) {
             let sink = match (this.compositionSink) {
                 case Some(wired) => wired
-                case None => return this.refuseCompositionIntent(
-                    CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, false)
+                case None => return this.refuseCompositionIntent(CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, false)
             }
-            let claim = sink.beginRangeTextComposition(this.compositionBindingIdentity(),
-                contentVersion, startByte, endByte)
+            let claim = sink.beginRangeTextComposition(this.compositionBindingIdentity(), contentVersion, startByte,
+                endByte)
             if (!claim.accepted) {
                 return this.refuseCompositionIntent(claim.reason, false)
             }
             this.compositionToken = claim.token
         } else {
-            return this.refuseCompositionIntent(
-                CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, false)
+            return this.refuseCompositionIntent(CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, false)
         }
         this.compositionActive = true
         this.compositionSurface = 1
@@ -2077,8 +2304,8 @@ public class CjguiTextSession {
 
     /// 呈现面组合更新:只更新 preedit 与内部选区(相对传入 preedit)。期间 owner 版本
     /// 前进 ⇒ claim 具名失效并保留草稿,由平台按新投影重建组合;不再有镜像坐标判定。
-    public func updatePresentationComposition(text: String, innerAnchor16: Int64,
-        innerFocus16: Int64, compositionId: Int64): CjguiTextSessionEdit {
+    public func updatePresentationComposition(text: String, innerAnchor16: Int64, innerFocus16: Int64,
+        compositionId: Int64): CjguiTextSessionEdit {
         if (!this.bound) {
             return this.refuseCompositionIntent("session_unbound", false)
         }
@@ -2088,8 +2315,7 @@ public class CjguiTextSession {
         if (this.compositionInvalidReason != "") {
             return this.refuseCompositionIntent(this.compositionInvalidReason, false)
         }
-        if (compositionId >= 0 && this.activeCompositionId >= 0 &&
-            compositionId != this.activeCompositionId) {
+        if (compositionId >= 0 && this.activeCompositionId >= 0 && compositionId != this.activeCompositionId) {
             return this.refuseCompositionIntent("composition_id_mismatch", false)
         }
         if (this.window.sourceVersion() != this.compositionBaseVersion) {
@@ -2097,9 +2323,8 @@ public class CjguiTextSession {
             // 保留可取回。此前这条分支只拒绝(真实输入反例:α visual 链在 base-stale
             // 之后没有任何恢复草稿,产品无通知、无「取回草稿」)。草稿保留后组合仍由
             // 平台自己的取消相位收尾,迟到的相位不会产生第二份。
-            this.retainInterruptedCompositionDraft(this.compositionSurface,
-                "composition_base_stale", "owner_version_advanced", this.activeCompositionId,
-                clear: false)
+            this.retainInterruptedCompositionDraft(this.compositionSurface, "composition_base_stale",
+                "owner_version_advanced", this.activeCompositionId, clear: false)
             this.invalidateCompositionClaim("composition_base_stale")
             return this.refuseCompositionIntent("composition_base_stale", true)
         }
@@ -2109,8 +2334,7 @@ public class CjguiTextSession {
             return this.edit(this.editSeq, false, -1, this.lastReason)
         }
         let textLen16 = cjguiUtf16Length(text)
-        if (innerAnchor16 < 0 || innerFocus16 < 0 || innerAnchor16 > textLen16 ||
-            innerFocus16 > textLen16) {
+        if (innerAnchor16 < 0 || innerFocus16 < 0 || innerAnchor16 > textLen16 || innerFocus16 > textLen16) {
             this.invalidateCompositionClaim("composition_inner_range_invalid")
             return this.refuseCompositionIntent("composition_inner_range_invalid", true)
         }
@@ -2124,8 +2348,7 @@ public class CjguiTextSession {
 
     /// 呈现面组合终态:与正文表面共用 `commitOwnerClaim` —— 一笔 Human 事务、凭据
     /// 恰好消费一次、提交后镜像按 owner 实际消费范围刷新。
-    public func commitPresentationComposition(finalText: String,
-        compositionId: Int64): CjguiTextSessionEdit {
+    public func commitPresentationComposition(finalText: String, compositionId: Int64): CjguiTextSessionEdit {
         if (!this.bound) {
             return this.refuseCompositionIntent("session_unbound", false)
         }
@@ -2136,8 +2359,7 @@ public class CjguiTextSession {
             }
             return this.refuseCompositionIntent("composition_not_active", false)
         }
-        if (compositionId >= 0 && this.activeCompositionId >= 0 &&
-            compositionId != this.activeCompositionId) {
+        if (compositionId >= 0 && this.activeCompositionId >= 0 && compositionId != this.activeCompositionId) {
             this.lastReason = if (compositionId == this.lastTerminalCompositionId) {
                 "composition_terminal_duplicate"
             } else {
@@ -2147,16 +2369,16 @@ public class CjguiTextSession {
         }
         if (this.compositionInvalidReason != "") {
             let reason = this.compositionInvalidReason
-            this.retainInterruptedCompositionDraft(this.compositionSurface, reason,
-                "terminal_after_invalid_update", this.activeCompositionId)
+            this.retainInterruptedCompositionDraft(this.compositionSurface, reason, "terminal_after_invalid_update",
+                this.activeCompositionId)
             return this.refuseCompositionIntent(reason, true)
         }
         if (this.window.sourceVersion() != this.compositionBaseVersion) {
             // 真实输入反例(α visual 链):这条分支就是终局——native 在外部写之后
             // 到达的是一次**提交**(phase 2),此前只拒绝 ⇒ 用户刚提交的首候选直接
             // 消失,产品既无通知也无「取回草稿」。按同一 Q4 契约保留草稿。
-            this.retainInterruptedCompositionDraft(this.compositionSurface,
-                "composition_base_stale", "owner_version_advanced", this.activeCompositionId)
+            this.retainInterruptedCompositionDraft(this.compositionSurface, "composition_base_stale",
+                "owner_version_advanced", this.activeCompositionId)
             return this.refuseCompositionIntent("composition_base_stale", true)
         }
         // 统一恢复确认门(在既有具名判定之后),与正文表面同一把锁。
@@ -2167,15 +2389,13 @@ public class CjguiTextSession {
         if (this.compositionToken >= 0) {
             return this.commitOwnerClaim(finalText, compositionId)
         }
-        return this.refuseCompositionIntent(
-            CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, true)
+        return this.refuseCompositionIntent(CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, true)
     }
 
     /// 呈现面组合取消:零事务,按精确 token 结束 claim(含重复终态幂等)。
     public func cancelPresentationComposition(compositionId!: Int64 = -1): Unit {
         if (this.compositionActive && this.compositionSurface == 1) {
-            if (compositionId >= 0 && this.activeCompositionId >= 0 &&
-                compositionId != this.activeCompositionId) {
+            if (compositionId >= 0 && this.activeCompositionId >= 0 && compositionId != this.activeCompositionId) {
                 this.lastReason = if (compositionId == this.lastTerminalCompositionId) {
                     "composition_terminal_duplicate"
                 } else {
@@ -2262,7 +2482,11 @@ public class CjguiTextSession {
     /// 活动组合的平台编号；无活动组合或平台未提供时为 -1。窗口据此在副作用之前
     /// 判决迟到终态的身份，与 visual 表面的 `presentationCompositionId` 同契约。
     public func compositionIdValue(): Int64 {
-        return if (this.compositionActive) { this.activeCompositionId } else { -1 }
+        return if (this.compositionActive) {
+            this.activeCompositionId
+        } else {
+            -1
+        }
     }
 
     /// 最近一次真正结束(提交/取消/扰乱/保留草稿)的组合编号；-1 表示尚无终态。
@@ -2305,8 +2529,8 @@ public class CjguiTextSession {
         if (!this.compositionActive || this.compositionToken < 0) {
             return false
         }
-        if (this.mirrorRevision == this.compositionBaseMirror &&
-            this.window.sourceVersion() == this.compositionBaseVersion) {
+        if (this.mirrorRevision == this.compositionBaseMirror && this.window.sourceVersion() == this
+            .compositionBaseVersion) {
             return true
         }
         let sink = match (this.compositionSink) {
@@ -2317,7 +2541,11 @@ public class CjguiTextSession {
         }
         let live = sink.inspectRangeTextComposition(this.compositionToken)
         if (!live.ok) {
-            this.lastReason = if (live.reason == "") { "composition_stale" } else { live.reason }
+            this.lastReason = if (live.reason == "") {
+                "composition_stale"
+            } else {
+                live.reason
+            }
             return false
         }
         let _ = this.refreshMirror()
@@ -2341,20 +2569,19 @@ public class CjguiTextSession {
     /// 为组合开始登记 owner 的活动 claim,范围 `[resolvedStart16, +resolvedLength16)`。范围经
     /// **同一个**有界镜像换算,并由 owner 判定换算版本:陈旧镜像必然得到 `version_conflict`,
     /// 零 claim、零正文变化,而不是把旧坐标登记到新文本上。
-    private func beginOwnerClaim(resolvedStart16: Int64,
-        resolvedLength16: Int64): CjguiRangeTextCompositionClaim {
+    private func beginOwnerClaim(resolvedStart16: Int64, resolvedLength16: Int64): CjguiRangeTextCompositionClaim {
         let sink = match (this.compositionSink) {
             case Some(wired) => wired
-            case None => return CjguiRangeTextCompositionClaim.refused(
-                CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, this.window.contentVersion())
+            case None => return CjguiRangeTextCompositionClaim.refused(CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE,
+                this.window.contentVersion())
         }
         let mapped = match (this.window.documentRangeForUtf16(resolvedStart16, resolvedLength16)) {
             case Some(range) => range
-            case None => return CjguiRangeTextCompositionClaim.refused(
-                CJGUI_RANGE_TEXT_REASON_NOT_BOUNDARY, this.window.contentVersion())
+            case None => return CjguiRangeTextCompositionClaim.refused(CJGUI_RANGE_TEXT_REASON_NOT_BOUNDARY,
+                this.window.contentVersion())
         }
-        return sink.beginRangeTextComposition(this.compositionBindingIdentity(),
-            this.window.contentVersion(), mapped[0], mapped[1])
+        return sink.beginRangeTextComposition(this.compositionBindingIdentity(), this.window.contentVersion(), mapped[0],
+            mapped[1])
     }
 
     /// 用精确 token 释放活动 claim(绝不用按名字的通配释放)。best effort:owner 可能已经
@@ -2387,8 +2614,7 @@ public class CjguiTextSession {
     private func commitOwnerClaim(committed: String, compositionId: Int64): CjguiTextSessionEdit {
         let sink = match (this.compositionSink) {
             case Some(wired) => wired
-            case None => return this.refuseCompositionIntent(
-                CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, true)
+            case None => return this.refuseCompositionIntent(CJGUI_RANGE_TEXT_REASON_ARBITRATION_UNAVAILABLE, true)
         }
         let token = this.compositionToken
         let expectedVersion = this.compositionBaseVersion
@@ -2423,8 +2649,7 @@ public class CjguiTextSession {
             }
             this.editSeq += 1
             let localCaret = caretByte - this.window.windowStartByte()
-            let caret: ?Int64 = if (this.window.isPrepared() &&
-                this.window.contentVersion() == outcome.versionAfter) {
+            let caret: ?Int64 = if (this.window.isPrepared() && this.window.contentVersion() == outcome.versionAfter) {
                 cjguiUtf8OffsetToUtf16(this.window.text(), localCaret)
             } else {
                 None
@@ -2456,8 +2681,8 @@ public class CjguiTextSession {
         this.needsCalibration = true
         this.calibrationRecalibrated = false
         this.lastReason = this.compositionInvalidReason
-        this.retainInterruptedCompositionDraft(this.compositionSurface, this.lastReason,
-            "owner_terminal_refused", this.activeCompositionId)
+        this.retainInterruptedCompositionDraft(this.compositionSurface, this.lastReason, "owner_terminal_refused",
+            this.activeCompositionId)
         let refused = this.edit(this.editSeq, false, outcome.versionAfter, this.lastReason, ticket)
         this.pending.add(CjguiTextSessionPending(ticket, baseMirror, refused))
         return refused
@@ -2467,81 +2692,100 @@ public class CjguiTextSession {
 
     // Freeze a bounded owner source before the native candidate is armed. The
     // caller activates it only after the exact native installation receipt.
-    func freezeInstalledRangeBasis(nonce: UInt64, document: UInt64,
-        binding: UInt64): ?CjguiInstalledRangeBasis {
-        if (!this.bound || nonce == 0 || document == 0 || binding == 0 ||
-            this.compositionActive || !this.window.isPrepared() ||
-            cjguiUtf8Length(this.window.text()) > 65536) { return None }
+    func freezeInstalledRangeBasis(nonce: UInt64, document: UInt64, binding: UInt64): ?CjguiInstalledRangeBasis {
+        if (!this.bound || nonce == 0 || document == 0 || binding == 0 || this.compositionActive ||
+            !this.window.isPrepared() || cjguiUtf8Length(this.window.text()) > 65536) {
+            return None
+        }
         let ticket = this.freezeSelectionTicket()
         let start = this.window.windowStartByte()
         let body = this.window.text()
-        let basis = CjguiInstalledRangeBasis(nonce, document, binding, this.contextEpoch,
-            this.mirrorRevision, this.window.contentVersion(), start, start + cjguiUtf8Length(body), body)
-        let valid = this.window.confirmContentVersion({ =>
-            return this.selectionTicketMatches(ticket) && this.window.windowStartByte() == basis.sourceStart &&
+        let basis = CjguiInstalledRangeBasis(nonce, document, binding, this.contextEpoch, this.mirrorRevision,
+            this.window.contentVersion(), start, start + cjguiUtf8Length(body), body)
+        let valid = this.window.confirmContentVersion({
+            => return this.selectionTicketMatches(ticket) && this.window.windowStartByte() == basis.sourceStart &&
                 this.window.text() == basis.text
         })
-        return if (valid) { Some(basis) } else { None }
+        return if (valid) {
+            Some(basis)
+        } else {
+            None
+        }
     }
 
     // Handoff candidates retain the exact semantic selection ticket that was
     // current when the future binding was armed. A same-value new selection
     // therefore invalidates this candidate instead of being silently carried.
-    func freezeInstalledRangeHandoffBasis(nonce: UInt64, document: UInt64,
-        binding: UInt64): ?CjguiInstalledRangeBasis {
-        if (!this.bound || nonce == 0 || document == 0 || binding == 0 ||
-            this.compositionActive || this.needsCalibration || !this.window.isPrepared() ||
-            !this.selectionCoordinatesMatchMirror() ||
-            cjguiUtf8Length(this.window.text()) > 65536) { return None }
+    func freezeInstalledRangeHandoffBasis(nonce: UInt64, document: UInt64, binding: UInt64): ?CjguiInstalledRangeBasis {
+        if (!this.bound || nonce == 0 || document == 0 || binding == 0 || this.compositionActive || this
+            .needsCalibration || !this.window.isPrepared() || !this.selectionCoordinatesMatchMirror() ||
+            cjguiUtf8Length(this.window.text()) > 65536) {
+            return None
+        }
         let ticket = this.freezeSelectionTicket()
         let start = this.window.windowStartByte()
         let body = this.window.text()
-        let basis = CjguiInstalledRangeBasis(nonce, document, binding, this.contextEpoch,
-            this.mirrorRevision, this.window.contentVersion(), start, start + cjguiUtf8Length(body), body)
-        let valid = this.window.confirmContentVersion({ =>
-            return this.selectionTicketMatches(ticket) && this.window.windowStartByte() == basis.sourceStart &&
+        let basis = CjguiInstalledRangeBasis(nonce, document, binding, this.contextEpoch, this.mirrorRevision,
+            this.window.contentVersion(), start, start + cjguiUtf8Length(body), body)
+        let valid = this.window.confirmContentVersion({
+            => return this.selectionTicketMatches(ticket) && this.window.windowStartByte() == basis.sourceStart &&
                 this.window.text() == basis.text
         })
-        if (!valid) { return None }
+        if (!valid) {
+            return None
+        }
         frozenInstalledRangeHandoff = Some((basis, ticket))
         return Some(basis)
     }
 
     // Pure owner/session confirmation, performed before the native receipt is
     // made input-ready. It never calls native or clears the public restore gate.
-    func activateInstalledRangeBasis(basis: CjguiInstalledRangeBasis,
-        proxyGeneration: UInt64): Bool {
-        if (!this.bound || proxyGeneration == 0 || basis.context != this.contextEpoch ||
-            basis.mirror != this.mirrorRevision || basis.sourceStart != this.window.windowStartByte() ||
-            basis.text != this.window.text() || basis.ownerVersion != this.window.contentVersion()) { return false }
-        return this.window.confirmContentVersion({ =>
-            if (basis.context != this.contextEpoch || basis.ownerVersion != this.window.contentVersion()) { return false }
-            this.installedRangeChain = Some(CjguiInstalledRangeChain(basis, proxyGeneration))
-            return true
-        })
+    func activateInstalledRangeBasis(basis: CjguiInstalledRangeBasis, proxyGeneration: UInt64): Bool {
+        if (!this.bound || proxyGeneration == 0 || basis.context != this.contextEpoch || basis.mirror != this
+            .mirrorRevision || basis.sourceStart != this.window.windowStartByte() || basis.text != this.window.text() ||
+            basis.ownerVersion != this.window.contentVersion()) {
+            return false
+        }
+        return this.window.confirmContentVersion(
+            {
+                =>
+                    if (basis.context != this.contextEpoch || basis.ownerVersion != this.window.contentVersion()) {
+                        return false
+                    }
+                    this.installedRangeChain = Some(CjguiInstalledRangeChain(basis, proxyGeneration))
+                    return true
+            }
+        )
     }
 
     // Pure owner-side precheck for a native source handoff. It records no new
     // active basis and leaves the old chain available if native receipt/commit
     // subsequently fails.
-    func stageInstalledRangeBasis(basis: CjguiInstalledRangeBasis,
-        proxyGeneration: UInt64): Bool {
+    func stageInstalledRangeBasis(basis: CjguiInstalledRangeBasis, proxyGeneration: UInt64): Bool {
         if (!this.bound || this.needsCalibration || proxyGeneration == 0 || basis.context != this.contextEpoch ||
-            basis.mirror != this.mirrorRevision || basis.sourceStart != this.window.windowStartByte() ||
-            basis.text != this.window.text() || basis.ownerVersion != this.window.contentVersion()) { return false }
-        let frozen = match (frozenInstalledRangeHandoff) { case Some(value) => value; case None => return false }
+            basis.mirror != this.mirrorRevision || basis.sourceStart != this.window.windowStartByte() || basis.text !=
+            this.window.text() || basis.ownerVersion != this.window.contentVersion()) {
+            return false
+        }
+        let frozen = match (frozenInstalledRangeHandoff) {
+            case Some(value) => value;
+            case None => return false
+        }
         let ticket = frozen[1]
-        if (frozen[0].nonce != basis.nonce || frozen[0].document != basis.document ||
-            frozen[0].binding != basis.binding || frozen[0].context != basis.context ||
-            frozen[0].mirror != basis.mirror || frozen[0].ownerVersion != basis.ownerVersion ||
-            frozen[0].sourceStart != basis.sourceStart || frozen[0].sourceEnd != basis.sourceEnd ||
-            frozen[0].text != basis.text) { return false }
-        let valid = this.window.confirmContentVersion({ =>
-            return this.selectionTicketMatches(ticket) && basis.context == this.contextEpoch &&
-                basis.mirror == this.mirrorRevision && basis.ownerVersion == this.window.contentVersion() &&
-                basis.sourceStart == this.window.windowStartByte() && basis.text == this.window.text()
+        if (frozen[0].nonce != basis.nonce || frozen[0].document != basis.document || frozen[0].binding != basis
+            .binding || frozen[0].context != basis.context || frozen[0].mirror != basis.mirror ||
+            frozen[0].ownerVersion != basis.ownerVersion || frozen[0].sourceStart != basis.sourceStart ||
+            frozen[0].sourceEnd != basis.sourceEnd || frozen[0].text != basis.text) {
+            return false
+        }
+        let valid = this.window.confirmContentVersion({
+            => return this.selectionTicketMatches(ticket) && basis.context == this.contextEpoch && basis.mirror == this
+                .mirrorRevision && basis.ownerVersion == this.window.contentVersion() && basis.sourceStart ==
+                this.window.windowStartByte() && basis.text == this.window.text()
         })
-        if (!valid) { return false }
+        if (!valid) {
+            return false
+        }
         stagedInstalledRangeBasis = Some((basis, proxyGeneration))
         return true
     }
@@ -2550,37 +2794,56 @@ public class CjguiTextSession {
     // declaration under the still-closed input gate. The prior chain remains
     // available for exact rollback until native finishes the handoff.
     func commitStagedInstalledRangeBasis(nonce: UInt64): Bool {
-        let staged = match (stagedInstalledRangeBasis) { case Some(value) => value; case None => return false }
+        let staged = match (stagedInstalledRangeBasis) {
+            case Some(value) => value;
+            case None => return false
+        }
         let basis = staged[0]
         if (basis.nonce != nonce || !this.bound || this.needsCalibration || basis.context != this.contextEpoch ||
-            basis.mirror != this.mirrorRevision || basis.sourceStart != this.window.windowStartByte() ||
-            basis.text != this.window.text() || basis.ownerVersion != this.window.contentVersion()) { return false }
-        let frozen = match (frozenInstalledRangeHandoff) { case Some(value) => value; case None => return false }
+            basis.mirror != this.mirrorRevision || basis.sourceStart != this.window.windowStartByte() || basis.text !=
+            this.window.text() || basis.ownerVersion != this.window.contentVersion()) {
+            return false
+        }
+        let frozen = match (frozenInstalledRangeHandoff) {
+            case Some(value) => value;
+            case None => return false
+        }
         let ticket = frozen[1]
-        let valid = this.window.confirmContentVersion({ =>
-            if (!this.selectionTicketMatches(ticket) || basis.context != this.contextEpoch ||
-                basis.mirror != this.mirrorRevision || basis.sourceStart != this.window.windowStartByte() ||
-                basis.text != this.window.text() || basis.ownerVersion != this.window.contentVersion()) { return false }
-            previousInstalledRangeChainForHandoff = installedRangeChain
-            installedRangeChain = Some(CjguiInstalledRangeChain(basis, staged[1]))
-            stagedInstalledRangeBasis = None
-            return true
-        })
+        let valid = this.window.confirmContentVersion(
+            {
+                =>
+                    if (!this.selectionTicketMatches(ticket) || basis.context != this.contextEpoch || basis.mirror != this
+                        .mirrorRevision || basis.sourceStart != this.window.windowStartByte() || basis.text !=
+                        this.window.text() || basis.ownerVersion != this.window.contentVersion()) {
+                        return false
+                    }
+                    previousInstalledRangeChainForHandoff = installedRangeChain
+                    installedRangeChain = Some(CjguiInstalledRangeChain(basis, staged[1]))
+                    stagedInstalledRangeBasis = None
+                    return true
+            }
+        )
         return valid
     }
 
     func installedRangeHandoffBasisCurrent(basis: CjguiInstalledRangeBasis): Bool {
-        if (this.needsCalibration) { return false }
-        let frozen = match (frozenInstalledRangeHandoff) { case Some(value) => value; case None => return false }
-        if (frozen[0].nonce != basis.nonce || frozen[0].document != basis.document ||
-            frozen[0].binding != basis.binding || frozen[0].context != basis.context ||
-            frozen[0].mirror != basis.mirror || frozen[0].ownerVersion != basis.ownerVersion ||
-            frozen[0].sourceStart != basis.sourceStart || frozen[0].sourceEnd != basis.sourceEnd ||
-            frozen[0].text != basis.text) { return false }
-        return this.window.confirmContentVersion({ =>
-            return this.selectionTicketMatches(frozen[1]) && basis.context == this.contextEpoch &&
-                basis.mirror == this.mirrorRevision && basis.ownerVersion == this.window.contentVersion() &&
-                basis.sourceStart == this.window.windowStartByte() && basis.text == this.window.text()
+        if (this.needsCalibration) {
+            return false
+        }
+        let frozen = match (frozenInstalledRangeHandoff) {
+            case Some(value) => value;
+            case None => return false
+        }
+        if (frozen[0].nonce != basis.nonce || frozen[0].document != basis.document || frozen[0].binding != basis
+            .binding || frozen[0].context != basis.context || frozen[0].mirror != basis.mirror ||
+            frozen[0].ownerVersion != basis.ownerVersion || frozen[0].sourceStart != basis.sourceStart ||
+            frozen[0].sourceEnd != basis.sourceEnd || frozen[0].text != basis.text) {
+            return false
+        }
+        return this.window.confirmContentVersion({
+            => return this.selectionTicketMatches(frozen[1]) && basis.context == this.contextEpoch && basis.mirror == this
+                .mirrorRevision && basis.ownerVersion == this.window.contentVersion() && basis.sourceStart ==
+                this.window.windowStartByte() && basis.text == this.window.text()
         })
     }
 
@@ -2588,30 +2851,42 @@ public class CjguiTextSession {
     // ordinary owner selection commit. It captures that new accepted ticket;
     // unrelated or same-value later selection changes cannot use this path.
     func refreshInstalledRangeHandoffSelectionTicket(basis: CjguiInstalledRangeBasis): Bool {
-        if (this.needsCalibration) { return false }
-        let frozen = match (frozenInstalledRangeHandoff) { case Some(value) => value; case None => return false }
-        if (frozen[0].nonce != basis.nonce || frozen[0].document != basis.document ||
-            frozen[0].binding != basis.binding || frozen[0].context != basis.context ||
-            frozen[0].mirror != basis.mirror || frozen[0].ownerVersion != basis.ownerVersion ||
-            frozen[0].sourceStart != basis.sourceStart || frozen[0].sourceEnd != basis.sourceEnd ||
-            frozen[0].text != basis.text) { return false }
+        if (this.needsCalibration) {
+            return false
+        }
+        let frozen = match (frozenInstalledRangeHandoff) {
+            case Some(value) => value;
+            case None => return false
+        }
+        if (frozen[0].nonce != basis.nonce || frozen[0].document != basis.document || frozen[0].binding != basis
+            .binding || frozen[0].context != basis.context || frozen[0].mirror != basis.mirror ||
+            frozen[0].ownerVersion != basis.ownerVersion || frozen[0].sourceStart != basis.sourceStart ||
+            frozen[0].sourceEnd != basis.sourceEnd || frozen[0].text != basis.text) {
+            return false
+        }
         let ticket = this.freezeSelectionTicket()
-        let valid = this.window.confirmContentVersion({ =>
-            return this.selectionTicketMatches(ticket) && basis.context == this.contextEpoch &&
-                basis.mirror == this.mirrorRevision && basis.ownerVersion == this.window.contentVersion() &&
-                basis.sourceStart == this.window.windowStartByte() && basis.text == this.window.text()
+        let valid = this.window.confirmContentVersion({
+            => return this.selectionTicketMatches(ticket) && basis.context == this.contextEpoch && basis.mirror == this
+                .mirrorRevision && basis.ownerVersion == this.window.contentVersion() && basis.sourceStart ==
+                this.window.windowStartByte() && basis.text == this.window.text()
         })
-        if (!valid) { return false }
+        if (!valid) {
+            return false
+        }
         frozenInstalledRangeHandoff = Some((basis, ticket))
         return true
     }
 
     func rollbackStagedInstalledRangeBasis(nonce: UInt64): Unit {
         if (let Some(staged) <- stagedInstalledRangeBasis) {
-            if (staged[0].nonce == nonce) { stagedInstalledRangeBasis = None }
+            if (staged[0].nonce == nonce) {
+                stagedInstalledRangeBasis = None
+            }
         }
         if (let Some(frozen) <- frozenInstalledRangeHandoff) {
-            if (frozen[0].nonce == nonce) { frozenInstalledRangeHandoff = None }
+            if (frozen[0].nonce == nonce) {
+                frozenInstalledRangeHandoff = None
+            }
         }
         if (let Some(chain) <- installedRangeChain) {
             if (chain.basis.nonce == nonce) {
@@ -2634,20 +2909,23 @@ public class CjguiTextSession {
     }
 
     private func refuseInstalledRange(reason: String): CjguiTextSessionEdit {
-        if (let Some(chain) <- this.installedRangeChain) { chain.closed = true }
+        if (let Some(chain) <- this.installedRangeChain) {
+            chain.closed = true
+        }
         this.needsCalibration = true
         this.calibrationRecalibrated = false
         this.lastReason = reason
         this.ticketSeq += 1
         let rejected = this.edit(this.editSeq, false, this.window.sourceVersion(), reason, this.ticketSeq)
-        this.pending.add(CjguiTextSessionPending(this.ticketSeq, this.mirrorRevision, rejected,
-            sourceProxyChanged: true))
+        this.pending.add(CjguiTextSessionPending(this.ticketSeq, this.mirrorRevision, rejected, sourceProxyChanged: true))
         return rejected
     }
 
     func abandonInstalledRangeBasis(nonce: UInt64): Unit {
         if (let Some(chain) <- this.installedRangeChain) {
-            if (chain.basis.nonce == nonce) { this.installedRangeChain = None }
+            if (chain.basis.nonce == nonce) {
+                this.installedRangeChain = None
+            }
         }
     }
 
@@ -2661,13 +2939,13 @@ public class CjguiTextSession {
     /// Freeze the current owner-ACKed installed source for a cross-fragment
     /// transfer. This does not infer provenance from the mirror: the caller
     /// must separately obtain and match the native active receipt for nonce.
-    func freezeInstalledSelectionSource(document: UInt64, binding: UInt64):
-        ?CjguiInstalledSelectionSourceSnapshot {
-        if (!this.bound || this.compositionActive || this.needsCalibration ||
-            document == 0u64 || binding == 0u64 || !this.window.isPrepared()) {
-            getStdOut().writeln("CJGUI_INSTALLED_SELECTION_SOURCE_REFUSED stage=session " +
-                "bound=${this.bound} composition=${this.compositionActive} calibration=${this.needsCalibration} " +
-                "document=${document} binding=${binding} prepared=${this.window.isPrepared()}")
+    func freezeInstalledSelectionSource(document: UInt64, binding: UInt64): ?CjguiInstalledSelectionSourceSnapshot {
+        if (!this.bound || this.compositionActive || this.needsCalibration || document == 0u64 || binding == 0u64 ||
+            !this.window.isPrepared()) {
+            getStdOut().writeln(
+                "CJGUI_INSTALLED_SELECTION_SOURCE_REFUSED stage=session " +
+                    "bound=${this.bound} composition=${this.compositionActive} calibration=${this.needsCalibration} " +
+                    "document=${document} binding=${binding} prepared=${this.window.isPrepared()}")
             return None
         }
         let chain = match (this.installedRangeChain) {
@@ -2677,47 +2955,51 @@ public class CjguiTextSession {
                 return None
         }
         if (chain.closed || chain.basis.document != document || chain.basis.binding != binding ||
-            chain.proxyGeneration == 0u64 || chain.acceptedVersion < chain.basis.ownerVersion ||
-                (chain.acceptedSequence > 0u64 && chain.acceptedVersion <= chain.basis.ownerVersion)) {
-            getStdOut().writeln("CJGUI_INSTALLED_SELECTION_SOURCE_REFUSED stage=chain_identity " +
-                "closed=${chain.closed} proxy=${chain.proxyGeneration} accepted=${chain.acceptedVersion} " +
-                "base=${chain.basis.ownerVersion} sequence=${chain.acceptedSequence}")
+            chain.proxyGeneration == 0u64 || chain.acceptedVersion < chain.basis.ownerVersion || (chain
+            .acceptedSequence > 0u64 && chain.acceptedVersion <= chain.basis.ownerVersion)) {
+            getStdOut().writeln(
+                "CJGUI_INSTALLED_SELECTION_SOURCE_REFUSED stage=chain_identity " +
+                    "closed=${chain.closed} proxy=${chain.proxyGeneration} accepted=${chain.acceptedVersion} " +
+                    "base=${chain.basis.ownerVersion} sequence=${chain.acceptedSequence}")
             return None
         }
         let ticket = this.freezeSelectionTicket()
         let body = chain.postBody
         let sourceStart = chain.acceptedSourceStart
         let sourceEnd = sourceStart + cjguiUtf8Length(body)
-        if (body.size > 65536 || sourceStart < 0 || sourceEnd < sourceStart ||
-            this.window.sourceVersion() != chain.acceptedVersion) {
-            getStdOut().writeln("CJGUI_INSTALLED_SELECTION_SOURCE_REFUSED stage=body_or_version " +
-                "bytes=${body.size} start=${sourceStart} end=${sourceEnd} " +
-                "source_version=${this.window.sourceVersion()} accepted=${chain.acceptedVersion}")
+        if (body.size > 65536 || sourceStart < 0 || sourceEnd < sourceStart || this.window.sourceVersion() != chain
+            .acceptedVersion) {
+            getStdOut().writeln(
+                "CJGUI_INSTALLED_SELECTION_SOURCE_REFUSED stage=body_or_version " +
+                    "bytes=${body.size} start=${sourceStart} end=${sourceEnd} " +
+                    "source_version=${this.window.sourceVersion()} accepted=${chain.acceptedVersion}")
             return None
         }
-        let snapshot = CjguiInstalledSelectionSourceSnapshot(chain.basis, chain.acceptedSequence,
-            chain.acceptedVersion, sourceStart, sourceEnd, chain.proxyGeneration, body)
-        let valid = this.window.confirmContentVersion({ =>
-            return this.selectionTicketMatches(ticket) &&
-                this.installedRangeChain.isSome() &&
+        let snapshot = CjguiInstalledSelectionSourceSnapshot(chain.basis, chain.acceptedSequence, chain.acceptedVersion,
+            sourceStart, sourceEnd, chain.proxyGeneration, body)
+        let valid = this.window.confirmContentVersion({
+            => return this.selectionTicketMatches(ticket) && this.installedRangeChain.isSome() &&
                 this.installedRangeChain.getOrThrow().basis.nonce == snapshot.basis.nonce &&
-                this.installedRangeChain.getOrThrow().proxyGeneration == snapshot.proxyGeneration &&
-                !chain.closed && chain.postBody == snapshot.body &&
-                chain.acceptedSequence == snapshot.acceptedSequence &&
-                chain.acceptedVersion == snapshot.acceptedVersion &&
-                chain.acceptedSourceStart == snapshot.sourceStart &&
-                chain.proxyGeneration == snapshot.proxyGeneration &&
-                this.window.sourceVersion() == snapshot.acceptedVersion
+                this.installedRangeChain.getOrThrow().proxyGeneration == snapshot.proxyGeneration && !chain.closed &&
+                chain.postBody == snapshot.body && chain.acceptedSequence == snapshot.acceptedSequence &&
+                chain.acceptedVersion == snapshot.acceptedVersion && chain.acceptedSourceStart == snapshot.sourceStart &&
+                chain.proxyGeneration == snapshot.proxyGeneration && this.window.sourceVersion() == snapshot
+                .acceptedVersion
         })
-        if (!valid) { getStdOut().writeln("CJGUI_INSTALLED_SELECTION_SOURCE_REFUSED stage=final_ticket") }
-        return if (valid) { Some(snapshot) } else { None }
+        if (!valid) {
+            getStdOut().writeln("CJGUI_INSTALLED_SELECTION_SOURCE_REFUSED stage=final_ticket")
+        }
+        return if (valid) {
+            Some(snapshot)
+        } else {
+            None
+        }
     }
 
     // The only old-proxy coordinate entry: prove the installed root and its
     // accepted FIFO prefix, then prepare the absolute span and use the same Sink.
     // Public replaceRange16 retains its complete current-mirror alignment gate.
-    func submitInstalledRange16(input: CjguiInstalledRangeInput, text: String,
-        actualPostBody!: ?String = None): CjguiTextSessionEdit {
+    func submitInstalledRange16(input: CjguiInstalledRangeInput, text: String, actualPostBody!: ?String = None): CjguiTextSessionEdit {
         if (!this.bound || input.basis.context != this.contextEpoch) {
             return this.edit(this.editSeq, false, -1, "installed_range_stale_binding")
         }
@@ -2725,16 +3007,22 @@ public class CjguiTextSession {
             case Some(active) => active
             case None => return this.refuseInstalledRange("installed_range_unregistered")
         }
-        if (!chain.matches(input) || chain.closed || input.sequence == 0 ||
-            input.previousSequence != chain.acceptedSequence || input.sequence <= input.previousSequence ||
-            input.preBody != chain.postBody || !chain.observedAckMatches(input)) {
+        if (!chain.matches(input) || chain.closed || input.sequence == 0 || input.previousSequence != chain
+            .acceptedSequence || input.sequence <= input.previousSequence || input.preBody != chain.postBody ||
+            !chain.observedAckMatches(input)) {
             return this.refuseInstalledRange("installed_range_prefix_mismatch")
         }
         if (this.needsCalibration || this.compositionActive) {
-            return this.refuseInstalledRange(if (this.compositionActive) { "composition_busy" } else { "recalibration_required" })
+            return this.refuseInstalledRange(if (this.compositionActive) {
+                "composition_busy"
+            } else {
+                "recalibration_required"
+            })
         }
         let expected = chain.acceptedVersion
-        if (this.window.sourceVersion() != expected) { return this.refuseInstalledRange(CJGUI_RANGE_TEXT_REASON_VERSION) }
+        if (this.window.sourceVersion() != expected) {
+            return this.refuseInstalledRange(CJGUI_RANGE_TEXT_REASON_VERSION)
+        }
         let preBytes = cjguiUtf8Length(input.preBody)
         let insertedBytes = cjguiUtf8Length(text)
         let payloadLimit = CJGUI_INSTALLED_RANGE_PAYLOAD_BUDGET / CJGUI_INSTALLED_RANGE_PAYLOAD_COPIES
@@ -2755,26 +3043,31 @@ public class CjguiTextSession {
             return this.refuseInstalledRange(CJGUI_RANGE_TEXT_REASON_BUDGET)
         }
         let bytes = input.preBody.toArray()
-        let post = String.fromUtf8(bytes.slice(0, startLocal.getOrThrow())) + text +
-            String.fromUtf8(bytes.slice(endLocal.getOrThrow(), bytes.size - endLocal.getOrThrow()))
+        let post = String.fromUtf8(bytes.slice(0, startLocal.getOrThrow())) + text + String.fromUtf8(
+            bytes.slice(endLocal.getOrThrow(), bytes.size - endLocal.getOrThrow()))
         if (let Some(actual) <- actualPostBody) {
-            if (actual != post) { return this.refuseInstalledRange("installed_range_post_body_mismatch") }
+            if (actual != post) {
+                return this.refuseInstalledRange("installed_range_post_body_mismatch")
+            }
         }
         let whole = input.wholeChoiceNonce != 0
         let accepted = if (whole) {
             // The private native receipt names the real Cmd+A that preceded
             // this exact mutation. A full local range alone grants no authority.
-            if (input.wholeChoiceNonce <= chain.lastWholeChoiceNonce ||
-                input.wholeChoicePrevious != input.previousSequence ||
-                lo != 0 || hi != cjguiUtf16Length(input.preBody)) {
+            if (input.wholeChoiceNonce <= chain.lastWholeChoiceNonce || input.wholeChoicePrevious != input
+                .previousSequence || lo != 0 || hi != cjguiUtf16Length(input.preBody)) {
                 return this.refuseInstalledRange("installed_whole_choice_mismatch")
             }
             let choice = this.selectWholeDocument(expected)
-            if (choice.isNone()) { return this.refuseInstalledRange(this.lastReason) }
+            if (choice.isNone()) {
+                return this.refuseInstalledRange(this.lastReason)
+            }
             choice.getOrThrow().replace(text, sourceProxyChanged: false)
         } else {
             let prepared = this.prepareSourceRange(expected, start, end)
-            if (prepared.isNone()) { return this.refuseInstalledRange(this.lastReason) }
+            if (prepared.isNone()) {
+                return this.refuseInstalledRange(this.lastReason)
+            }
             // The public alignment/restore gate is never cleared for old input.
             prepared.getOrThrow().replace(text, sourceProxyChanged: false)
         }
@@ -2810,29 +3103,32 @@ public class CjguiTextSession {
     /// choice. The directed owner-global source endpoints come from the
     /// descriptor callback; B's local UTF-16 range is deliberately absent.
     /// A duplicate inputId reuses the same result until its FIFO ACK.
-    public func submitAuthorizedSelectionRange(transferId: UInt64, inputId: UInt64,
-        sequence: UInt64, previousSequence: UInt64, expectedVersion: Int64,
-        choiceRevision: Int64, anchorByte: Int64, focusByte: Int64, replacement: String,
-        choiceIsCurrent: () -> Bool, frozenSourceChoice!: ?CjguiSourceSelectionSnapshot = None): CjguiTextSessionEdit {
+    public func submitAuthorizedSelectionRange(transferId: UInt64, inputId: UInt64, sequence: UInt64,
+        previousSequence: UInt64, expectedVersion: Int64, choiceRevision: Int64, anchorByte: Int64, focusByte: Int64,
+        replacement: String, choiceIsCurrent: () -> Bool, frozenSourceChoice!: ?CjguiSourceSelectionSnapshot = None): CjguiTextSessionEdit {
         for (memo in selectionInputMemos) {
             if (memo.inputId == inputId) {
-                if (memo.matches(transferId, inputId, sequence, previousSequence, expectedVersion,
-                    choiceRevision, anchorByte, focusByte, replacement)) { return memo.edit }
+                if (memo.matches(transferId, inputId, sequence, previousSequence, expectedVersion, choiceRevision,
+                    anchorByte, focusByte, replacement)) {
+                    return memo.edit
+                }
                 return this.edit(this.editSeq, false, this.window.sourceVersion(), "selection_input_id_conflict")
             }
         }
         // Capture before callbacks or preparation. Native admission passes its
         // already frozen owner choice; synchronous consumers freeze at entry.
         // Neither path may obtain a newer choice after a failed preparation.
-        let originalChoice = if (frozenSourceChoice.isSome()) { frozenSourceChoice }
-            else { this.sourceSelectionSnapshot() }
+        let originalChoice = if (frozenSourceChoice.isSome()) {
+            frozenSourceChoice
+        } else {
+            this.sourceSelectionSnapshot()
+        }
         let originalContext = this.contextEpoch
         let originalMirror = this.mirrorRevision
-        if (!this.bound || transferId == 0u64 || inputId == 0u64 || sequence == 0u64 ||
-            previousSequence == UInt64.Max || previousSequence + 1u64 != sequence ||
-            expectedVersion < 0 || choiceRevision < 0 || anchorByte < 0 || focusByte < 0 ||
-            inputId <= selectionInputRetiredId ||
-            (selectionInputLastTransferId != 0u64 && transferId < selectionInputLastTransferId)) {
+        if (!this.bound || transferId == 0u64 || inputId == 0u64 || sequence == 0u64 || previousSequence == UInt64.Max ||
+            previousSequence + 1u64 != sequence || expectedVersion < 0 || choiceRevision < 0 || anchorByte < 0 ||
+            focusByte < 0 || inputId <= selectionInputRetiredId || (selectionInputLastTransferId != 0u64 && transferId <
+            selectionInputLastTransferId)) {
             return this.edit(this.editSeq, false, this.window.sourceVersion(), "selection_input_stale")
         }
         var expectedPrevious = selectionInputLastSequence
@@ -2840,8 +3136,7 @@ public class CjguiTextSession {
         if (!selectionInputMemos.isEmpty()) {
             let tail = selectionInputMemos[selectionInputMemos.size - 1]
             if (inputId <= tail.inputId || tail.transferId != transferId) {
-                return this.edit(this.editSeq, false, this.window.sourceVersion(),
-                    "selection_input_prefix_mismatch")
+                return this.edit(this.editSeq, false, this.window.sourceVersion(), "selection_input_prefix_mismatch")
             }
             if (tail.transferId == transferId) {
                 expectedPrevious = tail.sequence
@@ -2851,18 +3146,28 @@ public class CjguiTextSession {
         if ((sameTransfer && (previousSequence != expectedPrevious || sequence <= expectedPrevious)) ||
             selectionInputMemos.size >= 64) {
             return this.edit(this.editSeq, false, this.window.sourceVersion(),
-                if (selectionInputMemos.size >= 64) { "selection_input_capacity" } else {
+                if (selectionInputMemos.size >= 64) {
+                    "selection_input_capacity"
+                } else {
                     "selection_input_prefix_mismatch"
                 })
         }
         if (!choiceIsCurrent()) {
             let stale = this.edit(this.editSeq, false, this.window.sourceVersion(), "selection_input_choice_stale")
-            this.rememberSelectionInput(transferId, inputId, sequence, previousSequence, expectedVersion,
-                choiceRevision, anchorByte, focusByte, replacement, stale)
+            this.rememberSelectionInput(transferId, inputId, sequence, previousSequence, expectedVersion, choiceRevision,
+                anchorByte, focusByte, replacement, stale)
             return stale
         }
-        let lo = if (anchorByte < focusByte) { anchorByte } else { focusByte }
-        let hi = if (anchorByte < focusByte) { focusByte } else { anchorByte }
+        let lo = if (anchorByte < focusByte) {
+            anchorByte
+        } else {
+            focusByte
+        }
+        let hi = if (anchorByte < focusByte) {
+            focusByte
+        } else {
+            anchorByte
+        }
         // A proven global selection can exceed the native mirror. Reuse the
         // whole-source owner operation without reading the selected interior.
         // This capability comes from the current owner choice, never from a
@@ -2886,22 +3191,23 @@ public class CjguiTextSession {
                     let sameChoice = choice.version == expectedVersion && choice.revision == choiceRevision &&
                         choice.anchorByte == anchorByte && choice.focusByte == focusByte
                     let decision = if (sameChoice) {
-                        this.submitPreparedSourceRange(originalContext, originalMirror, expectedVersion,
-                            lo, hi, replacement, false, choiceIsCurrent, sourceChoice: Some(choice))
-                    } else { this.edit(this.editSeq, false, this.window.sourceVersion(), "selection_input_choice_stale") }
+                        this.submitPreparedSourceRange(originalContext, originalMirror, expectedVersion, lo, hi,
+                            replacement, false, choiceIsCurrent, sourceChoice: Some(choice))
+                    } else {
+                        this.edit(this.editSeq, false, this.window.sourceVersion(), "selection_input_choice_stale")
+                    }
                     this.rememberSelectionInput(transferId, inputId, sequence, previousSequence, expectedVersion,
                         choiceRevision, anchorByte, focusByte, replacement, decision)
                     return decision
                 }
                 let rejected = this.edit(this.editSeq, false, this.window.sourceVersion(), this.lastReason)
-                this.rememberSelectionInput(transferId, inputId, sequence, previousSequence,
-                    expectedVersion, choiceRevision, anchorByte, focusByte, replacement, rejected)
+                this.rememberSelectionInput(transferId, inputId, sequence, previousSequence, expectedVersion,
+                    choiceRevision, anchorByte, focusByte, replacement, rejected)
                 return rejected
         }
-        let decision = prepared.replaceAuthorized(replacement, choiceIsCurrent,
-            sourceProxyChanged: false)
-        this.rememberSelectionInput(transferId, inputId, sequence, previousSequence, expectedVersion,
-            choiceRevision, anchorByte, focusByte, replacement, decision)
+        let decision = prepared.replaceAuthorized(replacement, choiceIsCurrent, sourceProxyChanged: false)
+        this.rememberSelectionInput(transferId, inputId, sequence, previousSequence, expectedVersion, choiceRevision,
+            anchorByte, focusByte, replacement, decision)
         return decision
     }
 
@@ -2910,15 +3216,21 @@ public class CjguiTextSession {
         // Native ACK retry may repeat the exact confirmation after the FIFO
         // head was already retired. Preserve idempotence for that full ledger
         // identity without accepting an older or merely same-numbered input.
-        if (inputId != 0u64 && transferId != 0u64 &&
-            inputId == selectionInputRetiredId && transferId == selectionInputLastTransferId) {
+        if (inputId != 0u64 && transferId != 0u64 && inputId == selectionInputRetiredId && transferId ==
+            selectionInputLastTransferId) {
             return true
         }
-        if (selectionInputMemos.isEmpty()) { return false }
+        if (selectionInputMemos.isEmpty()) {
+            return false
+        }
         let head = selectionInputMemos[0]
-        if (head.transferId != transferId || head.inputId != inputId) { return false }
+        if (head.transferId != transferId || head.inputId != inputId) {
+            return false
+        }
         selectionInputMemos.remove(at: 0)
-        if (inputId > selectionInputRetiredId) { selectionInputRetiredId = inputId }
+        if (inputId > selectionInputRetiredId) {
+            selectionInputRetiredId = inputId
+        }
         selectionInputLastTransferId = transferId
         selectionInputLastSequence = head.sequence
         return true
@@ -2929,19 +3241,20 @@ public class CjguiTextSession {
     /// read-only: retry never resubmits the owner edit.
     func hasAuthorizedSelectionInputMemo(transferId: UInt64, inputId: UInt64): Bool {
         for (memo in selectionInputMemos) {
-            if (memo.transferId == transferId && memo.inputId == inputId) { return true }
+            if (memo.transferId == transferId && memo.inputId == inputId) {
+                return true
+            }
         }
         return false
     }
 
-    private func rememberSelectionInput(transferId: UInt64, inputId: UInt64,
-        sequence: UInt64, previousSequence: UInt64, expectedVersion: Int64,
-        choiceRevision: Int64, anchorByte: Int64, focusByte: Int64, replacement: String,
+    private func rememberSelectionInput(transferId: UInt64, inputId: UInt64, sequence: UInt64, previousSequence: UInt64,
+        expectedVersion: Int64, choiceRevision: Int64, anchorByte: Int64, focusByte: Int64, replacement: String,
         edit: CjguiTextSessionEdit): Unit {
         if (selectionInputMemos.size < 64) {
-            selectionInputMemos.add(CjguiSelectionInputMemo(transferId, inputId, sequence,
-                previousSequence, expectedVersion, choiceRevision, anchorByte, focusByte,
-                replacement, edit))
+            selectionInputMemos.add(
+                CjguiSelectionInputMemo(transferId, inputId, sequence, previousSequence, expectedVersion, choiceRevision,
+                    anchorByte, focusByte, replacement, edit))
         }
     }
 
@@ -2950,20 +3263,31 @@ public class CjguiTextSession {
     /// consulting the current choice from an old local input is never valid.
     public func selectWholeDocument(expectedVersion: Int64): ?CjguiWholeDocumentSelection {
         if (!this.bound || this.needsCalibration || this.compositionActive) {
-            this.lastReason = if (!this.bound) { "session_unbound" } else {
-                if (this.compositionActive) { "composition_busy" } else { "recalibration_required" }
+            this.lastReason = if (!this.bound) {
+                "session_unbound"
+            } else {
+                if (this.compositionActive) {
+                    "composition_busy"
+                } else {
+                    "recalibration_required"
+                }
             }
             return None
         }
         let total = this.window.confirmedWholeSourceLength(expectedVersion)
-        if (total.isNone()) { this.lastReason = CJGUI_RANGE_TEXT_REASON_VERSION; return None }
+        if (total.isNone()) {
+            this.lastReason = CJGUI_RANGE_TEXT_REASON_VERSION
+            return None
+        }
         if (let Some(owner) <- this.window.selectionOwner()) {
             if (!owner.setSourceSelection(expectedVersion, 0, total.getOrThrow())) {
                 this.lastReason = "source_selection_not_admitted"
                 return None
             }
             this.refreshOwnerSelectionProjection()
-        } else { this.selectionRevision += 1 }
+        } else {
+            this.selectionRevision += 1
+        }
         let issued = this.issueWholeDocumentChoice(expectedVersion, total.getOrThrow())
         this.selectionVersion = expectedVersion
         this.selectionStartByte = 0
@@ -2981,14 +3305,21 @@ public class CjguiTextSession {
     /// Read-only capability for a whole-document choice already committed by
     /// the owner/native selection decision. Does not make another selection.
     public func wholeDocumentChoiceForCurrentSelection(expectedVersion: Int64): ?CjguiWholeDocumentSelection {
-        if (!this.bound || this.needsCalibration || this.compositionActive) { return None }
+        if (!this.bound || this.needsCalibration || this.compositionActive) {
+            return None
+        }
         this.refreshOwnerSelectionProjection()
-        let owner = match (this.window.selectionOwner()) { case Some(value) => value; case None => return None }
+        let owner = match (this.window.selectionOwner()) {
+            case Some(value) => value;
+            case None => return None
+        }
         let selected = owner.sourceSelectionSnapshot()
         let total = this.window.confirmedWholeSourceLength(expectedVersion)
         if (total.isNone() || selected.version != expectedVersion || selected.revision != this.selectionRevision ||
-            !((selected.anchorByte == 0 && selected.focusByte == total.getOrThrow()) ||
-              (selected.focusByte == 0 && selected.anchorByte == total.getOrThrow()))) { return None }
+            !((selected.anchorByte == 0 && selected.focusByte == total.getOrThrow()) || (selected.focusByte == 0 &&
+            selected.anchorByte == total.getOrThrow()))) {
+            return None
+        }
         if (let Some(current) <- this.wholeDocumentChoice) {
             if (current.contentVersion == expectedVersion && current.byteLength == total.getOrThrow() &&
                 current.contextEpoch == this.contextEpoch && current.selectionRevision == selected.revision) {
@@ -3004,26 +3335,26 @@ public class CjguiTextSession {
         let choice = this.wholeDocumentChoiceSequence
         let revision = this.selectionRevision
         let issued = CjguiWholeDocumentSelection(expectedVersion, length, context, revision, choice,
-            { => this.wholeDocumentChoiceMatches(context, revision, choice, expectedVersion) },
-            { text, nativeChanged =>
-                this.submitWholeDocumentChoice(context, revision, choice, expectedVersion, length,
+            {=> this.wholeDocumentChoiceMatches(context, revision, choice, expectedVersion)}, {
+                text, nativeChanged => this.submitWholeDocumentChoice(context, revision, choice, expectedVersion, length,
                     text, nativeChanged)
             })
         this.wholeDocumentChoice = Some(issued)
         return issued
     }
 
-    private func wholeDocumentChoiceMatches(context: Int64, revision: Int64,
-        choice: Int64, version: Int64): Bool {
+    private func wholeDocumentChoiceMatches(context: Int64, revision: Int64, choice: Int64, version: Int64): Bool {
         this.refreshOwnerSelectionProjection()
-        let active = match (this.wholeDocumentChoice) { case Some(value) => value; case None => return false }
-        return this.bound && context == this.contextEpoch && revision == this.selectionRevision &&
-            active.choiceId == choice && !this.needsCalibration && !this.compositionActive &&
-            this.window.sourceVersion() == version
+        let active = match (this.wholeDocumentChoice) {
+            case Some(value) => value;
+            case None => return false
+        }
+        return this.bound && context == this.contextEpoch && revision == this.selectionRevision && active.choiceId ==
+            choice && !this.needsCalibration && !this.compositionActive && this.window.sourceVersion() == version
     }
 
-    private func submitWholeDocumentChoice(context: Int64, revision: Int64, choice: Int64,
-        version: Int64, total: Int64, text: String, sourceProxyChanged: Bool): CjguiTextSessionEdit {
+    private func submitWholeDocumentChoice(context: Int64, revision: Int64, choice: Int64, version: Int64, total: Int64,
+        text: String, sourceProxyChanged: Bool): CjguiTextSessionEdit {
         if (!this.wholeDocumentChoiceMatches(context, revision, choice, version)) {
             this.lastReason = "whole_choice_stale"
             return this.edit(this.editSeq, false, -1, this.lastReason)
@@ -3041,7 +3372,9 @@ public class CjguiTextSession {
             this.mirrorUtf16Length = cjguiUtf16Length(this.window.text())
             let caret: ?Int64 = if (this.window.isPrepared() && this.window.contentVersion() == outcome.versionAfter) {
                 cjguiUtf8OffsetToUtf16(this.window.text(), caretByte - this.window.windowStartByte())
-            } else { None }
+            } else {
+                None
+            }
             if (let Some(caret16) <- caret) {
                 this.setSelection16(caret16, caret16)
                 this.selectionNeedsNativeRestore = !sourceProxyChanged
@@ -3058,22 +3391,24 @@ public class CjguiTextSession {
             }
         }
         let decision = this.edit(this.editSeq, outcome.applied, outcome.versionAfter, this.lastReason, ticket)
-        this.pending.add(CjguiTextSessionPending(ticket, priorMirror, decision,
-            sourceProxyChanged: sourceProxyChanged))
+        this.pending.add(CjguiTextSessionPending(ticket, priorMirror, decision, sourceProxyChanged: sourceProxyChanged))
         return decision
     }
 
     /// Prepare an already-mapped absolute source span. Mapping display syntax
     /// remains with the application; the session proves one bounded mirror
     /// covers both UTF-8 endpoints at the requested owner version.
-    public func prepareSourceRange(expectedVersion: Int64, startByte: Int64,
-        endByte: Int64): ?CjguiPreparedSourceRange {
+    public func prepareSourceRange(expectedVersion: Int64, startByte: Int64, endByte: Int64): ?CjguiPreparedSourceRange {
         if (!this.bound) {
             this.lastReason = "session_unbound"
             return None
         }
         if (this.needsCalibration || this.compositionActive) {
-            this.lastReason = if (this.needsCalibration) { "recalibration_required" } else { "composition_busy" }
+            this.lastReason = if (this.needsCalibration) {
+                "recalibration_required"
+            } else {
+                "composition_busy"
+            }
             return None
         }
         if (this.window.sourceVersion() != expectedVersion) {
@@ -3098,32 +3433,28 @@ public class CjguiTextSession {
             this.lastReason = reason
             return None
         }
-        if (this.window.contentVersion() != expectedVersion ||
-            this.window.sourceVersion() != expectedVersion) {
+        if (this.window.contentVersion() != expectedVersion || this.window.sourceVersion() != expectedVersion) {
             this.lastReason = CJGUI_RANGE_TEXT_REASON_VERSION
             return None
         }
         let epoch = this.contextEpoch
         let mirror = this.mirrorRevision
         this.lastReason = ""
-        return Some(CjguiPreparedSourceRange(expectedVersion, startByte, endByte, epoch, mirror,
-            { text, sourceProxyChanged, choiceIsCurrent =>
-                return this.submitPreparedSourceRange(epoch, mirror, expectedVersion,
-                    startByte, endByte, text, sourceProxyChanged, choiceIsCurrent)
-            }))
+        return Some(CjguiPreparedSourceRange(expectedVersion, startByte, endByte, epoch, mirror, {
+            text, sourceProxyChanged, choiceIsCurrent => return this.submitPreparedSourceRange(epoch, mirror,
+                expectedVersion, startByte, endByte, text, sourceProxyChanged, choiceIsCurrent)
+        }))
     }
 
-    private func submitPreparedSourceRange(epoch: Int64, mirror: Int64, expectedVersion: Int64,
-        startByte: Int64, endByte: Int64, text: String,
-        sourceProxyChanged: Bool, choiceIsCurrent: () -> Bool,
+    private func submitPreparedSourceRange(epoch: Int64, mirror: Int64, expectedVersion: Int64, startByte: Int64,
+        endByte: Int64, text: String, sourceProxyChanged: Bool, choiceIsCurrent: () -> Bool,
         sourceChoice!: ?CjguiSourceSelectionSnapshot = None): CjguiTextSessionEdit {
-        if (!this.bound || epoch != this.contextEpoch || mirror != this.mirrorRevision ||
-            this.needsCalibration || this.compositionActive || !this.window.isPrepared()) {
+        if (!this.bound || epoch != this.contextEpoch || mirror != this.mirrorRevision || this.needsCalibration || this
+            .compositionActive || !this.window.isPrepared()) {
             this.lastReason = "prepared_range_stale"
             return this.edit(this.editSeq, false, -1, this.lastReason)
         }
-        if (this.window.contentVersion() != expectedVersion ||
-            this.window.sourceVersion() != expectedVersion) {
+        if (this.window.contentVersion() != expectedVersion || this.window.sourceVersion() != expectedVersion) {
             this.lastReason = CJGUI_RANGE_TEXT_REASON_VERSION
             return this.edit(this.editSeq, false, -1, this.lastReason)
         }
@@ -3146,10 +3477,11 @@ public class CjguiTextSession {
             let _ = this.window.revealByte(caretByte)
             this.mirrorRevision += 1
             this.mirrorUtf16Length = cjguiUtf16Length(this.window.text())
-            let caret: ?Int64 = if (this.window.isPrepared() &&
-                this.window.contentVersion() == outcome.versionAfter) {
+            let caret: ?Int64 = if (this.window.isPrepared() && this.window.contentVersion() == outcome.versionAfter) {
                 cjguiUtf8OffsetToUtf16(this.window.text(), caretByte - this.window.windowStartByte())
-            } else { None }
+            } else {
+                None
+            }
             if (let Some(caret16) <- caret) {
                 this.setSelection16(caret16, caret16)
                 this.selectionNeedsNativeRestore = !sourceProxyChanged
@@ -3159,14 +3491,12 @@ public class CjguiTextSession {
                     "accepted_caret_unprepared")
             }
             let accepted = this.edit(this.editSeq, true, outcome.versionAfter, this.lastReason, ticket)
-            this.pending.add(CjguiTextSessionPending(ticket, mirror, accepted,
-                sourceProxyChanged: sourceProxyChanged))
+            this.pending.add(CjguiTextSessionPending(ticket, mirror, accepted, sourceProxyChanged: sourceProxyChanged))
             return accepted
         }
         this.lastReason = outcome.reason
         let rejected = this.edit(this.editSeq, false, outcome.versionAfter, outcome.reason, ticket)
-        this.pending.add(CjguiTextSessionPending(ticket, mirror, rejected,
-            sourceProxyChanged: sourceProxyChanged))
+        this.pending.add(CjguiTextSessionPending(ticket, mirror, rejected, sourceProxyChanged: sourceProxyChanged))
         if (sourceProxyChanged) {
             this.needsCalibration = true
             this.calibrationRecalibrated = false
@@ -3199,8 +3529,16 @@ public class CjguiTextSession {
             this.lastReason = this.window.unpreparedReason()
             return this.edit(this.editSeq, false, -1, this.lastReason)
         }
-        let lo = if (start16 <= end16) { start16 } else { end16 }
-        let hi = if (start16 <= end16) { end16 } else { start16 }
+        let lo = if (start16 <= end16) {
+            start16
+        } else {
+            end16
+        }
+        let hi = if (start16 <= end16) {
+            end16
+        } else {
+            start16
+        }
         if (lo < 0) {
             this.lastReason = "negative_range"
             return this.edit(this.editSeq, false, -1, this.lastReason)
@@ -3223,8 +3561,8 @@ public class CjguiTextSession {
         }
         let priorStart = this.window.windowStartByte()
         let priorText = this.window.text()
-        let nativePostimage = priorText[0..startByte - priorStart] + text +
-            priorText[endByte - priorStart..priorText.size]
+        let nativePostimage = priorText[0..startByte - priorStart] + text + priorText[endByte - priorStart..priorText
+                .size]
         this.ticketSeq += 1
         let ticket = this.ticketSeq
         let outcome = this.window.applyByteEdit(startByte, endByte, text)
@@ -3238,10 +3576,12 @@ public class CjguiTextSession {
             this.mirrorRevision += 1
             this.mirrorUtf16Length = cjguiUtf16Length(this.window.text())
             let localCaretByte = caretByte - this.window.windowStartByte()
-            let mappedCaret: ?Int64 = if (this.window.isPrepared() &&
-                this.window.contentVersion() == outcome.versionAfter) {
+            let mappedCaret: ?Int64 = if (this.window.isPrepared() && this.window.contentVersion() == outcome
+                .versionAfter) {
                 cjguiUtf8OffsetToUtf16(this.window.text(), localCaretByte)
-            } else { None }
+            } else {
+                None
+            }
             if (let Some(caret16) <- mappedCaret) {
                 this.setSelection16(caret16, caret16)
                 if (this.window.windowStartByte() != priorStart || this.window.text() != nativePostimage) {
@@ -3271,20 +3611,21 @@ public class CjguiTextSession {
         return this.edit(seq, accepted, versionAfter, reason, -1)
     }
 
-    private func edit(seq: Int64, accepted: Bool, versionAfter: Int64, reason: String,
-        ticket: Int64): CjguiTextSessionEdit {
-        let result = CjguiTextSessionEdit(seq, ticket, accepted, versionAfter, this.mirrorRevision,
-            this.contextEpoch, reason)
-        if (accepted && ticket >= 0 && versionAfter >= 0 && seq > 0 &&
-            (this.latestAppliedEdit.isNone() || seq > this.latestAppliedEdit.getOrThrow().seq)) {
+    private func edit(seq: Int64, accepted: Bool, versionAfter: Int64, reason: String, ticket: Int64): CjguiTextSessionEdit {
+        let result = CjguiTextSessionEdit(seq, ticket, accepted, versionAfter, this.mirrorRevision, this.contextEpoch,
+            reason)
+        if (accepted && ticket >= 0 && versionAfter >= 0 && seq > 0 && (this.latestAppliedEdit.isNone() || seq > this
+            .latestAppliedEdit
+            .getOrThrow()
+            .seq)) {
             this.latestAppliedEdit = Some(result)
         }
         return result
     }
 
     private func ignoredCompositionEvent(reason: String): CjguiTextSessionEdit {
-        return CjguiTextSessionEdit(this.editSeq, -1, false, -1, this.mirrorRevision,
-            this.contextEpoch, reason, proxyRecoveryRequired: false)
+        return CjguiTextSessionEdit(this.editSeq, -1, false, -1, this.mirrorRevision, this.contextEpoch, reason,
+            proxyRecoveryRequired: false)
     }
 
     // ---- 串行 pending / ACK / 拒绝校准 ----
@@ -3294,7 +3635,11 @@ public class CjguiTextSession {
     }
 
     public func oldestPendingTicket(): Int64 {
-        return if (this.pending.size > 0) { this.pending[0].ticket } else { -1 }
+        return if (this.pending.size > 0) {
+            this.pending[0].ticket
+        } else {
+            -1
+        }
     }
 
     /// 按位置结算:参数依次为 `ticket`(结算到该票据为止,含)与 `contextEpoch`。

@@ -93,17 +93,25 @@ public class CjguiComposableUiTableStyle {
     }
 }
 
-/// Caller-declared activation for one table row. The table forwards exactly
-/// these values to the row's cells and never synthesizes an action or resource
-/// id. An empty action name means display-only: cells are static text and the
-/// row exposes no business operation.
+/// Caller-declared activation for one table row. resourceId identifies the
+/// row's activation item. operationResourceId is the recipient of the public
+/// action; the two-argument constructor uses the same id for both. An empty
+/// action name leaves the cells as static text.
 public class CjguiComposableUiTableRowAction {
     public let actionName: String
     public let resourceId: Int64
+    public let operationResourceId: Int64
 
     public init(actionName: String, resourceId: Int64) {
         this.actionName = actionName
         this.resourceId = resourceId
+        this.operationResourceId = resourceId
+    }
+
+    public init(actionName: String, resourceId: Int64, operationResourceId!: Int64) {
+        this.actionName = actionName
+        this.resourceId = resourceId
+        this.operationResourceId = operationResourceId
     }
 
     public static func none(): CjguiComposableUiTableRowAction {
@@ -446,7 +454,7 @@ public class CjguiComposableUiTableSource <: CjguiComposableUiVariableHeightList
             if (action.isActive()) {
                 row.add(cjguiComposableButton(-1, semanticId, column.valueOf(item),
                     action.actionName, action.resourceId, cellStyle,
-                    operationActionName: action.actionName, operationResourceId: action.resourceId,
+                    operationActionName: action.actionName, operationResourceId: action.operationResourceId,
                     ownerInteractionState: if (selected) {
                         CjguiComposableUiInteractionState.SELECTED
                     } else {

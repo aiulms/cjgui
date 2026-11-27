@@ -4,6 +4,7 @@
 #define main activePreflightPreviousFixtureMain
 #import "composable_selection_transfer_paint_production_test.m"
 #undef main
+#import <objc/runtime.h>
 
 static BOOL PreflightSubmitField(CJGuiInternalSession *ctx) {
     if(cjgui_internal_renderer_configure_composable_scene(ctx.rendererSessionToken,2,1)!=0)return NO;
@@ -127,7 +128,50 @@ static void PreflightGuards(void){
     }
 }
 
+static CJGuiInternalComposableSceneOverlay *countedOverlay;
+static IMP originalViewportKey;
+static NSUInteger activeViewportKeyReads;
+
+static NSString *PreflightCountActiveViewportKey(CJGuiInternalComposableSceneOverlay *overlay,
+    SEL selector, CJGuiInternalComposableSceneNode *node) {
+    if (overlay == countedOverlay && node.node.nodeId == overlay.activeNodeId) activeViewportKeyReads++;
+    return ((NSString *(*)(id, SEL, id))originalViewportKey)(overlay, selector, node);
+}
+
+static void PreflightSourceProofAcrossBatches(void) {
+    const uint64_t prepId = 730;
+    CJGuiInternalSession *ctx = PreflightFixture(prepId, YES, NO);
+    CHECK(ctx != nil, "batched_source_proof_with_real_accepted_active_text");
+    if (!ctx) return;
+    CJGuiInternalComposableSceneOverlay *overlay = ctx.composableSceneOverlay;
+    Method method = class_getInstanceMethod([CJGuiInternalComposableSceneOverlay class],
+        @selector(multilineViewportKeyForNode:));
+    countedOverlay = overlay;
+    activeViewportKeyReads = 0;
+    originalViewportKey = method_setImplementation(method, (IMP)PreflightCountActiveViewportKey);
+    uint32_t ready = 0;
+    int status = CjguiAdvanceComposablePreparationOnMain(ctx.rendererSessionToken, prepId,
+        cjgui_internal_renderer_owner_clock_ns() + UINT64_C(1000000000), &ready);
+    method_setImplementation(method, originalViewportKey);
+    countedOverlay = nil;
+    fprintf(stderr, "BATCH_SOURCE_PROOF status=%d ready=%u exact_reads=%lu\n",
+        status, ready, (unsigned long)activeViewportKeyReads);
+    CHECK(status == 0 && ready && activeViewportKeyReads == 2,
+        "one_exact_proof_at_entry_and_one_before_exposing_ready");
+
+    uint64_t generation = overlay.activeTextAttributedGeneration;
+    [overlay.inputProxy.layoutManager addTemporaryAttribute:NSForegroundColorAttributeName
+        value:[NSColor magentaColor] forCharacterRange:NSMakeRange(0, 1)];
+    CHECK(overlay.activeTextAttributedGeneration == generation,
+        "temporary_attribute_change_has_no_owner_generation_change");
+    status = CjguiAdvanceComposablePreparationOnMain(ctx.rendererSessionToken, prepId,
+        cjgui_internal_renderer_owner_clock_ns() + UINT64_C(100000000), &ready);
+    CHECK(status == CJGUI_INTERNAL_RENDERER_SCENE_STALE && !ready && ctx.composableSceneVersion == 3,
+        "next_batch_refuses_changed_temporary_attributes");
+    PreflightRelease(ctx, prepId);
+}
+
 int main(void){@autoreleasepool{
     [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
-    PreflightEarlyRefusal();PreflightGuards();return failures?1:0;
+    PreflightEarlyRefusal();PreflightGuards();PreflightSourceProofAcrossBatches();return failures?1:0;
 }}

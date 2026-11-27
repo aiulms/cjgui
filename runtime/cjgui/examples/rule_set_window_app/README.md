@@ -13,6 +13,44 @@ zsh run.sh --save-as /tmp/rules.cjgui-rules
 
 仅验证普通 bundle 构建与签名而不启动窗口：`zsh run.sh --build-only`。保存写入已应用的规则集；草稿要先“应用草稿”，或使用“取消并重载”明确放弃。业务关闭仍遵循原领域策略；界面文档先单独结算：未保存界面时系统关闭/⌘W/⌘Q 显示“保存界面 / 放弃本次界面改动 / 取消关闭”，保存界面只写 `cjgui.ui-document`，不应用或保存业务草稿；空路径需先另存。取消后可继续编辑，保存后重开以文件结构摘要为准。启动参数不会覆盖已经存在的另存为目标。重启后的重复请求保证不延续，调用方应通过 `GET_CONTEXT`/`GET_CHANGES` 读回确认结果。
 
+## 可复用的多行备注
+
+普通两记录窗口发布一份 `ruleDetailCard` 定义。目录出现
+`SUPPORT composition_presentation multiline` 时，可使用同版
+[生成编辑客户端](../../shared_operation_core/GENERATED_EDITING.md) 修改定义里的 `notes` 槽，
+把 `presentation` 设为 `multiline` 并留足字段高度。两个实例分别保有其原规则草稿。
+用 `INSTANCE` 键读回每个实例。Return 换行，点对应卡片的「应用草稿」提交，再用工具栏保存写入规则文件。
+
+## 读取一个规则的表单状态
+
+在 SDK 的 Python 客户端目录，用获授权的 descriptor 打开会话。
+`owner_id` 取自公开规则资源。若 OWNER 读取返回 `ambiguous_owner`，列出该 owner
+的已接受实例键，由调用者选定要继续操作的控件。
+
+```python
+from client import SharedOperationClient
+from cjgui_generated_client import GeneratedUiRemoteError, GeneratedUiSession
+
+session = GeneratedUiSession(SharedOperationClient.from_descriptor(descriptor_path))
+try:
+    form = session.form_state(owner_resource_id=owner_id)
+except GeneratedUiRemoteError as error:
+    if error.code != "ambiguous_owner":
+        raise
+    keys = sorted({row.key for row in session.instances().instances
+                   if row.owner_resource_id == owner_id})
+    print(keys)
+    # 将明确选中的 key 交给 session.form_state(instance_key=key)。
+```
+
+一次表单读取携带该记录的草稿、生效值、版本和动作资格。用
+`ACTION_STATE APPLY_DRAFT` 的原因判断当前草稿为何不能应用。FIELD 的校验消息
+沿用 owner 已发布的字段错误。`INSTANCE` 的焦点只来自该实例的实际控件，唯一
+`OWNER` 与未限定的当前记录读取还能反映该记录的手写控件焦点。
+修正和提交沿用公开 `EDIT_DRAFT_TEXT`、`APPLY_DRAFT` 与各自发布的参数。
+Rules 的调用版本是 `form.state_version`，`expectedDraftVersion` 则取 `form.draft_version`。
+修改草稿后重新读该实例，确认资格与新版本再调用 Apply。
+
 ## 普通窗口成本与复用
 
 正常启动仍为空列表，诊断默认关闭。`zsh run.sh --seed-table-rows 2000 --retention-range 1 365 --performance-scene`

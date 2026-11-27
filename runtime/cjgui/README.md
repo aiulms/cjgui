@@ -533,6 +533,18 @@ resource/field 对应关系，不能以不匹配的 projection 静默渲染。�
 已接受文本时，才会接住在 replacement projection 构造期间抵达的本地续写；删除、换资源/种类、禁用/只读或外部
 改值仍调用 `rejectUiEvent()`。这处理连续键入的宿主时序，不是陈旧事件的通用豁免。
 
+### 普通多行文本范围定位（experimental，macOS）
+
+`CjguiComposableUiWindow.locateAcceptedMultilineRange(nodeId, resourceId, sceneVersion, value, startByte, endByte)`
+为普通可编辑多行节点定位 UTF-8 字节半开区间。应用在 owner turn 核对文档实例和正文版本，
+传入 `inputSceneVersion()` 与该版本的完整正文；收到 `installed` 后再向自己的 owner 发布选区。
+该结果表示真实输入代理已取得焦点和选区。定位会揭示范围起点，后续键入进入原有编辑链。
+正文与内容版本在定位时保持原样，窗口交互选区按 UTF-16 单元读回。
+
+应用切换文档时先等目标投影接受。可在正常宿主 pump 后用 `hasPendingSceneRefresh()` 观察未结算的刷新，
+再核对目标和正文。忙碌、组合输入或过期场景会拒绝定位，选区边界必须落在完整字符簇之间。
+已有 owned text session 沿用其票据接口。参见[共享文档窗口](examples/shared_document_window_app/README.md#定位多行文本范围)。
+
 ### 只读文本溢出（experimental，macOS）
 
 `CjguiComposableUiStyle(textMaxLines: 1, textOverflow: "ellipsis")` 声明单行尾部省略；
@@ -543,6 +555,8 @@ resource/field 对应关系，不能以不匹配的 projection 静默渲染。�
 声明作用于只读 TEXT 及 BUTTON 标签，使用已有测量、TextKit 字形排版和自绘；中文、组合 emoji
 由系统字形／组合字符边界处理。`node.value`、完整业务字段、semantic label 和 AX 文字不截断。
 可编辑输入不消费该声明。行数进入共同布局及缓存身份，变化后不能复用旧的排版／纹理。
+macOS 的自动高度只读 TEXT 按系统实际排出的限行片段计高，包括 fallback 字体高于基础行高的情况。
+固定高度与滚动容器的裁剪仍按原布局约束执行。
 生成界面的 label/action 用 `CjguiGeneratedUiPresentation.readonlyTextStyleProperties()` 注册同名
 `textMaxLines`（INTEGER）与 `textOverflow`（clip|ellipsis STRING），映射到相同样式字段；非法生成值
 具名拒绝。命名样式、交互 paint 和 translation 组合保留声明。当前实际绘制消费仅 macOS；
@@ -888,6 +902,12 @@ selectedIdentityKey: "semantic:..."))` 显示布局、祖先裁剪、效果输�
 grow/位置对齐、父内容区、矩形溢出/裁剪，以及 selected/checked/focused/hover/pressed/disabled。
 `labelAndValueEmpty` 只表示投影标签和值都空，不查询业务正文。可用 `constraintSummary()`
 和 `stateSummary()` 输出短解释；读取不触发 build/layout，不复制文本。
+macOS 对已提交的只读省略 TEXT 提供按节点的
+`window.diagnosticTextLayout(node, snapshot.sessionIdentity, snapshot.acceptedSceneVersion)`，其中 `node` 取自该快照。
+Inspector 选择文字节点时读取同一入口。内容框是左上为原点、y 向下的节点局部点坐标，
+行数及 `ellipsized` 取自生产绘制的排版，祖先裁剪仍读 `clipBounds` 和 `clipConstraints`。
+只有 `status == "available"` 时使用这些事实。未提交、过期、无已绘制排版或其他节点类型返回具名状态，
+读取不重新排版或改变窗口。帧号指向提交，实际显示仍由窗口画面核对。
 默认筛选是布局/效果输出与视口的矩形相交候选，不能当作严格可见性；圆角、变换、
 兄弟遮挡和最终像素另按对应证据判断。滚动内容超出父矩形本身也不表示错误。
 

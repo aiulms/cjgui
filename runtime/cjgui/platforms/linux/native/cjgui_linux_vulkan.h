@@ -110,6 +110,45 @@ uint64_t cjgui_linux_gpu_image_reclaim_count(CjguiLinuxGpu *gpu);
 uint64_t cjgui_linux_gpu_image_staging_release_count(CjguiLinuxGpu *gpu);
 uint64_t cjgui_linux_gpu_image_last_reclaim_serial(CjguiLinuxGpu *gpu);
 
+// ---------------------------------------------------------------------------
+// 分层场景提交（effectGroup 的有效组透明度）
+//
+// 普通几何直接画进交换链图像；带有效组透明度的组必须先把整棵子树画进离屏
+// 目标（每层一个目标，清成透明），再用自己的不透明度合成一次，否则组内重叠
+// 内容会被逐节点二次混合。这里只负责"按给定层结构提交"，组结构、opacity
+// 与合成四边形的顶点色仍由上层场景遍历决定。
+//
+// 几何约定：
+//   * 一个 segment 是一段连续顶点 + 一个纹理来源；kind 0 = 图集（字形/纯色），
+//     1 = 图片槽，2 = 组离屏目标的合成四边形；
+//   * passGroup 指明这段由哪一层 pass 绘制：UINT32_MAX = 交换链场景 pass，
+//     否则为组索引；合成段属于父层 pass；
+//   * 组索引按先序出现（父先于子），parent 为 UINT32_MAX 表示根级组；
+//   * 嵌套深度上限 CJGUI_LINUX_GPU_GROUP_LEVELS；超限的组按内联处理，
+//     不静默产生错误画面。
+// ---------------------------------------------------------------------------
+#define CJGUI_LINUX_GPU_GROUP_LEVELS 4u
+
+typedef struct CjguiLinuxGpuSegment {
+    uint32_t firstVertex;
+    uint32_t vertexCount;
+    uint32_t kind;         // 0 = 图集，1 = 图片槽，2 = 组合成
+    uint32_t imageSlot;    // kind 1：图片槽位
+    uint32_t passGroup;    // UINT32_MAX = 场景 pass，否则组索引
+    uint32_t sourceGroup;  // kind 2：采样哪个组的离屏目标；其它 UINT32_MAX
+} CjguiLinuxGpuSegment;
+
+typedef struct CjguiLinuxGpuGroup {
+    uint32_t parent;       // 父组索引；UINT32_MAX = 根级
+} CjguiLinuxGpuGroup;
+
+// 一次提交本帧全部顶点、段与组结构。textured 由段类型决定：图集段按 UV 判定
+// （与 draw_triangles 相同），图片段与合成段强制采样。
+int cjgui_linux_gpu_draw_segments(CjguiLinuxGpu *gpu,
+                                  const CjguiLinuxGpuVertex *vertices, uint32_t vertexCount,
+                                  const CjguiLinuxGpuSegment *segments, uint32_t segmentCount,
+                                  const CjguiLinuxGpuGroup *groups, uint32_t groupCount);
+
 // 图片上传/纹理代维护点：只轮询真实 fence，不等待设备；由图片 pump 与
 // begin_frame 调用。释放已证明完成的上传 staging，并回收上传与最后使用
 // 都有具体提交证明的退休代。

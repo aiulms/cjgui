@@ -1,5 +1,6 @@
 package cjgui
 
+import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -73,4 +74,103 @@ func commandDispatchProofPreservesNoBodyOwnerSentinel(): Unit {
     @Assert(proof.capturedScene, 17u64)
     @Assert(proof.acceptedScene, 18u64)
     @Assert(proof.commandId, "undo")
+}
+
+private class CommandOriginWriteFixture <: CjguiComposableUiController {
+    var writes: Int64 = 0
+    var action = ""
+    var owner: Int64 = -1
+    var incarnation: Int64 = -1
+
+    public func uiSceneVersion(): Int64 { return 0 }
+    public func buildUi(): CjguiComposableUiNode {
+        return cjguiComposableVertical(1, "command-origin-root", CjguiComposableUiStyle())
+    }
+    public func applyUiEvent(event: CjguiComposableUiEvent): CjguiComposableUiDispatchResult {
+        if (event.eventKind != CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE || event.commandProof.isNone()) {
+            return CjguiComposableUiDispatchResult(false)
+        }
+        writes += 1
+        action = if (event.node.operationActionName.isEmpty()) { event.node.actionName } else {
+            event.node.operationActionName
+        }
+        owner = event.node.operationResourceId
+        incarnation = event.node.semanticIncarnation
+        return CjguiComposableUiDispatchResult(true)
+    }
+    public func rejectUiEvent(kind: Int64, node: Int64): CjguiComposableUiDispatchResult {
+        return CjguiComposableUiDispatchResult(false)
+    }
+    public func requestWindowClose(): CjguiComposableUiDispatchResult {
+        return CjguiComposableUiDispatchResult(true, shouldClose: true)
+    }
+}
+
+private func commandOriginScene(version: Int64, operation: String, owner: Int64, incarnation: Int64,
+    action!: String = "GENERATED_ACTION", label!: String = "Command"): CjguiComposableUiScene {
+    let bounds = CjguiComposableUiRect(0, 0, 200, 32)
+    let button = cjguiComposableButton(41, "same-key-command", label, action, 3, CjguiComposableUiStyle(),
+        operationActionName: operation, operationResourceId: owner)
+    button.semanticIncarnation = incarnation
+    return CjguiComposableUiScene(version, bounds,
+        ArrayList<CjguiComposableUiLayoutNode>([CjguiComposableUiLayoutNode(button, bounds, bounds)]))
+}
+
+private func windowShortcutSource(token: UInt64, scene: UInt64): CjguiInternalRendererCommandSource {
+    return commandOriginSource(token: token, capturedScene: scene, targetNodeKind: UInt32(CJGUI_COMPOSABLE_UI_BUTTON),
+        focusedNodeId: 0u64, focusedResourceId: -1, focusedNodeKind: 0u32, bindingEpoch: 0u64)
+}
+
+private func assertReboundCommandSourceRetires(operation: String, owner: Int64, incarnation: Int64): Unit {
+    let fixture = CommandOriginWriteFixture()
+    let window = CjguiComposableUiWindow(fixture)
+    let shortcut = CjguiComposableUiShortcut("r")
+    let command = CjguiComposableUiCommand("same-key-command", 41, shortcut)
+    let tokenA = window.testAcceptCommandOriginScene(commandOriginScene(17, "APPLY_DRAFT", 101, 7), command)
+    @Assert(tokenA > 0u64, true)
+    let oldQueuedSource = windowShortcutSource(tokenA, 17u64)
+    let tokenB = window.testAcceptCommandOriginScene(commandOriginScene(18, operation, owner, incarnation), command)
+    @Assert(tokenB > 0u64, true)
+
+    let oldApplied = window.testApplyConsumedCommandSource(shortcut.encoded(), oldQueuedSource)
+    @Assert(fixture.writes, 0)
+    @Assert(oldApplied, false)
+    @Assert(tokenB != tokenA, true)
+    @Assert(window.testApplyConsumedCommandSource(shortcut.encoded(), windowShortcutSource(tokenB, 18u64)), true)
+    @Assert(fixture.writes, 1)
+    @Assert(fixture.action, operation)
+    @Assert(fixture.owner, owner)
+    @Assert(fixture.incarnation, incarnation)
+}
+
+@Test
+func commandOriginRetiresQueuedSourceWhenGeneratedActionChanges(): Unit {
+    assertReboundCommandSourceRetires("CANCEL_DRAFT", 101, 7)
+}
+
+@Test
+func commandOriginRetiresQueuedSourceWhenGeneratedOwnerChanges(): Unit {
+    assertReboundCommandSourceRetires("APPLY_DRAFT", 102, 7)
+}
+
+@Test
+func commandOriginRetiresQueuedSourceWhenSemanticIncarnationChanges(): Unit {
+    assertReboundCommandSourceRetires("APPLY_DRAFT", 101, 8)
+}
+
+@Test
+func commandOriginKeepsHandwrittenShortcutAcrossPureRedraw(): Unit {
+    let fixture = CommandOriginWriteFixture()
+    let window = CjguiComposableUiWindow(fixture)
+    let shortcut = CjguiComposableUiShortcut("s")
+    let command = CjguiComposableUiCommand("save", 41, shortcut)
+    let token = window.testAcceptCommandOriginScene(commandOriginScene(17, "", -1, 0,
+        action: "SAVE", label: "Save"), command)
+    @Assert(token > 0u64, true)
+    let beforeRedraw = windowShortcutSource(token, 17u64)
+    @Assert(window.testAcceptCommandOriginScene(commandOriginScene(18, "", -1, 0,
+        action: "SAVE", label: "Save document"), command), token)
+    @Assert(window.testApplyConsumedCommandSource(shortcut.encoded(), beforeRedraw), true)
+    @Assert(fixture.writes, 1)
+    @Assert(fixture.action, "SAVE")
 }

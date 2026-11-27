@@ -32,8 +32,7 @@ CJGUI_CANGJIE_TOOLCHAIN=... ./run.sh diagnose                              # exp
 ```
 
 `run.sh` 通过清单里的相对框架路径找到
-`platforms/linux/scripts/run_linux_application.sh`，使用
-`platforms/linux/framework-sources.txt`（主树明确源码清单）构建。输出根默认为
+`platforms/linux/scripts/run_linux_application.sh`，使用所选 SDK 的默认 Linux 生产源构建。输出根默认为
 应用目录下的 `.cjgui/linux`，可用 `CJGUI_LINUX_OUTPUT` 指定；工具链不写死，必须由
 `CJGUI_CANGJIE_TOOLCHAIN` 给出。GUI 运行需要调用会话已有 `DISPLAY`。
 

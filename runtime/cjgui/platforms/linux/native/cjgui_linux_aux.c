@@ -121,6 +121,7 @@
 #include <time.h>
 
 #include "cjgui_linux_aux.h"
+#include "cjgui_linux_motion_settings.h"
 #include "cjgui_linux_image.h"
 
 // 会话所属的图片域；aux 只借它在受理前做真实解码与预算准入。
@@ -137,8 +138,6 @@ CjguiInternalRendererStatus cjgui_internal_renderer_cancel_composition(uint64_t 
                                                                        int32_t *outCancelReturned);
 int64_t cjgui_macos_control_accent_srgb8(void);
 int32_t cjgui_macos_effective_dark_mode(void);
-int32_t cjgui_macos_reduce_motion_enabled(void);
-int32_t cjgui_macos_window_visible(int64_t windowNumber);
 int32_t cjgui_macos_window_minimized(int64_t windowNumber);
 
 // ---------------------------------------------------------------- 容量
@@ -1316,20 +1315,23 @@ int32_t cjgui_macos_effective_dark_mode(void) {
     return 0;   // 未发现"声明深色"的证据 -> light
 }
 
-// 减少动效：环境覆盖 > gtk-enable-animations 为假 > 默认 0（不缩减）。
-// 依据：GTK 的动效开关就是 gtk-enable-animations（GNOME 的 enable-animations 键在
-// dconf 里，本层不解析）；未声明"减少"就不缩减，与 macOS 缺设置时返回 0 同向。
-int32_t cjgui_macos_reduce_motion_enabled(void) {
-    int forced = 0;
-    if (aux_env_flag("CJGUI_LINUX_REDUCE_MOTION", &forced)) return forced ? 1 : 0;
+int cjgui_linux_motion_override(int *value) {
+    if (aux_env_flag("CJGUI_LINUX_REDUCE_MOTION", value)) return 1;
     const char *environment = getenv("GTK_ENABLE_ANIMATIONS");
-    if (environment && aux_settings_value_is_false(environment)) return 1;
+    if (environment && (aux_settings_value_is_false(environment) || aux_settings_value_is_true(environment))) {
+        *value = aux_settings_value_is_false(environment);
+        return 1;
+    }
+    return 0;
+}
+
+int cjgui_linux_motion_configuration(void) {
     char value[256];
     if (aux_find_settings_value("gtk-enable-animations", value, sizeof(value)) &&
         aux_settings_value_is_false(value)) {
         return 1;
     }
-    return 0;   // 未声明"减少动效" -> 保持动效
+    return 0;
 }
 
 static int aux_parse_hex_color(const char *text, int64_t *outPacked) {
@@ -1437,13 +1439,7 @@ int64_t cjgui_macos_control_accent_srgb8(void) {
 // 保守值 1（可见）的理由：Cangjie 侧 composable_ui_window.cj:21683 把它当作
 // "初始文字焦点是否可恢复"的条件之一，报不可见会静默关掉正常功能；而
 // composable_ui_platform_state.cj 已有"不可断言不可见就报可见"的既有约定。
-// 真实值需要 session.c 从 X11（map state / _NET_WM_STATE_HIDDEN）提供。
-int32_t cjgui_macos_window_visible(int64_t windowNumber) {
-    (void)windowNumber;
-    return 1;
-}
-
-// 窗口最小化：同上，保守值 0（未最小化）。报 1 会禁止初始文字焦点安装，
+// 窗口最小化：X11 映射状态由 session.c 提供；这里保守报告 0（未最小化）。报 1 会禁止初始文字焦点安装，
 // 而本层并无证据证明窗口被最小化。
 int32_t cjgui_macos_window_minimized(int64_t windowNumber) {
     (void)windowNumber;

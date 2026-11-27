@@ -580,7 +580,8 @@ public class CjguiTaskGeneratedRegion <: CjguiGeneratedUiBindingProvider &
             ])), false, presentation: CJGUI_GENERATED_PRESENTATION_LABEL))
         let _ = catalog.registerComponent(CjguiGeneratedUiComponentSpec("textInput",
             taskWithStyle(ArrayList<CjguiGeneratedUiPropertySpec>([
-                CjguiGeneratedUiPropertySpec("label", "STRING", maxLength: 60)
+                CjguiGeneratedUiPropertySpec("label", "STRING", maxLength: 60),
+                CjguiGeneratedUiPresentation.multilineTextProperty()
             ])), false))
         let _ = catalog.registerComponent(CjguiGeneratedUiComponentSpec("booleanInput",
             taskWithStyle(ArrayList<CjguiGeneratedUiPropertySpec>([
@@ -2358,18 +2359,29 @@ public class CjguiTaskGeneratedRegion <: CjguiGeneratedUiBindingProvider &
     }
 
     public func rollbackSceneRefresh(): Unit {
+        rollbackSceneRefresh("")
+    }
+
+    public func rollbackSceneRefresh(reason: String): Unit {
         synchronized(lock) {
             if (!refreshInFlight) { return }
             holder.rollbackStyleRefresh()
-            if (holder.hasPendingCandidate()) {
-                holder.rollbackCandidateRefresh()
-                windowBackgroundValue = holder.acceptedWindowBackground()
-                lastOutcome = "场景拒绝：${holder.lastSceneOutcome()}"
+            let token = refreshCandidateToken
+            if (token > 0 && holder.hasPendingCandidate() && holder.pendingCandidateToken() == token) {
+                holder.rollbackCandidateRefresh(reason)
+                if (holder.hasPendingCandidate() && holder.pendingCandidateToken() == token) {
+                    lastOutcome = "场景重载：候选 ${token} 仍待接受"
+                } else {
+                    windowBackgroundValue = holder.acceptedWindowBackground()
+                    lastOutcome = "场景拒绝：${holder.lastSceneOutcome()}"
+                    if (pendingTransferToken == token) {
+                        pendingTransferCandidate = None
+                        pendingTransferToken = 0
+                    }
+                }
                 revisionValue += 1
-            }
-            if (refreshCandidateToken > 0 && refreshCandidateToken == pendingTransferToken) {
-                pendingTransferCandidate = None
-                pendingTransferToken = 0
+            } else {
+                holder.discardSceneViewState()
             }
             refreshInFlight = false
             refreshCandidateToken = 0

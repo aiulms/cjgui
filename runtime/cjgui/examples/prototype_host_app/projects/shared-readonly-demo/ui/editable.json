@@ -1,0 +1,29 @@
+{
+  "format": "cjgui.ui-document",
+  "format_version": 1,
+  "requirements": {
+    "actions": [
+      "APPLY_DRAFT",
+      "CANCEL_DRAFT"
+    ],
+    "components": [
+      "action",
+      "horizontal",
+      "label",
+      "textInput",
+      "vertical"
+    ],
+    "fields": [
+      "body",
+      "status",
+      "title"
+    ],
+    "fonts": [],
+    "image_resources": [],
+    "runtime_compositions": [],
+    "styles": []
+  },
+  "structure": "GENERATED_UI_STRUCTURE 1\nNODE 0 editable-root vertical\nPROPERTY 0 editable-root padding 12\nPROPERTY 0 editable-root gap 12\nPROPERTY 0 editable-root growX 1\nPROPERTY 0 editable-root growY 1\nNODE 1 editable-title-label label\nPROPERTY 1 editable-title-label text 可编辑投影 A\nPROPERTY 1 editable-title-label style heading\nNODE 1 field-title textInput field=title\nPROPERTY 1 field-title label 标题\nPROPERTY 1 field-title style input\nPROPERTY 1 field-title growX 1\nNODE 1 field-body textInput field=body\nPROPERTY 1 field-body label 正文\nPROPERTY 1 field-body style input\nPROPERTY 1 field-body growX 1\nNODE 1 field-status textInput field=status\nPROPERTY 1 field-status label 状态\nPROPERTY 1 field-status style input\nPROPERTY 1 field-status growX 1\nNODE 1 editable-actions horizontal\nPROPERTY 1 editable-actions gap 8\nPROPERTY 1 editable-actions alignX end\nPROPERTY 1 editable-actions growX 1\nNODE 2 editable-action-cancel action action=CANCEL_DRAFT\nPROPERTY 2 editable-action-cancel label 取消\nPROPERTY 2 editable-action-cancel style secondary_action\nPROPERTY 2 editable-action-cancel fixedWidth 96\nNODE 2 editable-action-apply action action=APPLY_DRAFT\nPROPERTY 2 editable-action-apply label 应用\nPROPERTY 2 editable-action-apply style primary_action\nPROPERTY 2 editable-action-apply fixedWidth 96\nEND",
+  "structure_format": 1,
+  "structure_sha256": "3c6c4ce540e3004c0be06e3f6144d6c2ed65bf5b1bb1dc92e368031b4a3a05bc"
+}

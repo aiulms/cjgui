@@ -140,6 +140,8 @@ private class UiDocumentTestSurface <: CjguiUiDocumentSurface {
     var lastToken: Int64 = 0
     var lastCandidate: String = ""
     var lastExpectedVersion: Int64 = 0
+    var submitRefusal: String = ""
+    var duringSubmit: Option<() -> Unit> = None
     var ticketState: String = "PENDING"
     var ticketReason: String = ""
     var ticketAcceptedVersion: Int64 = 0
@@ -161,6 +163,10 @@ private class UiDocumentTestSurface <: CjguiUiDocumentSurface {
         lastToken = 100 + submits
         lastCandidate = candidate
         lastExpectedVersion = expectedVersion
+        if (let Some(callback) <- duringSubmit) { callback() }
+        if (submitRefusal.size > 0) {
+            return CjguiUiDocumentSubmit(false, submitRefusal, lastToken)
+        }
         ticketState = "PENDING"
         ticketReason = ""
         return CjguiUiDocumentSubmit(true, "candidate_pending", lastToken)
@@ -330,6 +336,142 @@ func uiDocumentLifecycleLegalEmptyStartupAdoptsWithoutSubmit(): Unit {
     } finally { let _ = removeIfExists(directory, recursive: true) }
 }
 
+@Test
+func uiDocumentReadOnlyStartupUsesExactAcceptedBaselineAndFirstSaveAs(): Unit {
+    let directory = Directory.createTemp("/tmp")
+    try {
+        let path = uiDocumentTestExport(directory, "bundled.cjgui-ui", UI_DOCUMENT_TEST_STRUCTURE)
+        let original = File.readFrom(Path(path))
+        let surface = UiDocumentTestSurface("GENERATED_UI_STRUCTURE 1\nEND", version: 0)
+        let session = CjguiGeneratedUiDocumentSession(historyPolicy: Some(CjguiUiDocumentHistoryPolicy()))
+        let workspace = CjguiUiDocumentWorkspace(CjguiComposableUiIdentityScope("seed"), "main", session, surface)
+        let output = directory.join("work.cjgui-ui").toString()
+        surface.duringSubmit = Some({ =>
+            @Assert(workspace.startupPending(), true)
+            @Assert(workspace.finish().reason, "ui_document_pending")
+            @Assert(workspace.beginStartup(path).reason, "ui_document_operation_pending")
+            @Assert(workspace.saveAs(output).reason, "ui_document_operation_pending")
+            @Assert(exists(Path(output)), false)
+        })
+        let submitted = workspace.beginReadOnlyStartup(path)
+        surface.duringSubmit = None
+        @Assert(submitted.submitted, true)
+        @Assert(workspace.startupPending(), true)
+        let plan = session.preview().getOrThrow()
+        @Assert(plan.fileDigest != plan.expectedDigest, true)
+        @Assert(workspace.finish().reason, "ui_document_pending")
+        surface.settleAccepted(plan.expectedText, plan.expectedVersion, submitted.token)
+        let guard = CjguiUiDocumentCloseGuard()
+        guard.add(workspace)
+        @Assert(guard.settleAndReport(), "")
+        let outcome = workspace.startupResult()
+        @Assert(outcome.accepted, true)
+        @Assert(outcome.token, submitted.token)
+        @Assert(outcome.fileDigest, plan.fileDigest)
+        @Assert(outcome.path, path)
+        @Assert(workspace.hasPath(), false)
+        @Assert(session.savedDigest(), "")
+        @Assert(session.stateFor(surface).unsaved, false)
+        @Assert(workspace.historyState().undoDepth, 0)
+        @Assert(workspace.actionState(CJGUI_UI_DOCUMENT_ACTION_SAVE).getOrThrow().enabled, false)
+        @Assert(session.save(surface).reason, "ui_document_path_empty")
+
+        surface.text = "GENERATED_UI_STRUCTURE 1\nNODE 0 changed vertical\nEND"
+        surface.version += 1
+        @Assert(workspace.closeDecision().reason, "ui_document_unsaved")
+        let alias = directory.toString() + "/./bundled.cjgui-ui"
+        session.setPath(alias)
+        @Assert(workspace.hasPath(), false)
+        @Assert(workspace.open(alias).reason, "ui_document_read_only_source")
+        @Assert(workspace.beginStartup(path).reason, "ui_document_read_only_source")
+        @Assert(workspace.saveAs(path).reason, "ui_document_read_only_source")
+        @Assert(guard.saveUnsaved({ _ => alias }), "ui_document_read_only_source")
+
+        let undo = workspace.handleAction(CJGUI_UI_DOCUMENT_ACTION_UNDO).getOrThrow()
+        @Assert(undo.submitted, true)
+        let undoPlan = session.preview().getOrThrow()
+        surface.settleAccepted(undoPlan.expectedText, undoPlan.expectedVersion, undo.token)
+        @Assert(workspace.finish().accepted, true)
+        @Assert(workspace.closeDecision().canClose, true)
+        @Assert(workspace.hasPath(), false)
+
+        surface.text = "GENERATED_UI_STRUCTURE 1\nNODE 0 edited vertical\nEND"
+        surface.version += 1
+        @Assert(workspace.saveAs(output).reason, "saved_as")
+        @Assert(cjguiReadUiDocument(output).structureText, surface.text)
+        @Assert(workspace.hasPath(), true)
+        @Assert(workspace.closeDecision().canClose, true)
+        @Assert(File.readFrom(Path(path)), original)
+        surface.text = plan.expectedText
+        surface.version += 1
+        @Assert(session.stateFor(surface).unsaved, true)
+        @Assert(surface.submits, 2)
+    } finally { let _ = removeIfExists(directory, recursive: true) }
+}
+
+@Test
+func uiDocumentReadOnlyStartupSameStructureUsesObservedBaseline(): Unit {
+    let directory = Directory.createTemp("/tmp")
+    try {
+        let empty = "GENERATED_UI_STRUCTURE 1\nEND"
+        let path = uiDocumentTestExport(directory, "empty.cjgui-ui", empty + "\n")
+        let surface = UiDocumentTestSurface(empty, version: 3)
+        let session = CjguiGeneratedUiDocumentSession()
+        let workspace = CjguiUiDocumentWorkspace(CjguiComposableUiIdentityScope("seed"), "empty", session, surface)
+        let result = workspace.beginReadOnlyStartup(path)
+        @Assert(result.reason, "ui_document_file_adopted")
+        @Assert(result.accepted, false)
+        @Assert(result.token, 0)
+        @Assert(result.fileDigest, cjguiReadUiDocument(path).structureSha256)
+        @Assert(workspace.startupResult().reason, result.reason)
+        @Assert(workspace.closeDecision().canClose, true)
+        @Assert(workspace.hasPath(), false)
+        @Assert(session.savedBaseline(), -1)
+        @Assert(surface.submits, 0)
+    } finally { let _ = removeIfExists(directory, recursive: true) }
+}
+
+@Test
+func uiDocumentReadOnlyStartupKeepsTicketProvenanceAndRefusal(): Unit {
+    let directory = Directory.createTemp("/tmp")
+    try {
+        let path = uiDocumentTestExport(directory, "bundled.cjgui-ui", UI_DOCUMENT_TEST_STRUCTURE)
+        let fileDigest = cjguiReadUiDocument(path).structureSha256
+        let empty = "GENERATED_UI_STRUCTURE 1\nEND"
+        let refusedSurface = UiDocumentTestSurface(empty, version: 3)
+        refusedSurface.submitRefusal = "catalog_refused"
+        let refusedSession = CjguiGeneratedUiDocumentSession()
+        let scope = CjguiComposableUiIdentityScope("seed")
+        let refused = CjguiUiDocumentWorkspace(scope, "refused", refusedSession, refusedSurface)
+        let failed = refused.beginReadOnlyStartup(path)
+        @Assert(failed.reason, "ui_document_rejected:catalog_refused")
+        @Assert(failed.token, refusedSurface.lastToken)
+        @Assert(failed.fileDigest, fileDigest)
+        @Assert(refused.startupResult().reason, failed.reason)
+        @Assert(refusedSession.stateFor(refusedSurface).mode, "idle")
+        @Assert(refusedSession.stateFor(refusedSurface).unsaved, true)
+
+        let surface = UiDocumentTestSurface(empty, version: 0)
+        let session = CjguiGeneratedUiDocumentSession()
+        let workspace = CjguiUiDocumentWorkspace(scope, "stale", session, surface)
+        let started = workspace.beginReadOnlyStartup(path)
+        let plan = session.preview().getOrThrow()
+        surface.settleAccepted(plan.expectedText, plan.expectedVersion, started.token)
+        surface.ticketTokenOffset = 1
+        @Assert(workspace.finish().reason, "ui_document_ticket_mismatch")
+        @Assert(workspace.startupPending(), true)
+        @Assert(session.stateFor(surface).unsaved, true)
+        surface.ticketTokenOffset = 0
+        surface.version += 1
+        @Assert(workspace.finish().reason, "accepted_then_changed")
+        @Assert(workspace.startupPending(), false)
+        @Assert(workspace.startupResult().token, started.token)
+        @Assert(workspace.startupResult().accepted, false)
+        @Assert(session.stateFor(surface).unsaved, true)
+        @Assert(workspace.hasPath(), false)
+    } finally { let _ = removeIfExists(directory, recursive: true) }
+}
+
 private let UI_DOC_TEST_MERGE_BASE = """
 GENERATED_UI_STRUCTURE 2
 COMPOSITION cardA 64 6
@@ -365,6 +507,41 @@ NODE 1 cardA cardA
 PROPERTY 1 cardA title A1
 END
 """
+
+@Test
+func uiDocumentStyleRequirementsAccurateAndLegacyCompatible(): Unit {
+    let structure = UI_DOC_TEST_MERGE_FILE.replace(
+        "CTEMPLATE 0 root vertical gap=2", "CTEMPLATE 0 root vertical gap=2 style=card-note")
+        .replace("NODE 0 board vertical\n",
+            "NODE 0 board vertical\nNODE 1 note label\nPROPERTY 1 note style body-note\n" +
+            "NODE 1 pageTabs tabs\nPROPERTY 1 pageTabs style card-note\n" +
+            "PROPERTY 1 pageTabs titleStyle tab-heading\n")
+    let full = "\"styles\":[\"body-note\",\"card-note\",\"tab-heading\"]"
+    let legacy = "\"styles\":[\"card-note\"]"
+    let exported = cjguiExportUiDocument(structure)
+    @Assert(exported.ok, true)
+    @Assert(exported.text.contains(full), true)
+    let directory = Directory.createTemp("/tmp")
+    try {
+        let modern = uiDocumentTestWrite(directory, "modern.cjgui-ui", exported.text)
+        @Assert(cjguiReadUiDocument(modern).ok, true)
+        let old = uiDocumentTestWrite(directory, "legacy.cjgui-ui", exported.text.replace(full, legacy))
+        let loaded = cjguiReadUiDocument(old)
+        @Assert(loaded.ok, true)
+        @Assert(loaded.structureText, structure)
+        @Assert(loaded.structureSha256, exported.digest)
+        @Assert(cjguiExportUiDocument(loaded.structureText).text.contains(full), true)
+
+        for (invalid in ["\"styles\":[]", "\"styles\":[\"body-note\",\"card-note\"]",
+            "\"styles\":[\"body-note\",\"card-note\",\"extra\",\"tab-heading\"]"]) {
+            let path = uiDocumentTestWrite(directory, "inconsistent.cjgui-ui", exported.text.replace(full, invalid))
+            @Assert(cjguiReadUiDocument(path).issue, "ui_document_requirements_mismatch")
+        }
+        let badDigest = uiDocumentTestWrite(directory, "tampered.cjgui-ui",
+            exported.text.replace(full, legacy).replace(exported.digest, UI_DOCUMENT_TEST_DIGEST))
+        @Assert(cjguiReadUiDocument(badDigest).issue, "ui_document_structure_digest")
+    } finally { let _ = removeIfExists(directory, recursive: true) }
+}
 
 @Test
 func uiDocumentPreviewKeepsMergeAndReplaceDistinct(): Unit {

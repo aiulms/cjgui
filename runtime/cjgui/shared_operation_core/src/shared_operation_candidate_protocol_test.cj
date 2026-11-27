@@ -87,7 +87,9 @@ private func candidateTicketConnection(provider: ?CjguiSharedOperationGeneratedU
 /// suffixes on GET_GENERATED_UI_FIELDS, so routing must reach the handler that
 /// parses them. This provider publishes no field payload, and the handler's own
 /// named refusal is what proves the suffix was routed rather than dropped as
-/// invalid_request.
+/// invalid_request. The legacy line must likewise reach the handler: an empty
+/// provider surface is a named unavailable, never an empty envelope (the line
+/// protocol rejects the blank line an empty body leaves).
 @Test
 func generatedFieldsNamedTargetCommandsReachTheirHandler(): Unit {
     let connection = candidateTicketConnection(Some(CandidateTicketProvider()))
@@ -99,7 +101,9 @@ func generatedFieldsNamedTargetCommandsReachTheirHandler(): Unit {
     }
     let legacy = connection.dispatchPayload(
         "PROTOCOL CJGUI_SHARED_OPERATION/2\nAUTH candidate-ticket-capability\nGET_GENERATED_UI_FIELDS")
-    @Assert(legacy.contains("KIND GENERATED_UI_FIELDS"), true)
+    @Assert(legacy.contains("ERROR generated_ui_unavailable"), true)
+    @Assert(legacy.contains("invalid_request"), false)
+    @Assert(legacy.contains("\n\n"), false)
 }
 
 @Test

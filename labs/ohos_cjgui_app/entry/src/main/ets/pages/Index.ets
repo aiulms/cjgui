@@ -13,6 +13,7 @@ import { CjguiTextProxyRegistry, CjguiTextProxyMount, CjguiTextProxyBridge, Cjgu
 import { CjguiImeSelectionLifecycle, CjguiImeSelectionHost, CjguiImeSelectionRead, CjguiPhysicalCommandExecution } from '../proxy/cjgui-text-proxy';
 import { CjguiTextSelectionMenu, CjguiMenuSnapshot } from '../proxy/cjgui-text-menu';
 import { CjguiWindowGeometry } from '../proxy/cjgui-window-geometry';
+import { CjguiAccessibilityOverlay } from '../proxy/cjgui-accessibility';
 
 const TAG: string = 'CjguiApp';
 const DOMAIN: number = 0x0000;
@@ -164,7 +165,10 @@ class EntryNapiTextProxyBridge implements CjguiTextProxyBridge {
   transferAuthority(key: CjguiProxyKey, target: CjguiPendingFocusSchedule, register: boolean): string {
     return entryNapi.imeFocusTransferAuthority(key.appInstance,key.sessionToken,key.contextId,
       key.editGeneration,key.mountGeneration,register ? 3 : 5,target.source.focusGeneration,
-      target.context,target.generation,target.operation,target.nodeId,target.resourceId,target.nodeKind,
+      // nodeId 在载荷里是**十进制字符串**（64 位身份不能走 double），原生这一路
+      // 按 int64 读；直接传字符串会被读成 0，原生身份比较随即失败
+      // （设备实测 askedNode=0 vs nativeNode=24 → 结构转移永远被拒）。
+      target.context,target.generation,target.operation,Number(target.nodeId),target.resourceId,target.nodeKind,
       target.bindingEpoch,target.field,target.restoreRequest,target.deadlineMonoMs) as string;
   }
 
@@ -507,6 +511,58 @@ struct Index {
   private faultAnnounced: boolean = false;
   /* package */ proxyRegistry: CjguiTextProxyRegistry = new CjguiTextProxyRegistry(new EntryNapiTextProxyBridge());
 
+  // 系统外观（2026-11-10）：深色模式与系统文字缩放由页面**一次性声明**给原生层。
+  // 页面是唯一知道用户设置的地方；仓颉 owner 在建场景时读取它来选择主题与字号
+  // 倍率。读取失败一律保持默认（-1 未知 / 1.0 不缩放）：不猜用户设置，
+  // 也不把"读不到"变成一次几何变化。
+  private declareSystemAppearance(): void {
+    let colorMode: number = -1;
+    let fontScale: number = 1.0;
+    let declaredScale: number = 0;
+    try {
+      const abilityContext = getContext(this) as common.UIAbilityContext;
+      const configuration = abilityContext.config;
+      if (configuration !== undefined && configuration !== null) {
+        const mode: number = Number(configuration.colorMode ?? -1);
+        if (mode === 0 || mode === 1) {
+          colorMode = mode;
+        }
+        declaredScale = Number(configuration.fontSizeScale ?? 0);
+      }
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'system appearance: configuration unavailable: %{public}s', String(error));
+    }
+    if (Number.isFinite(declaredScale) && declaredScale > 0) {
+      fontScale = declaredScale;
+    } else {
+      // 配置未带 fontSizeScale 的旧运行时：用显示密度比（scaledDensity /
+      // densityPixels）作为同一含义的兜底，两者都是"系统字体相对密度"。
+      try {
+        const screen = display.getDefaultDisplaySync();
+        const density: number = screen.densityPixels;
+        const scaled: number = screen.scaledDensity;
+        if (Number.isFinite(density) && density > 0 && Number.isFinite(scaled) && scaled > 0) {
+          fontScale = scaled / density;
+        }
+      } catch (error) {
+        hilog.warn(DOMAIN, TAG, 'system appearance: display unavailable: %{public}s', String(error));
+      }
+    }
+    try {
+      entryNapi.setSystemAppearance(colorMode, fontScale);
+      // hilog 不支持 %f：先拼成定点字符串再按 %s 输出（否则打印 "}f"，实测）。
+      const scaleText: string = (Math.round(fontScale * 1000) / 1000).toFixed(3);
+      hilog.info(DOMAIN, TAG, 'system appearance declared: colorMode=%{public}d fontScale=%{public}s',
+        colorMode, scaleText);
+    } catch (error) {
+      hilog.warn(DOMAIN, TAG, 'system appearance declaration rejected: %{public}s', String(error));
+    }
+  }
+
+  aboutToAppear(): void {
+    this.declareSystemAppearance();
+  }
+
   build() {
     Stack() {
       Column() {
@@ -641,6 +697,28 @@ struct Index {
         }, (m: CjguiTextProxyMount) => m.key.describe())
         CjguiTextSelectionMenu({ context: this.imeCtx, onInstall: (ctx: number) => this.onMenuInstalled(ctx) })
       }
+
+      // 组合态探针（**仅 lab 开发应用**，2026-11-10）：把一段待选拼音经与代理
+      // **完全相同**的 napi 入口（imePreviewRange，只做视觉预览、不写 owner）送给
+      // 原生，用来验证"组合段在聚焦字段内可见"的绘制路径。本模拟器只有一个 IME
+      // 且中文拼音不可用（拉丁字母直提交：hilog 无 ime composition 行），
+      // 所以 IME→入口这一半仍记未验，这里只证明入口→画面的那一半。
+      if (this.imeCtx !== 0) {
+        Button('组合探针')
+          .fontSize(11)
+          .height(28)
+          .position({ x: 250, y: 690 })
+          .zIndex(20)
+          .onClick(() => {
+            const ctx: number = this.imeCtx;
+            const rc: string = (entryNapi.imePreviewRange('nihao', 0, 5, ctx) as string) ?? '1';
+            hilog.info(DOMAIN, TAG, 'composition probe ctx=%{public}d rc=%{public}s', ctx, rc);
+          })
+      }
+
+      // 无障碍投影层（2026-11-09）：把 accepted 场景的语义节点投影成不可见、
+      // 触摸透明的 ArkUI 节点，供系统读屏遍历与动作；可见画面仍由仓颉自绘。
+      CjguiAccessibilityOverlay()
     }
     .width('100%')
     .height('100%')
@@ -918,6 +996,18 @@ struct Index {
           return snap!==null && target.matches(snap);
         });
       hilog.info(DOMAIN,TAG,'ime original structural transfer verdict=%{public}s ctx=%{public}d',verdict,ctx);
+      if (verdict.indexOf('refused') === 0 && parsed !== null) {
+        const t0 = parsed.unmountedTransfer;
+        hilog.info(DOMAIN,TAG,'ime transfer-refuse detail reason=%{public}s srcCtx=%{public}d srcEdit=%{public}d srcMount=%{public}d focus=%{public}d target=%{public}d/%{public}d field=%{public}s',
+          verdict, t0.sourceContext, t0.sourceGeneration, t0.sourceMount, t0.focusGeneration, t0.context, t0.generation, t0.field);
+        const m: CjguiTextProxyMount | null = this.imeMount;
+        if (m !== null) {
+          hilog.info(DOMAIN,TAG,'ime transfer-refuse mount ctx=%{public}d edit=%{public}d mount=%{public}d focus=%{public}d field=%{public}s',
+            m.key.contextId, m.key.editGeneration, m.key.mountGeneration, m.focusGeneration, m.fieldId);
+        } else {
+          hilog.info(DOMAIN,TAG,'ime transfer-refuse mount=none');
+        }
+      }
       return;
     }
 

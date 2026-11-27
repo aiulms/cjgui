@@ -45,6 +45,154 @@ public class CjguiGeneratedUiAcceptedDocument {
     }
 }
 
+/// Experimental. Reports the field and selection of the accepted focused
+/// node. None means focus is unknown, and an empty field means focus is
+/// confirmed outside this projection. Call on the window's owner turn.
+public func cjguiGeneratedUiFieldFocus(attachedWindow: ?CjguiComposableUiWindow,
+    holder: CjguiGeneratedUiStructureHolder, instanceKey!: String = "", ownerResourceId!: Int64 = -1,
+    includeHandwritten!: Bool = false): ?(String, Int64, Int64) {
+    let window = match (attachedWindow) {
+        case Some(value) => value
+        case None => return None
+    }
+    let progress = window.windowProgress()
+    let unfocused: ?(String, Int64, Int64) = Some(("", 0, 0))
+    if (progress.focusState == CJGUI_WINDOW_FOCUS_STATE_UNFOCUSED) { return unfocused }
+    if (progress.focusState != CJGUI_WINDOW_FOCUS_STATE_VALID) { return None }
+
+    var focusedNode: ?CjguiComposableUiLayoutNode = None
+    for (node in window.acceptedSceneNodes()) {
+        if (node.semanticId == progress.focusedControlId) {
+            if (focusedNode.isSome()) { return None }
+            focusedNode = Some(node)
+        }
+    }
+    let node = match (focusedNode) {
+        case Some(value) => value
+        case None => return None
+    }
+    if (node.fieldId.isEmpty() || (ownerResourceId >= 0 && node.operationResourceId != ownerResourceId)) {
+        return unfocused
+    }
+    if (!instanceKey.isEmpty()) {
+        if (let Some(element) <- holder.compositeElementForNodeId(node.nodeId)) {
+            if (element.instanceKey != instanceKey || element.instanceOwnerTargetResourceId != ownerResourceId ||
+                element.fieldId != node.fieldId || element.writerOperation != node.operationActionName ||
+                (element.bindingResourceId > 0 && element.bindingResourceId != node.resourceId)) {
+                return unfocused
+            }
+        } else if (!includeHandwritten || !holder.keyForNodeId(node.nodeId).isEmpty()) {
+            return unfocused
+        }
+    } else if (!includeHandwritten && holder.keyForNodeId(node.nodeId).isEmpty()) {
+        return unfocused
+    }
+    return Some((node.fieldId,
+        if (progress.hasTextSelection) { progress.selectionStart } else { 0 },
+        if (progress.hasTextSelection) { progress.selectionEnd } else { 0 }))
+}
+
+private func generatedFeedbackHex(value: String): String {
+    return if (value.isEmpty()) { "-" } else { CjguiSharedOperationFrame.encodeUtf8Hex(value) }
+}
+
+private func generatedAvailabilityPayload(value: CjguiSharedAvailability): String {
+    let available = if (!value.known) { "unknown" } else if (value.isAvailable) { "1" } else { "0" }
+    let reason = if (value.known && !value.isAvailable) { generatedFeedbackHex(value.reason) } else { "-" }
+    return "AVAILABLE ${available} REASON_HEX ${reason} TARGET ${value.ownerResourceId} STATE_VERSION ${value.stateVersion}"
+}
+
+/// Experimental. Encode the existing form-state surface from one owner
+/// snapshot. An action scope may omit catalog actions belonging to other owners.
+public func cjguiGeneratedUiFormFeedbackPayload(catalog: CjguiGeneratedUiCapabilityCatalog,
+    feedback: CjguiGeneratedUiFormFeedback, focus: ?(String, Int64, Int64),
+    includeAction!: (String) -> Bool = { _ => true }): String {
+    return generatedFormFieldsPayload(catalog, Some(feedback), feedback.snapshot.contextVersion,
+        focus, includeAction, None)
+}
+
+private func generatedFormFieldsPayload(catalog: CjguiGeneratedUiCapabilityCatalog,
+    feedback: ?CjguiGeneratedUiFormFeedback, version: Int64, focus: ?(String, Int64, Int64),
+    includeAction: (String) -> Bool, legacy: ?CjguiGeneratedUiRegionBinding): String {
+    let builder = StringBuilder()
+    let header = match (feedback) {
+        case Some(value) =>
+            let snapshot = value.snapshot
+            "FORM_STATE KNOWN 1 CONSISTENT 1 VERSION ${version} DRAFT_VERSION ${snapshot.draftVersion} " +
+                "APPLIED_VERSION ${snapshot.appliedConfigVersion} CAN_APPLY ${if (snapshot.canApply) { "1" } else { "0" }} " +
+                "MESSAGE_HEX ${generatedFeedbackHex(snapshot.statusMessage)} TARGET ${value.ownerResourceId}"
+        case None => "FORM_STATE KNOWN 0 CONSISTENT 1 VERSION ${version} DRAFT_VERSION -1 APPLIED_VERSION -1 CAN_APPLY unknown MESSAGE_HEX - TARGET -1"
+    }
+    builder.append(header + "\n")
+    for (spec in catalog.fieldSpecs()) {
+        var draft = ""
+        var applied = ""
+        var legacyError = "unknown"
+        var validation = "unknown"
+        var message = ""
+        var validationVersion: Int64 = -1
+        var fieldVersion: Int64 = -1
+        var draftVersion = version
+        var availability = CjguiSharedAvailability.unknown()
+        var source = "owner_projection"
+        if (let Some(value) <- feedback) {
+            if (let Some(field) <- value.fieldFor(spec.fieldId)) {
+                if (field.resourceId == spec.resourceId) {
+                    draft = field.draftText
+                    applied = field.appliedValue.displayText()
+                    legacyError = if (field.validationError.isEmpty()) { "none" } else { "invalid" }
+                    // Older projections can still report a concrete issue.
+                    // An empty display error alone conveys no evaluation.
+                    let error = field.evaluatedValidationError ?? field.validationError
+                    if (field.evaluatedValidationError.isSome() || !error.isEmpty()) {
+                        validation = if (error.isEmpty()) { "valid" } else { "invalid" }
+                        message = error
+                        validationVersion = value.snapshot.contextVersion
+                    }
+                    fieldVersion = field.draftFieldVersion
+                    draftVersion = value.snapshot.draftVersion
+                    availability = value.fieldAvailability(spec.fieldId)
+                }
+            }
+        } else if (let Some(binding) <- legacy) {
+            draft = if (spec.editorKind == "BOOLEAN") {
+                CjguiSharedOperationValue.boolean(binding.draftBoolean(spec.fieldId) ?? false).displayText()
+            } else { binding.draftText(spec.fieldId) }
+            applied = if (spec.editorKind == "BOOLEAN") {
+                CjguiSharedOperationValue.boolean(binding.appliedBoolean(spec.fieldId) ?? false).displayText()
+            } else { binding.appliedText(spec.fieldId) }
+            availability = binding.fieldAvailability(spec.fieldId)
+            source = binding.draftSource(spec.fieldId)
+        }
+        let focusToken = match (focus) {
+            case Some((fieldId, start, end)) =>
+                if (fieldId == spec.fieldId) { "FOCUS 1 SELECTION ${start} ${end}" }
+                else { "FOCUS 0 SELECTION 0 0" }
+            case None => "FOCUS unknown"
+        }
+        builder.append("FIELD ${spec.fieldId} ${spec.resourceId} DRAFT_HEX ${generatedFeedbackHex(draft)} " +
+            "APPLIED_HEX ${generatedFeedbackHex(applied)} ERROR ${legacyError} ${focusToken} " +
+            generatedAvailabilityPayload(availability) + " DRAFT_SOURCE ${source} VERSION ${draftVersion} " +
+            "VALIDATION_STATE ${validation} VALIDATION_MESSAGE_HEX ${generatedFeedbackHex(message)} " +
+            "VALIDATION_VERSION ${validationVersion} FIELD_VERSION ${fieldVersion} " +
+            "READONLY ${if (spec.readOnly) { "1" } else { "0" }}\n")
+    }
+    for (name in catalog.actionNames()) {
+        if (!includeAction(name)) { continue }
+        let state = match (feedback) {
+            case Some(value) => value.actionAvailability(name)
+            case None => legacy.map({ binding => binding.actionAvailability(name) }) ?? CjguiSharedAvailability.unknown()
+        }
+        builder.append("ACTION_STATE ${name} " + generatedAvailabilityPayload(state) + "\n")
+    }
+    // Keep the legacy owner-sampled read, but don't publish mixed versions.
+    if (feedback.isNone() && (legacy.map({ binding => binding.ownerRevision() != version }) ?? false)) {
+        return "FORM_STATE KNOWN 0 CONSISTENT 0 VERSION ${version} DRAFT_VERSION -1 APPLIED_VERSION -1 CAN_APPLY unknown MESSAGE_HEX - TARGET -1\nEND"
+    }
+    builder.append("END")
+    return builder.toString()
+}
+
 public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProvider {
     /// R9: the same physical step press may reach the region through more than
     /// one event projection (AX press + activate). One input must step once, so
@@ -71,6 +219,7 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
     private var attachedWindow: ?CjguiComposableUiWindow
     private var revisionValue: Int64
     private var sceneTransactionActive: Bool
+    private var stagedActionCommands = ArrayList<CjguiComposableUiCommand>()
     // DS51 §12 C2: the candidate token THIS scene was built against (0 when it
     // renders the accepted structure). A candidate admitted later belongs to a
     // later scene; settling it here would publish or roll back definitions the
@@ -112,6 +261,8 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
     private var rangeSessionInstanceIncarnation: Int64 = 0
     private var rangeSessionOwned: ?CjguiTextSession = None
     private var rangeSessionBridge: ?CjguiGeneratedFieldRangeSession = None
+    private var compositionRecoveryReceiverFactory:
+        ?((Int64, String) -> ?CjguiTextSessionCompositionRecoveryReceiver) = None
     private var documentHistoryAccessValue: ?CjguiUiDocumentHistoryAccess = None
 
     public init(catalog: CjguiGeneratedUiCapabilityCatalog, binding: CjguiGeneratedUiRegionBinding,
@@ -151,6 +302,15 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
         synchronized(lock) { attachedWindow = Some(window) }
     }
 
+    /// Configure future field bindings. The factory receives the accepted
+    /// operation owner and field; each new session freezes its own receiver.
+    /// The factory and receiver run on the serial owner turn and must not call
+    /// back into this region or its window.
+    public func setCompositionRecoveryReceiverFactory(
+        factory: (Int64, String) -> ?CjguiTextSessionCompositionRecoveryReceiver): Unit {
+        synchronized(lock) { compositionRecoveryReceiverFactory = Some(factory) }
+    }
+
     public func revision(): Int64 {
         return synchronized(lock) { revisionValue }
     }
@@ -167,6 +327,7 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
         return synchronized(lock) {
             if (sceneTransactionActive) { return false }
             closedSceneOutcome = ""
+            stagedActionCommands.clear()
             sceneTransactionActive = true
             sceneCandidateToken = holder.pendingCandidateToken()
             holder.beginStyleRefresh()
@@ -192,6 +353,7 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
             }
             let started = MonoTime.now()
             let node = holder.buildRefreshNode(binding, feedback: frozenFeedback)
+            stagedActionCommands = holder.actionCommandsForBuiltNode(node)
             buildNanoseconds += (MonoTime.now() - started).toNanoseconds()
             node
         }
@@ -209,13 +371,15 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
         return compositionSelects.attach(scene)
     }
 
-    /// Commands of every OPEN Select this region owns. Handwritten declared
-    /// selects and runtime-composition instance popups publish through the
-    /// same candidate-scene command list, so arrows/Enter/Esc reach the
-    /// component that owns the popup and confirm through its owner writer.
+    /// Commands of the built scene's generated actions and open Selects.
+    /// Both go through the window's candidate-scene transaction and use the
+    /// existing node event route to the component and business owner.
     public func generatedSceneCommands(): ArrayList<CjguiComposableUiCommand> {
         return synchronized(lock) {
             let result = ArrayList<CjguiComposableUiCommand>()
+            if (sceneTransactionActive) {
+                for (command in stagedActionCommands) { result.add(command) }
+            }
             for (declaredSelect in binding.generatedSelectBindings()) {
                 if (!declaredSelect.select.isOpen()) { continue }
                 for (command in declaredSelect.select.commands()) { result.add(command) }
@@ -361,6 +525,21 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
         }
     }
 
+    /// An owner/binding identity change retires the live target generation.
+    /// Pending candidates still belong to the old owner, so they are settled by
+    /// the same rejection protocol; the accepted scene itself is untouched.
+    public func rejectPendingOnOwnerChange(): Unit {
+        synchronized(lock) {
+            if (!holder.hasPendingCandidate()) { return }
+            holder.rejectCandidateAttempt(holder.pendingCandidateToken(), "owner_rebound", "")
+            holder.rollbackCandidateRefresh()
+            holder.discardSceneViewState()
+            catalog.rollbackStagedComposites()
+            sceneTransactionActive = false
+            revisionValue += 1
+        }
+    }
+
     public func disposeSceneRefreshResources(): Unit {
         synchronized(lock) {
             compositionSelects.closeAll()
@@ -369,6 +548,7 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
             holder.rollbackHandwrittenInstanceAliasRefresh()
             holder.disposeViewState()
             holder.releaseAcceptedImageIdentities()
+            attachedWindow = None
         }
     }
 
@@ -542,7 +722,8 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
         intent: CjguiGeneratedUiIntent): Bool {
         let node = event.node
         if (event.eventKind != CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED ||
-            node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT_INPUT || node.fieldId != intent.fieldId ||
+            (node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT_INPUT && node.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) ||
+            node.fieldId != intent.fieldId ||
             node.resourceId != binding.fieldResourceId(intent.fieldId) ||
             node.operationResourceId != binding.fieldOperationResourceId(intent.fieldId, intent.instanceKey) ||
             node.operationResourceId != intent.ownerTargetResourceId ||
@@ -745,6 +926,9 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
                 return
             }
         }
+        if (let Some(factory) <- compositionRecoveryReceiverFactory) {
+            installed.setCompositionRecoveryReceiver(factory(node.operationResourceId, field.fieldId))
+        }
         rangeSessionOwned = Some(installed)
         rangeSessionBridge = Some(session)
         rangeSessionNodeId = node.nodeId
@@ -766,7 +950,8 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
         }
     }
     public func capabilitiesPayload(): String {
-        return CjguiUiDocumentHistoryAccess.capabilitiesPayload(CjguiGeneratedUiEncoding.describe(catalog))
+        return CjguiUiDocumentHistoryAccess.capabilitiesPayload(
+            CjguiGeneratedUiEncoding.describe(catalog, runtimeCompositions: true))
     }
     public func attachUiDocumentWorkspace(workspace: CjguiUiDocumentWorkspace): String {
         return documentHistoryAccess().attach(workspace)
@@ -779,10 +964,6 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
     public func submitUiDocumentHistory(action: String, expectedVersion: Int64, expectedDigest: String,
         surfaceIdentity: Int64, historyEpoch: Int64): CjguiSharedOperationGeneratedUiSubmit {
         return documentHistoryAccess().submit(action, expectedVersion, expectedDigest, surfaceIdentity, historyEpoch)
-    }
-
-    private func hexValue(value: String): String {
-        return if (value.isEmpty()) { "-" } else { CjguiSharedOperationFrame.encodeUtf8Hex(value) }
     }
 
     /// Declares the DECLARED instance key one of the consumer's HANDWRITTEN
@@ -810,158 +991,73 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
         }
     }
 
-    private func focusToken(fieldId: String, instances: ArrayList<CjguiGeneratedUiAcceptedInstance>): String {
-        let window = match (attachedWindow) {
-            case Some(value) => value
-            case None => return "FOCUS unknown"
-        }
-        let progress = window.windowProgress()
-        if (progress.focusState == CJGUI_WINDOW_FOCUS_STATE_UNKNOWN) { return "FOCUS unknown" }
-        if (progress.focusState == CJGUI_WINDOW_FOCUS_STATE_VALID) {
-            for (instance in instances) {
-                if (instance.semanticId == progress.focusedControlId && instance.fieldId == fieldId) {
-                    if (progress.hasTextSelection) {
-                        return "FOCUS 1 SELECTION ${progress.selectionStart} ${progress.selectionEnd}"
-                    }
-                    return "FOCUS 1 SELECTION 0 0"
-                }
-            }
-        }
-        return "FOCUS 0 SELECTION 0 0"
-    }
-
     private func feedbackRevision(feedback: ?CjguiGeneratedUiFormFeedback): Int64 {
         return match (feedback) {
             case Some(value) => value.snapshot.contextVersion
             case None => binding.ownerRevision()
         }
     }
-    private func availabilityPayload(value: CjguiSharedAvailability): String {
-        let available = if (!value.known) { "unknown" } else if (value.isAvailable) { "1" } else { "0" }
-        let reason = if (value.known && !value.isAvailable) { hexValue(value.reason) } else { "-" }
-        return "AVAILABLE ${available} REASON_HEX ${reason} TARGET ${value.ownerResourceId} STATE_VERSION ${value.stateVersion}"
-    }
-    private func fieldsPayloadUnlocked(instances: ArrayList<CjguiGeneratedUiAcceptedInstance>,
-        feedback: ?CjguiGeneratedUiFormFeedback, version: Int64): String {
+    private func fieldsPayloadUnlocked(feedback: ?CjguiGeneratedUiFormFeedback, version: Int64,
+        instanceKey!: String = "", ownerResourceId!: Int64 = -1): String {
         fieldsSerializations += 1
-        let builder = StringBuilder()
-        let header = match (feedback) {
-            case Some(value) =>
-                let snapshot = value.snapshot
-                "FORM_STATE KNOWN 1 CONSISTENT 1 VERSION ${version} DRAFT_VERSION ${snapshot.draftVersion} " +
-                    "APPLIED_VERSION ${snapshot.appliedConfigVersion} CAN_APPLY ${if (snapshot.canApply) { "1" } else { "0" }} " +
-                    "MESSAGE_HEX ${hexValue(snapshot.statusMessage)} TARGET ${value.ownerResourceId}"
-            case None => "FORM_STATE KNOWN 0 CONSISTENT 1 VERSION ${version} DRAFT_VERSION -1 APPLIED_VERSION -1 CAN_APPLY unknown MESSAGE_HEX - TARGET -1"
-        }
-        builder.append(header + "\n")
-        for (spec in catalog.fieldSpecs()) {
-            var draft = ""
-            var applied = ""
-            var validation = "unknown"
-            var message = ""
-            var validationVersion: Int64 = -1
-            var fieldVersion: Int64 = -1
-            var draftVersion = version
-            var availability = CjguiSharedAvailability.unknown()
-            if (let Some(value) <- feedback) {
-                if (let Some(field) <- value.fieldFor(spec.fieldId)) {
-                    if (field.resourceId == spec.resourceId) {
-                        draft = field.draftText
-                        applied = field.appliedValue.displayText()
-                        validation = if (field.validationError.isEmpty()) { "valid" } else { "invalid" }
-                        message = field.validationError
-                        validationVersion = value.snapshot.contextVersion
-                        fieldVersion = field.draftFieldVersion
-                        draftVersion = value.snapshot.draftVersion
-                        availability = value.fieldAvailability(spec.fieldId)
-                    }
-                }
-            } else {
-                draft = if (spec.editorKind == "BOOLEAN") {
-                    CjguiSharedOperationValue.boolean(binding.draftBoolean(spec.fieldId) ?? false).displayText()
-                } else { binding.draftText(spec.fieldId) }
-                applied = if (spec.editorKind == "BOOLEAN") {
-                    CjguiSharedOperationValue.boolean(binding.appliedBoolean(spec.fieldId) ?? false).displayText()
-                } else { binding.appliedText(spec.fieldId) }
-                availability = binding.fieldAvailability(spec.fieldId)
-            }
-            let legacyError = if (validation == "valid") { "none" } else { validation }
-            let source = if (feedback.isSome()) { "owner_projection" } else { binding.draftSource(spec.fieldId) }
-            builder.append("FIELD ${spec.fieldId} ${spec.resourceId} DRAFT_HEX ${hexValue(draft)} " +
-                "APPLIED_HEX ${hexValue(applied)} ERROR ${legacyError} ${focusToken(spec.fieldId, instances)} " +
-                availabilityPayload(availability) + " DRAFT_SOURCE ${source} VERSION ${draftVersion} " +
-                "VALIDATION_STATE ${validation} VALIDATION_MESSAGE_HEX ${hexValue(message)} " +
-                "VALIDATION_VERSION ${validationVersion} FIELD_VERSION ${fieldVersion} " +
-                "READONLY ${if (spec.readOnly) { "1" } else { "0" }}\n")
-        }
-        for (name in catalog.actionNames()) {
-            let state = match (feedback) {
-                case Some(value) => value.actionAvailability(name)
-                case None => binding.actionAvailability(name)
-            }
-            builder.append("ACTION_STATE ${name} " + availabilityPayload(state) + "\n")
-        }
-        // Legacy providers retain their read path, but a moving owner cannot
-        // publish a mixture as one state. No retries, guessed values or ticket.
-        if (feedback.isNone() && binding.ownerRevision() != version) {
-            return "FORM_STATE KNOWN 0 CONSISTENT 0 VERSION ${version} DRAFT_VERSION -1 APPLIED_VERSION -1 CAN_APPLY unknown MESSAGE_HEX - TARGET -1\nEND"
-        }
-        builder.append("END")
-        return builder.toString()
+        let focus = cjguiGeneratedUiFieldFocus(attachedWindow, holder,
+            instanceKey: instanceKey, ownerResourceId: ownerResourceId)
+        return generatedFormFieldsPayload(catalog, feedback, version, focus, { _ => true }, Some(binding))
     }
 
     public func fieldsPayload(): String {
         return synchronized(lock) {
             let feedback = binding.formFeedback()
-            fieldsPayloadUnlocked(acceptedInstances(), feedback, feedbackRevision(feedback))
+            fieldsPayloadUnlocked(feedback, feedbackRevision(feedback))
         }
     }
 
-    /// ONE instance's complete owner projection (draft/applied, validation,
-    /// dirty/canApply and action conditions) sampled from its own snapshot.
-    /// Empty means the provider does not publish per-instance feedback; the
-    /// transport turns that into a named refusal instead of a guessed state.
+    /// A scoped projection retains the owner in the accepted binding. If the
+    /// current provider resolves to another object, the read is unavailable.
+    private func instanceFieldsPayloadUnlocked(instanceKey: String, acceptedOwner: Int64): String {
+        let feedback = match (binding.formFeedback(instanceKey)) {
+            case Some(value) => value
+            case None => return ""
+        }
+        if (acceptedOwner >= 0 && feedback.ownerResourceId != acceptedOwner) { return "" }
+        return fieldsPayloadUnlocked(Some(feedback), feedback.snapshot.contextVersion,
+            instanceKey: instanceKey, ownerResourceId: acceptedOwner)
+    }
+
     public func fieldsPayload(instanceKey: String): String {
         return synchronized(lock) {
-            if (!holder.isAcceptedCompositeInstanceKey(instanceKey)) {
-                return ""
-            }
-            let feedback = match (binding.formFeedback(instanceKey)) {
-                case Some(value) => value
-                case None => return ""
-            }
-            // The accepted owner target and the returned projection must name
-            // the SAME object; a provider that drifted is unknown, not a
-            // projection silently attributed to another owner.
-            let acceptedOwner = holder.compositeOwnerTargetForInstance(instanceKey)
-            if (acceptedOwner >= 0 && feedback.ownerResourceId != acceptedOwner) {
-                return ""
-            }
-            fieldsPayloadUnlocked(acceptedInstances(), feedback, feedbackRevision(feedback))
+            if (!holder.isAcceptedCompositeInstanceKey(instanceKey)) { return "" }
+            instanceFieldsPayloadUnlocked(instanceKey, holder.compositeOwnerTargetForInstance(instanceKey))
         }
     }
 
-    /// The same projection addressed by business owner id. The accepted
-    /// composite binding table is the only authority; an owner no accepted
-    /// instance binds is unknown, never redirected to a live sibling. An owner
-    /// bound by more than one instance is ambiguous and also stays unknown.
-    public func fieldsPayloadForOwner(ownerResourceId: Int64): String {
+    public func fieldsPayload(instanceKey: String, authorizedOwner!: Int64): String {
         return synchronized(lock) {
-            let instances = acceptedInstances()
-            let key = holder.compositeInstanceKeyForOwnerTarget(ownerResourceId)
-            if (!key.isEmpty()) {
-                if (let Some(feedback) <- binding.formFeedback(key)) {
+            if (authorizedOwner < 0 || holder.compositeOwnerTargetForInstance(instanceKey) != authorizedOwner) {
+                return ""
+            }
+            instanceFieldsPayloadUnlocked(instanceKey, authorizedOwner)
+        }
+    }
+
+    public func fieldsPayloadForOwner(ownerResourceId: Int64): String {
+        return readFieldsForOwner(ownerResourceId)[0]
+    }
+
+    public func readFieldsForOwner(ownerResourceId: Int64): (String, Bool) {
+        return synchronized(lock) {
+            if (ownerResourceId < 0) { return ("", false) }
+            let (key, ambiguous) = holder.compositeInstanceMatchForOwnerTarget(ownerResourceId)
+            if (ambiguous) { return ("", true) }
+            if (!key.isEmpty()) { return (instanceFieldsPayloadUnlocked(key, ownerResourceId), false) }
+            if (!holder.hasAcceptedCompositeBindings()) {
+                if (let Some(feedback) <- binding.formFeedback()) {
                     if (feedback.ownerResourceId == ownerResourceId) {
-                        return fieldsPayloadUnlocked(instances, feedback, feedbackRevision(feedback))
+                        return (fieldsPayloadUnlocked(Some(feedback), feedback.snapshot.contextVersion), false)
                     }
                 }
             }
-            if (let Some(feedback) <- binding.formFeedback()) {
-                if (feedback.ownerResourceId == ownerResourceId && !holder.hasAcceptedCompositeBindings()) {
-                    return fieldsPayloadUnlocked(instances, feedback, feedbackRevision(feedback))
-                }
-            }
-            return ""
+            ("", false)
         }
     }
 
@@ -1239,7 +1335,7 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
             let version = feedbackRevision(feedback)
             let source = observationSource(instances, ownerVersion: version)
             let _ = tracker.observeSource(source)
-            cjguiGeneratedUiSnapshotPayload(tracker, source, fieldsPayloadUnlocked(instances, feedback, version),
+            cjguiGeneratedUiSnapshotPayload(tracker, source, fieldsPayloadUnlocked(feedback, version),
                 structurePayloadUnlocked(), instancesPayloadUnlocked(instances),
                 stylesPayload: CjguiGeneratedUiEncoding.stylesPayload(catalog))
         }
@@ -1262,7 +1358,7 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
                 return cjguiGeneratedUiSectionPayload(tracker, section, expectedCursor, "")
             }
             let payload = if (section == "FIELDS") {
-                fieldsPayloadUnlocked(instances, feedback, version)
+                fieldsPayloadUnlocked(feedback, version)
             } else if (section == "STRUCTURE") {
                 structurePayloadUnlocked()
             } else if (section == "INSTANCES") {

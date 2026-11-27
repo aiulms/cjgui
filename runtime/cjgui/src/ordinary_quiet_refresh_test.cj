@@ -19,7 +19,7 @@ private class OrdinaryQuietController <: CjguiComposableUiController {
 @When[os == "macOS"]
 @Test
 func ordinaryQuietPeersRetireObsoleteRefreshAdmissionAndActuallyWait(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let app = CjguiMacosApplication()
         let first = OrdinaryQuietController()
         let second = OrdinaryQuietController()

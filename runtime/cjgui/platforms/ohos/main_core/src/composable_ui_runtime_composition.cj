@@ -986,7 +986,29 @@ public func cjguiCompositionExpansionPlan(catalog: CjguiGeneratedUiCapabilityCat
     let definition = match (cjguiRuntimeDefinitionFor(catalog, kind)) {
         case Some(value) => value
         case None =>
-            plan.issue = "composite_not_registered"
+            if (catalog.compositeFor(kind).isNone() || catalog.compositeFactoryFor(kind).isNone()) {
+                plan.issue = "composite_not_registered"
+                return plan
+            }
+            // A compiled factory has no runtime template to expand. Charge its
+            // root exactly as a nested compiled reference does; the existing
+            // post-build audit still checks its real subtree and bindings.
+            plan.nodes = 1
+            plan.maxDepth = 1
+            plan.bytes = Int64(kind.size)
+            if (nodeLimit < 1) {
+                plan.issue = "composite_expansion_node_limit"
+            } else if (catalog.maxNodes < 1) {
+                plan.issue = "composite_expansion_catalog_limit"
+            } else if (depthLimit < 1) {
+                plan.issue = "composite_expansion_depth_limit"
+            }
+            if (plan.issue.isEmpty()) {
+                for (element in catalog.compositeFor(kind).getOrThrow().elements) {
+                    plan.occurrences.add(CjguiCompositionElementOccurrence("",
+                        CJGUI_COMPOSITION_PRESENTATION_TEXT, element))
+                }
+            }
             return plan
     }
     let chain = HashSet<String>()

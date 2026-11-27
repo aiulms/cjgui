@@ -26,6 +26,47 @@ static int has_png_ihdr(const uint8_t *bytes, uint64_t length,
     return *width > 0 && *height > 0;
 }
 
+static uint32_t read_be16(const uint8_t *value) {
+    return ((uint32_t)value[0] << 8) | (uint32_t)value[1];
+}
+
+/* JPEG SOF carries the same dimensions WIC will decode. This is a bounded
+ * marker walk, not a second decoder: WIC remains the one image decoder. */
+static int has_jpeg_sof(const uint8_t *bytes, uint64_t length,
+    uint32_t *width, uint32_t *height) {
+    if (bytes == NULL || length < 4u || bytes[0] != 0xFFu || bytes[1] != 0xD8u) return 0;
+    uint64_t offset = 2u;
+    while (offset + 4u <= length) {
+        while (offset < length && bytes[offset] == 0xFFu) offset++;
+        if (offset >= length) return 0;
+        uint8_t marker = bytes[offset++];
+        if (marker == 0xD8u || marker == 0xD9u || (marker >= 0xD0u && marker <= 0xD7u)) continue;
+        if (offset + 2u > length) return 0;
+        uint32_t segment = read_be16(bytes + offset);
+        if (segment < 2u || offset + segment > length) return 0;
+        int is_sof = (marker >= 0xC0u && marker <= 0xC3u) ||
+            (marker >= 0xC5u && marker <= 0xC7u) ||
+            (marker >= 0xC9u && marker <= 0xCBu) ||
+            (marker >= 0xCDu && marker <= 0xCFu);
+        if (is_sof) {
+            if (segment < 7u) return 0;
+            uint32_t h = read_be16(bytes + offset + 3u);
+            uint32_t w = read_be16(bytes + offset + 5u);
+            if (w == 0u || h == 0u) return 0;
+            *width = w; *height = h;
+            return 1;
+        }
+        offset += segment;
+    }
+    return 0;
+}
+
+static int detect_image_dimensions(const uint8_t *bytes, uint64_t length,
+    uint32_t *width, uint32_t *height) {
+    if (has_png_ihdr(bytes, length, width, height)) return 1;
+    return has_jpeg_sof(bytes, length, width, height);
+}
+
 int32_t cjgui_windows_wic_decode_png_rgba8(
     const uint8_t *png_bytes,
     uint64_t png_length,
@@ -57,7 +98,7 @@ int32_t cjgui_windows_wic_decode_png_rgba8(
     *output_height = 0;
     *output_bytes = 0;
 
-    if (!has_png_ihdr(png_bytes, png_length, &width, &height)) {
+    if (!detect_image_dimensions(png_bytes, png_length, &width, &height)) {
         return CJGUI_WINDOWS_WIC_INVALID_PNG;
     }
     *output_width = width;

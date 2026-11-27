@@ -360,6 +360,14 @@ public class CjguiUiDocumentWorkspace {
         return sessionValue.beginStartup(surfaceValue, path, policy: policy)
     }
 
+    /// Experimental. Uses the same startup preview and ticket settlement.
+    /// An exact acceptance establishes a clean baseline without a save path.
+    /// A validated unchanged structure can also establish that baseline.
+    public func beginReadOnlyStartup(path: String,
+        policy!: String = CJGUI_UI_DOCUMENT_POLICY_REPLACE): CjguiUiDocumentSessionResult {
+        return sessionValue.beginReadOnlyStartup(surfaceValue, path, policy)
+    }
+
     public func startupPending(): Bool {
         return sessionValue.startupPending(surfaceValue)
     }

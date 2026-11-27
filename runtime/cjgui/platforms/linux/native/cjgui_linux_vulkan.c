@@ -197,9 +197,25 @@ typedef struct CjguiVkDrawRange {
     uint32_t firstVertex;
     uint32_t vertexCount;
     float textured;
-    // VK_NULL_HANDLE = 字形图集；否则为本 draw 专用的图片采样描述集。
+    // VK_NULL_HANDLE = 字形图集或组离屏目标（按段类型解析）；否则为本 draw 专用的图片采样描述集。
     VkDescriptorSet descriptor;
+    uint32_t imageSlot;    // UINT32_MAX = 非图片槽
+    uint32_t sourceGroup;  // UINT32_MAX = 真实绘制；否则为被合成组的索引
+    uint32_t passGroup;    // UINT32_MAX = 场景 pass；否则为绘制所在的组索引
 } CjguiVkDrawRange;
+
+// 组透明度离屏目标：每个在途 slot、每个嵌套层一份，尺寸与交换链一致。
+// 同层目标在录制时按深度用于当前活跃组，后序兄弟组会重新清空复用。
+typedef struct CjguiVkGroupTarget {
+    VkImage image;
+    VkDeviceMemory memory;
+    VkImageView view;
+    VkFramebuffer framebuffer;
+    VkDescriptorSet descriptor;
+    uint32_t width;
+    uint32_t height;
+    int valid;
+} CjguiVkGroupTarget;
 
 // 一个在途帧 slot：命令缓冲 / fence / image-available 信号量同一时点回收。
 typedef struct CjguiVkFrame {
@@ -225,6 +241,11 @@ typedef struct CjguiVkFrame {
     CjguiVkDrawRange *draws;       // 本帧绘制序列（按调用顺序）
     uint32_t drawCapacity;
     uint32_t drawCount;
+
+    uint32_t *layerParents;        // 本帧组结构（按先序索引）
+    uint32_t *layerDepths;         // 由父链推导的嵌套深度
+    uint32_t layerCapacity;
+    uint32_t layerCount;
 } CjguiVkFrame;
 
 // 上传 staging slot：持久映射 + 自己的 fence。fence 会随 slot 复用，
@@ -294,10 +315,20 @@ struct CjguiLinuxGpu {
     int swapchainUsable;
 
     VkRenderPass renderPass;
+    // 同一批 attachment 的 LOAD 变体：分层绘制时场景 pass 会被子组打断，
+    // 恢复时不能清屏。与 renderPass 兼容，管线可共用。
+    VkRenderPass renderPassLoad;
     VkFormat renderPassFormat;
     VkPipelineLayout pipelineLayout;
     VkPipeline pipeline;
     int pipelineFormatValid;
+
+    // effectGroup 有效组透明度：离屏目标 + 合成管线。
+    VkRenderPass groupRenderPassClear;
+    VkRenderPass groupRenderPassLoad;
+    VkPipeline compositePipeline;
+    VkDescriptorPool groupDescriptorPool;
+    CjguiVkGroupTarget groupTargets[CJGUI_VK_IN_FLIGHT][CJGUI_LINUX_GPU_GROUP_LEVELS];
 
     VkDescriptorSetLayout descriptorSetLayout;
     VkDescriptorPool descriptorPool;
@@ -672,6 +703,55 @@ static VkCompositeAlphaFlagBitsKHR cjgui_vk_pick_composite_alpha(VkCompositeAlph
     return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 }
 
+// 单颜色 attachment 的 render pass 工厂：场景 pass 与组离屏 pass 只差
+// initial/final layout 与 loadOp。管线在相同 format / 采样数下对所有变体兼容。
+static int cjgui_vk_create_color_render_pass(CjguiLinuxGpu *gpu, VkFormat format,
+                                             VkImageLayout initialLayout,
+                                             VkAttachmentLoadOp loadOp,
+                                             VkImageLayout finalLayout,
+                                             VkRenderPass *out) {
+    if (gpu == NULL || gpu->device == VK_NULL_HANDLE || out == NULL || format == VK_FORMAT_UNDEFINED) {
+        return CJGUI_LINUX_GPU_INVALID;
+    }
+    VkAttachmentDescription attachment;
+    memset(&attachment, 0, sizeof attachment);
+    attachment.format = format;
+    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    attachment.loadOp = loadOp;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachment.initialLayout = initialLayout;
+    attachment.finalLayout = finalLayout;
+
+    VkAttachmentReference colorRef;
+    memset(&colorRef, 0, sizeof colorRef);
+    colorRef.attachment = 0;
+    colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+    VkSubpassDescription subpass;
+    memset(&subpass, 0, sizeof subpass);
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &colorRef;
+
+    VkRenderPassCreateInfo rpci;
+    memset(&rpci, 0, sizeof rpci);
+    rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rpci.attachmentCount = 1;
+    rpci.pAttachments = &attachment;
+    rpci.subpassCount = 1;
+    rpci.pSubpasses = &subpass;
+    VkResult r = vkCreateRenderPass(gpu->device, &rpci, NULL, out);
+    if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreateRenderPass", r, CJGUI_LINUX_GPU_PIPELINE_FAILED);
+    return CJGUI_LINUX_GPU_OK;
+}
+
+// 定义在文件后部的组透明度资源清理（交换链 format 变化与销毁时需要）。
+static void cjgui_vk_group_targets_dispose(CjguiLinuxGpu *gpu);
+static void cjgui_vk_group_pipeline_dispose(CjguiLinuxGpu *gpu);
+static void cjgui_vk_group_dispose_all(CjguiLinuxGpu *gpu);
+
 static void cjgui_vk_swapchain_dispose(CjguiLinuxGpu *gpu, CjguiVkSwapchain *sc)
 {
     if (sc->framebuffers != NULL) {
@@ -772,48 +852,74 @@ static int cjgui_vk_swapchain_build(CjguiLinuxGpu *gpu, VkSwapchainKHR oldHandle
         return CJGUI_LINUX_GPU_SWAPCHAIN_FAILED;
     }
 
-    // render pass / 管线：format 不变则复用，跨重建存活。
+    // render pass / 管线：format 不变则复用，跨重建存活。组离屏 pass 与合成管线
+    // 绑定同一 format，format 变化时一起重建。
     if (gpu->renderPass != VK_NULL_HANDLE && gpu->renderPassFormat != format.format) {
         if (gpu->pipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(gpu->device, gpu->pipeline, NULL);
             gpu->pipeline = VK_NULL_HANDLE;
         }
+        cjgui_vk_group_dispose_all(gpu);
+        if (gpu->renderPassLoad != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(gpu->device, gpu->renderPassLoad, NULL);
+            gpu->renderPassLoad = VK_NULL_HANDLE;
+        }
         vkDestroyRenderPass(gpu->device, gpu->renderPass, NULL);
         gpu->renderPass = VK_NULL_HANDLE;
     }
     if (gpu->renderPass == VK_NULL_HANDLE) {
-        VkAttachmentDescription attachment;
-        memset(&attachment, 0, sizeof attachment);
-        attachment.format = format.format;
-        attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-        attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-
-        VkAttachmentReference colorRef;
-        memset(&colorRef, 0, sizeof colorRef);
-        colorRef.attachment = 0;
-        colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
-        VkSubpassDescription subpass;
-        memset(&subpass, 0, sizeof subpass);
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = 1;
-        subpass.pColorAttachments = &colorRef;
-
-        VkRenderPassCreateInfo rpci;
-        memset(&rpci, 0, sizeof rpci);
-        rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-        rpci.attachmentCount = 1;
-        rpci.pAttachments = &attachment;
-        rpci.subpassCount = 1;
-        rpci.pSubpasses = &subpass;
-        r = vkCreateRenderPass(gpu->device, &rpci, NULL, &gpu->renderPass);
-        if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreateRenderPass", r, CJGUI_LINUX_GPU_PIPELINE_FAILED);
+        int passStatus = cjgui_vk_create_color_render_pass(gpu, format.format,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_CLEAR,
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, &gpu->renderPass);
+        if (passStatus != CJGUI_LINUX_GPU_OK) return passStatus;
+        passStatus = cjgui_vk_create_color_render_pass(gpu, format.format,
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ATTACHMENT_LOAD_OP_LOAD,
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, &gpu->renderPassLoad);
+        if (passStatus != CJGUI_LINUX_GPU_OK) {
+            vkDestroyRenderPass(gpu->device, gpu->renderPass, NULL);
+            gpu->renderPass = VK_NULL_HANDLE;
+            return passStatus;
+        }
+        passStatus = cjgui_vk_create_color_render_pass(gpu, format.format,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_CLEAR,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, &gpu->groupRenderPassClear);
+        if (passStatus != CJGUI_LINUX_GPU_OK) {
+            vkDestroyRenderPass(gpu->device, gpu->renderPassLoad, NULL);
+            gpu->renderPassLoad = VK_NULL_HANDLE;
+            vkDestroyRenderPass(gpu->device, gpu->renderPass, NULL);
+            gpu->renderPass = VK_NULL_HANDLE;
+            return passStatus;
+        }
+        passStatus = cjgui_vk_create_color_render_pass(gpu, format.format,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ATTACHMENT_LOAD_OP_LOAD,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, &gpu->groupRenderPassLoad);
+        if (passStatus != CJGUI_LINUX_GPU_OK) {
+            vkDestroyRenderPass(gpu->device, gpu->groupRenderPassClear, NULL);
+            gpu->groupRenderPassClear = VK_NULL_HANDLE;
+            vkDestroyRenderPass(gpu->device, gpu->renderPassLoad, NULL);
+            gpu->renderPassLoad = VK_NULL_HANDLE;
+            vkDestroyRenderPass(gpu->device, gpu->renderPass, NULL);
+            gpu->renderPass = VK_NULL_HANDLE;
+            return passStatus;
+        }
         gpu->renderPassFormat = format.format;
+    }
+    // 交换链尺寸变化时组目标需要按新尺寸重建（旧目标在重建前已经排空）。
+    for (uint32_t slot = 0; slot < CJGUI_VK_IN_FLIGHT; ++slot) {
+        for (uint32_t level = 0; level < CJGUI_LINUX_GPU_GROUP_LEVELS; ++level) {
+            CjguiVkGroupTarget *target = &gpu->groupTargets[slot][level];
+            if (target->valid && (target->width != extent.width || target->height != extent.height)) {
+                if (gpu->device != VK_NULL_HANDLE) {
+                    if (target->framebuffer != VK_NULL_HANDLE) vkDestroyFramebuffer(gpu->device, target->framebuffer, NULL);
+                    if (target->descriptor != VK_NULL_HANDLE && gpu->groupDescriptorPool != VK_NULL_HANDLE)
+                        vkFreeDescriptorSets(gpu->device, gpu->groupDescriptorPool, 1, &target->descriptor);
+                    if (target->view != VK_NULL_HANDLE) vkDestroyImageView(gpu->device, target->view, NULL);
+                    if (target->image != VK_NULL_HANDLE) vkDestroyImage(gpu->device, target->image, NULL);
+                    if (target->memory != VK_NULL_HANDLE) vkFreeMemory(gpu->device, target->memory, NULL);
+                }
+                memset(target, 0, sizeof *target);
+            }
+        }
     }
 
     uint32_t imageCount = caps.minImageCount + 1u;
@@ -1048,9 +1154,13 @@ static int cjgui_vk_create_descriptor_layout(CjguiLinuxGpu *gpu)
     return CJGUI_LINUX_GPU_OK;
 }
 
-static int cjgui_vk_create_pipeline(CjguiLinuxGpu *gpu)
+// 与渲染 pass 绑定的图形管线工厂。premultiplied=1 时用"预乘源 over"
+// （ONE / ONE_MINUS_SRC_ALPHA）：组离屏内容在透明底上混合后本身就是预乘色，
+// 合成时再乘组不透明度，避免二次混合。
+static int cjgui_vk_build_graphics_pipeline(CjguiLinuxGpu *gpu, VkRenderPass renderPass,
+                                            int premultiplied, VkPipeline *out)
 {
-    if (gpu->renderPass == VK_NULL_HANDLE || gpu->pipelineLayout == VK_NULL_HANDLE) {
+    if (renderPass == VK_NULL_HANDLE || gpu->pipelineLayout == VK_NULL_HANDLE || out == NULL) {
         return CJGUI_LINUX_GPU_PIPELINE_FAILED;
     }
 
@@ -1142,10 +1252,11 @@ static int cjgui_vk_create_pipeline(CjguiLinuxGpu *gpu)
     multisample.sampleShadingEnable = VK_FALSE;
 
     // 标准 source-over：文字图集是"白色 + alpha 覆盖率"，必须混合。
+    // 预乘变体用于组离屏内容合成：源已是 premultiplied，只把 alpha 再乘不透明度。
     VkPipelineColorBlendAttachmentState blendAttachment;
     memset(&blendAttachment, 0, sizeof blendAttachment);
     blendAttachment.blendEnable = VK_TRUE;
-    blendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    blendAttachment.srcColorBlendFactor = premultiplied ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
     blendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     blendAttachment.colorBlendOp = VK_BLEND_OP_ADD;
     blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -1182,7 +1293,7 @@ static int cjgui_vk_create_pipeline(CjguiLinuxGpu *gpu)
     gpci.pColorBlendState = &blend;
     gpci.pDynamicState = &dynamic;
     gpci.layout = gpu->pipelineLayout;
-    gpci.renderPass = gpu->renderPass;
+    gpci.renderPass = renderPass;
     gpci.subpass = 0;
 
     VkPipeline pipeline = VK_NULL_HANDLE;
@@ -1190,10 +1301,18 @@ static int cjgui_vk_create_pipeline(CjguiLinuxGpu *gpu)
     vkDestroyShaderModule(gpu->device, vertModule, NULL);
     vkDestroyShaderModule(gpu->device, fragModule, NULL);
     if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreateGraphicsPipelines", r, CJGUI_LINUX_GPU_PIPELINE_FAILED);
-
-    gpu->pipeline = pipeline;
-    gpu->pipelineFormatValid = 1;
+    *out = pipeline;
     return CJGUI_LINUX_GPU_OK;
+}
+
+static int cjgui_vk_create_pipeline(CjguiLinuxGpu *gpu)
+{
+    if (gpu->renderPass == VK_NULL_HANDLE || gpu->pipelineLayout == VK_NULL_HANDLE) {
+        return CJGUI_LINUX_GPU_PIPELINE_FAILED;
+    }
+    int status = cjgui_vk_build_graphics_pipeline(gpu, gpu->renderPass, 0, &gpu->pipeline);
+    if (status == CJGUI_LINUX_GPU_OK) gpu->pipelineFormatValid = 1;
+    return status;
 }
 
 // ---------------------------------------------------------------------------
@@ -1684,6 +1803,7 @@ static void cjgui_vk_teardown(CjguiLinuxGpu *gpu)
         VkResult r = vkDeviceWaitIdle(gpu->device);
         if (r != VK_SUCCESS) cjgui_vk_fail("vkDeviceWaitIdle", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
     }
+    cjgui_vk_group_dispose_all(gpu);
     if (getenv("CJGUI_LINUX_ABI_TRACE")) {
         fprintf(stderr, "CJGUI_VK_PRESENT gpu=%p presents=%llu\n", (void *)gpu,
                 (unsigned long long)gpu->presentCount);
@@ -1944,6 +2064,7 @@ static void cjgui_vk_frame_reset_cpu_state(CjguiVkFrame *f)
 {
     f->vertexCount = 0;
     f->drawCount = 0;
+    f->layerCount = 0;
 }
 
 int cjgui_linux_gpu_begin_frame(CjguiLinuxGpu *gpu, const float clear[4])
@@ -2087,6 +2208,9 @@ static int cjgui_vk_draw_triangles_internal(CjguiLinuxGpu *gpu, const CjguiLinux
     f->draws[f->drawCount].vertexCount = vertexCount;
     f->draws[f->drawCount].textured = textured;
     f->draws[f->drawCount].descriptor = descriptor;
+    f->draws[f->drawCount].imageSlot = UINT32_MAX;
+    f->draws[f->drawCount].sourceGroup = UINT32_MAX;
+    f->draws[f->drawCount].passGroup = UINT32_MAX;
     f->drawCount += 1u;
     f->vertexCount += vertexCount;
     return CJGUI_LINUX_GPU_OK;
@@ -2107,6 +2231,502 @@ int cjgui_linux_gpu_draw_image_triangles(CjguiLinuxGpu *gpu, uint32_t slot,
     return cjgui_vk_draw_triangles_internal(gpu, vertices, vertexCount, texture->descriptor, 1);
 }
 
+
+// ---------------------------------------------------------------------------
+// 组透明度：离屏目标、合成管线与分层录制
+// ---------------------------------------------------------------------------
+
+static void cjgui_vk_group_target_release(CjguiLinuxGpu *gpu, CjguiVkGroupTarget *target)
+{
+    if (gpu == NULL || target == NULL) return;
+    if (gpu->device != VK_NULL_HANDLE) {
+        if (target->framebuffer != VK_NULL_HANDLE) {
+            vkDestroyFramebuffer(gpu->device, target->framebuffer, NULL);
+        }
+        if (target->descriptor != VK_NULL_HANDLE && gpu->groupDescriptorPool != VK_NULL_HANDLE) {
+            vkFreeDescriptorSets(gpu->device, gpu->groupDescriptorPool, 1, &target->descriptor);
+        }
+        if (target->view != VK_NULL_HANDLE) vkDestroyImageView(gpu->device, target->view, NULL);
+        if (target->image != VK_NULL_HANDLE) vkDestroyImage(gpu->device, target->image, NULL);
+        if (target->memory != VK_NULL_HANDLE) vkFreeMemory(gpu->device, target->memory, NULL);
+    }
+    memset(target, 0, sizeof *target);
+}
+
+static void cjgui_vk_group_targets_dispose(CjguiLinuxGpu *gpu)
+{
+    if (gpu == NULL) return;
+    for (uint32_t slot = 0; slot < CJGUI_VK_IN_FLIGHT; ++slot) {
+        for (uint32_t level = 0; level < CJGUI_LINUX_GPU_GROUP_LEVELS; ++level) {
+            cjgui_vk_group_target_release(gpu, &gpu->groupTargets[slot][level]);
+        }
+    }
+}
+
+static void cjgui_vk_group_pipeline_dispose(CjguiLinuxGpu *gpu)
+{
+    if (gpu == NULL) return;
+    if (gpu->device != VK_NULL_HANDLE) {
+        if (gpu->compositePipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(gpu->device, gpu->compositePipeline, NULL);
+        }
+        if (gpu->groupRenderPassLoad != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(gpu->device, gpu->groupRenderPassLoad, NULL);
+        }
+        if (gpu->groupRenderPassClear != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(gpu->device, gpu->groupRenderPassClear, NULL);
+        }
+    }
+    gpu->compositePipeline = VK_NULL_HANDLE;
+    gpu->groupRenderPassLoad = VK_NULL_HANDLE;
+    gpu->groupRenderPassClear = VK_NULL_HANDLE;
+}
+
+static void cjgui_vk_group_dispose_all(CjguiLinuxGpu *gpu)
+{
+    if (gpu == NULL) return;
+    cjgui_vk_group_targets_dispose(gpu);
+    if (gpu->device != VK_NULL_HANDLE && gpu->groupDescriptorPool != VK_NULL_HANDLE) {
+        vkDestroyDescriptorPool(gpu->device, gpu->groupDescriptorPool, NULL);
+        gpu->groupDescriptorPool = VK_NULL_HANDLE;
+    }
+    cjgui_vk_group_pipeline_dispose(gpu);
+}
+
+static int cjgui_vk_group_ensure_composite_pipeline(CjguiLinuxGpu *gpu)
+{
+    if (gpu->compositePipeline != VK_NULL_HANDLE) return CJGUI_LINUX_GPU_OK;
+    if (gpu->groupRenderPassClear == VK_NULL_HANDLE) return CJGUI_LINUX_GPU_PIPELINE_FAILED;
+    return cjgui_vk_build_graphics_pipeline(gpu, gpu->groupRenderPassClear, 1, &gpu->compositePipeline);
+}
+
+static int cjgui_vk_group_ensure_descriptor_pool(CjguiLinuxGpu *gpu)
+{
+    if (gpu->groupDescriptorPool != VK_NULL_HANDLE) return CJGUI_LINUX_GPU_OK;
+    VkDescriptorPoolSize size;
+    memset(&size, 0, sizeof size);
+    size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    size.descriptorCount = CJGUI_VK_IN_FLIGHT * CJGUI_LINUX_GPU_GROUP_LEVELS;
+
+    VkDescriptorPoolCreateInfo pci;
+    memset(&pci, 0, sizeof pci);
+    pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    pci.maxSets = CJGUI_VK_IN_FLIGHT * CJGUI_LINUX_GPU_GROUP_LEVELS;
+    pci.poolSizeCount = 1;
+    pci.pPoolSizes = &size;
+    VkResult r = vkCreateDescriptorPool(gpu->device, &pci, NULL, &gpu->groupDescriptorPool);
+    if (r != VK_SUCCESS) {
+        return cjgui_vk_fail("vkCreateDescriptorPool(group)", r, CJGUI_LINUX_GPU_PIPELINE_FAILED);
+    }
+    return CJGUI_LINUX_GPU_OK;
+}
+
+static int cjgui_vk_group_ensure_target(CjguiLinuxGpu *gpu, uint32_t slot, uint32_t level)
+{
+    CjguiVkGroupTarget *target = &gpu->groupTargets[slot][level];
+    uint32_t width = gpu->swapchain.extent.width;
+    uint32_t height = gpu->swapchain.extent.height;
+    if (width == 0u || height == 0u) return CJGUI_LINUX_GPU_INVALID;
+    if (target->valid && target->width == width && target->height == height) return CJGUI_LINUX_GPU_OK;
+    cjgui_vk_group_target_release(gpu, target);
+
+    VkImageCreateInfo ici;
+    memset(&ici, 0, sizeof ici);
+    ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = gpu->swapchain.format;
+    ici.extent.width = width;
+    ici.extent.height = height;
+    ici.extent.depth = 1;
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkResult r = vkCreateImage(gpu->device, &ici, NULL, &target->image);
+    if (r != VK_SUCCESS) {
+        cjgui_vk_fail("vkCreateImage(group target)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
+        return CJGUI_LINUX_GPU_DEVICE_FAILED;
+    }
+    VkMemoryRequirements req;
+    memset(&req, 0, sizeof req);
+    vkGetImageMemoryRequirements(gpu->device, target->image, &req);
+    VkMemoryAllocateInfo mai;
+    memset(&mai, 0, sizeof mai);
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize = req.size;
+    // 与图集相同的回退：优先 DEVICE_LOCAL，软件实现（llvmpipe）可能只报普通类型。
+    if (cjgui_vk_find_memory_type(gpu, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                   0u, &mai.memoryTypeIndex) != 0 &&
+        cjgui_vk_find_memory_type(gpu, req.memoryTypeBits, 0u, 0u, &mai.memoryTypeIndex) != 0) {
+        cjgui_vk_group_target_release(gpu, target);
+        return cjgui_vk_fail("find memory type(group target)", VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                             CJGUI_LINUX_GPU_DEVICE_FAILED);
+    }
+    r = vkAllocateMemory(gpu->device, &mai, NULL, &target->memory);
+    if (r != VK_SUCCESS) {
+        cjgui_vk_group_target_release(gpu, target);
+        return cjgui_vk_fail("vkAllocateMemory(group target)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
+    }
+    r = vkBindImageMemory(gpu->device, target->image, target->memory, 0);
+    if (r != VK_SUCCESS) {
+        cjgui_vk_group_target_release(gpu, target);
+        return cjgui_vk_fail("vkBindImageMemory(group target)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
+    }
+
+    VkImageViewCreateInfo vci;
+    memset(&vci, 0, sizeof vci);
+    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vci.image = target->image;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = gpu->swapchain.format;
+    vci.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
+    vci.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
+    vci.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
+    vci.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
+    vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vci.subresourceRange.baseMipLevel = 0;
+    vci.subresourceRange.levelCount = 1;
+    vci.subresourceRange.baseArrayLayer = 0;
+    vci.subresourceRange.layerCount = 1;
+    r = vkCreateImageView(gpu->device, &vci, NULL, &target->view);
+    if (r != VK_SUCCESS) {
+        cjgui_vk_group_target_release(gpu, target);
+        return cjgui_vk_fail("vkCreateImageView(group target)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
+    }
+
+    VkFramebufferCreateInfo fci;
+    memset(&fci, 0, sizeof fci);
+    fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fci.renderPass = gpu->groupRenderPassClear;
+    fci.attachmentCount = 1;
+    fci.pAttachments = &target->view;
+    fci.width = width;
+    fci.height = height;
+    fci.layers = 1;
+    r = vkCreateFramebuffer(gpu->device, &fci, NULL, &target->framebuffer);
+    if (r != VK_SUCCESS) {
+        cjgui_vk_group_target_release(gpu, target);
+        return cjgui_vk_fail("vkCreateFramebuffer(group target)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
+    }
+
+    int poolStatus = cjgui_vk_group_ensure_descriptor_pool(gpu);
+    if (poolStatus != CJGUI_LINUX_GPU_OK) {
+        cjgui_vk_group_target_release(gpu, target);
+        return poolStatus;
+    }
+    VkDescriptorSetAllocateInfo ai;
+    memset(&ai, 0, sizeof ai);
+    ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    ai.descriptorPool = gpu->groupDescriptorPool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &gpu->descriptorSetLayout;
+    r = vkAllocateDescriptorSets(gpu->device, &ai, &target->descriptor);
+    if (r != VK_SUCCESS) {
+        cjgui_vk_group_target_release(gpu, target);
+        return cjgui_vk_fail("vkAllocateDescriptorSets(group target)", r, CJGUI_LINUX_GPU_PIPELINE_FAILED);
+    }
+    VkDescriptorImageInfo image;
+    memset(&image, 0, sizeof image);
+    image.sampler = gpu->sampler;
+    image.imageView = target->view;
+    image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet write;
+    memset(&write, 0, sizeof write);
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = target->descriptor;
+    write.dstBinding = 0;
+    write.dstArrayElement = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &image;
+    vkUpdateDescriptorSets(gpu->device, 1, &write, 0, NULL);
+    target->width = width;
+    target->height = height;
+    target->valid = 1;
+    return CJGUI_LINUX_GPU_OK;
+}
+
+int cjgui_linux_gpu_draw_segments(CjguiLinuxGpu *gpu,
+                                  const CjguiLinuxGpuVertex *vertices, uint32_t vertexCount,
+                                  const CjguiLinuxGpuSegment *segments, uint32_t segmentCount,
+                                  const CjguiLinuxGpuGroup *groups, uint32_t groupCount)
+{
+    if (gpu == NULL || (vertexCount > 0u && vertices == NULL) || (segmentCount > 0u && segments == NULL) ||
+        (groupCount > 0u && groups == NULL)) {
+        return CJGUI_LINUX_GPU_INVALID;
+    }
+    if (!gpu->frameActive) {
+        fprintf(stderr, "cjgui_linux_vulkan: draw_segments outside a frame\n");
+        return CJGUI_LINUX_GPU_INVALID;
+    }
+    if (vertexCount == 0u || segmentCount == 0u) return CJGUI_LINUX_GPU_OK;
+    if (groupCount > 64u) return CJGUI_LINUX_GPU_INVALID;
+    CjguiVkFrame *f = &gpu->frames[gpu->currentSlot];
+
+    // 整帧顶点数组：容量一次扩到位，避免逐段搬移。
+    if (f->vertexCount + vertexCount > f->cpuCapacity) {
+        uint32_t want = f->cpuCapacity > 0u ? f->cpuCapacity : 4096u;
+        while (want < f->vertexCount + vertexCount) want *= 2u;
+        size_t grownBytes = sizeof(CjguiLinuxGpuVertex) * (size_t)want;
+        CjguiLinuxGpuVertex *grown = (CjguiLinuxGpuVertex *)cjgui_vk_vertex_map(grownBytes);
+        if (grown == NULL) {
+            fprintf(stderr, "cjgui_linux_vulkan: out of memory growing CPU vertex array (%u -> %u)\n",
+                    f->cpuCapacity, want);
+            gpu->swapchainUsable = 0;
+            return CJGUI_LINUX_GPU_DEVICE_FAILED;
+        }
+        if (f->cpuVerts != NULL && f->cpuCapacity > 0u) {
+            size_t oldBytes = sizeof(CjguiLinuxGpuVertex) * (size_t)f->cpuCapacity;
+            memcpy(grown, f->cpuVerts, oldBytes);
+            cjgui_vk_vertex_unmap(f->cpuVerts, oldBytes);
+        }
+        f->cpuVerts = grown;
+        f->cpuCapacity = want;
+    }
+    const uint32_t vertexBase = f->vertexCount;
+    memcpy(f->cpuVerts + vertexBase, vertices, sizeof(CjguiLinuxGpuVertex) * (size_t)vertexCount);
+
+    // 组结构与深度：组按先序给出，父索引必须小于自身，否则整帧拒绝。
+    if (groupCount > 0u) {
+        if (groupCount > f->layerCapacity) {
+            uint32_t want = f->layerCapacity > 0u ? f->layerCapacity * 2u : 8u;
+            while (want < groupCount) want *= 2u;
+            uint32_t *parents = (uint32_t *)realloc(f->layerParents, sizeof(uint32_t) * (size_t)want);
+            if (parents == NULL) {
+                fprintf(stderr, "cjgui_linux_vulkan: out of memory growing layer list\n");
+                gpu->swapchainUsable = 0;
+                return CJGUI_LINUX_GPU_DEVICE_FAILED;
+            }
+            f->layerParents = parents;
+            uint32_t *depths = (uint32_t *)realloc(f->layerDepths, sizeof(uint32_t) * (size_t)want);
+            if (depths == NULL) {
+                fprintf(stderr, "cjgui_linux_vulkan: out of memory growing layer depth list\n");
+                gpu->swapchainUsable = 0;
+                return CJGUI_LINUX_GPU_DEVICE_FAILED;
+            }
+            f->layerDepths = depths;
+            f->layerCapacity = want;
+        }
+        for (uint32_t g = 0u; g < groupCount; ++g) {
+            uint32_t parent = groups[g].parent;
+            if (parent != UINT32_MAX && parent >= g) return CJGUI_LINUX_GPU_INVALID;
+            uint32_t depth = parent == UINT32_MAX ? 0u : f->layerDepths[parent] + 1u;
+            f->layerParents[g] = parent;
+            f->layerDepths[g] = depth;
+        }
+        f->layerCount = groupCount;
+    } else {
+        f->layerCount = 0u;
+    }
+
+    // 段表：解析纹理来源；超深组的绘制降级为内联，合成段丢弃。
+    for (uint32_t i = 0u; i < segmentCount; ++i) {
+        const CjguiLinuxGpuSegment *segment = &segments[i];
+        if (segment->vertexCount == 0u) continue;
+        if (segment->firstVertex >= vertexCount ||
+            segment->vertexCount > vertexCount - segment->firstVertex) {
+            return CJGUI_LINUX_GPU_INVALID;
+        }
+        uint32_t passGroup = segment->passGroup;
+        int passClamped = 0;
+        if (passGroup != UINT32_MAX) {
+            if (passGroup >= f->layerCount) return CJGUI_LINUX_GPU_INVALID;
+            if (f->layerDepths[passGroup] >= CJGUI_LINUX_GPU_GROUP_LEVELS) {
+                passGroup = UINT32_MAX;
+                passClamped = 1;
+            }
+        }
+        uint32_t sourceGroup = UINT32_MAX;
+        VkDescriptorSet descriptor = VK_NULL_HANDLE;
+        int forceTextured = 0;
+        if (segment->kind == 1u) {
+            if (segment->imageSlot >= CJGUI_VK_IMAGE_SLOTS) return CJGUI_LINUX_GPU_INVALID;
+            CjguiVkImageTexture *texture = gpu->imageSlots[segment->imageSlot];
+            if (texture == NULL) continue;
+            descriptor = texture->descriptor;
+            forceTextured = 1;
+        } else if (segment->kind == 2u) {
+            if (passClamped) continue;
+            if (segment->sourceGroup == UINT32_MAX || segment->sourceGroup >= f->layerCount) {
+                return CJGUI_LINUX_GPU_INVALID;
+            }
+            if (f->layerDepths[segment->sourceGroup] >= CJGUI_LINUX_GPU_GROUP_LEVELS) return CJGUI_LINUX_GPU_INVALID;
+            if (f->layerParents[segment->sourceGroup] != passGroup) return CJGUI_LINUX_GPU_INVALID;
+            sourceGroup = segment->sourceGroup;
+            forceTextured = 1;
+        } else if (segment->kind != 0u) {
+            return CJGUI_LINUX_GPU_INVALID;
+        }
+        float textured = 0.0f;
+        if (forceTextured) {
+            textured = 1.0f;
+        } else if (descriptor == VK_NULL_HANDLE) {
+            const float whiteBound = (float)CJGUI_VK_WHITE_TEXEL_SIDE / (float)CJGUI_LINUX_ATLAS_SIDE;
+            for (uint32_t v = 0u; v < segment->vertexCount; ++v) {
+                const CjguiLinuxGpuVertex *vertex = &vertices[segment->firstVertex + v];
+                if (vertex->u > whiteBound || vertex->v > whiteBound) {
+                    textured = 1.0f;
+                    break;
+                }
+            }
+        }
+        if (f->drawCount + 1u > f->drawCapacity) {
+            uint32_t want = f->drawCapacity > 0u ? f->drawCapacity * 2u : 64u;
+            CjguiVkDrawRange *grown = (CjguiVkDrawRange *)realloc(f->draws,
+                                                                  sizeof(CjguiVkDrawRange) * (size_t)want);
+            if (grown == NULL) {
+                fprintf(stderr, "cjgui_linux_vulkan: out of memory growing draw list\n");
+                gpu->swapchainUsable = 0;
+                return CJGUI_LINUX_GPU_DEVICE_FAILED;
+            }
+            f->draws = grown;
+            f->drawCapacity = want;
+        }
+        CjguiVkDrawRange *range = &f->draws[f->drawCount];
+        range->firstVertex = vertexBase + segment->firstVertex;
+        range->vertexCount = segment->vertexCount;
+        range->textured = textured;
+        range->descriptor = descriptor;
+        range->imageSlot = segment->kind == 1u ? segment->imageSlot : UINT32_MAX;
+        range->sourceGroup = sourceGroup;
+        range->passGroup = passGroup;
+        f->drawCount += 1u;
+    }
+    f->vertexCount += vertexCount;
+    return CJGUI_LINUX_GPU_OK;
+}
+static void cjgui_vk_record_set_target_state(CjguiLinuxGpu *gpu, CjguiVkFrame *f)
+{
+    VkViewport viewport;
+    memset(&viewport, 0, sizeof viewport);
+    viewport.x = 0.0f;
+    viewport.y = 0.0f;
+    viewport.width = (float)gpu->swapchain.extent.width;
+    viewport.height = (float)gpu->swapchain.extent.height;
+    viewport.minDepth = 0.0f;
+    viewport.maxDepth = 1.0f;
+    vkCmdSetViewport(f->cmd, 0, 1, &viewport);
+
+    VkRect2D scissor;
+    memset(&scissor, 0, sizeof scissor);
+    scissor.offset.x = 0;
+    scissor.offset.y = 0;
+    scissor.extent = gpu->swapchain.extent;
+    vkCmdSetScissor(f->cmd, 0, 1, &scissor);
+
+    VkDeviceSize offset = 0;
+    vkCmdBindVertexBuffers(f->cmd, 0, 1, &f->vertexBuffer, &offset);
+}
+
+// 每层 render pass 的公共状态：视口/裁剪/顶点缓冲要在每次 begin 之后重新设置。
+static void cjgui_vk_record_push(CjguiLinuxGpu *gpu, CjguiVkFrame *f, float textured)
+{
+    CjguiVkPushConstants push;
+    memset(&push, 0, sizeof push);
+    push.viewportWidth = (float)gpu->swapchain.extent.width;
+    push.viewportHeight = (float)gpu->swapchain.extent.height;
+    push.textured = textured;
+    vkCmdPushConstants(f->cmd, gpu->pipelineLayout,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       CJGUI_VK_PUSH_BYTES, &push);
+}
+
+typedef struct CjguiVkRecordTarget {
+    int offscreen;
+    uint32_t level;
+    VkFramebuffer framebuffer;
+} CjguiVkRecordTarget;
+
+static void cjgui_vk_record_begin_target(CjguiLinuxGpu *gpu, CjguiVkFrame *f,
+                                         const CjguiVkRecordTarget *target, int clear)
+{
+    VkClearValue clearValue;
+    memset(&clearValue, 0, sizeof clearValue);
+    if (!target->offscreen) {
+        clearValue.color.float32[0] = gpu->clearColor[0];
+        clearValue.color.float32[1] = gpu->clearColor[1];
+        clearValue.color.float32[2] = gpu->clearColor[2];
+        clearValue.color.float32[3] = gpu->clearColor[3];
+    }
+    VkRenderPassBeginInfo rbi;
+    memset(&rbi, 0, sizeof rbi);
+    rbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rbi.renderPass = target->offscreen
+                         ? (clear ? gpu->groupRenderPassClear : gpu->groupRenderPassLoad)
+                         : (clear ? gpu->renderPass : gpu->renderPassLoad);
+    rbi.framebuffer = target->framebuffer;
+    rbi.renderArea.offset.x = 0;
+    rbi.renderArea.offset.y = 0;
+    rbi.renderArea.extent = gpu->swapchain.extent;
+    rbi.clearValueCount = 1;
+    rbi.pClearValues = &clearValue;
+    vkCmdBeginRenderPass(f->cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+    cjgui_vk_record_set_target_state(gpu, f);
+}
+
+static void cjgui_vk_record_end_target(CjguiVkFrame *f)
+{
+    vkCmdEndRenderPass(f->cmd);
+}
+
+// 真实绘制：图集或图片槽。descriptor == VK_NULL_HANDLE 表示图集。
+static void cjgui_vk_record_real_draw(CjguiLinuxGpu *gpu, CjguiVkFrame *f,
+                                      const CjguiVkDrawRange *range)
+{
+    VkDescriptorSet descriptor = range->descriptor != VK_NULL_HANDLE
+                                     ? range->descriptor
+                                     : gpu->descriptorSets[gpu->currentSlot];
+    vkCmdBindPipeline(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
+    vkCmdBindDescriptorSets(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipelineLayout, 0, 1,
+                            &descriptor, 0, NULL);
+    cjgui_vk_record_push(gpu, f, range->textured);
+    vkCmdDraw(f->cmd, range->vertexCount, 1, range->firstVertex, 0);
+}
+
+// 组合成：采样组的离屏目标，顶点色里带着该组的不透明度；预乘 over 混合。
+static void cjgui_vk_record_composite_draw(CjguiLinuxGpu *gpu, CjguiVkFrame *f,
+                                           const CjguiVkDrawRange *range, uint32_t sourceLevel)
+{
+    CjguiVkGroupTarget *target = &gpu->groupTargets[gpu->currentSlot][sourceLevel];
+    vkCmdBindPipeline(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->compositePipeline);
+    vkCmdBindDescriptorSets(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipelineLayout, 0, 1,
+                            &target->descriptor, 0, NULL);
+    cjgui_vk_record_push(gpu, f, 1.0f);
+    vkCmdDraw(f->cmd, range->vertexCount, 1, range->firstVertex, 0);
+}
+
+// 递归录制一层。层内遇到子组时：结束当前 pass → 先把子组整棵子树画进它自己
+// 深度的离屏目标 → 用 LOAD 变体恢复当前 pass → 画合成四边形。
+static void cjgui_vk_record_layer(CjguiLinuxGpu *gpu, CjguiVkFrame *f, uint32_t layerIndex,
+                                  VkFramebuffer framebuffer, uint32_t level, int offscreen)
+{
+    CjguiVkRecordTarget target;
+    target.offscreen = offscreen;
+    target.level = level;
+    target.framebuffer = framebuffer;
+    cjgui_vk_record_begin_target(gpu, f, &target, 1);
+    for (uint32_t i = 0u; i < f->drawCount; ++i) {
+        CjguiVkDrawRange *range = &f->draws[i];
+        if (range->passGroup != layerIndex) continue;
+        if (range->sourceGroup == UINT32_MAX) {
+            cjgui_vk_record_real_draw(gpu, f, range);
+            continue;
+        }
+        uint32_t child = range->sourceGroup;
+        uint32_t childLevel = f->layerDepths[child];
+        CjguiVkGroupTarget *childTarget = &gpu->groupTargets[gpu->currentSlot][childLevel];
+        cjgui_vk_record_end_target(f);
+        cjgui_vk_record_layer(gpu, f, child, childTarget->framebuffer, childLevel, 1);
+        cjgui_vk_record_begin_target(gpu, f, &target, 0);
+        cjgui_vk_record_composite_draw(gpu, f, range, childLevel);
+    }
+    cjgui_vk_record_end_target(f);
+}
+
 static int cjgui_vk_record_frame(CjguiLinuxGpu *gpu, CjguiVkFrame *f)
 {
     VkResult r = vkResetCommandBuffer(f->cmd, 0);
@@ -2119,72 +2739,46 @@ static int cjgui_vk_record_frame(CjguiLinuxGpu *gpu, CjguiVkFrame *f)
     r = vkBeginCommandBuffer(f->cmd, &bi);
     if (r != VK_SUCCESS) return cjgui_vk_fail("vkBeginCommandBuffer(frame)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
 
-    VkClearValue clear;
-    memset(&clear, 0, sizeof clear);
-    clear.color.float32[0] = gpu->clearColor[0];
-    clear.color.float32[1] = gpu->clearColor[1];
-    clear.color.float32[2] = gpu->clearColor[2];
-    clear.color.float32[3] = gpu->clearColor[3];
-
-    VkRenderPassBeginInfo rbi;
-    memset(&rbi, 0, sizeof rbi);
-    rbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rbi.renderPass = gpu->renderPass;
-    rbi.framebuffer = gpu->swapchain.framebuffers[gpu->currentImage];
-    rbi.renderArea.offset.x = 0;
-    rbi.renderArea.offset.y = 0;
-    rbi.renderArea.extent = gpu->swapchain.extent;
-    rbi.clearValueCount = 1;
-    rbi.pClearValues = &clear;
-    vkCmdBeginRenderPass(f->cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
-
-    if (f->drawCount > 0u && f->vertexCount > 0u) {
-        VkViewport viewport;
-        memset(&viewport, 0, sizeof viewport);
-        viewport.x = 0.0f;
-        viewport.y = 0.0f;
-        viewport.width = (float)gpu->swapchain.extent.width;
-        viewport.height = (float)gpu->swapchain.extent.height;
-        viewport.minDepth = 0.0f;
-        viewport.maxDepth = 1.0f;
-        vkCmdSetViewport(f->cmd, 0, 1, &viewport);
-
-        VkRect2D scissor;
-        memset(&scissor, 0, sizeof scissor);
-        scissor.offset.x = 0;
-        scissor.offset.y = 0;
-        scissor.extent = gpu->swapchain.extent;
-        vkCmdSetScissor(f->cmd, 0, 1, &scissor);
-
-        vkCmdBindPipeline(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
-        VkDescriptorSet boundDescriptor = gpu->descriptorSets[gpu->currentSlot];
-        vkCmdBindDescriptorSets(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipelineLayout, 0, 1,
-                                &boundDescriptor, 0, NULL);
-        VkDeviceSize offset = 0;
-        vkCmdBindVertexBuffers(f->cmd, 0, 1, &f->vertexBuffer, &offset);
-
-        CjguiVkPushConstants push;
-        memset(&push, 0, sizeof push);
-        push.viewportWidth = (float)gpu->swapchain.extent.width;
-        push.viewportHeight = (float)gpu->swapchain.extent.height;
-        for (uint32_t i = 0; i < f->drawCount; ++i) {
-            VkDescriptorSet wanted = f->draws[i].descriptor != VK_NULL_HANDLE
-                                         ? f->draws[i].descriptor
-                                         : gpu->descriptorSets[gpu->currentSlot];
-            if (wanted != boundDescriptor) {
-                vkCmdBindDescriptorSets(f->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipelineLayout, 0, 1,
-                                        &wanted, 0, NULL);
-                boundDescriptor = wanted;
-            }
-            push.textured = f->draws[i].textured;
-            vkCmdPushConstants(f->cmd, gpu->pipelineLayout,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                               CJGUI_VK_PUSH_BYTES, &push);
-            vkCmdDraw(f->cmd, f->draws[i].vertexCount, 1, f->draws[i].firstVertex, 0);
+    int grouped = f->layerCount > 0u && f->drawCount > 0u && f->vertexCount > 0u;
+    if (grouped) {
+        uint32_t maxDepth = 0u;
+        for (uint32_t g = 0u; g < f->layerCount; ++g) {
+            if (f->layerDepths[g] > maxDepth) maxDepth = f->layerDepths[g];
         }
+        int status = cjgui_vk_group_ensure_composite_pipeline(gpu);
+        if (status == CJGUI_LINUX_GPU_OK) {
+            int ensurePool = cjgui_vk_group_ensure_descriptor_pool(gpu);
+            if (ensurePool != CJGUI_LINUX_GPU_OK) status = ensurePool;
+        }
+        for (uint32_t level = 0u; status == CJGUI_LINUX_GPU_OK && level <= maxDepth; ++level) {
+            status = cjgui_vk_group_ensure_target(gpu, gpu->currentSlot, level);
+        }
+        if (status != CJGUI_LINUX_GPU_OK) {
+            // 组资源失败时不能画半帧：放弃本帧，交由上层按失败处理。
+            vkEndCommandBuffer(f->cmd);
+            return status;
+        }
+        CjguiVkRecordTarget scene;
+        scene.offscreen = 0;
+        scene.level = 0u;
+        scene.framebuffer = gpu->swapchain.framebuffers[gpu->currentImage];
+        cjgui_vk_record_layer(gpu, f, UINT32_MAX, scene.framebuffer, 0u, 0);
+    } else {
+        // 无组帧保持原路径：一次 clear pass 画完全部 draw。
+        CjguiVkRecordTarget scene;
+        scene.offscreen = 0;
+        scene.level = 0u;
+        scene.framebuffer = gpu->swapchain.framebuffers[gpu->currentImage];
+        cjgui_vk_record_begin_target(gpu, f, &scene, 1);
+        for (uint32_t i = 0u; i < f->drawCount; ++i) {
+            cjgui_vk_record_real_draw(gpu, f, &f->draws[i]);
+        }
+        if (f->drawCount == 0u) {
+            // 只清屏：begin 已经执行 clear，直接结束。
+        }
+        cjgui_vk_record_end_target(f);
     }
 
-    vkCmdEndRenderPass(f->cmd);
     r = vkEndCommandBuffer(f->cmd);
     if (r != VK_SUCCESS) return cjgui_vk_fail("vkEndCommandBuffer(frame)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
     return CJGUI_LINUX_GPU_OK;

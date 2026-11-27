@@ -75,7 +75,7 @@ private func shortcutFreshnessSendR(window: CjguiComposableUiWindow): Int32 {
 }
 
 private func runShortcutOwnerFreshness(mode: Int64): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let owner = ShortcutOwnerFreshnessController()
         if (mode == 3) { owner.draft = "8" }
         let window = CjguiComposableUiWindow(owner,

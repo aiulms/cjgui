@@ -1716,3 +1716,1369 @@ H4承载/配方及H5-A行高、列表主题色按原身份保留：实际查看H
 **反馈与后续。** H5-B issue `8dca7fed…`追加指导事件`ef0914c06ad641ed92141e4227c40b67`；暗色issue `3915db8a…`追加`c5d136fb1ba94b5daca2761097d0c878`（application_integration / no_framework_action，应用配方已修）。source_fix/sdk_inclusion/consumer_verification分别按真实范围填写；旧版本失败和原件保留。执行入口[§17.6](../ai/2026-11-08-prototype-host-blocker-decisions.md#176)与ACTIVE已更新，当前反馈实核29 issue/127 event、complete、errors空。不要求执行者再回传同义确认或重跑已绿矩阵。本轮完成不等于成熟首版/stable/正式发布；原未证范围继续按各自记录保留，后续真实消费的新问题沿§3.1自主修复和反馈。
 
 **指导收尾。** 仅文档、反馈和小型核验JSON新增，未改产品或skill，未stage/commit/push、未发布，无新增构建树或自有窗口/进程，无删除；新增不足0.1MiB，空间实测见本次核验摘要。
+
+## 42 多实体/多区域工作区阶段（2026-11-10）
+
+### 42.1 实际能力
+- 新声明 `cjgui.prototype-workspace.v2`：3 类实体（task-workbench 3/12/6，library 2 实体）、稳定 relation、4/2 个命名区域、每区域独立 UI 文档/结构版本；旧 v1 项目继续旧路径（default/main 映射函数 + 实测 settings/assets/materials 打开）。
+- 工作区窗口：按 layout 组合 left/center/right/bottom；导航选择过滤任务（p2=4 条）、任务选择绑定详情；详情编辑/Apply/Cancel/非法工时反馈；活动区显示声明记录。
+- 通用命令：AI `CREATE_TASK` 生成 tasks-13（projectId=p1/owner 5012）；人类复制/归档共用 `prototypeExecuteWorkspaceCommand`；归档把 p1 置 archived、导航隐藏、任务切到 p2、活动追加“项目已归档”。
+- 区域 AI：`WORKSPACE_SELECT_*` 动作显式选择区域，显示当前区域；切区推进版本带，旧区域提交 `stale_session_generation` 拒绝且无副作用；AI 向 detail 插入标签 accepted→scene_accepted，随后人工编辑仍成功；AI 向 navigation 插入标签后 detail 保持 24 节点。保存重开用新 descriptor 继续向 detail 提交 25 节点。
+- 持久化：`cjgui.prototype-workspace.session.v1` 保存所有实体（含无区域 authors）运行期记录/draft/applied/version/选择/dark；“保存会话”+“保存界面”后关闭重开，task-workbench 与 library 均 `会话 restored`（library 出版年 2026 保留）。
+
+### 42.2 证据与限制
+- 原件：`work/prototype-host-workspace-20261110/{commands,ai-detail-change,reopen-ai-regions,narrow-light4,narrow-dark3}.png`、`task-workbench/session.json`、`library/session.json`、`v2` 声明/数据/UI。
+- 显示审查：暗色/窄窗截图已取；已修主题未更新、按钮/列表文字色、详情表单裁切（紧凑布局+活动滚动），boolean 标签仍重复、区域外包 ScrollArea 触发 `duplicate_node_id`（已记录并规避）。
+- 旧兼容短链：settings/assets/materials 正常打开；settings 编辑/Apply/保存/重开读回“兼容短链最终”，assets 数量 9 保存重开保留，materials 备注“旧项目兼容短链”保存重开保留。仓库没有独立“读书笔记”v1 项目，未伪造该项；不重跑旧尺寸/VO/性能矩阵。
+- 构建/测试：`./run.sh --build-only` 通过；全量 prototype 测试 34/1（fixtures）；`git diff --check` 通过。未改框架 SDK，不导出新 SDK。
+- 反馈：本阶段新问题登记 `work/prototype-host-workspace-20261110/feedback`：issue `f1131b0fe4b34b428d4802badb5bd463` / event `70f93caa2a694e79b1d03240e3c845b4`（多区域组合节点身份边界，pending，不扩修）。
+- 空间：工作区产物约 7.1MiB；宿主剩余约 216GiB；用户宿主 PID 8552 未触碰；测试实例关闭；未提交/发布、未改 skill。
+- 仍未完成：boolean 标签重复、窄窗/暗色最终视觉审查、所有命令/旧项目完整矩阵、SDK 导出（本阶段无框架改动）、最终集中交付。
+
+## 2026-11-11 指导接续：多窗口生成 UI 公共目标契约
+
+指导只读核对当前契约、transport、客户端与宿主源码：同一连接的 GeneratedUiProvider 缺 window/region 寻址，现有 window target 只读投影不能完成 B2/B4；窗口 application/generation 已有，可复用。Application 单主连接与单窗 Host 的额外 endpoint 关闭托管不是同一能力，不把当前缺口扩大为“整个框架禁止多个 endpoint”。四窗笔记路径仍为专用手写控制器，需将声明驱动的多窗口接回普通宿主入口。原 A1–A6、B1/B3 的测试/人类链按执行者[工作区记录](../../work/prototype-host-workspace-20261110/README.md)保留，指导本次未重新构建或操作窗口。
+
+决定采用一个 descriptor 的显式目标契约；完整授权、兼容与生命周期边界、B1–B4 接续、第二项目、同源 SDK/包外消费及反馈统一写入[完整接续任务](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md)。这解除需要方向裁决的阻塞，不表示能力已实现。旧开箱工作流已完成，本次不重开旧目标，也不把人类四窗替代通用 AI 多窗口。
+
+结构化反馈：`work/prototype-host-workspace-20261110/feedback` 新 issue `4223fcf0d22f466d8beb86dada8c45d5` / event `bfd8a29b71804dbf8434d7492b681d13`，分类 capability_request、建议 framework_fix，source_fix=not_started、sdk_inclusion=pending、consumer_verification=not_verified。同目录旧 f1131b0f 仍仅初始 pending 事件，已要求执行者补 A6 实际修复回接。源码复核原件和精确文件身份见[source-review.json](../../work/prototype-host-workspace-20261110/guidance-review-20261111/source-review.json)。指导本次仅改文档/本地反馈，没有实施框架、启动执行线程、导 SDK 或提交。
+
+本次文档收尾：23 个本地链接存在，受影响文档 diff --check 通过，复核的 7 个源码文件哈希未变。反馈 list 为 2 issue / 2 event、errors 空，仅代表该阶段反馈库；B2 新事件 show 已核。新任务及复核/反馈原件约 87.2KiB（另有既有文档小量增补），无新构建/导出、未删除旧产物；宿主剩余约 216.0GiB。
+
+## 43 多窗口目标化生成 UI、SDK 与剩余边界（2026-11-11）
+
+- 框架：新增 additive-only `CjguiSharedOperationTargetedGeneratedUiProvider` 与 target wire 路由；Python client 增加 target 目录/结构/提交/候选。旧单目标路径保持兼容。共享 core、应用构建通过。
+- 宿主：单 descriptor 4 targets（library/A editor/A preview/B editor）；AI 向 A editor、A preview 分别提交结构并在各自窗口显示，B 不顺写；未知 target、关闭退休、旧候选 token 均服务端拒绝；target 结构随 notes-session 保存重开恢复。
+- 项目：`notes-multiwindow` 8 篇，A/B 独立 owner，A editor/preview 同 owner，主库投影 applied；`second-library` 同宿主 8 本书短链通过。
+- SDK：`export_framework_preview.sh sdk-multiwindow --profile macos-dev` 导出 639 文件，content_sha256=220fdcc7e80cedd0fb12a34d9e4ebfe3a40a2b9690b7b1422a30eebea7f541c3；导出 SDK 的 Python client 对 live second-library 完成 target 提交/读回。Cangjie 包外 app 消费未做。
+- 未完成：多窗口暗色/720 窄窗完整显示审查、旧 task-workbench/library 同宿主短链、AI preview 后续人工链、pending 关闭时序、同名重开新 target、target 注记文本接入完整 generated-region 渲染、反馈回填、正式 ACTIVE/交付收口。A1–A6、B1/B3 既有证据保留；不改写为全完成。
+- 空间：SDK 25 MiB；无自有测试实例；未 stage/commit/push；用户 PID 8552 未触碰。
+
+### 43.1 指导复核：A–B 未达到原完成条件（2026-11-11）
+
+本轮不是仅欠 stable 发布补验。完整任务 §§4–6 原已要求真实 generated-region、候选结算、目标生命周期、共同 owner、通用声明、锁定 SDK 与新能力的包外运行。指导已将明确缺口和实施顺序写回[同一任务 §9](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md)，继续原 A–B，不另起目标。
+
+- PrototypeTargetProvider 在未校验 payload、未获场景终态时加 accepted 版本并返回 sceneAccepted=true；候选查询同样直接输出成功。当前仅提取 PROPERTY text 画标签，不能代表组件树、控件/动作绑定或失败保旧。
+- 四个 target 是固定逻辑字符串并随 session 恢复；提交只有 target/version，响应有 endpoint 元数据不等于请求绑定运行身份。字段、快照、历史、编辑计划尚未目标化，公开业务资源为空。关闭 active=false 的短链不能证明重开/重连隔离。
+- 仍固定创建四个笔记控制器，second-library 只是同 notes 模式换数据；通用 windows/regions 未消费。
+- SDK 639 个 manifest 文件逐字节 SHA/长度一致，target contract/transport/client 与 checkout 相同；但 source_lock 为 none、0 inputs，无 source-lock.json。Python 访问 checkout 宿主和旧仓颉应用仅构建不证明新 target 仓颉 SDK 运行。
+
+A1–A6、B1/B3、文本路由与显示改进按执行报告/原件保留。指导本轮未编译、未运行窗口；源码与 SDK 核验原件见[交付复核](../../work/prototype-host-workspace-20261110/guidance-review-20261111/ab-delivery-review/source-and-sdk-review.json)、[639 文件清单检查](../../work/prototype-host-workspace-20261110/guidance-review-20261111/ab-delivery-review/sdk-manifest-check.json)。
+
+反馈 issue 4223fcf0 追加 event `da359111b3fa4bd8805417e41e3a4e8e`，source_fix=partial、sdk_inclusion=included_partial（当前无锁包）、consumer_verification=partial。原 implemented 事件保留为局部路由实现，未覆盖/抹去原件；f1131b0f 仍需执行者回接 A6。ACTIVE 与任务状态已纠正为未完成；本次仅文档/反馈修改，不接管实现、不提交发布。
+
+本次收尾：24 个本地链接存在，受影响文档 diff --check 通过，复核的 4 个源码文件哈希未变；本阶段 feedback list 为 2 issue / 4 event、errors 空，已 show 核新增事件。新增复核/反馈原件约 57.6KiB（分配 76.0KiB，另有文档增补）；无构建/导出或既有产物清理，宿主余约 215.9GiB。
+
+## 44 A–B 续修交付报告（2026-11-11 执行者，复核更正见 §44.1）
+
+按[任务 §9](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#9-a–b-交付复核与继续执行2026-11-11) 完成 R1–R4，原四条完成条件由实际运行证据满足：
+
+- R1 真实结算：targeted 提交/票据改走既有 `CjguiComposableGeneratedUiRegion` 与 UI 文档工作区（catalog、受限解析、owner 绑定、候选票据、场景接受/失败保旧、finish）；去掉手工版本递增与手工 sceneAccepted。editor-a 候选票据 TERMINAL_STATE ACCEPTED 后结构 v2、SCENE_STATE scene_accepted；HID 点真实生成字段输入 + Apply 同步 preview、B 不变。
+- R2 运行身份：target token = application identifier value + `:region:` + binding generation；保存只存逻辑键。关闭 editor-a 后旧 token structure/fields 均 `unknown_target`；公共 `WORKSPACE_REOPEN_EDITOR_A` 因 owner-turn 改为排队（`window_reopen_scheduled`），tick 打开新 generation `window_5:editor-a:2`，旧 token 仍拒绝，保存布局与正文恢复，新候选 v3 接受。客户端 `_targeted_raw` 按 kind/ERROR 拒绝，未知 target 不再当成功；`CjguiSharedAvailability.blocked` 保留 known=true（readonly/filter 读回 AVAILABLE false + 具名 reason）。
+- R3 通用声明：`cjgui.prototype-workspace.v2` 的 entities/regions/windows 驱动 notes-windows-v2 四窗与 simple-library-windows-v2 三窗/四区域；第二项目四 target 独立提交、owner 隔离、保存/关闭/重开。单窗授权不再发布 `WORKSPACE_REOPEN_*`，修复 task-workbench `missing_action` 回归。
+- R4 SDK：两步 source-lock 导出 `sdk-multiwindow-r2-locked` 640 文件 content 664af77f…，source-lock 613 输入 closure（sha256 deec0f57…）；仓库外仓颉消费者从该包构建（app 03a5c620…，native renderer/launcher 17e5664d…/17a0aa16…），以 SDK 同副本 Python 客户端驱动 4 targets、两个独立提交、隔离、保存关闭重开与旧 token 拒绝。
+- 显示：亮/暗 × 980/720 窄窗审查（library detail）通过；AI 候选漏 `style input` 致深色字段不可读为验证输入缺陷，已修正驱动（非框架缺陷）。
+- 兼容：r9 单窗 task-workbench `conn_start=true`、legacy submit v1→v2、`CREATE_TASK created:tasks-14`。
+- 反馈：4223fcf0 追加 `ceab51d232cf4ca898fe512f72e94332`（目标结算/身份/声明/SDK 全链）；f1131b0f 追加 `ba1d47ead3134a6fb3be24b171249882`（A6 归因为场景级 node id 唯一与同区域二次挂载，滚动包装本身可用；每场景一次挂载为承载限制，无框架改动）。
+- 身份：app sha256 64bdbe39…（`build-r9.log`）；消费者原生库与 SDK 锁哈希见 evidence/ab-continuation-closure.json。
+- 剩余：只读预览输入仍是瞬时本地文本（owner 不变、blur 复原，未改）；notes 深色截图未重拍；SIGTERM 退出留自身临时端点目录（已手工回收本轮自有实例；用户 PID 8552 未触碰）。
+- 空间：本轮未锁定中间包 `sdk-multiwindow-r2`（25 MiB）已回收；保留锁定交付 `sdk-multiwindow-r2-locked`（186 MiB）与旧无锁回退 `sdk-multiwindow`（202 MiB，指导复核实验原件）；本轮新增证据 JSON/日志 <1 MiB；宿主余 218 GiB。
+
+### 44.1 r9 指导复核：真实生成已接通，原 A–B 尚未完整收口
+
+指导核对源码、上述运行原件及 SDK 清单，并用同一 `64bdbe39…` bundle 在私有两窗项目做了一次公开协议反例。真实 generated-region、普通结构候选终态、声明驱动两项目与关闭重开新身份均有进展；SDK 640 条 manifest 的长度/哈希全一致、source-lock closure 613 输入成立。保留这些成果，不再要求返工旧的文本提取问题；指导未重跑执行者全部人工链或编译。
+
+尚欠的是原任务已经要求的接续能力：
+
+- **历史结算，实测 RED。** v2 的真实 undo 候选被场景接受为 v3，但历史仍为 `UI_DOC_UNDO pending`、head_version=2；一次 redo 被 `ui_document_operation_pending` 拒绝，兄弟结构不变。普通回合 `settleDocuments` 只在 startupPending 时 finish，漏了历史提交。实测约 3 秒，结合源码判为结算接线缺失，不声称靠超长观察证明永久挂起。
+- **目标计划与换绑。** 保存编辑计划尚无 target，原 edit 路径仍调用无目标 snapshot/submit，target_snapshot 共用观察缓存；实际目标读后普通 snapshot 返回正确的 `ambiguous_target`。同窗选择记录会 rebind owner，但目标 generation 只在开窗增加，缺换绑失效；后者为源码事实，未做错 owner 写入。
+- **AI 保存。** 人类保存按钮已有真实实现，多窗口公开动作/授权未接保存会话和界面，不能用人工保存代替原 B3 的 AI 同入口要求。
+- **独立消费口径。** 当前消费者是仓库内 `sdk-multiwindow-r2-locked/consumers/target_multiwindow_host`，其 main/workspace/domain 等与宿主源码相同，且不在 SDK 640 条 manifest 中。其从 SDK 重建并运行四 target 的证据有效，范围为“SDK 重建宿主副本”，不足以声称独立包外仓颉应用已经接入。
+
+最小修复与受影响验收已写回[唯一完整任务 §9.6](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md)。继续同一目标，不另建任务、不新增 stable/VO/性能/全平台门；不要求为已绿项重跑整套矩阵。A6 的 `ba1d47ea…` 已回接为应用挂载归因，当前滚动包装正常证据保留。
+
+原件：[源码与交付核对](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r9-review/source-and-delivery-review.json)、[单次提交/undo 及 bounded read 原件](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r9-review/history-result.json)、[SDK 检查](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r9-review/sdk-inspection.txt)。issue `4223fcf0d22f466d8beb86dada8c45d5` 追加指导 event `1323f2fdcecd4296a78b08c1e167533b`；source_fix/sdk_inclusion/consumer_verification 均按部分完成的实际范围更正，旧执行事件保留。
+
+指导只更新任务、ACTIVE、交付、反馈和小型复核原件，没有改生产源码/skill、构建、导出或提交。自有 PID 40489 两窗经语义 Close（A 首次脏界面保护，确认后关闭）正常退出，descriptor 及其临时目录自动删除；用户 PID 8552 未触碰。空间与文档检查结果见本次 `r9-review/verification.json`；不清理既有交付或他人产物。
+
+### 44.6 R1–R5 续修结果（2026-11-11 执行者，复核更正见 §44.7）
+
+按任务 §9.6 完成 §44.1 列出的缺口，复用 r11 同一宿主二进制与同源锁定 SDK：
+
+- R1：普通空闲回合结算 UI 文档；undo/redo 完成，历史不再 pending。`r1-history-green` 全通过。
+- R2：编辑计划/保存载入/回执/观察缓存按 target 绑定并隔离；退役 target 具名 `unknown_target`。`r2-plan-green` 通过。
+- R3：修复 `currentOwner()` 动态比较导致的换绑不换代；新增 `boundOwnerId()`、`region.rejectPendingOnOwnerChange()`。真实 AX 行点击产生 `books:1→books:2`，旧 target/计划拒绝，固定记录不变；框架测试 `ownerChangeRetiresPendingCandidateWithoutTouchingAcceptedScene`、`ownerChangeWithoutPendingKeepsSceneRevision` 在独立 testing-link 包 PASSED。
+- R4：公开 `WS_SAVE_SESSION`/`WS_SAVE_UI` 动作与人类按钮同实现；AI 保存→真实关闭→公开重开恢复界面；关闭后旧计划 `unknown_target`、新代 `target_mismatch`。`r4-save-green` 15/15。
+- R5：仓库外、SDK 包外消费者 `/Users/jiangxuanyang/Desktop/cjgui-ext-multiwindow` 直接依赖 `sdk-multiwindow-r11-locked`；一窗两个 region/两个 owner、公开 targeted provider。短链 12/12：两 target 发现、独立生成且结构隔离、AI 改两 owner、真实 AX 按生成“应用”动作读回 8201/8202、真实保存两 ui 文档、重开恢复两结构、上一进程 token 均 `unknown_target`。
+- 身份：宿主 `96966cf3…`；SDK files=668 content `86eba5ac9562f80a6225ade8793814c5cc6776e62b3b8018071bfe7ce2ad4644` closure=641；外部消费者 `0391ad3d…`、main `0ae46a24…`、domain `734c0ac6…`；文档 `ui-a ef80a251…`、`ui-b cbfb0d58…`。
+- 新发现与边界：公开 `beginStartup` 后立刻 refresh 会取消候选；两窗口同回合 startup 可触发 `layout_hot_prefix_budget`。消费侧按宿主顺序并采用一窗双 region 组合规避，未改框架源码；该顺序约束作为使用边界保留。业务 owner 值仍不随 UI 文档持久化。
+- 旧单目标兼容：r11 同一宿主二进制单窗 `task-workbench`，targetless 结构 v1 可读，用公开 encoder 重建候选提交后 receipt `generated-ui-candidate-3`、accepted v1→v2、`scene_accepted`，字段 4 个可读；6/6 见 `r5/legacy-single-target.json`。自建 PID 18906 已关闭、descriptor 已删，用户 PID 8552 未动。
+- 反馈：issue `4223fcf0d22f466d8beb86dada8c45d5` 追加 `c19bd64d3dbf465f92fbf72100592737`（source_fix=`fixed`（R1–R4，R5 无框架改动）、sdk_inclusion=`included` r11、consumer_verification=`passed` 包外 12/12），同 issue 追加旧单目标兼容 event `203cd6b6cd8f40c996461c159716f5d1`（verification_only）。
+- 空间：新增/保留证据 <1 MiB、SDK 26 MiB、包外消费者树 155 MiB（含构建 target）；宿主余 217 GiB；已关闭自有 r11 宿主 PID 41936、18906 与其临时 descriptor，用户 PID 8552 未触碰。
+
+### 44.7 r11 指导复核：主修复保留，typed ticket 的目标归属尚未完成
+
+指导核源码、原件与 SDK，未重跑窗口或构建。R1 历史结算 12 项、R2 保存计划/文件回执及缓存隔离 17 项、R4 共同保存 15 项、独立包外消费者 12 项与旧单目标 6 项的原件均通过。R3 换代与旧请求拒绝正例保留，两个确定性框架测试的原始日志为 PASSED。包外消费者确在仓库与 SDK 之外，以公共 region/provider/workspace 和自身两份应用源消费 SDK；一窗两 target 是有效的最小独立消费，不要求为窗口数量重新做产品。
+
+身份核对：[SDK 与源检查](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r11-review/sdk-and-source-check.json)确认 668 个 manifest 文件 SHA/长度全匹配，source-lock SHA `1a98ca24…`/641 inputs 与实物一致，宿主 `96966cf3…`、消费者 `0391ad3d…` 及其 main/domain/native 身份匹配。当前 client/edit/region 与 SDK 同源。
+
+**剩余真实缺陷是公开 typed ticket 没有 target。** r5 的 A/B 实际回执同 endpoint、同 token 2、同版本；`GeneratedSubmitResult.ticket()` 未记录目标，B 的 `wait_for_candidate_result(ticket_A)` 会查询 B 并返回 B 的 ACCEPTED。指导用锁定 SDK 和生产回执做离线重放，断言按预期失败；无网络、GUI 或 owner 写入，不能把这一客户端反例写成现场跨 owner 数据损坏。SavedEditReceipt 外层已有的 target 检查不能代替 typed ticket API。[RED 与完整结果](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r11-review/cross-target-ticket-red.json)、[重放脚本](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r11-review/replay_ticket.py)、[失败日志](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r11-review/ticket-replay-red.log)已保留；最小修复、兼容和受影响消费要求见[同一任务 §9.8](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md)。不重开前五项整包和 VO/性能/全平台矩阵。
+
+**更正两处证据口径。** `r3-rebind-green.json` 实际 `pass=false`，10 项里 pending_candidate_did_not_leak 为 false；原现场脚本没有观测换绑瞬间仍 PENDING，不能仅凭标记留下就判泄漏，也不能称该原件全绿。后续 prepared/PENDING 确定性测试的通过单独记录，不删除 false 原件。R5 引用的 phase1/phase2.log 是最终一窗成功日志，不证明多窗 `layout_hot_prefix_budget` 的并发归因；启动问题保留待证反馈，不能由规避直接定义“框架只支持一窗”。消费者只保存 UI 文档、不保存 owner 的范围不改变原型宿主业务会话恢复要求。
+
+反馈 issue `4223fcf0d22f466d8beb86dada8c45d5` 追加 event `6592b8b34dae4c6aaa5dfceceeba6f5f`，保留主修复/SDK/独立消费证据，将 typed ticket 标为待修并更正 `c19bd64d…` 的全绿表述。[源码与边界原件](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r11-review/source-and-evidence-review.json)包含精确源码 SHA 与反例入口。ACTIVE 与任务顶部已同步，整体仍为原 A–B 收口中。
+
+指导本轮只增小型复核/反馈及文档，没有生产源码/skill 变更、构建、导 SDK、运行自有 GUI 或提交发布；用户实例未操作。新增/保留、剩余空间、链接与反馈完整性检查见本次 `r11-review/verification.json`，未删除旧交付或失败原件。
+
+### 44.8 r12 续修：typed ticket 目标归属交付（2026-11-11 执行者；范围更正见 §44.9）
+
+按任务 §9.8 只修票据归属链与证据表述，不重做 §9.6 整包。生产改动仅 `shared_operation_core/cjgui_generated_client.py`（client `671fae83a4d5a8800f593176b9c9f1ec66cf7abe75ec918353b3444e7e66ef6b`）与 `cjgui_generated_edit.py`（`5d2e196e1700cc9269af61c1c2d3b343161caebbf98d154fad6e82b5fae995a4`）两个 Python 文件；宿主/native/Cangjie 源码未动。
+
+- **修复内容。** `GeneratedSubmitResult` 与 `GeneratedCandidateTicket` 增加可选 `target`；目标会话 `submit_text/submit_document` 回填本会话目标，`ticket()` 完整保留 endpoint + runtime target + token；新增具名拒绝 `GeneratedUiTicketTargetMismatch`（code `ticket_target_mismatch`）：目标子会话对异目标票据在发出任何请求前拒绝，endpoint 级会话对带目标票据同样拒绝；无目标旧票据只在显式绑定会话内保持局部含义。回执链同身份：`receipt_from_outcome` 从 outcome 票据导出 target，显式参数只能确认不能改标（不一致具名 `receipt_target_mismatch`）；回执 JSON 的 ticket 增加 `target` 字段，解析时内外不一致按 `invalid_receipt` 拒绝；旧格式（无 ticket.target）照常解析。
+- **确定性测试（16 项新增，全部离线真实 socket/固件响应）。** `test_generated_client_ticket.py` 新增 6 项：目标提交结果/票据携带目标；异目标子会话对同号票据在请求前拒绝（服务端按 r11 真实捕获回执待命、未被读取）；同 token/同版本下 A/B 终态不同（明确标注测试夹具）各读各的终态；endpoint 级拒绝带目标票据；无目标票据局部含义；退役代次票据在重开代次拒绝、退役目标本体 `unknown_target`。`test_generated_edit.py` 新增 5 项回执身份测试。共享模块全部 Python 测试 325 项通过（含旧 309 项无回归）。
+- **离线 RED→GREEN。** 指导原件（`r11-review/cross-target-ticket-red.json`/`replay_ticket.py`/`ticket-replay-red.log`）保留未动；按其同形重放修复后行为：B 具名拒绝、零查询，A 自身读到记录的 ACCEPTED——[production 客户端](../../work/prototype-host-workspace-20261110/evidence/windows-v2-20261111/r12-ticket/ticket-replay-green-production.json)与 [SDK 安装客户端](../../work/prototype-host-workspace-20261110/evidence/windows-v2-20261111/r12-ticket/ticket-replay-green-sdk-client.json)各一次均 GREEN。
+- **R3 证据表述更正。** `r3-rebind-green.json` 原件保留（`pass=false`，`pending_candidate_did_not_leak=false`）；该现场脚本未证明换绑瞬间候选仍 PENDING，不作为 pending 泄漏判定依据。R3 的有效证据分述为：现场换代正例（`books:1→books:2`、旧 target/计划拒绝、固定记录不变，9/10 项）+ 确定性框架测试 `ownerChangeRetiresPendingCandidateWithoutTouchingAcceptedScene`（prepared/PENDING 后拒绝）与 `ownerChangeWithoutPendingKeepsSceneRevision`（无 pending 不改 revision）PASSED。不改旧 JSON、不删断言、不以重跑刷绿。旧事件 `c19bd64d…` 的"r3-rebind-green 全通过"表述由本次反馈更正，原事件保留。
+- **包外消费短链（12/12）。** 消费者改指 `sdk-multiwindow-r12-locked` 重建：二进制 `ae5f8354b454dfa7e451a27a34813092be55186728d9b353b2e2f1ae7d14763e`，main `0ae46a24…`/domain `734c0ac6…` 与 r11 相同（Cangjie 依赖逐哈希未变，见 lock diff）。链路由 SDK 安装客户端驱动（client `671fae83…`）：发现两 target → 目标提交→typed ticket（target 回填）→自身终态 ACCEPTED → B 子会话对 A 票据现场具名拒绝 → 编辑计划 outcome（票据带 target）→回执自 outcome 身份保存/载入 → 错目标回执查询 `target_mismatch` → 自身 `resume` 读回 accepted → 真实 AX 保存 → 关闭重开恢复 → 旧票据/旧回执/旧 target 均具名拒绝（`ticket_target_mismatch`/`target_mismatch`/`unknown_target`）。[证据](../../work/prototype-host-workspace-20261110/evidence/windows-v2-20261111/r12-ticket/r12-ticket-chain.json)。两个自有实例退出码 0、临时 descriptor 目录已删，用户 PID 8552 未动。
+- **SDK。** 两步 source-lock 导出：`sdk-multiwindow-r12`（staging，lock `09ff00e002c6f845a31fc5e0736c0d80255a9b92eded8abb7d389ade6b048a59`）→ `sdk-multiwindow-r12-locked` files=668 content `6372ee6999d879c687b4a28390950c5bb0e7bfa3a76c4f3660ae411fad4b58e6` closure=641 lock=closure。r11→r12 lock 输入 diff 恰为上述两个 .py 文件，无其他混入；SDK 安装 client/edit 与生产字节一致（SHA 相同）。
+- **新观察（待归因反馈，非新缺陷修复）。** 复现 startup 场景事务未空闲时提交得到具名 `REJECTED/scene_transaction_busy`，空闲重试同 expected_version 即 ACCEPTED（两次进程一致）；与 r5 已记录的 startup 顺序问题同源，保持待归因，不写成公共契约。
+- 反馈：issue `4223fcf0d22f466d8beb86dada8c45d5` 追加本轮 event，承接指导 `6592b8b34dae4c6aaa5dfceceeba6f5f`；source_fix/sdk_inclusion/consumer_verification 分别按上述范围写明。
+- 空间：新增 SDK staging+locked 各 25/26 MiB、消费者 target 重建 119 MiB（r11 旧 target 已退役删除）、证据 <2 MiB；宿主余 216 GiB。构建串行执行；失败构建日志保留于 `r12-ticket/build-ext-r12*.log`。
+
+### 44.9 r12 指导复核：普通提交已修，历史票据漏接；近期反馈分层
+
+**保留 r12 已验成果，A–B 仍有一处原契约漏项。** 普通目标提交/编辑计划/保存回执 12/12 原件及 R3 证据更正接受。指导核实 SDK 668 文件 SHA/长度、641 输入锁、r11→r12 只有 client/edit 两个 Python 差异，当前源码与包内一致；宿主 `96966cf3…`、包外 `ae5f8354…` 实物身份相符。没有重跑应用、构建或整套测试。[身份与源码记录](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r12-review/source-and-sdk-review.json)。
+
+`GeneratedUiSession.target_history_action` 仍直接返回 parser 结果，没有普通 `submit_text` 的 target 回填。指导对 checkout 和实际 r12 SDK 执行同一公开 API 离线反例：普通 submit 拒绝错目标且零请求；undo/redo 返回的 result/ticket.target 为空，A 的 REJECTED 票据被 B 查询为 ACCEPTED。两组各 1/3 通过、按预期 exit 1；回复是明确标注的线协议夹具，不是新窗口运行或跨 owner 写入。§44.8 “全链完成”据此收窄为普通提交/回执路径。原件：[脚本](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r12-review/history_ticket_probe.py)、[源 RED](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r12-review/history-ticket-source-red.json)、[包 RED](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r12-review/history-ticket-sdk-red.json)。
+
+同 issue `4223fcf0…` 追加指导 event `249d89f0053a40e48483be30f696a3bc`，分别写普通路径已修、历史漏项未修、当前包包含何种实现与消费证据。修复和最小验收已完整回到[唯一任务 §9.10](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#9-10-r12-review)：补所有目标化提交生产者的身份、确定性反例、安装 SDK 客户端的真实历史短链，不重开旧矩阵。
+
+用户询问近期 skill 反馈后，指导实际核对两个任务库，盘点时 44 issue/184 event，本次追加3条后 **44 issue/187 event**；这不是44个待修缺陷。旧资产投影 `e42ea6a4…` 仍值得修：当前列表/筛选/状态标题和次行读取原记录，旧原件明确已应用42却显示395。建议宿主复用 owner.applied 投影、详情保留 draft，声明定义显示字段；事件 `97d4cb523a164b068e60f312998041ce` 只记录源码复核与历史实窗事实，未冒充当前实跑。首次生成 `029b4dc6…` 追加 `58d82328cea944c081b33f4965073f81`：首投取消、启动期 busy、布局预算失败应一起调查入口但不能认定同根因；成功重试不是根因证明。AX 偶发失活 `f7130c8c…` 应做定向区分后修确定归属；probe2/焦点计数等旧未证项继续保留。排序及已修成果复用范围均在 §9.10，[逐条盘点快照](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r12-review/feedback-inventory-before-review.json)保留原记录。
+
+本次未修改产品或 skill，未构建/导包/运行 GUI、未提交发布、未启动或清理用户实例；只新增文档、反馈和小型复核材料。空间、反馈完整性及本地链接校验见本轮 `r12-review/verification.json`，不清理旧交付或并行改动。
+
+### 44.10 r13 续修：四项交付结果与未解决边界（2026-11-11 执行者）
+
+**2026-11-11 指导更正：本节为原执行者报告，当前验收以 [§44.11](#44-11-r13-review) 为准。** 测试4通过/35跳过；切换试验未真正切项目；显示问题需分层，AX局部工具归因不覆盖历史全输入失活。
+
+**历史票据目标归属已修并在包外真实跑通。** `target_history_action` 改经 `_bind_submit_target`，与普通 submit 共用同一身份规则；针对性测试覆盖全部目标化 result 生产入口，18 用例绿，r12 锁定 SDK 的原始 RED 保留。最终锁定 SDK `sdk-multiwindow-r13-final`（closure 641、lock=closure、content `d0e6d42e977f29b52fb3203a5de1e9ac4f3c322cf7efa1c2087c259e38ae41fd`、source-lock `0cfb9a1768eb64c82212b31035437c1d093a8161b80e0be22247442f8efc9203`）安装版 client/edit/transport 与生产源码逐字节相同。包外消费者指向该 SDK 重建（binary `5fee2544c1be65030881861c544b17cb5d71bc3f693f1d8b6431ccef7bce90f7`、renderer 归档 `750294a40cb4e506c9b1fde0a4d8fd447efad7d973ecb49b81827e475a44be55`，r12 为 `c4499658…`），真实运行 **19/19、退出码0**：undo token=3、redo token=4 均保留实际 target 且各自终态 ACCEPTED，结构 EDIT-1→EDIT-2 恢复，兄弟目标先有自己的已接受结构（version=1、EXT-B-OWN）后不变，错目标请求前 `ticket_target_mismatch`，重开旧代次同样拒绝。两次失败与一次弱断言绿保留在 `run2-failed/`、`run3-failed/`、`run4-green-weak-sibling/`。[链原件](../../work/prototype-host-workspace-20261110/evidence/windows-v2-20261111/r13/item1-history-sdk-chain.json)。
+
+**资产投影已修（仓库内宿主），显示问题未修。** 列表/筛选/状态统一消费 owner applied、详情读 draft、字段映射来自声明，未改渲染内核；真实窗口 20/20（复现历史 199/42/395）、冷重开 7/7、宿主既有单测 `cjpm test --filter '*workspace*'` 日志为 TOTAL 39 / PASSED 4 / SKIPPED 35 / FAILED 0（此前误记 39/39 success）。独立只读显示审查另记 D1–D8 未修，其中 D3（失焦后无持久选中高亮）影响验收，D3/D4 属渲染/主题层而本任务禁止改渲染内核。**交付边界：** `prototype_host_app` 在 SDK 闭包 inputs=0，第2/3项宿主示例修复不随包交付，不声称已包含。
+
+**首次生成/启动竞争：确认问题已修，原报告未复现。** `accepted_input`、`request_changed`、`layout_hot_prefix_budget`、`cancelPreparedCandidate` 本轮均 0 次，原“首投被 accepted_input 取消”未复现、“两窗口导致布局预算”无证据。确认的问题是就绪不可观测：`EXT_READY` 只代表 descriptor 可读，启动文档事务仍在飞行时首次提交必被合法 `scene_transaction_busy` 拒绝，而线协议此刻只给 `SCENE_STATE none`/version 0。多窗口宿主按窗口真实报告 `startup=settled`、兄弟独立；包外消费者补 `EXT_STARTUP_SETTLED` 后同一链一次通过，无重试无延时。项目切换被脏守卫合法拒绝并有可见文案；切换后早读得到恢复前 version 0、提交被 busy 或 `structure_version_conflict` 拒绝，属就绪边界；v1 单窗口宿主未启用 targeted provider（`targeted_generated_ui_unavailable`）。
+
+**AX 偶发失活归因工具命中与句柄用法，内核无缺陷证据。** 跨已接受交换持有旧元素 press 得 `-25202`、id 由 3-1/4-1 变 20-1/21-1；重新解析即正常；形状相同交换 id 不变则 setvalue 仍成功；先证明前置窗口后 HID 点击正常应用（此前“失败”是四窗同位 z-order）；资产宿主重复标题使旧按标题 press `NO_TARGET`；兄弟窗未受影响；追踪 admitted=2、delivered_set_text=5、各类拒绝 0。修复落在 mwdrive（精确 id 唯一性门、原始 AXError 与读回、索引/标题解析分离）与 native 可归因追踪。v1/v2 探针自身缺陷致结论作废，原件保留。
+
+**反馈与收尾。** 同 issue `4223fcf0d22f466d8beb86dada8c45d5` 追加 5 事件：`2b4e132d392b4113ba1cea2eb58e91dd`（item1）、`cb10300f7a5f41548d2368f8e02a2684`（item2）、`9d9cce8de8724e808c55febbe8058ae2`（item3）、`410cff708d6844c388ddbd099f0cd2a8`（item4）、`8bbe2d3288964bad9b401ae08a01f246`（未修显示问题），各分写 source_fix/sdk_inclusion/consumer_verification；未改 skill。未解决：`accepted_input` 未复现、布局预算无证据、v1 宿主切换早读无就绪信号、D1–D8 未修。空间：新增 r13 证据 8.6MiB + 中间候选 SDK 26MiB + 最终 SDK 26MiB + 锁 152KiB + 反馈副本数 MiB，包外复用既有 target/（119MiB 非新增），宿主余 216GiB；探针实例已清，8 个自有临时 descriptor/socket 目录按证据记录的精确路径回收 154441 字节（`r13/cleanup-ledger.json`），用户 PID 8552 与并行 OHOS 改动未触碰，未 stage/commit/push/发布。包外消费者源码与已验启动二进制逐字节对应（`r13/consumer-identity.json`：main.cj `53c8830f…`、bundle 可执行 `5fee2544…`）；收尾 `cjfmt -f` 的 257 行无关既有代码重排已回退。详见[唯一任务 §9.11](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#911-r13-执行结果2026-11-11-执行者)。
+
+<a id="44-11-r13-review"></a>
+### 44.11 r13 指导复核：已接受成果与原目标续修
+
+**接受历史票据与旧资产数据投影修复；原目标尚有正常项目切换首投和可用性修复。** 指导核当前源、SDK/构建来源及原件，查看4张已有全窗截图，并只运行 r12 原反例于 r13 安装客户端（submit/undo/redo 3/3）；未新启 GUI、构建或全矩阵。SDK668文件及641输入锁、宿主 `725527d1…`、包外 `5fee2544…` 身份与原件一致；19/19历史链、20/20投影链、7/7冷重开按原版本接受。[复核身份](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r13-review/identity-and-evidence-review.json)、[反例 GREEN](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r13-review/history-ticket-sdk-green.json)。
+
+原报告需更正三处事实：
+
+1. `host-test-workspace.log` 实为 **4 passed / 35 skipped / 0 failed**，TOTAL39不是39全过。
+2. `item3-switch-init-v2.json` 的打开操作被未保存界面守卫拒绝，旧结构仍v2，没有成功adopt新项目；后续expected0错误与expected2重投不能证明新项目首投或就绪。多窗口/包外startup日志的改进保留，但未覆盖正常v1项目切换。继续实际A→B切换、公开就绪/合法基线、首次合法提交及真实结构/窗口结果。
+3. D3可定位到宿主未同步已有 `listState.setSelectedKey`，不能归为渲染内核问题；“不改数据投影的渲染内核”也不是全任务禁改框架。D1禁用动作可读性、D7旧通知与当前状态冲突、D8内部原因码/字段名按实际责任修复。D2是持久label、D4是既有透明AX代理，不自动按bug修；D5/D6无独立反例不扩大成内核工程。[源码/原件判读](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r13-review/source-and-findings.json)。
+
+AX旧句柄/重复标题/z-order/关闭守卫的局部归因接受；历史 `f7130c8c…` 同会话全输入冻结仍未同条件复现，保留未知，不据此追认全部为工具问题，也不要求无依据续查。原 accepted_input 取消、layout_hot_prefix_budget 归因同样保持未证。
+
+完整实施仍在[唯一任务 §9.12](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#9-12-r13-review)，不得另移“任务24”后把本目标标完成。仅补受影响正常链，旧SDK/历史/投影/VO/性能矩阵保留原身份。已在4个对应 issue 追加指导事件 `6b6553ec…`、`457c0469…`、`2704a3d3…`、`f19a992e…`；反馈完整性与本次无源码/skill变更核对见[本轮验证](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r13-review/verification.json)。本次只新增小型复核证据、反馈和文档，未生成构建/SDK副本，未操作进程、提交或发布。
+
+<a id="44-12-r14-execution"></a>
+### 44.12 r14 执行：S1/S2 正常链闭环、锁定 SDK 更新与包外消费
+
+**指导复核更正：原执行报告与证据保留，当前结论见 [§44.13](#44-13-r14-review)。** r13是明确过滤执行而非已证陈旧产物；S1/S2主体成果接受，新禁用AX/窗口标题问题继续原任务。
+
+**按 §9.12 责任入口完成 S1/S2，公共改动按范围更新 SDK 并包外短链验证；宿主测试计数修正为真实全量。** 保留 r13 已验票据/数据投影身份，不重开全矩阵。
+
+- **S1 真实切换与首投 23/23（S1_EXIT=0）。** 守卫具名拒绝→A→B 真正切换 generation+1、就绪 ready→B 首次合法提交一次 ACCEPTED + 13 节点结构读回 + 真实窗口→旧会话写入具名拒绝→损坏项目 C 具名失败后恢复 A。无 sleep/盲泵/重投。就绪四态由 client readiness 层区分。原件 `r14/s1-run.out`、`s1-ledger.json`、`b-structure-readback.txt`、帧 `s1-01…s1-06`。
+- **S2 可用性 26/26（S2_EXIT=0）。** D3 `setSelectedKey` 持久选中（焦点入详情 max_delta=0）；D7 筛选清旧通知；D8 声明标签+浅色/深色文案+“选中记录被筛掉”；尾分隔符修复。D1 公共主题 `disabledForeground`+宿主工具栏可用性：禁用对比浅 3.194/暗 3.989、点击拒绝、重开主按钮饱和。正常链 select→focus→Apply→filter→save→冷重开，浅/暗+窄窗。原件 `r14/s2-run6.out`、`s2-ledger.json`、帧 `s2-01…s2-11`。独立只读显示审查（新上下文）尾分隔符已修复复验，其余记录不扩修。
+- **包外消费 19/19。** 公共主题+client readiness 改动→两步 source-lock 导出 `sdk-multiwindow-r14-locked`（668 文件/641 闭包，content `cc900130…`，lock `04c47f4f…`）。`cjgui-ext-multiwindow` 切依赖 `cjpm clean` 退役 r13-final 旧 target（解除非空 target 守卫）重建，probe 19/19，bundle `8aa2103d…`。原件 `r14/item1-chain-r14.out`、`consumer-build-r14.log`。
+- **宿主测试 39/39（修正 r13 4/35）。** r14 全新构建 `cjpm test` TOTAL39/PASSED39/SKIPPED0/FAILED0，39 个纯逻辑单测真实执行（45ms）。r13 4/35 为部分/陈旧测试产物执行（仅末尾 4 workspace* 用例，3.1ms），源无 `@Skip`；非把部分运行冒充全过。原件 `r14/host-test-r14.log`。〔r15 归因更正（依任务 §9.14）：r13 4/35 来自原报告明确的 `cjpm test --filter '*workspace*'` **有意过滤**，非陈旧产物/链接遗漏；“部分/陈旧测试产物执行”归因作废，原日志保留、不为此再构建；r14 39/39 按日志保留。〕
+- **产物身份。** 宿主 bundle `c803aaef…`；源码 controller `8d5e49d6…`/domain `3d2adc3f…`/session `5c8bde60…`/theme roles `f7af54db…`/client py `f2641413…`；消费者 native renderer `c461fb0d…`。experimental/additive_only。
+- **反馈。** 投影 `e42ea6a4…`→`d8fcde26…`；startup `029b4dc6…`→`1d0eaf49…`；AX `f7130c8c…`→`5dfbdae5…`（生成节点 enabled 缺口，历史冻结 UNPROVEN）；伞形 `4223fcf0…`→`671556b8…`；新建边界 `7e5f063e…`→`fe0c559e…`。各分写 source_fix/sdk_inclusion/consumer_verification，未改 skill。
+- **剩余与空间。** 边界 issue `7e5f063e…` 跟踪生成节点 AX enabled、运行期窗口标题 API、暗色标题栏接缝、滚动提示（needs_evidence）；历史 AX 冻结/accepted_input/layout 预算保持未证；任务24 仍为边界跟踪。新增 ≈2×26MiB SDK + r14 证据/反馈数 MiB，包外原位重建非新增整树，宿主余 ≈215GiB；探针自清，仅余用户 PID 8552，OHOS 并行未触碰，未 stage/commit/push/发布。详见[唯一任务 §9.13](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#9-13-r14-execution)。
+
+<a id="44-13-r14-review"></a>
+### 44.13 r14 指导复核：主链接受，新反馈两项接续
+
+**接受r14真实项目切换/首投、S2持久选中与禁用绘制/文案改进。** 原件S1 23/23、S2 26/26、包外历史19/19及39项宿主测试支持各自范围；指导未新建GUI/构建，只核原件/源码、查看4张原图、验证SDK668文件及双方构建来源，并对安装版readiness运行已有测试17/17。[身份](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r14-review/identity-review.json)、[判读](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r14-review/source-and-findings.json)、[安装测试](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r14-review/readiness-sdk-tests.json)。
+
+口径更正：r13明示使用workspace过滤器，4通过/35跳过不能归为陈旧产物；r14全量39通过单独有效。S1的B首投前为absent，保存后ready；驱动是50ms有界公开状态轮询，无固定等待代替就绪或合法提交重投，不是“完全无sleep/事件订阅”。SDK实际相对r13有5个锁输入变化，含并行Windows/shared/test输入，不能仅按本轮两项概括整包差异；其他平台未验。
+
+新issue `7e5f063e…`中两项已有处理依据：生成详情按钮/字段置灰而AX enabled仍1（同帧工具栏为0）；成功切到B后原生标题仍A。前者责任链为generated pointerInteractive→packet isInteractive与独立disabled位→native AX对普通节点漏消费禁用事实；后者已有native设置标题桥，只缺运行期公开接入/宿主调用。原S2拒写门只点工具栏，不覆盖生成动作。按[唯一任务§9.14](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#9-14-r14-review)完成两项最小修复、受影响消费和SDK回接；不重开已绿整包。暗色标题栏/滚动提示及历史未证归因保持边界。
+
+本次指导回接3事件：`b7e5bb35…`（伞形验收/更正）、`d0a49dc2…`（新边界T1/T2）、`d353345f…`（旧冻结与新禁用投影区分）。仅新增小型复核/反馈和文档，无生产/skill改动、构建副本、GUI进程或提交发布；完整性/空间见[本轮验证](../../work/prototype-host-workspace-20261110/guidance-review-20261111/r14-review/verification.json)。
+
+<a id="44-14-r15-execution"></a>
+### 44.14 r15 执行：T1 禁用语义与 T2 运行期标题接通、锁定 SDK 与包外受影响短链
+
+**按 [唯一任务 §9.14](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#9-14-r14-review) 完成 T1/T2，保留 r14 成果，只补受影响测试和一条正常连续消费。** 宿主正常链 T1 **11/11**、T2 **6/6**（result=PASS），包外受影响短链 **18/18 PASS（exit 0）**，确定性单测 `windowTitleRuntimeUpdateAndNamedFailures` **PASSED 1 / FAILED 0**。r13 归因更正见 §44.12/§44.13（明确 workspace 过滤，非陈旧产物）。
+
+- **T1 生成控件禁用语义。** native `accessibilityIsEnabled`（23471）与 `accessibilityNodeIsActionable`（28346）统一消费 `semanticState & 8u` 禁用位，生成节点不再经 `pointerInteractive`/`isInteractive` 绕过；画面/AX enabled/动作声明/实际拒写同一 accepted 状态，只读文本保留聚焦/选区/复制。宿主链点到**生成详情动作与字段**（`generated_detail_action_refused`/`generated_detail_field_refused`/`green_disabled_detail_enabled0`/`clear_filter_restores_enabled`/`apply_owner_readback` + 只读四门），非只工具栏。包外 gates 9–17：invalid 草稿使生成 APPLY `component-4-1` enabled=0 且拒写→valid 恢复 enabled=1 并 owner 读回 r15新名称；只读 `component-3-1` 聚焦/选区 0,9/复制 INSPECT-A/拒写/owner 不受扰。原件 `r15/t1-ledger.json`、`r15-consumer-chain-run2.log`、`r15-tree-disabled.txt`/`restored.txt`。
+- **T2 运行期窗口标题。** `composable_ui_window.cj` 公开 `setWindowTitle`（存活+无效会话+空标题守卫→false，复用 `internalRendererSetWindowTitle`，OK 后更新 `currentWindowTitle`）与 `windowTitle`；标题为呈现元数据，不作授权/寻址身份。宿主 `switchProject` adopt 后调用、包外 `startupsSettled` 后调用。宿主 6 门含守卫拒绝/声明失败保留旧标题、切 B 同步且身份稳定、adopt 但文档失败显示当前项目。包外 gates 4/5/18：确定性 pre→post 标题、target 身份不变、真实关闭后 accepted=false/open=false/held=就绪。**验证边界：** Mac testing-link 无法完成真实 close 的 native present/destroy 结算（三个既有用例同现象失败、跨平台 close 用例 `@When[os != "macOS"]`），关闭后具名失败由真实包外链 gate 18 证明，不在 Mac 单测冒充。原件 `r15/t2-ledger.json`、`r15-consumer-ledger.json`、`title-test-evidence-6/cjpm-test-0.log`。
+- **锁定 SDK 与包外消费。** 公共/native 改动统一两步 source-lock 导出 `sdk-multiwindow-r15-locked`（content `76382984…`、lock `f6da568e…`、closure 613/640）。包外 `cjgui-ext-multiwindow` 切依赖重建 binary `126df9bd…`、native renderer `e51a476b…`，安装版 Python 客户端与生产逐字节相同（gate 1），18/18 覆盖禁用/恢复/只读/标题/关闭后失败。宿主 bundle exe `fcdbdd53…`、native sidecar `bb4d7733…`（T1 入宿主构建）；`prototype_host_app` SDK 闭包 inputs=0，宿主示例修复不随包交付。
+- **反馈回接。** 边界 `7e5f063e…` event `1934e2db51ed42d0949f83c1ca019940`（source_fix=fixed/sdk_inclusion=r15-locked/consumer_verification=18/18 GREEN，triage=framework_fix）；旧 AX `f7130c8c…` event `42a19badef134fd59ad572715f7cc429`（新禁用投影已修转 7e5f063e，历史冻结仍 UNPROVEN）。r13 过滤归因更正已由指导事件 `b7e5bb35…`/`d0a49dc2…` 记录。未改 skill。
+- **独立只读显示审查（新上下文）。** 8 张全窗原件逐张查看+像素探针：T1 禁用置灰经像素确认（filtered-out L=138/#8A8A8A、边框#D4D4D4，restore 恢复），T2 原生标题栏 A→A→B→B→D 五张清晰可读且与 header/status 一致。证据缺口如实记录：本组无“只读但仍 enabled”字段正常绘制的专用帧（其聚焦/选区/复制由包外 AX 门功能证明，正常绘制同 baseline）。疑似项经夹具核对均预期非回归：t2-03/04/05 详情空白=B 无 UI 文档(首投前 absent)/C 损坏声明/D 损坏 UI 文档；t2-05 标题 D 而记录名同 B 是共用 records.json。保留边界：t1-03 选中行未滚入视口、侧栏末行半裁切无滚动提示（D4 族，记录不扩修）；暗色接缝本组未现（均浅色）。
+- **剩余与空间。** 暗色标题栏接缝/侧栏滚动提示保留 needs_evidence；历史 AX 冻结/accepted_input/layout 预算保持未证；任务24 续作边界跟踪。新增 r15 证据 28MiB + locked SDK 25MiB + candidate 25MiB + 反馈副本数 MiB，包外原位重建非新增整树，宿主余 217GiB；探针自清、剪贴板保存/恢复（clipboard_restored=true），用户 PID 8552 与并行 OHOS（PID 98292）未触碰，未 stage/commit/push/发布。详见[唯一任务 §9.15](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#9-15-r15-execution)。
+
+<a id="44-15-r15-review"></a>
+### 44.15 r15 指导验收：接受 T1/T2 与当前 A–B 交付范围（2026-11-12）
+
+**T1 禁用一致性、T2 运行期标题及 SDK/包外接入可接受，本阶段收口。** 指导核当前源码、实际 prepared/native 输入、640 文件 SDK 字节、原始宿主 11/6 门与包外 18 门、精确过滤的标题单测和两张既有全窗图；未另构建/启动窗口。禁用字段与生成详情动作确有拒写及恢复正例，只读选择/复制保留；标题成功切换、守卫/声明失败保旧、已 adopt 文档失败及真实关闭后的返回值均有原件。完整判读见[唯一任务 §9.16](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#9-16-r15-review)、[身份复核](../../work/prototype-host-workspace-20261110/guidance-review-20261112/r15-review/identity-review.json)及[证据边界](../../work/prototype-host-workspace-20261110/guidance-review-20261112/r15-review/source-and-findings.json)。
+
+补正口径：`setWindowTitle` 失败返回 Bool false，无结构化错误码；包外 target 门比较目录键，不单独证明更新前后 opaque token 相等。标题源码不重建身份、宿主 descriptor/bind-generation 记录支持本次接线结论；不扩称额外生命周期矩阵。标题单测为 1 passed/1189 skipped/0 failed，关闭后行为来自正常包外链。r15 `macos-dev` 比 r14 `full` 少三个附加示例的 28 文件；SDK 640 文件全部匹配，消费者确实依赖此包。当前工作树另有未入该锁包的 Home/End 条件改动，保留并行内容，不冒充本候选已验。
+
+原 A–B 已验能力及历史身份保留，整体框架仍 experimental/additive_only，未升级为成熟 stable。未证旧根因与外观观察不阻塞本轮，不新增全面 VO/性能/HIG 门。指导仅更新原任务/本报告/ACTIVE 与本地反馈，无生产或 skill 改动、构建副本、GUI 进程或提交发布；反馈完整性和小型复核证据空间账见[本轮验证](../../work/prototype-host-workspace-20261110/guidance-review-20261112/r15-review/verification.json)。
+
+用户追加的小说阅读 issue `04745be1…` 已从应用独立反馈库接回指导，最新原事件 `baca3ecb…` 明确 source_fix pending/SDK unknown，正式 exe 仍 `0461d660…`；布局映射、意外 caret 滚动、dirty 返章三支未计入 r15。用户随后明确：后续由通用原型复现、压力验证并交付共同框架修复；小说工作台仅为反馈来源，应用接入由其线程负责，不是本线程验收门。不得把隔离诊断视为修复。详见[任务 §9.16 补充](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#9-16-r15-review)与[回接原件](../../work/prototype-host-workspace-20261110/guidance-review-20261112/r15-review/novel-reading-handoff.json)。
+
+**验收归属更正（用户最新指令）：** 撤回将“小说工作台正常使用通过”设为本线程终点的指导表述。当前工作是通用原型用于验证框架能力及推进缺陷修复，优先近期要用的能力；原 A–B/r15 作为已验基线保留。阅读三项转成同一原型场景的下一包修复，完整目标/复用入口/自主修复/验证/反馈/空间边界已并入[唯一任务 §10](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#10-prototype-reading-repair)。本次只校准实施文档，未启动代码实现。
+
+<a id="44-16-reading-round1"></a>
+### 44.16 通用阅读/编辑原型：三项缺陷隔离 RED/GREEN 与共同修复（2026-11-12）
+
+按[唯一任务 §10.6](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#106-执行记录2026-11-12)，本轮用 `examples/shared_document_window_app`（公共多行组件 + 文档 owner + 公共 `SELECT_DOCUMENT`）与两份 16,391 B 编号长文完成窗口链；另加原生契约夹具验证另两支。
+
+- **RED（旧二进制 `ea19d1ed…`）：** A 滚到 A-006 一带（v1）→ 切 7102 → 回 7101，返回帧显示文首。
+- **GREEN（当前候选 app `faeba3fd…` / archive `c889dcad…`）：** 同一链返回后无补偿滚轮/点击/强制聚焦，仍显示 A-005…A-010；未保存形态（文档 v1，视口 A-075…A-080）切走再回仍显示 A-075…A-080 且状态保持 v1。证据在 `work/prototype-host-workspace-20261110/reader-20261112/evidence-20261112/`。
+- **共同修复：** 四段——密封连续排版（`sealed_contiguous_input` 对可编辑输入强制 `allowsNonContiguousLayout=NO`）、查询 `candidateRectForCharacterRange:` 不再 reveal、`semanticId+resourceId` 视口键有界保留、失焦静态纹理按 `multilineTextureScroll` 建凭据并在 prepared 分支按 `sourceScroll` 选 glyph/平移原点（键含 `:mlscroll:`，staged 候选先按稳定身份盖章）。
+- **另两支隔离 RED/GREEN（原生契约）。** 新增 `native/tests/composable_multiline_viewport_mapping_test.m` 与 `native/scripts/verify_composable_multiline_viewport_mapping.sh`：真实 session/overlay + 无显示 NSWindow + 240 行编号长文。GREEN `failures=0`：查询文首/中段后滚动保持 400，查询矩形等于整段布局该行 `lineY-scroll`，显式 reveal 仍回光标；输入密封布局连续、近/远行几何与活动布局一致，先布局第 30 行再问第 200 行直接精确 2912。RED（HEAD renderer，4 failures）：查询文首滚动 400→0、密封标志缺失、密封仍非连续、第 200 行先答估算 2802（全量才 2912，110pt 偏差）。证据 `green-viewport-mapping-20261112.log`、`red-viewport-mapping-head-20261112.log`。
+- **边界：** 原生夹具覆盖 AppKit 实际调用的同一 candidateRect 与生产凭据/密封布局创建路径，但不经系统输入法；本机 WeType 未向该客户端发起 firstRect，故桌面 IME 纯查询链仍未验。宿主 reader 视图未加。
+- **SDK/消费：** 导出 `runtime/cjgui/artifacts/prototype-reader-fixes-20261112/sdk`（full，667 files，content_sha256 `687aea08…`，closure 641，26 MB，source-lock 同目录）；包内 `consumers/shared_document_window_app --build-only` 通过并 `renderer_link=verified`（archive `85587994…`），属构建/链接级消费，未在导出树重跑窗口；两项新修复已含在该 SDK 内，本轮无源码新增，不重导。
+- **反馈：** issue `04745be1…` 追加 event `2a802e2819cd42b89124be4c9313e4d0`（阅读位置窗口验收，此前 `acfc7633…` 保留）与 `9d750bdb3cff40f191e158b3b28ef6ce`（布局映射/查询副作用原生 RED/GREEN）；分别填写 `source_fix`、`sdk_inclusion`、`consumer_verification`，小说应用接入仍归其线程。
+
+未 stage/commit/push。剩余：宿主 reader 视图、桌面 IME 纯查询链、`semanticId` 空值回退观察，以及长文开销/失败保旧测量。
+
+### 44.17 指导复核：保留三支修复，整包继续（2026-11-12）
+
+指导核当前renderer `095a9b8f…`、fixture `867a9a85…`、RED binary `4b986bec…` 与日志匹配，reader SDK `687aea08…` 所有667个输出sha256匹配；接受原原生查询/密封几何RED4→GREEN0及原窗口saved/dirty返回的有限范围。未重新执行该整轮GUI，不将构建/链接算SDK运行。§44.16的三支证据不等于§10整包完成：宿主reader、完整正文/版本正常链、失败保旧与普通长文开销、SDK正常运行仍要交付。
+
+测试说明更正：每行70 UTF-16单位，`200*64`在line0182内，不是line0200；110pt early/full差异仍成立，下轮按实际行标识取点并保留旧原件。独立小探针排除readonlyGeometry捷径丢scroll的怀疑：该捷径只用于非交互TEXT，MULTILINE没有metric key，0/400偏移均传入painter；初次探针因错误要求metric key而setup失败，不算产品RED。完整窗口g4-back2已实际查看，新增操作行覆盖正文区观察 `f9096ff9fd6a4a63826cc88a35c43e9c`，未预断框架归属。
+
+跨库复核：旧 `8a00d8f9…` 附件manifest已分别记录重写文档的source/output哈希，所谓坏锁未证，改为补正确公开校验说明；`ba646cfd…`末尾跟随安排公共配方；退出provider已有QUICKSTART示例，核新reader接入。重复node拒绝与clip回滚按当前反例续查；已修Windows/小说应用问题不重派，活跃H任务不接管。完整范围、次序、授权和验收已并入[唯一任务§11](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#11-reviewed-continuation)，无需拼接旧提示词。
+
+v8正常CLI新建1条布局观察，向04745be1/8a00d8f9/ba646cfd/c61db6fb/20392b9f/4223fcf0追加6条审阅事件；读库complete只证明库读完，不把历史unclaimed当未修或把本次观察当已独立完成。具体ID和范围见[回执](../../work/prototype-host-workspace-20261110/reader-20261112/review-20261112/review-feedback-receipts.json)及[复核事实](../../work/prototype-host-workspace-20261110/reader-20261112/review-20261112/review-facts.json)。本轮未改框架/应用/skill、未重导SDK，未提交/发布；只新增必要探针和复核证据，空间与清理见该目录space-account.json。
+
+<a id="44-18-section11-convergence"></a>
+### 44.18 §11 汇合交付：reader 场景/阅读修复/单行 Home/End 与最终 SDK（2026-11-12，复核更正见 §44.19）
+
+实现者按[唯一任务 §11](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#11-reviewed-continuation)提交汇合结果，未自行批准。独立复核确认部分成果，包外正文阅读链及单行业务读回尚未收口；以下已校正原交付中扩大证据范围的表述。
+
+- **最终 SDK**：`work/prototype-host-workspace-20261110/sdk-section11-he2-locked`，`content_sha256=a1c99310994e9d96fe4c1eae9011b7f0015b3ec21f3e18f069c977f8c4ee9d8f`（646 文件、closure=619、38 rewritten），两次锁驱动导出同哈希。相对上一锁仅 `native/cjgui_internal_renderer.m`（58ca2334→96ac307b）。上一可用 `sdk-section11-final-locked`（5cbadc01…）保留，五份中间副本退役（约 125MiB）。
+- **包外消费**：`cjgui-ext-multiwindow` 依赖 he2、clean 重建（binary 50a1b3a8…/archive c09f8e89…）后真实运行：Home/End 链 18/18 是按键后 AX 值/选区和插入位置检查，尚缺业务 draft/applied 值读回；19/19 是生成 UI 结构 undo/redo、target 隔离和重启旧票据失效，**没有证明正文中段编辑、A/B切换保持位置或保存重开**。多行视口映射与失败保旧探针 failures=0；8 个受影响 cjpm 过滤全部 rc=0（FAILED=0/ERROR=0，串行；一次孤儿进程清理的 rc=143 已隔离并重跑）。
+- **单行 Home/End 修复**：`textView:doCommandBySelector:` 单行本地结算 + 绘制刷新四步（refreshGpuText/resetCaretBlink/setNeedsDisplay/scheduleAcceptedScenePresent），修复本地结算无 projection 安装导致的"折叠后高亮残留、光标不显示"；诊断证据与旧的对照帧保留。
+- **视觉审查（v9）**：run `9847e77424154395aaa89f85fb5b1907`，text-input 两项 pass、0 findings，有四帧查看记录；独立复核亦查看选中/折叠帧。该场景直接对照缺口以收据为准，不能扩称整个图库缺 macOS 桌面图片或整页/HIG已通过。
+- **宿主布局**：`shared_document_window_app` 按当前树重建后四档尺寸 0 遮挡（f9096ff9 新 verification attempt de255f04 后提交）。
+- **提交时反馈**：11 条 issue 提交待复核（含文档汇合 4223fcf0）；现已按 §44.19 回填独立决定。`6ce9cbdd` 多行键行为未收口；`b9b672c6` Cmd+Home/End 无投递是观察，不能直接归为平台缺陷。macOS滚动键与插入点导航的验收须分别判断。
+- **剩余**：桌面系统 IME 纯查询链未验；小说应用接入归其线程；r15 遗留边界（任务 #24）。空间与清理见[任务 §11.9](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#11-9-section11-he2-delivery)。未 stage/commit/push。
+
+<a id="44-19-section11-independent-review"></a>
+### 44.19 §11 独立复核：7 项闭合、4 项退回补交（2026-11-12）
+
+复核者 `codex:01a1b890-7031-7561-96d6-63338d64e3f5` 已通过统一库 CLI 写入正式结果，见[回执](../../work/prototype-host-workspace-20261110/guidance-review-20261112/section11-review/review-receipts.json)。7 项闭合：f9096ff9、8a00d8f9、c61db6fb、9fd477c8、20392b9f、070ee3a3、5813f30b；它们分别包含布局/接线修复、用法与已有行为核实，不等于 7 项新增内核修复。
+
+3 项退回补证/报告：04745be1 缺最终 SDK 包外正文阅读连续链；1a5171e5 的 `reaches_owner` 检查实际只读 AX，Cmd 变体保持不动与原验收不符；4223fcf0 需据此更正集中交付。另 ba646cfd 的末尾跟随四态及配方实质通过，但认领范围含共享 `chain/`，提交后 f909 新增 6 份布局证据导致快照校验拒绝；原文件 0 修改/缺失，只需刷新提交，无需重跑或改代码。四项均 `repair_failed=false`。
+
+独立复算 he2 的 646 个输出、619 个当前源输入全部通过，包外 exe 实物仍为 `50a1b3a8…`。源/输出清单明确包含 `consumers/shared_document_window_app/src/main.cj`（`20976789…`），原“不入 SDK”仅适用于 prototype_host_app，不能泛化。9fd 的原 ledger 有四组合 RED→GREEN，修复为手写场景不误驱动生成区域事务；提交摘要“无复现/无修复”更正，旧裁剪容量门仍未验。
+
+后续仍是原目标，完整接续已合入[唯一任务 §11.10](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#11-10-independent-review)：先补包外 reader 正常链，再补单行业务读回与平台键盘语义区分，刷新尾随提交并集中收口。按[Apple 官方键位说明](https://support.apple.com/en-us/102650)，滚动与插入点导航分开验收；共享操作语义不要求各平台物理键位相同。不据旧错误口径盲改多行 Home/End，也不重跑已绿 VO/全平台矩阵。
+
+本次只核源码/原始材料、重算哈希与写反馈/指导文档；未新建应用或构建树、未操作用户窗口，未改 runtime/应用/skill，未提交/发布。[复核结论与边界](../../work/prototype-host-workspace-20261110/guidance-review-20261112/section11-review/review-summary.json)；本次空间账见同目录 `space-account.json`。
+
+<a id="44-20-section11-rework"></a>
+### 44.20 §11.10 复核后的补证与口径更正（2026-11-12，待独立复核）
+
+- **04745be1（重交）**：仓库外 E2E 消费者（he2 包重建，binary 9565bfa9…）上的真正阅读连续链 15/15 + 锚点对照 2/2 + 空草稿 4/4：中段公开写未保存→切 B→无补偿回 A→保存→关闭重开全链通过，正文/版本/阅读位置与 B 独立逐项读回；视觉收据 bf078054…。原 19/19 只覆盖 UI 结构历史，已撤回其“阅读链”表述。
+- **1a5171e5（重交）**：owner 公开字段读回 15/15：draft/applied/versions 分离、纯导航不写业务、APPLY/CANCEL 生效、陈旧草稿版本拒绝保旧；单行 Cmd+Up/Left 落到文档/行首并经 mwdrive 合成系统键盘事件确认。Cmd+Home/End 归平台差异（b9b672c6 观察）。
+- **ba646cfd（重交）**：仅收窄写集刷新冻结清单，复用已复核四态证据，未重跑未改码。
+- **6ce9cbdd（该次交付时仍 OPEN）**：按 macOS 契约复核后复现“应滚不滚”——多行 Home/End/PageUp/PageDown 五帧视口不动（正文无副作用）；插入点导航（Cmd+Up/Down）在 owner 层可用。原“AX 多行选区不可靠”归因已在 §44.22 撤回，属于位置单位混用；滚动接线后续修复及复核见下文。
+- **交付文字更正**：shared_document_window_app 已在 SDK；8 过滤 16 条重复摘要≠1193 全跑；9fd477c8 已具宿主 participant RED/GREEN。本报告与任务 §11.11 同步更正。
+
+<a id="44-21-multiline-scroll"></a>
+### 44.21 多行滚动修复与 he3 锁包（2026-11-12，待独立复核）
+
+- **修复**：`textView:doCommandBySelector:` 为 MULTILINE 文本结算 Home/End/PageUp/PageDown 到 `scrollActiveMultiline:`（Command 保留 Cmd+Up/Down 插入点导航；组合输入不介入）。根因是多行代理 1×1、原生滚动不可见帧。
+- **he3 SDK**：`sdk-section11-he3-locked` content_sha256 `6416d30e…`（646 文件/closure/双胞胎同哈希，renderer 4216428b）。
+- **包外（2026-11-13 复核更正）**：he3 E2E `3beb4b4c…` 上多行键 9/9（四键滚动、光标/正文不变；Cmd+Up/Down 插入点经 owner 读回验证）、reader 15/15、锚点 2/2、空草稿 4/4；he3 ext `3e0902f3…` 上单行业务 15/15。单行 18/18 按旧 he2 `50a1b3a8…` 的原范围复用，不是 E2E 或 he3 全矩阵重跑。视觉收据 `6aeceb28…`、`7dc269e0…` 均 pass/0 findings；键盘由 mwdrive 合成系统事件驱动，不称真人/IME 验收。
+- **键语义补证**：mwdrive 支持组合修饰键后 owner 级 5/5——Shift+Cmd+Down 全选至文尾（输入 R 后正文恰为 "R"）、Cmd+Right 行末（L 落换行前）、Cmd+Left 行首（S）、Shift+Right 单字替换（X，字节 −2）。
+- **反馈**：交付时五项待复核。原“4223fcf0 不受影响”撤回：提交后其三份文档已变化；2026-11-13 正式结果见 §44.22。
+- 受影响 cjpm 过滤以 he3 sidecar 串行重跑：8 个过滤全部 rc=0，16 条 Summary FAILED=0/ERROR=0、8 次 `cjpm test success`（merged-affected-tests-he3.log；16 行含内外重复摘要，不代表 1193 项全跑）。未 stage/commit/push。
+
+<a id="44-22-he3-independent-review"></a>
+### 44.22 he3 独立复核：功能证据通过，2 项完成、3 项刷新提交（2026-11-13）
+
+包外 reader 已补齐公共正文/版本、A/B 独立、无补偿返回位置、保存/重开及空草稿；单行业务已补 owner draft/applied/CAS；多行滚动与新增组合扩选/行内插入点由原始画面及 owner 写入结果支持。复核未重跑应用，读取驱动/ledger/log、实看保存的窗口画面并核源码和产物，he3 的 646 个输出、619 个当前源输入独立复算通过。详见[事实与边界](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-he3-review/review-facts.json)。
+
+正式反馈：ba646cfd `e575605c…`、6ce9cbdd `1c9699a0…` 已批准 completed；04745be1 `fa5ff06f…`、1a5171e5 `b1ab7983…`、4223fcf0 `1f2ff0d3…` 退回 rework，均 `repair_failed=false`。后三项仍冻结于 he2/早期文档，提交后源码、原件或文档变化；已有 he3 证据足以重新提交，无需再次修实现或重跑。见[正式回执](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-he3-review/review-receipts.json)及[快照差异](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-he3-review/submission-current-differences.json)。
+
+两项归因更正：AX `selectedRange` 使用 NSString/inputProxy 的 UTF-16 单元，夹具 16800 单元正好是 36800 UTF-8 字节，AX 235 正好对应 owner 字节 525，原“AX 不可靠”没有成立的反例，不追加框架修复；这也不宣称全部 AX 行为已验。[换算原件](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-he3-review/ax-range-unit-check.json)。ext 实物为 `3e0902f3202cdb76e474b9fedab29072c4e69614dfe3ddd50a42d73cc73e8c4f`，native `bcf821fe…`；he3 构建先于业务运行，公开驱动指向该 bundle，报告的 `50a1b3a8…` 是旧身份误写，未据此发现构建失败。[当前身份](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-he3-review/identities.json)。旧9项中“Shift+Down 不改正文”本身不证明扩选；新增5项补证才支持对应选择/插入结论。
+
+完整下一步已写回[同一任务 §11.13](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#11-13-he3-independent-review)：执行者复用现有 he3 原件更新三项 verification/submit，最后冻结文档到 pending_review。原目标不另拆一轮工程；不为记账重编、重导包或重跑旧 VO/性能/全平台矩阵。IME 纯查询、小说应用接入、r15 #24 等原边界仍保留。
+
+本复核未改 runtime/应用/skill、未启动用户窗口或构建、未提交/发布；只保存必要审阅记录和三份指导文档更新。空间账及文档检查见本次复核目录的 `space-account.json`、`doc-validation.json`。
+
+<a id="44-23-he3-feedback-resubmission"></a>
+### 44.23 he3 最终反馈回接（2026-11-13）
+
+`04745be1` 包外 reader 与 `1a5171e5` 单行业务读回沿用独立认可的 he3 原件。`4223fcf0` 冻结本报告、任务和 ACTIVE E 定稿。三项均以 verification 更新，实修失败计数沿用原记录，正式状态由统一反馈库维护。两项既有批准 ba646cfd、6ce9cbdd 沿用。[任务 §11.14](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#11-14-he3-feedback-resubmission)
+
+最终候选为 he3 `6416d30e…`，renderer `4216428b…`，646 个输出、619 个源输入已核。E2E `3beb4b4c…`／归档 `b97991f3…` 覆盖阅读主链、锚点、空草稿及多行滚动与组合扩选。ext `3e0902f3…`／归档 `bcf821fe…` 覆盖单行业务 15/15。he2 `50a1b3a8…`／归档 `c09f8e89…` 的 18/18 只在原按键与 AX 范围内引用，19/19 只覆盖 UI 结构历史与票据。阅读和键位原件使用 mwdrive 合成系统键盘事件。比较 AX 选区与 owner 字节位置时按原文换算，16800 个 UTF-16 单元对应 36800 个 UTF-8 字节，235 对应 525。旧 `shift_down_extends_without_body_change` 检查只支持正文不变，实际扩选与行内落点由补证 5 项支持。[候选实物身份](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-he3-review/identities.json) · [AX 换算](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-he3-review/ax-range-unit-check.json) · [扩选 ledger](../../work/prototype-host-workspace-20261110/reader-20261112/r3-20261112/multiline-extend.json)
+
+保留系统 IME `firstRect` 纯查询和小说正式应用验收边界。r15 #24 的暗色接缝、滚动提示、宿主示例闭包及 Mac testing-link present 限制沿原记录。本轮复用既有源码、构建和窗口证据，覆盖范围限已验 macOS 消费路径。[r15 实现与限制](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#9-15-r15-execution) · [r15 复核](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#9-16-r15-review)
+
+空间账以回接前后文件分配量计算。前两项新增保留约 1.98 MiB 内容寻址原件，文档项另冻结三份定稿（约 0.51 MiB），统一库记录沿用同一数据库。既有 he3 锁包约 25.4 MiB、r3 原件约 15.5 MiB，两套包外消费者原位保留以供复核。历史包及 RED 原件沿原留存。本轮新增构建、SDK 和实际释放量均为 0，提交前宿主可用约 208 GiB。临时 CLI 输入随调用清理，本轮未启动应用实例。[he3 锁包](../../work/prototype-host-workspace-20261110/sdk-section11-he3-locked/) · [r3 原件](../../work/prototype-host-workspace-20261110/reader-20261112/r3-20261112/)
+
+<a id="44-24-final-review-shared-document"></a>
+### 44.24 最终独立复核：两项批准，共享文件冻结误伤单独收口（2026-11-13）
+
+04745be1 submission `22c8df91…` 已由 review `7f09380b…` 批准，1a5171e5 submission `6d4d5b02…` 已由 review `357e0363…` 批准；源码及 21/14 份提交证据无漂移，he3 消费者身份与上轮独立复核一致。加上 ba646cfd、6ce9cbdd，四项正式 completed；不重复运行已认可的功能链。
+
+4223fcf0 的内容与范围已通过人工独立审阅，工具仍拒绝 approve：其整份 ACTIVE 原件在提交后被 H/W 两线正常更新。归档与现文件精确比较确认 E 节相同，另外两份文档也未变，见[实际差异](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-final-review/active-parallel-diff.patch)。该项已由 `e35578cf…` 退回且 `repair_failed=false`；不是功能未修或执行者补证失败。仅需改为稳定两页冻结 + E 节不可变快照和当前一致性校验，不再次冻结整个共享状态文件。
+
+工作流易用性问题已记录为 `76e50e6584fa464484531b372aaaa595`（event `08e6f47b…`）；未修改技能或绕过原件校验。原目标功能层已收口，最后一项登记按[任务 §11.15](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#11-15-final-review-shared-document)处理。正式状态以反馈库为准，未验 IME、应用接入、r15 #24、完整 AX/VO/性能/跨平台范围继续保留。
+
+本轮只核提交、哈希和文档，未改实现、构建、桌面操作或提交代码。[复核原件](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-final-review/review-facts.json)、[回执](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-final-review/review-receipts.json)；空间与检查见同目录 `space-account.json`、`doc-validation.json`。
+
+`4223fcf0` 本次冻结任务页及本报告。指导保存的 E 段快照和校验记录作为提交证据，实时段落从 E 标题到末段行尾逐字节匹配，SHA-256 为 `6fd021be51c204a56576e5535cae92478a7caadf57d5910fad5f25dd528e5569`。共享 ACTIVE 沿各执行线正常维护，上一提交的完整归档继续保留。[E 段快照](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-final-review/active-e-reviewed.md) · [校验记录](../../work/prototype-host-workspace-20261110/guidance-review-20261113/section11-final-review/active-e-snapshot-check.json)
+
+本次新增保留主要为两页定稿的内容寻址归档，约 0.5 MiB。he3 锁包约 25.4 MiB、r3 原件约 14.5 MiB，继续原位保留供复核。新增构建与 SDK 均为 0，既有产物实际释放量为 0，提交前宿主可用约 207 GiB。[he3 锁包](../../work/prototype-host-workspace-20261110/sdk-section11-he3-locked/) · [r3 原件](../../work/prototype-host-workspace-20261110/reader-20261112/r3-20261112/)
+
+<a id="44-25-section12-text-location-layout"></a>
+### 44.25 §12 文本定位与布局可靠性（2026-11-13，执行者接续验证）
+
+- T1 定位：section12 SDK 包外 reader `1424981b…` 重跑 19/19（UTF-8/UTF-16 单位显式、陈旧版本/退役目标/劈半 emoji 拒绝、切换重开续写）。
+- T2 两行裁切：prototype `5e8da54e…` 矩阵 23/23（两行完整、三行省略、视口边缘、暗色/窄窗），视觉收据 `0f63ba79…`。
+- T3 诊断：accepted 版本文字框/行数/省略经公开入口读出；错误 session/旧版本/无布局/不支持节点均显式状态，诊断读取不增计数。
+- T4 派生 ID：`reservedNodeIdRange` 区间 3000:3013；窗口真实撞号被 `duplicate_node_id` 具名拒绝并给出双方数值与 `semantic:` 声明来源，改正后 accepted。
+- 隔离测试包补跑：GridReservedRange / GridSiblingCollision / ordinaryLimitedText 三过滤 rc=0，3 passed / 0 failed（含派生区间与撞号诊断单测）。
+- SDK `3ae2dc24…`（646 输出）与消费者身份见 [任务 §12.7](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#127-本轮结果2026-11-13执行者变更后接续验证)。四项因原线程认领未释放，尚未产生 submission ID；框架实现与验证证据已就绪。
+
+
+<a id="44-26-section12-independent-review"></a>
+### 44.26 §12 独立复核（2026-11-13）
+
+源码、SDK 646 文件、包外 reader/ext 实物与验收原件已核，未发现推翻 T1–T4 修复的新反例；四项仍为 claimed，尚无可批准提交。T2 23/23 实际是依赖主树的仓内 prototype 矩阵，不作包外 SDK 矩阵宣称。T1 本轮坐标为 UTF-16 1115–1119 / UTF-8 2121–2131，原汇总数值 18 与真实 19 不一致；T4 payload 尚含已过时的隔离包未验条目。交接脚本仓库定位错误与 skill 整组 handoff 缺口均已确认。具体更正、最小接续方案与证据复用见[任务 §12.8](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#section12-independent-review)和[独立复核原件](../../work/prototype-host-workspace-20261110/section12-20261113/independent-review-20261113/REPORT.md)。本次仅文档/反馈观察，无源码修复、构建、实机重跑或认领变更。
+
+### 44.27 §13 动效与交接本包结果（2026-11-13）
+
+> 执行者原摘要保留。性能、renderer身份与最终仓库外消费的更正、五项批准/动效退回结论见下一节，不以本节原数字作为已通过证明。
+
+§13 同包完成 skill 正式 `handoff-batch` 并一次接管 T1–T4（generation 2/3），包外 ext 两行/三行短链 6/6；动效补公共 `setMotionTickHandler`，section13 SDK `17019fb3…`（647 文件、闭包 621）包外 `CJGUISection13Motion` 运行辉光+64 粒子，与真实输入、Apply/Cancel、轨道选择共存，64 粒子稳态 p95≈30.5–32.3ms，256 粒子约 1.25fps 作为资源边界，关闭/重开/静态/减少动态读取已验，隐藏恢复、系统减少动态切换与滚轮投递未证；视觉 run `af653ab…` inconclusive、`514b26d6…` 2 项已修 finding。六项由执行者提交待独立复核，统一库为准。详见 [任务 §13.9](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#139-本轮结果2026-11-13执行者交付待独立复核)。
+
+<a id="44-28-section13-independent-review"></a>
+### 44.28 §13 独立复核与工作区留空接续（2026-11-13）
+
+**五项批准，动效未完成。** `9ff6c34b` 安全批量交接和 T1–T4（`dfc64390/f1565151/a9c7b065/075d1383`）已由独立线程通过正式 CLI 标 completed，范围限已核版本和证据。当前反馈测试独立跑32/32，六项冻结源码/原件/归档匹配，SDK647文件清单通过。复核未重建仓颉、未操作应用窗口；既有文本运行结果按原身份复用。[复核报告](../../work/prototype-host-workspace-20261110/guidance-section13-20261113/REPORT.md) · [正式回执](../../work/prototype-host-workspace-20261110/guidance-section13-20261113/review-results.json)
+
+`190f62af` 退回 rework（review `2ca498d5…`，本次验收/采集/交付退回不增加公共机制实修失败）：隐藏恢复、系统减少动态与末尾滚动仍未证；256负载公开调用超时不能仅按低帧率边界放过；采样排除≥1000ms并仅汇总尾20桶，已有153.605ms间隔，原max30.9ms和全程p95说法作废。三项区分保留：回调间隔不等于present；输入断言把三项FIELD误按五项解析是假阴性；旧19/23与最终包外短链不是同一份证据。
+
+准确renderer为 `63cc16bf…`，与section12相同，原 `4216428b…` 身份作废。`motion_driver.py` 启动仓库work下ext-motion；外部cjgui-ext-multiwindow仍he3，B ext仍section12。section13 SDK存在且647文件匹配，不等于已完成最终同包仓库外运行。
+
+用户指出的下部空白已登记 `4b4637b2b6964053809a93440c53113c`：舞台360pt、长列表150pt固定，根growY但工作区不接余量，归应用集成/配方易用性；无布局引擎违约证据。旧视觉run `af653ab…` 的space=pass理由不足；独立run `1bf81b119ef84f6982d0b78e3959ceed` 已留finding，几何/末尾可达保留未证。完整授权、修复方向、同候选对照和收口标准已纳入[任务 §13.10](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#13-10-motion-layout-closure)，继续一个目标，不重开五项已批准矩阵。
+
+本次只新增复核/反馈/文档，无运行时修复、SDK导出或提交发布。空间账和最终文档检查保存在[复核目录](../../work/prototype-host-workspace-20261110/guidance-section13-20261113/)，既有产物未清理。
+
+### 44.29 §13.10/§13.11 同包续修结果（2026-11-13，执行者自验，待独立复核）
+
+**布局余量已修。** 应用改为舞台 `growY:1/minHeight:200/maxHeight:360/idealHeight:360`、长列表 `growY:2/minHeight:150` 内部滚动、底部自然高度，四种窗口尺寸实测无下半截留空；真实滚轮可达列表末尾（offset 505，内容全展），第23车道可选/回读；车道 AX rect 的 pos 是屏幕坐标，按窗口原点偏移换算后 y≈714–744，落在 477–750 视口内。框架无违约证据，归配方/集成，修复见反馈 `4b4637b2`，提交 `eec723af8f8943228daa6c24c42efdaa` pending_review；视觉独立 run `6b79716969cc43c59885cbcc337dcb4d` pass、0 findings。
+
+**动效采集与统计已修。** 60s 定长段保留全部回调间隔（≥1000ms 计入 stall 不再丢弃），输出 p50/p95/max、order_ok、work_ms 与全量 raw intervals；空段标 unavailable；owner 版本变化/停止/暂停重置段。新增批量 `animateNodeTranslations` 公共 API（一次目标图校验、全有或全无、单次present）：256 粒子 p50 39.257ms vs 逐粒子 869.776ms（22×），work p50 18.097 vs 849.162ms（47×），定位到逐粒子整场景重建而非 GPU。慢样本保留：64 max 64.6ms、256 max 546.8ms、RED 936.2ms。256 负载公开调用稳态 GET 12/12（0.06–0.095s），切换窗内为可重试 `owner_busy`（非 socket 超时），控制切换 10/10、关闭 rc0。修复见反馈 `190f62af`，提交 `10f6486892634f0fa19ebc87a359e3c6` pending_review。
+
+**生命周期。** 最小化停止/恢复、静态停止/恢复、动效关闭/重开、旧进程隔离均通过；同一实例与真实输入、Apply/Cancel、滚轮共存已验。**未证保留：** 应用整体隐藏（Cmd+H）仍继续 tick——两次 native 可见性补丁（r3/r4）未收敛已撤回，renderer 保持 `63cc16bf`；系统减少动态 `defaults write` 被系统拒绝（rc1），未改设置，该路径未验。
+
+**身份与外部消费。** 最终 SDK r2 `70558a4d…`（647 文件、闭包 621，renderer `63cc16bf…`、`composable_ui_window.cj` `1d9d08ed…`）；真正仓库外消费者 `Desktop/cjgui-ext-multiwindow` 从 r2 重建：binary `dfd079b6…`、manifest `63330d2b…`、lock `7b09643c…`、native archive `a2521d84…`，布局/输入/生命周期均跑此包。既有文本消费者同 r2 重建 binary `2824c8b2…`，短链 6/6。完整身份见 [identity.json](../../work/prototype-host-workspace-20261110/section13-motion-20261113/evidence/s1310/identity.json)。
+
+反馈已回接：布局配方观察追加到 skill issue `095756cb`（event `389020a785544595b1c65b486b5dbfde`），不修改冻结 skill 文件。空间账：宿主余约196GiB，本轮回收 r3/r4 SDK/锁约70MB，证据目录保留。未提交、推送或发布。
+
+### 44.30 §13 生命周期的提交后补充证据（2026-11-14，执行者自验，不改变 pending_review 提交）
+
+本节更正 §44.29“生命周期”段已过时的表述：系统减少动态开关已通过 System Settings 真实切换取得，隐藏方式改为 System Events 并读回；仍有两项 RED，详见下。
+
+**系统减少动态真实切换已取得，但自动恢复仍为 RED。** 从 System Settings > 辅助功能 > 动态效果 勾选“减弱动态效果”后，最终 r2 包外应用输出 `MOTION_RESUME source=reduce reduce=true active=false`，tick 停止、CPU≈0，开启方向 PASS（此前“`defaults write` 被拒、该路径未验”作废）。取消勾选后 18s 内（每2s采样，9 个样本）tick/progress/CPU 均未恢复，直到发送 close 交互（伴随激活）才读到 `reduce=false` 并恢复。此前“一次 activate 也未恢复”的口头记录没有保存对应命令/日志，不作为证据引用。追加的 1s 有界平台轮询日志显示轮询运行且多次 `converged=true`，但日志行无时间戳，不能证明这些读数发生在关闭开关之后；进程内 `NSWorkspace` stale 仍是合理假设而非已证结论。可确定的是：恢复依赖输入/激活，不满足“≤2s 自动恢复”。本机 AppKit 头文件确认该属性为只读并提供 `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`；现有 renderer 已在 `NSWorkspace.notificationCenter` 观察该通知并唤醒 owner，因此后续需在“通知未送达/读取未刷新/轮询时序”三者之间做区分实验，不能直接把 stale 当结论。
+
+**应用整体隐藏：根因更正。** 用 System Events 将进程 `visible` 置 false 并读回、capture 返回 `NO_CG_WINDOW` 证实真实隐藏后，r2 仍持续 tick（6s 内 progress +2、CPU 93.0%）。独立正常窗口探针 [hide_semantics_probe](../../work/prototype-host-workspace-20261110/section13-motion-20261113/hide_semantics_probe.m) 在本机复现：隐藏时 `NSApp.isHidden=1`、`NSRunningApplication.hidden=1`、`NSWindow.isVisible=0`，恢复后回到 0/0/1（日志 `evidence/s1310/measure/hide-probe-current.log`）。因此旧假设“`NSWindow.isVisible` 在应用隐藏时仍为 YES”被推翻。更符合现有源码与日志的根因是：r2 未注册 `NSApplicationDidHide/Unhide` 通知，隐藏时既不重发视口快照也不唤醒 owner pump（occlusion 观察只记帧节奏），宿主停留在 idle wait，tick 继续；r4 的 DidHide/DidUnhide 观察（重发快照 + 唤醒）是对应修复方向，其可见性 word 改动可能非必需。r4 试验日志虽出现收敛行，但该 `reduce` 是综合收敛标志、系统偏好未同步采样，且取消隐藏/正常回归未完成，已全部回退，不作为通过证据（r3 `9491308f…`/r4 `952c2aa6…`，renderer `0c6641a6…`；最终 renderer 恢复并核对 `63cc16bf…`，宿主与 HEAD 无差异）。
+
+**减少动态关闭恢复的候选修复暂不实施。** 源码核对：owner idle wait 在调用 pump 的 owner 线程上阻塞条件变量（`cjgui_internal_renderer_owner_wait_idle_work` → `CjguiOwnerWaitForWork`），AppKit 通知在主线程，`windowBackgroundEnvironmentDidChange:` 只重发背景快照并 `CjguiOwnerPumpTicketNoteWork` 唤醒，真正读取 `NSWorkspace.accessibilityDisplayShouldReduceMotion` 发生在 owner 下一轮 `servicePlatformStateFor`。若通知已送达但读取仍滞后（或通知未送达），单次唤醒不足；可在“已接受快照 reduceMotion=true”期间把等待封顶 1s 作兜底。但该兜底只在 getter 最终刷新时有效；若 getter 永不刷新则无效，且现有 raw `defaults` 实验只证明原始写偏好不等价设置页，不能区分“通知未送达”和“读取未刷新”。因此先用升级后的带时间戳与外部 NSWorkspace 采样在真实设置页切换中区分，再决定等待封顶或读取通道修复，不先改源。
+
+**隐藏修复实验（r5c，锁定桌面）。** 按上述根因做最小补丁：renderer 注册 `NSApplicationDidHide/UnhideNotification`，回调中重发视口快照并唤醒 owner pump，250ms 后再补一次（250ms 为观察到的 isVisible 更新窗口：r5 无延迟时取消隐藏未恢复，r5b/r5c 有延迟均恢复；未做高负载边界扫，仍是试验参数）（`work/prototype-host-workspace-20261110/section13-motion-20261113/r5c-hideobs.patch`，52 行，未改 visibility word）。用同源 r5c SDK 与仓库内消费者在锁定桌面复跑隐藏链：隐藏后 6s 内 tick 5→5、progress 1、CPU 0.0、`MOTION_RESUME source=reduce reduce=true active=false`，隐藏方向 GREEN；取消隐藏后 tick 5→9、progress 1→2、CPU≈105%、`MOTION_RESUME reduce=false active=true`，`restore_attempts=[]`（无需 `open -a`/activate 补偿），恢复方向 GREEN；capture `CAPTURED window=26095 status=1`（`evidence/s1310/reduce-hide-r5c.json`；r5 仅观察者、取消隐藏未恢复，r5b 加延迟重发后通过，r5c 为干净复跑）。边界：未覆盖正常输入/Apply/Cancel/滚动与关闭重建，`mwdrive close` 因锁屏 AX 不可用失败（`returncode=null, closed_line=false`），进程由脚本回收；r5/r5b/r5c 均为试验包，当时最终交付仍为 r2，宿主 renderer 已恢复 `63cc16bf…`，补丁仅存工作目录（此句为当时状态；后 r5c 已入仓并导出 r7，见下文）。r5c 包身份：source_content `73200346…`、exported `ed29d48e…`、补丁后 renderer `21ec1159…`（无持久 source-lock，仅试验；r6 已含同一补丁，r5c 包已退役，补丁与 JSON 保留）。
+
+**r6 诊断候选已备（未交付）。** 在 r5c 补丁上仅加一条 `NSLog(@"CJGU_REDUCE_NOTIFY name=... active=... reduceMotion=...")`（`r6-diag.patch` 12 行），用于真实设置页切换时回答“通知是否到达、到达时 getter 读什么”。导出 `sdk-section13-r6-diag`（647 files、包内逐个哈希复算 0 缺失/0 不匹配、exported `3c515718…`、source-lock `b1e0fda0…`、renderer `3152b830…`），ext-motion 已用该包构建（binary `1414c082…`、renderer archive `497ea11f…`），锁屏下隐藏/取消隐藏再次 GREEN（progress_ticks 5→5 / 5→9、`restore_attempts=[]`、capture status=1，`evidence/s1310/reduce-hide-r6.json`）；随后重复 3 次均一致（3/3）。改用 `MOTION_FRAME_PROGRESS ticks=` 后，64 粒子 730→730 / 730→1528，256 粒子 18→18 / 18→64，均无补偿（`reduce-hide-r6-metric-64.json`、`reduce-hide-r6-metric-256.json`）；此前 256 运行按 `MOTION_TICK` 行数判定产生一次假 `restore_attempt`（该行在 batch 模式节流），原 JSON 保留，作为采集缺陷修正而不是框架失败。同一实例连续 3 次隐藏/恢复循环（7s 窗口）：每次隐藏 progress_ticks 保持不变（736/1675/3069）、tick 行 6/10/15 不变、CPU 0；恢复后 736→1675→3069→4460、CPU≈106%，每次均有 reduce=true→false 续帧，无补偿（`reduce-hide-r6-cycles2.json`）。先前 4s 窗口循环（`reduce-hide-r6-cycles.json`）因进度行约 5s 才输出而判成未增长，保留为采集窗口不足样本，不作为失败。隐藏链未触发 `CJGU_REDUCE_NOTIFY` 属预期（hide 走新观察者），诊断行需真实设置页切换触发；锁屏下再用 System Events 置 frontmost（rc=0）也未产生 AppKit 激活通知、诊断行仍为 0，属锁屏前台限制，不据此判日志无效。仓库 renderer 已恢复 r2 `63cc16bf…`；ext-motion 暂指向 r6 以等待解锁实验，未交付。升级版 `s1310_system_reduce.py` 已接入长驻 `nsworkspace_notify_probe`（180s、1s 轮询+通知行，记录通知次数、值变化与开关后采样）和 `s1310_measure.app_identity()`；解锁后同时给出应用日志、长驻进程 getter、全新进程 getter 三方对照。
+
+**r6 恢复窗口只读显示审查。** 对 r6 隐藏恢复后的窗口级截图（`evidence/s1310/19-r6-restored-after-hide.png`，sha256 `ec70eea9…`）逐区查看：标题栏与状态行（`owner=v0`、粒子64/速度50/辉光60、系统减少动态=false、应用内静态=false）、9 个控制按钮、粒子舞台与辉光、输入卡（“动效运行时保持可编辑”、备注“稳定输入”、应用/取消、“已应用: 稳定输入”）、轨迹列表（轨迹0选中，1–8 可见并在窗口底部继续可滚动）及底部说明均正常绘制；未发现下半截留空、文字裁切、控件重叠或隐藏恢复残留遮挡，`offset=0/0、选中=0` 与列表投影一致。该审查只看 r6 恢复态静态画面，不替代输入/关闭链；本地 `17-restored-after-hide.png` 已被 r6 运行覆盖，r2 原件仍以 `fe613d9a…` 存于反馈库，r6 截图另存 `19-…`。
+
+**反馈与身份。** 新 issue `68f020c8891b4d1295d9b9f8d217c863`（event `3afcab8f…`）按当前真实线程认领（token `1fed9501…`），记录 inconclusive 修复尝试 `944ccfe92c474fc99ad29b604551fe50`；提交后新证据追加到动效 issue `190f62af`（event `d6230b6bcab447fcba47952bfb1243f3`）。最终 SDK 仍为 r2 `70558a4d…`/renderer `63cc16bf…`（当时口径；现候选已更新为 r7，见下文）；仓库外消费者用 r2 重建后 binary 仍为 `dfd079b6…`（可复现），identity.json 不需改号。本次复算：r2 source-manifest 647 文件逐个哈希全部匹配、`exported_content_sha256` 复算等于 `70558a4d…`；外部消费者 manifest `63330d2b…`、lock `7b09643c…`、motion 源 `09d918d7…`、main 源 `63081222…`、binary `dfd079b6…` 与 identity.json 全部一致。r5c 隐藏修复实验记 attempt `f10c43c71d53499e990dc15a0657270a`（inconclusive：隐藏/恢复两方向 GREEN，输入/关闭未验），证据追加 event `014f786fe4d941e09d0f561217e53497`；生命周期 issue 仍不提交 pending_review，原因：减少动态关闭后自动恢复未达验收，且隐藏修复的输入/关闭回归未做。
+
+**环境边界。** 2026-11-14 02:46 用无遗留实例重新启动最终 r2 消费者探测 AX，仍返回 `NO_WINDOW`（tree rc=3，0.03s），与 r4 回归时 r2 同样失败一致。02:47 读取 `CGSessionCopyCurrentDictionary` 得到 `CGSSessionScreenIsLocked=true`，说明当前桌面会话锁屏，AX/窗口摄取不可用；按 AGENTS 锁屏跳过，不修改系统锁屏设置，也不把该工具故障算作代码回归，更不据此重跑隐藏恢复或正常输入回归。r4 取消隐藏失败是否也受锁屏时序影响未能证明，保留为环境疑点。探测日志见 `evidence/s1310/measure/axprobe-final.log`。锁屏另试 `CGEventPostToPid` 键盘通道：两次探针中 8 个 Tab 深度打字均未改变草稿，Cmd+W 未关闭（首探针一次 version +1 无法区分目标，且 `open -a` 可能另起实例），该通道不作输入/关闭证据（`evidence/s1310/measure/lock-input-probe.json`、`lock-input-probe2.json` 及对应 `.log`），仍待解锁后用 AX/真实前台补验。滚轮通道另测：用原生探针按 PID 经 `CGWindowListCopyWindowInfo` 定位窗口（id=26220 bounds=180,88,1152x768）并在窗口中心投放 3×(-12) 行滚轮，车道 offset 保持 0、无真实 `tag=scroll` 几何（`evidence/s1310/lock-wheel-probe2b.json`）；首版探针把关闭时 0x0 崩塌记下的 `tag=scroll` 当成交付，已按 `content_extent`/`offset` 非零收紧并保留该假阳性样本（`lock-wheel-probe2.json`）。键盘与滚轮在锁屏下均不可作输入证据。
+
+**待复跑采集。** `s1310_system_reduce.py` 与 `s1310_reduce_hide.py` 已升级：每次采样同时记录时间戳/相对毫秒、设置页勾选值、`defaults` 偏好、独立进程 NSWorkspace 值与 tick/progress；关闭减少动态后另做显式 activate 探针，隐藏恢复后按需记录 `open -a` 与 `mwdrive activate` 两次尝试。两脚本仅编译/导入通过，尚未在解锁桌面复跑，不作为通过证据。r6 诊断包（r5c+通知日志）与 ext-motion 构建已备（binary `1414c082…`）；解锁后用 `CJGUI_S1310_APP=.../ext-motion/.../CJGUISection13Motion`、`CJGUI_S1310_CLIENT=.../sdk-section13-r6-diag/framework/cjgui/shared_operation_core/client.py` 运行 `s1310_system_reduce.py`（内含长驻 NSWorkspace 探针与三方 getter 对照）、`s1310_interaction.py --scene input`、`s1310_r6_close_reopen.py` 与 `s1310_reduce_hide.py`。若诊断行显示通知到达且 getter 已更新但无恢复，查宿主唤醒/重读；若长驻 getter 保持旧值，则读取通道需兜底。另做非 UI 对照：`defaults write com.apple.Accessibility ReduceMotionEnabled -bool true` 后，长驻 JXA 进程内 `NSWorkspace.accessibilityDisplayShouldReduceMotion` 仍读 false，本地补发 `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` 也未改变；说明原始偏好写入不等价 System Settings 的权威切换，不能拿来替代真实设置链（日志 `evidence/s1310/measure/nsworkspace-refresh-probe.log`、`nsworkspace-notification-probe.log`）。
+
+**空间账。** 本轮再退役试验 r3/r4/r5/r5b/r5c SDK 目录约 125MB，保留 r6 诊断试验包 25MB 待解锁复验（r5c 补丁与 JSON 保留）；宿主剩余 198GiB；无遗留测试进程（`ps` 无 CJGUIExtMultiWindow/ext-motion）；系统 ReduceMotion 已恢复为 0。未 stage/commit/push、未发布，未修改其它平台或小说工作台。
+
+**关闭/重建门 GREEN（应用内公开关闭，非 AX 按钮）。** 锁屏下 AX 关闭与 JXA `NSRunningApplication.terminate` 的 Apple Event 均不可用（后者 20s 内未被应用观察到，`evidence/s1310/quit-close-reopen-r6.json`，按投递边界记录）。为完成生命周期门，仓库内消费者 `ext-motion` 增加受外部授权保护的 `MOTION_REQUEST_CLOSE` 动作，触发 `CjguiComposableUiWindow.requestCloseFromApplication()`；源 `09d918d7…`→`f0bc8741…`（改动：动作声明/授权表/owner 待办位/observe 调用），binary `50c22a37…`。r7 实测：请求 accepted、0.2s 退出，轨迹 `CJGU_CLOSE_LIFECYCLE scope=window stage=close_attempt/preflight_cj → scope=native preflight_mask=0 → stage=commit_success` 与 `EXT_MOTION_CLOSED open=false`，descriptor 退役（`descriptor_exists_after=false`）；重开新 descriptor、`progress_ticks=731`、二次关闭同样干净（`evidence/s1310/close-reopen-r7.json`，gate 全绿）。边界：不是窗口关闭按钮/AX 路径，未覆盖真实点击关闭；解锁后补一次 AX 关闭对照。
+
+**隐藏修复已入仓库并导出同源 r7。** `r5c-hideobs.patch` 应用到 `runtime/cjgui/native/cjgui_internal_renderer.m`（`63cc16bf…`→`21ec1159…`，与已验证试验包一致，未带诊断 NSLog）；`export_framework_preview.sh` 导出 `sdk-section13-r7`（647 files、`ed29d48e…`、closure 621、source-lock `5d5d7384…`）。ext-motion 改指 r7 重建后 renderer archive `5a33fdda…`（不含 `CJGU_REDUCE_NOTIFY`），同包隐藏/恢复复验 GREEN：隐藏 `progress_ticks` 727→727、CPU 0、`MOTION_RESUME reduce=true active=false`；恢复 727→1565、`reduce=false active=true`、`restore_attempts=[]`（`evidence/s1310/reduce-hide-r7.json`）。撤销隐藏时仍无需 `open -a`/activate 补偿。
+
+**减少动态关闭恢复仍 RED，且 defaults 通道不可替代设置页。** 锁屏下 System Settings 复选框不可用；用 `defaults write com.apple.Accessibility ReduceMotionEnabled` 写 true/false 时偏好读回 1/0，但独立长驻 `nsworkspace_notify_probe` 的通知行与轮询值均未变化，r6 诊断构建的 `CJGU_REDUCE_NOTIFY` 计数为 0，应用 getter 保持 false（`evidence/s1310/reduce-pref-probe.json`；`reduce-hide-r7.json` 中偏好读 1 而应用 reduce=false 亦是同一边界）。结论：外部默认写不会触达 `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`/getter，既不能当真实开关，也不能据此判框架缺陷；关闭后自动恢复仍待解锁用真实设置页区分“通知未达/读取未刷新”。期间 System Settings 进程（此前由验证脚本打开）曾把偏好从 0 翻回 1，已关闭该实例并将偏好复位为 0（03:39 复核读 0）。
+
+**真实仓库外消费者短链 GREEN。** `Desktop/cjgui-ext-multiwindow` 依赖由 r2 改为 r7（`cjpm.toml`/`run.sh` 原 sha `63330d2b…`/`4adeb15e…`，仅改依赖路径，未改业务源码），`cjpm clean` 后重建：binary `362117e2…`、renderer archive `7b877f09…`（含 DidHide/Unhide、无诊断串）。锁屏桌面短链：`SET_NOTE_DRAFT(text=外部 r7 短链)+APPLY` → version 2、note/draft 更新；临时草稿+CANCEL → version 4、draft 还原；`PARTICLES_256` → particles 256；隐藏 7s `progress_ticks` 2783→2783、CPU 0、`MOTION_RESUME reduce=true active=false`；取消隐藏 7s 2783→2931、CPU 102.6、`reduce=false active=true`，无补偿；gate 全绿（`evidence/s1310/external-r7-shortchain.json`）。首轮文本动作 `applied=null` 是驱动把裸文本传给 `--arg`（客户端要求 `text=STRING:…`）的编码错误，修正后同一应用通过，不归消费者/框架。进程以 SIGTERM 收尾，仅清理；关闭门已由仓库内公开关闭 API 单独验证。身份汇总见 `evidence/s1310/identity-r7.json`。
+
+**r7 重复性与闭包核验。** `source-manifest.json` 647 文件逐个 sha256 复算 0 缺失/0 不匹配（`source_content 73200346…`、`exported ed29d48e…`、closure 621；类别 source 496/native 9/script 24/skill 22/template 48/asset 10/config 6/doc 2/license 2/build 1/test-fixture 1）。关闭/重建门在 r7、r7b、r7c 三次独立运行的 gate 完全一致：退出 0.20–0.21s、close_attempt→native preflight_mask=0→commit_success、descriptor 退役、重开 progress_ticks=731、二次关闭干净。同一 r7 实例 3 次隐藏/恢复循环（预热 8s、7s 窗口）：732→732→2138、2138→2138→3323、3323→3323→4502，隐藏 CPU≈0、每次 `reduce true→false` 续帧、无补偿（`reduce-hide-r7-cycles2.json`）；首轮预热 4s 时第 1 循环基线为 0（进度行未输出），该样本保留为采集缺陷、不计入冻结证据。资源收尾：6 个干净关闭实例的 descriptor 与整个 `/private/tmp/tmpDir*` 目录都不存在；SIGTERM 收尾的实例留下 `connection.cjgui`/`shared-operation.sock`，属清理方式差异而非关闭路径泄漏。
+
+**仓库并入与构建门。** r5c 入仓后重建 `native/testing/lib`（archive `4a06f552…`，fingerprint 中 renderer.m 已更新为 `21ec1159…`）与 `native/lib`（archive `7b49c9d9…`），testing/production 两种模式均编译通过；`runtime/cjgui` 执行 `cjpm build --skip-script` 成功（118 条既有 warning、无 error）。解锁后一次性入口 `s1310_unlock_chain.py` 已就位：先检查锁屏并拒绝运行（当前实测 `blocked_locked` rc=2，证据 `evidence/s1310/unlock-chain.json`），解锁后依次跑真实设置页减少动态开/关（含长驻 NSWorkspace 探针）、真实键盘/Apply/Cancel/滚轮、AX 关闭重建。**框架包测试（testing sidecar）：** `verify_cjpm_mac_testing_link.py` 以 testing 归档链接框架测试包，native-testing 构建 68ms（指纹命中修复后的 renderer）、cjpm link 成功（333s），`--filter '*commitLifecycle*'` 实际执行 3/3 PASSED（TOTAL 1199、SKIPPED 1196、FAILED 0，`r7-package-tests2-evidence/`）；首次 `--filter commitLifecycle` 未命中（PASSED 0、SKIPPED 1199）保留为过滤词用法样本，不作为通过。平台状态收敛再跑三项确定性注入测试：`*reduceMotionChange*`、`*hiddenOrMinimized*`、`*platformStateTracker*` 各 1/1 PASSED（每项 TOTAL 1199、SKIPPED 1198、FAILED 0，`r7-package-tests3-evidence/`）；这些覆盖收敛/恢复语义，但不替代真实设置页的“关闭减少动态”方向复验。
+
+**补丁静态审查与同源漂移。** DidHide/DidUnhide 观察者在 session 创建时按 `app` 对象注册，销毁路径以相同 name/object 对称移除；250ms 延迟块使用 weak self 并检查 `destroyed`；新增观察者沿用既有 selector 观察模式（notification center 不持有 observer）。r7 manifest `source_drift=[]`、`source_origin=runtime/cjgui and repository LICENSE/NOTICE`；包内 `source_lock.mode=none`，外部锁文件 `5d5d7384…` 单独记录，和 r2/r6 的交付口径一致。
+
+**解锁桌面实测（2026-11-14 08:23–09:30）。** 真实设置页开/关：ON 时 checkbox 0→1、NSWorkspace true、应用 tick 10→10/CPU 0、`MOTION_RESUME reduce=true`（PASS）。OFF 时 checkbox 1→0，外部新进程 NSWorkspace 读 false；r6 诊断包 `CJGU_REDUCE_NOTIFY` 记录通知到达且 reduceMotion=0；长驻探针收到两次通知（值 1→0）。但应用内 owner 线程在 18–85s 内未续帧，激活后才恢复——根因收窄为 owner 线程事实陈旧/唤醒竞态，不是通知未送达。候选修复（bridge 进程级事实 + 通知主线程写入 + 可见且系统减少时 1s 有界重读）在诊断构建 4/4 ≤0.25s 恢复；纯 r8 构建 1 次 2.02s、2 次 8s 内未恢复，未达稳定门，已回退仓库与消费者至 r7（renderer `21ec1159…`、binary `50c22a37…`），候选补丁 `r8-reduce-fact-candidate.patch`（sha `6cb28d4c…`）与 JSON 保留。输入：旧样本 `input.json`（08:27）因激活后立即点击，焦点停在 AXWindow、`typing_ok=0`；驱动加入 0.6s 激活等待后，r8 与 r7 均通过：焦点 AXTextField、`typing_ok=20`、owner 版本在打字期间稳定、Apply/Cancel 读回、正常关闭（`input-r8.json`、`input-r7in.json`）。AX 关闭：`mwdrive close` 返回 `CLOSE true`、进程退出、`EXT_MOTION_CLOSED`（PASS）；重开由公开关闭门 3/3 覆盖。
+
+**确定性事实方案（已实现，仍未达门；候选保留）。** 通知时把 reduce 事实写入带序号的进程级原子，窗口在 owner 轮次取走并缓存为权威值，宿主两处读取点统一使用，1s 兜底保证轮次。带 FACT/CAP 日志的构建证明 owner 确实读到 `FACT seq=2 value=0` 且兜底运行 23 次，但仍不续帧；仅额外加一条平台变化 `writeln` 后同构建 0.26s 恢复（factM 失败 / factN 通过）。说明事实通道已消除唤醒/取值陈旧，剩余竞态收窄为 `setReduceMotionEnabled(false)` 与消费者 `observe()`/驱动读取之间的可见性/时序。干净候选补丁 `r9-reduce-fact-candidate.patch`（sha `ede8fce3…`）与 factG–N 样本保留；副本已恢复仓库 r7，binary `50c22a37…`，关闭门复跑 GREEN（`close-reopen-r7i.json` 446、`close-reopen-r7k.json` 445）；`r7g`/`r7j` 的 second_progress=0 为固定 5s 采样窗内首条进度行未出现的假阴性，探针已改为等待首条进度行（≤12s）。基线 r7/r8 同探测 2 次 8s 不恢复、1 次 0.25s（`reduce-latency-r8a/b/c.json`）。
+
+**r10 修复与自验。** 宿主统一读取带序号的减少动态事实，窗口缓存已接受值，可见且系统减少动态时以 1 秒有界重读。`changed` 分支 set/offer 后调用 `refresh()`，使场景失效并产生工作，让消费者得到轮次重新点火。正式场景 `system-reduce-r10.json` 的 `after_off` 含 `reduce=false`，tick 16→19→23… 持续增长。输入 `typing_ok=20`、AX 关闭 `CLOSE true`、隐藏三循环和公开关闭重开均有 r10 原件，testing-link 运行六个具名测试。试验 syncA–E 仅保留策略恢复观察，其时延结论由 [独立复核 §44.31](#section13-r10-independent-review) 更正。
+
+**反馈。** 上述关闭/重建、r7 同源身份及减少动态边界追加到生命周期 issue `68f020c8…`；r10 修复自验 attempt 为 `d1af2cc8…`，原 submission 为 `f98b55a235d4407db7a54e0c3b53f8de`，独立决定见 §44.31。该轮保留 r10 SDK 约 25MiB，退役旧 r7 试验树，宿主当时余 199GiB，自有测试进程已退役。
+
+<a id="section13-r10-independent-review"></a>
+
+### 44.31 §13 r10 独立复核：生命周期批准、两项仅补交（2026-11-14）
+
+本节纠正 §44.30 的自验时延口径，并记录独立决定；不启动下一阶段。原件见 [REVIEW](../../work/prototype-host-workspace-20261110/guidance-review-20261114/r10/REVIEW.md)、[反馈终态读回](../../work/prototype-host-workspace-20261110/guidance-review-20261114/r10/feedback-after.json)。
+
+**生命周期 `68f020c8` 已批准 completed。** 最终 r10 可执行 `4f95238d…` 同实例三轮系统设置 ON/OFF 均停止/自动续帧；另在已接受系统减少动态且无既往 tick 的三个新实例，从语义 OFF 命令启动前计时，首 `MOTION_TICK count=1` 上界为 0.127465/0.164164/0.128529s，均≤2s。操作 System Settings 实际 switch，未向应用补发点击、激活或查询促活；它证明 tick 恢复，不代表 physical present。全部自有实例公开关闭 exit0、descriptor 退役，系统设置恢复原值0。review event `20b9d290386549ab9468b3e621829358`。
+
+**原“5/5≤0.26s”不再作为时延结论。** syncA–E 用导出前试验二进制，且探针在点击/0.5s等待/读回之后才起钟，再以0.25s轮询找到 reduce=false 文本，没有观测首 tick。该口径不能称最终 r10 的关闭→首 tick 耗时。本次独立补验支持功能批准；原采集缺陷及全部旧样本保留。普通三循环日志每300帧才输出，不能把晚出现的 tick300/600/900误判成恢复超时。
+
+**身份核对：** SDK 647项输出逐项哈希一致；source-content `621a6184…`、exported-content `55f6b984…`、lock `f7d174af…`、621源闭包；renderer/host/window/session与当前源及交付身份一致；真正包外可执行 `324bf2aa…` 核对一致。输入/Apply/Cancel、隐藏/关闭、包外短链和6项具名 testing-link 原件按其版本复用，未重跑完整矩阵；滚轮共存仍引用r2。refresh按场景失效和调度工作理解，不当作已证明的内存屏障修复。W/H、旧host路径、完整IME/VO及实际呈现时延不追加通过声明。
+
+**留空 `4b4637b2` / 批量动效 `190f62af` 已退回 rework，实修失败仍0。** 原提交之后motion/window源码、输入JSON/截图被后续版本改动，观察集合也有增量；旧归档全部存在。布局余量/末尾可达、r2批量更新和原始慢样本仍有效，本次未判功能修复失败。review events分别为 `3f759e7c38064077a00576868c8bc266`、`4f68a2f39d674043a6ce687b59382444`。执行者按[原任务§13.12](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#section13-r10-review-closure)更新稳定证据与源快照、关联已批准r10后一次重交；无代码/产物变化不重建、不重导、不重复性能/尺寸整套验证。
+
+下一阶段[公开入口理解与共同操作](../ai/2026-11-14-prototype-public-observation-workflow.md)已按本次结果校准，仍为未启用草案，用户要求原任务结束后再下发。指导本轮只增加小型复核脚本/原始日志和文档，未改产品或skill源码，未stage/commit/push。空间与清理见 [closure.json](../../work/prototype-host-workspace-20261110/guidance-review-20261114/r10/closure.json)；没有重编/新SDK/清理他线产物。
+
+<a id="section13-r10-evidence-resubmission"></a>
+
+### 44.32 §13 留空与批量动效补交（2026-11-14）
+
+两项各自保留旧退回及实修失败计数 0。旧布局和动效提交各 14 个证据项、各 4 个独立退回证据项，生命周期批准的 9 个提交证据项和 6 个复核证据项均已按归档 SHA-256 核对。退回后原任务文档也有独立复核整理产生的差异。两项的新归档以本节和原任务完成后的版本为准。[核对清单](../../work/prototype-host-workspace-20261110/section13-motion-20261113/evidence/s1310/resubmission-20261114.json) · [实施文档 §13.12](../ai/2026-11-11-prototype-workspace-multiwindow-continuation.md#section13-r10-resubmission)
+
+| 证据版本 | SDK 与消费身份 | 复用范围 |
+| --- | --- | --- |
+| r2 | 647 输出、源闭包 621。source-content `3a0e4329…`、exported-content `70558a4d…`、独立锁文件 `c027d583…`。包外动效 `dfd079b6…`，包外文本 `2824c8b2…`。 | 四档客户区和亮暗视觉，滚轮 `0→240→480→505`、轨迹 23 及 owner 读回，回滚到 offset 0。静态零 tick、64/256 批量及 256 逐粒对照、20 个输入样本、最小化、两行/三行文本 6/6。 |
+| r10 | 647 输出、源闭包 621。source-content `621a6184…`、exported-content `55f6b984…`、独立锁文件 `f7d174af…`。仓内动效 `4f95238d…` / renderer archive `b29015ed…`；包外 `324bf2aa…` / archive `6941df68…`。 | 仓内输入与 Apply/Cancel、AX 关闭、公开关闭及重开、隐藏三循环、系统减少动态和六个具名测试。包外公开客户端 Apply/Cancel、256 粒子及隐藏恢复短链。包外短链以 SIGTERM 清理，正常退出由仓内实际关闭链证明。 |
+
+留空属 `motion.cj` 的应用接线。r10 包外 motion 仍是 `09d918d7…`，仓内 `f0bc8741…` 相对它只加 `MOTION_REQUEST_CLOSE` 动作及接线。页尾与列表余量配置沿用实测 r2。视觉收据 run `6b79716969cc43c59885cbcc337dcb4d` 的旧输入图已按哈希取回到 [r2 Apply](../../work/prototype-host-workspace-20261110/section13-motion-20261113/evidence/s1310/r2-06-note-applied.png) 和 [r2 Cancel](../../work/prototype-host-workspace-20261110/section13-motion-20261113/evidence/s1310/r2-07-cancel-reverted.png)，输入 JSON 用 [r2 原件](../../work/prototype-host-workspace-20261110/section13-motion-20261113/evidence/s1310/input-r2.json) 和 [r10 原件](../../work/prototype-host-workspace-20261110/section13-motion-20261113/evidence/s1310/input-r10.json)。应用接线随消费者交付，SDK 继续提供原布局 API。[应用源码增量](../../work/prototype-host-workspace-20261110/guidance-review-20261114/r10/motion-consumer-delta.diff)
+
+批量动效由 `composable_ui_window.cj` 的实验性 `animateNodeTranslations` 和 `CjguiComposableUiTranslationRequest` 提供，批量预校验绑定和目标几何，非法值及重复键在提交前整批拒绝。r2 与 r10 的 SDK 清单逐项通过哈希检查，输出差异为 renderer、host、window、session 四个文件；window 仅增加权威减少动态事实读取，批量入口和续帧处理沿用。r2 采样以逐次 JSON 的可执行哈希和日志的 PID/descriptor 对应为准，批量、逐粒、静态分别为 72653、77281、79151，均为 `dfd079b6…`，旧总表的三个 `dce0dcb7…` 采样条目保留为历史。保留 64 回调 p95 9.267 ms，256 批量 p50/p95/max 39.257/57.128/546.769 ms，逐粒 p50 869.776 ms；静态段无回调统计。未采实际刷新周期、native 提交到呈现时延和显示帧率，也未用 RSS 样本推断长期无泄漏。[批量样本](../../work/prototype-host-workspace-20261110/section13-motion-20261113/evidence/s1310/measure/batch.json) · [逐粒样本](../../work/prototype-host-workspace-20261110/section13-motion-20261113/evidence/s1310/measure/red.json) · [静态样本](../../work/prototype-host-workspace-20261110/section13-motion-20261113/evidence/s1310/measure/zero.json)
+
+生命周期关联已批准的 `68f020c8` 及 event `20b9d290386549ab9468b3e621829358`。同一 r10 实例的三轮 ON/OFF 支持自动恢复功能。首 tick 计时使用三个已接受减少动态且从未 tick 的新实例，从 OFF 语义命令启动前计时，上界 0.127465/0.164164/0.128529 秒，含工具和采集开销，无应用激活或输入补偿。旧 syncA–E 的导出前采样在点击、等待及读回之后起钟，观测目标是策略文本，已撤销其时延结论。r10 四档布局/滚轮、完整负载与文字短链仍引用对应 r2 版本；Windows/HarmonyOS、旧宿主、完整 IME/VO 和实际呈现未验。历史 testing-link 限制仍适用于未执行的批量测试。[独立首 tick 原件](../../work/prototype-host-workspace-20261110/guidance-review-20261114/r10/first-tick.json) · [r10 已测包外短链](../../work/prototype-host-workspace-20261110/section13-motion-20261113/evidence/s1310/external-r10-shortchain.json)
+
+本轮新增工作区材料为三份有版本名的旧原件、一份核对清单和文档增量。r10 SDK 与两个消费构建树供当前复核，r2 SDK 继续供文字消费者和已验结果复核。按两项分别记录 verification 与提交，由本机反馈库读回状态和 submission。反馈归档复用同哈希文件，最终留存及实际释放量随提交回执报告。
+
+### 44.33 公开入口理解与共同操作阶段结果（2026-11-14，执行者自验，待独立复核）
+
+按[实施文档 §9](../ai/2026-11-14-prototype-public-observation-workflow.md#9-本阶段结果2026-11-14执行者自验待独立复核)完成：公开入口可发现页面/集合/选中对象/草稿与已应用值/动作参数；宿主桥新增受授权的 `EDIT_DRAFT_TEXT/EDIT_DRAFT_BOOLEAN/APPLY_DRAFT/CANCEL_DRAFT` 并复用会话同一表单绑定（target 取生成 TARGET，陈旧 `stale_version`、错误 target `unknown_target` 保旧拒绝）；客户端新增 `context-summary` 短概览，`AI-CONNECTION.md` 增加公开操作段并规范 model-tools 绝对路径。人侧 AX 选择/未 Apply 输入→公开读回、公开 Apply→UI 输入+UI Cancel→公开读回、跨记录隔离、运行期 `set_property` 结构修改（accepted 1→2）与截图一致均已验证。同源 r11（content `8fffea89…`、lock `19e1520c…`）与仓库外消费者 r11 短链 GREEN（binary `61967d86…`）。遗留：记录列表除选中 key 外未公开枚举、IME 组合态未测；布局/动效/生命周期复用 r2/r10。反馈 issue `37d296f3…`（attempt `e4435a02…`，submission `5c737f7e…`）已提交 pending_review，未自批；本阶段未提交、推送或发布。
+
+
+### 44.34 公开入口阶段独立复核：保留宿主成果，退回共同草稿与概览修复（2026-11-14）
+
+§44.33为执行者自验，整阶段尚未通过。独立复核6份源码/11份证据均匹配提交冻结；复用最终包外二进制 `61967d86…` 进行普通输入：窗口投影已有新文字，owner草稿仍旧，公开Apply返回成功并升版本却应用旧值。责任为手写消费者的控制器/owner双草稿与可见/公开Apply接线不一致，不是IME未验。新 `context-summary` 将目标数量上下限称为 `targets`，且在ERROR响应中丢失具名原因（退出码仍为失败）；纯函数反例已保存。原普通宿主绿色链、r2/r10布局/动效/生命周期结论保留。
+
+issue `37d296f30c6c4ebea23c436adce21127` 对 submission `5c737f7e153c4a84a749baaa3a2ccd39` 已正式退回 `rework`，review `0559f95f70e94ecfb39e846961d471d7`，本次因功能反例计一次实修失败。按[唯一任务§10](../ai/2026-11-14-prototype-public-observation-workflow.md#10-独立复核与接续修复2026-11-14)继续同一目标：统一手写消费者草稿、修公开概览与发现路径、补原范围代表例并重交。提交中的早期版本回执保留为历史，正确后续 `summary/*-v.json` 应引用到最终证据；不因此重跑全部绿线。
+
+[独立复核及原件](../../work/prototype-host-workspace-20261110/guidance-review-20261114/public-entry/REVIEW.md)。本次仅审阅、运行既有候选、更新反馈与文档；未改实现、未重建或导包。电脑驱动为合成系统Unicode输入及AX读回，非真人/IME/VO；私有实例PID74045经窗口AX关闭后退出且descriptor删除，用户实例与系统设置未动。复核目录与反馈归档仅保留必要反例，无新构建树；空间明细见复核目录 `space-account.json`。
+
+### 44.35 公开入口返工交付：共同草稿、概览语义与空载荷具名拒绝（2026-11-14，执行者自验，待独立复核）
+
+按[唯一任务§10–11](../ai/2026-11-14-prototype-public-observation-workflow.md#11-返工结果2026-11-14执行者自验待独立复核)完成同一工作包，不另开目标。
+
+**共同操作解决了什么。** 手写动效消费者的双草稿根因在共用 `motion.cj` 的输入/可见 Apply 接线：修复后普通输入写共同 owner 草稿，控件值、公开字段、可见与公开 Apply/Cancel 同一权威。仓内 ext-motion 与真正包外 `Desktop/cjgui-ext-multiwindow` 同源（motion `3aaa5f5a…`），以最终 SDK r13 重建后各 27 项连续链全绿，含空串、换行/`|`/非BMP/控制字符、UI 与公开 Cancel/Apply 互相接续、未知 target 保旧、读取无写入、正常关闭。`context-summary` 把动作目标改为 `target_count{min,max}` 数量约束并给出真实目标发现入口；ERROR 保留具名原因、拒绝分类与后续读取路径；`content_state` 区分 ok/limited/truncated/empty/refused，有限返回逐条标记。12 项合成反例对 r11 基线全红、对修复客户端全绿。
+
+**过程中发现并一并修复的共同缺陷。** provider 空 capabilities/fields 载荷曾发 `PAYLOAD_LENGTH 0`+空行，公开客户端判 malformed（exit 2）。共同 `shared_operation_transport.cj` 改为具名 `generated_ui_unavailable`；RED（定向 filter：TOTAL 155、FAILED 1、PASSED 0、SKIPPED 154）→GREEN（TOTAL 155、PASSED 155、SKIPPED 0、FAILED 0，TEST_EXIT=0）；原以空信封证明路由的契约测试按新契约更正为更强断言并说明理由。宿主 16 项公开反例全绿，覆盖目标身份种类、特殊字符精确往返、空草稿是内容、stale_version/unknown_target/unauthorized_resource/只读字段级拒绝各自具名且保旧、有限返回标记、欢迎态正常空内容与能力缺失区分。
+
+**早期回执更正。** 上轮提交选入的 `edit-chain/edit1.json`（3→3）、`apply1.json`（4→4）为版本结果修正前回执，保留历史；最终证据引用 `summary/edit-v.json`（2→3）、`apply-v.json`（3→4）、`stale-v.json`（保 4）。未为修文档重跑已绿链。
+
+**最终身份。** SDK `sdk-public-r13`（647 files、closure 621、content `97f88b3022e500034c542477cf63c9e2eb12193d86b625b80033a7ddc691cfb5`）；宿主 exe `d974d2af…`；包外 exe `804ec1b2…`、仓内 exe `59752d25…`（BUILD_EXIT=0，source_origin 全 r13）；client `98c8c4a6…`。原件：[包外链](../../work/prototype-public-observation-20261114/rework/green-external-r13/chain-result.json)、[仓内链](../../work/prototype-public-observation-20261114/rework/green-inrepo-r13/chain-result.json)、[宿主反例](../../work/prototype-public-observation-20261114/rework/host-counterexamples-r13/host-counterexamples.json)、[概览反例](../../work/prototype-public-observation-20261114/rework/summary-gate/summary-counterexamples.json)、[RED](../../work/prototype-public-observation-20261114/rework/core-test-red-r13.log)/[GREEN](../../work/prototype-public-observation-20261114/rework/core-test-green-r13.log)。两窗截图已实际查看：已应用多行特殊字符值完整、状态/选中一致；单行备注控件仅显示首行为已记录显示边界。可复算身份收据 [final-identity-r13.json](../../work/prototype-public-observation-20261114/rework/final-identity-r13.json)（提交前重算哈希、依赖与 source_origin 指向、exe 与链身份一致、各门 Summary 原数）。
+
+**写集记录与边界（§44.36复核更正）。** `shared_operation_transport.cj` 被 W 线 issue `89c4521f…` 活动认领；本轮新增 capabilities/fields 空载荷守卫，claim 排除该文件并在 progress `53e63ce7…` 登记。该操作不等于已完成跨线协调；独立复核仅采纳已核实的两处守卫及 r13 精确快照，不接管 W issue。未验：单行控件多行显示、列表除选中 key 外枚举、IME 组合态；H/W 未接管。减少动态恢复已有 r10 独立通过结论，r13 相关窗口/renderer 同哈希，本轮未重新采样，原“历史 RED”不作为当前回归。r2/r10 布局/动效/生命周期按原范围复用。
+
+**反馈与空间。** issue `37d296f3…` 本轮 attempt/submission 见 ACTIVE E 段与反馈库，仅 pending_review。rework 本轮新增约 65MiB；回收 RED scratch target 39MiB 与 3 个自有 stale socket 目录；退役 target 保留 external r11/r12、inrepo r10/r12 各约 120MiB；宿主剩余 200GiB；本轮实例/descriptor 已清理。未 stage/commit/push，未发布，未调用外部顾问。
+
+<a id="public-r13-independent-closure"></a>
+## 44.36 r13 公开入口返工独立通过与下一步（2026-11-14）
+
+统一库 issue `37d296f30c6c4ebea23c436adce21127` 的 submission `b22e1aaeaff449279131669ac060d52e` 已独立 approve：review `4dbdd33ebae7495ebf0261363ec5c282`，读回 completed，实修失败历史 1 保留。§44.35是执行者提交时记录；本节为当前复核结论，不把 pending_review 继续带成现状。
+
+核过 33 项冻结源码/证据与 SDK r13 全部 647 个输出，均匹配。独立运行最终包外 `804ec1b2…`，合成系统输入后 owner 草稿与控件同值、applied 保旧；公开 Apply 提交同一草稿，再公开编辑、AXPress 可见 Cancel，字段投影和 owner 一致，版本 0→1→2→3→4。最后看图与公开结果一致，正常关闭后自有 PID 17406 与 descriptor 消失。概览、宿主反例与 core RED/GREEN按原件核查，不重复构建或跑完整旧矩阵。[复核说明](../../work/prototype-host-workspace-20261110/guidance-review-20261114/public-entry-r13/REVIEW.md) · [连续链原件](../../work/prototype-host-workspace-20261110/guidance-review-20261114/public-entry-r13/independent-owner-green.json) · [同实例画面](../../work/prototype-host-workspace-20261110/guidance-review-20261114/public-entry-r13/independent-window.png)
+
+报告纠正：`68f020c8…` 已 completed，r13/r10窗口与renderer相同，无本轮新RED支持“减少动态恢复仍坏”；保留原版本通过，r13未重新测时。共同文件从claim移除不能代替认领协调；本次仅独立核实精确守卫，不批准W任务。GUI正常运行与Python参考客户端是两层依赖：前者不依赖Python，后者仍需要Python3.10+，skill不是运行前提。
+
+下一步延续同一公开入口目标：公开发现集合、读取并选择未物化对象，再按同一owner编辑与读回；先复用现有集合/资源/选择能力，真实缺口才补共同接口。不把所有粒子组件或平台矩阵加进本包。完整范围与验收已写入[唯一任务§13](../ai/2026-11-14-prototype-public-observation-workflow.md#public-collection-continuation)。独立复核仅新增小型证据和指导文档，无新构建/SDK；空间与清理见[复核空间账](../../work/prototype-host-workspace-20261110/guidance-review-20261114/public-entry-r13/space-account.json)。未提交、推送或发布。
+
+<a id="public-collection-r16-independent-review"></a>
+## 44.37 r16 公开集合独立复核：主链保留，预算与分页返工（2026-11-14）
+
+执行者r14–r16交付见[唯一任务§14](../ai/2026-11-14-prototype-public-observation-workflow.md#public-collection-r16-delivery)。独立核对SDK `fb5b3a30…`全部648输出哈希匹配，以最终包外app `bef8650d…`启动私有实例，公开取得物化范围外lane-23并选择，owner与窗口选中读回一致。保留公开集合发现、200/24条目录消费和共同草稿成果，不重做r13已批准内容。
+
+但原范围内两个反例实际失败：`--max-bytes 8 --segment-bytes 4096`读了1114字节却返回complete；只滚动列表就使版本0的目录1114→1115字节，旧版本续段仍获接受，拼接得到missing_index_end。后者通过AX滚动条写入引起，非物理滚轮/VO证据。具体请求、源码责任与修复方向见[独立复核报告](../../work/prototype-host-workspace-20261110/guidance-review-20261114/public-collection-r16/REVIEW.md)。
+
+issue `7fa4c28f0df04f2aac2aa7337af45ebb` submission `4aaeca87af2640e2b497c26bf4713050`已正式reject，review `7a0c5a2bd7ec489ba0324c8e22ed86e2`，读回rework、实修失败累计1。本次两个功能缺陷计一次，工具或文档问题不另计。另一项交付修正：冻结整份实时ACTIVE导致H/W更新使提交漂移，E段未变；后续只冻结E段快照，不回滚并行内容。
+
+原执行者按[同一任务§15](../ai/2026-11-14-prototype-public-observation-workflow.md#public-collection-r16-rework)续修预算、目录投影版本一致性、最终同源SDK/受影响消费和一次反馈收口；不把IME/VO/全平台未验范围改写成通过。指导本轮未改生产源码、未构建/导出，PID55510已由公开关闭动作正常退出，descriptor消失；仅新增小型复核原件与文档，空间见[本轮账目](../../work/prototype-host-workspace-20261110/guidance-review-20261114/public-collection-r16/space-account.json)。未stage/commit/push/发布。
+<a id="public-collection-r17-and-action-followup"></a>
+## 44.38 r17 集合返工独立通过；公开动作拒绝与选择反馈续修（2026-11-15）
+
+issue `7fa4c28f0df04f2aac2aa7337af45ebb` submission `d9f38891112a4fa1b88aad7642b3e7bc` 已独立approve（review `5a0e346b4c4c41e2bf10eb12db319c74`），统一库读回completed，实修失败历史1保留。批准r17集合预算与分页修复，不将整体公开共同操作目标标记完成。
+
+独立核验30项冻结内容、651个SDK输出、4个候选/对照二进制，身份均匹配；最终SDK exported content `0bd1fd56…`、宿主`3d174b99…`。运行私有assets副本：8/250字节预算精确受限；19230字节目录同版本161段与1段相同；AX滚动条使物化区间0–15→137–152、目录版本1→2，业务205和字段不变，旧续段version_conflict。两消费者29/29与宿主原链核原件而未重跑；共同过滤只有11项执行/1200项跳过。详见[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-collection-r17/REVIEW.md)。
+
+同实例另复现业务动作缺陷：版本205的SELECT_RECORD在当前207仍切A→B至209；旧205的RESTORE_DEFAULTS又修改B的applied到210。当前版本重复选择存在的B却报record_not_found；B标题空后画面“未选择记录”与公开selected_key矛盾。这些责任在与r16相同的宿主domain文件，已分别新登记 `b5a06833c8b242c1b31b4f3bff5a8899` / `752c92f2378b469192f706a74e4f5f6b`，related关联集合issue，初始unclaimed/失败0；未伪装成集合修复回归，也不留作无需处理的边界。[动作RED](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-collection-r17/public-action-freshness-red.json) · [可见反馈](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-collection-r17/host-stale-restore-final.png)
+
+下一包完整目标、责任入口、失败保旧及正常连续链已写入[同一任务§18](../ai/2026-11-14-prototype-public-observation-workflow.md#public-action-freshness-and-selection)。优先修服务端动作版本校验与准确选择反馈，复用集合/owner/绑定；只改应用则无需新SDK，公共面实际改变才做同源导出与受影响包外消费。截图只在公开操作读回后核一致性。不重开动效、IME/VO或全平台旧矩阵。
+
+本轮指导只独立复核、反馈和文档，无生产源码改动/构建/导出。自有PID74545正常关闭且descriptor消失，全部写入仅在私有项目副本；用户实例/数据与并行H/W等未动。空间见[账目](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-collection-r17/space-account.json)，未stage/commit/push/发布。
+
+## 44.39 r18 公开动作版本保护与选择语义交付（2026-11-15，执行者自验，待独立复核）
+
+按[任务 §18](../ai/2026-11-14-prototype-public-observation-workflow.md#public-action-freshness-and-selection) 完成两项已复现问题的修复、失败保旧验证与正常公开链；认领/提交见统一库 `~/.cjgui/feedback/projects/prototype-host/`（actor `zcode:prototype-public-r18`）。
+
+**source_fix（仅宿主三个文件）。** `prototype_domain.cj`（`5e09e80f…`，修前 `6f972bc5…`）：`PrototypeProjectDomain.executeAction` 在任何副作用前按既有表单契约核对归一化业务版本（非负且 ≠ revision → `version_conflict`、CONFLICT=true、版本保旧；负版本=不校验的既有兼容不变），SELECT_RECORD/FILTER_RECORDS/声明动作 RESTORE_DEFAULTS 同一覆盖；`selectKey` 三态化为 `selectKeyState`（不存在/已选无变化/完成选择），布尔语义委托保持 UI 路径不变；新增 `selectionDisplayName`（标题为空回退稳定 key），`statusLine` 与控制器切换文案同口径，不再显示“未选择记录”，被筛掉/空记录集既有策略保持。`prototype_controller.cj`（`58736e1e…`）切换文案同口径；`prototype_bridge_test.cj`（`8b7dfa4a…`）新增 4 项针对性测试。桥文件与共同 transport 未触碰（W 写集）；修正一处陈旧桥测试助手 `prototypeReadCatalog`——它仍把业务上下文版本当目录 READ_RANGE 版本，与 r17 R2 后的“目录版本只作 READ_RANGE 前提”契约相悖（该测试自 r17 投影跟踪器落地后首次被运行即暴露，非本轮回归）。
+
+**RED→GREEN。** 修前源：4 项新测试全 FAILED（TOTAL 47/FAILED 4，`red-bridge-test.log`）；修后：桥套件 13 PASSED/0 FAILED（`green-bridge-test2.log`）。RED 原件（[public-action-freshness-red](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-collection-r17/public-action-freshness-red.json)）保留。
+
+**consumer_verification（公开链 20/20）。** 最终宿主 `86e3e3bb…`（BUILD_EXIT=0）在完整私有 assets 副本（含 ui/session，同 r17 恢复路径呈现详情界面文档）上，由 r17 随包 client `c3c360ec…` 驱动：公开发现→纯目录读无副作用→屏外 asset-0108 选择/草稿/Apply/Cancel 精确读回→**AX 行点击换绑使旧观察 v0 过期**→陈旧 SELECT_RECORD（RED 原样场景）拒绝且选择保旧、陈旧 RESTORE_DEFAULTS 拒绝且 title/quantity/enabled/note 逐字段 applied+target 保旧、陈旧 FILTER_RECORDS 拒绝且集合行不变、未来版本同拒→重新读取后合法编辑/Apply/Cancel 同 owner→当前版本合法恢复默认（title→空、数量→0、启用→否，既有立即应用契约）→**重复选择已选 key：applied=true/`already_selected`、版本不变（原 record_not_found）**→未知 key 仍 `record_not_found` 保旧→状态行“已选 asset-0002”（空标题按稳定 key），无“未选择记录”→[截图](../../work/prototype-public-observation-20261114/r18/green-r18/window-final.png)核对选中高亮/详情校验态/状态行一致。AX 点击为 mwdrive 合成输入标注，非真人/IME/VO；驱动消费发现结果，非陌生模型盲测。
+
+**sdk_inclusion=not_applicable。** 宿主示例三个文件不在 r17 SDK 导出闭包（source-manifest 中宿主文件 0 项），未触碰公共模块，r17 锁定 SDK `0bd1fd56…` 原样复用，不重导。构建串行；`git diff --check` 通过。
+
+**反馈。** issue `b5a06833…` attempt `f6102d5d…`、issue `752c92f2…` attempt `6378f7f4…`（均 passed、失败 0），随后分别 submit pending_review（submission：b5a06833→`6e0aac7c8786461997ac35ab234712b3`、752c92f2→`d21fba1f55e445b68e8fc0044411f578`），不自批。
+
+**空间与实例。** 新增保留：r18 证据与截图 ≈2 MiB、私有副本 ≈0.1 MiB、宿主重建 target 增量（既有目录复用）；释放：链中临时 descriptor 目录两个；宿主余 ≈200 GiB（≥20GiB）。自有实例经 mwdrive Close 正常退出（exit 0 记录于链 summary）并 unlink descriptor；用户实例与他线未动。未 stage/commit/push/发布。
+
+<a id="public-actions-r18-independent-review"></a>
+## 44.40 r18 独立复核：版本保护批准，空集合选择拒绝续修（2026-11-15）
+
+P1 `b5a06833c8b242c1b31b4f3bff5a8899` 已completed（submission `6e0aac7c8786461997ac35ab234712b3`、review `2c564facaa004c41823cdd4d2bc4707c`、失败0）；P2 `752c92f2378b469192f706a74e4f5f6b` 已rework（submission `d21fba1f55e445b68e8fc0044411f578`、review `14dadffbfbff4910a2bc165a4d846f70`、失败1）。§44.39为执行者提交时记录，本节更新独立结论。
+
+两提交19项冻结内容均匹配。最终exe `86e3e3bb…` + r17 client `c3c360ec…` 的私有正常assets独立11项检查通过：公开发现/选择、旧及未来版本SELECT_RECORD/FILTER_RECORDS/RESTORE_DEFAULTS六次具名拒绝且全部字段/版本/选择不变、合法恢复默认、重复选择无变化、未知key拒绝；空标题状态与最后查看画面一致。原测试为13 passed/34 skipped/0 failed，目录助手使用目录资源版本符合r17契约。[独立复核与身份](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-actions-r18/REVIEW.md) · [正常与拒绝链](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-actions-r18/independent-action-results.json)
+
+P2剩余反例：同exe私有空records项目正常启动，公开visible=0/版本2；当前版本选择`review-absent-record`却exit0、APPLIED true、already_selected、版本2不变。`selectKeyState`未命中真实记录后按objects.size判断，空列表fallback owner被当成记录，属于原§18明确要求的空记录集/未知key边界，不能批准全P2。非空选择与空标题成果保留。[反例原件](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-actions-r18/empty-selection-counterexample.json)
+
+另排除一条过度归因：与执行者最终fixture的prototype/data/ui逐字节相同，仅无session.json，当前exe仍文档applied:accepted、完整公开结构及AX详情字段；不能据此前短暂缺图断言详情依赖session restore。[对照](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-actions-r18/fresh-load-summary.json)。无需新增相关修复。
+
+下一整包按[同一任务§21](../ai/2026-11-14-prototype-public-observation-workflow.md#public-selection-empty-records-rework)只收口P2记录真实存在性、空列表/纯表单拒绝和受影响正常消费；保留P1及r17修复，无公共变更则不重导SDK，不重跑动效/VO/平台旧矩阵。三个自有实例均正常AX关闭，PID/descriptor消失；指导未改生产源码、构建、skill或其它执行线。空间见[账目](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-actions-r18/space-account.json)，未stage/commit/push/发布。
+
+<a id="public-selection-r19-delivery"></a>
+## 44.41 r19 空记录集选择拒绝交付（2026-11-15，执行者自验，独立结论见§44.42）
+
+P2 `752c92f2…` 复核退回（review `14dadffb…`，失败累计1）后的续修；P1 `b5a06833…` 已 completed 不重动。按[任务 §21](../ai/2026-11-14-prototype-public-observation-workflow.md#public-selection-empty-records-rework) 原执行者续领（generation 2），写集不变。
+
+**source_fix。** `selectKeyState` 存在性判定改为 recordsValue **真实命中**（修前未命中后比较 `objects.size`，空记录集 fallback owner 使任何 key 都被判“已选中”，公开返回 already_selected/exit0——复核反例原样）；未命中统一 `-1` → 公开 `record_not_found`，owner/绑定/版本保旧。非空三态语义、布尔 selectKey 调用契约、版本门与空标题表达（r18 已批准部分）保持。`prototype_domain.cj=70dea84b…`、controller 不变、`prototype_bridge_test.cj=b58518d2…`（新增空记录集/纯表单两形针对性测试）。
+
+**RED→GREEN 与公开消费。** 修前新测试 FAILED（复现 `applied=true`）；修后桥套件 14 PASSED/0 FAILED。最终宿主 `8a46e853…` 公开链 10/10：复核同一空 assets fixture（visible=0、无 session.json）上当前版本不存在 key 具名拒绝且版本/owner_state 保旧、陈旧版本仍 version_conflict；现有 settings 纯表单短边界同拒；非空副本短消费（目录发现→合法选择→重复选择无变化→一次陈旧拒绝→当前版本编辑+Cancel 同 owner 读回）。空态截图与公开事实一致，并印证 §20 归因校准（详情渲染不依赖 session 文件）。[链证据](../../work/prototype-public-observation-20261114/r19/green-r19/summary.json) · [空态截图](../../work/prototype-public-observation-20261114/r19/green-r19/empty-state-final.png)。
+
+**sdk_inclusion=not_applicable**（宿主示例不在 r17 SDK `0bd1fd56…` 闭包；client `c3c360ec…` 未变，未重导）。**反馈**：同一 issue 一次 passed attempt `f15020e8…` 后 submit pending_review（submission `d1cbd6215bb6431b8a06202f1671a193`），失败历史保留。**空间**：新增 r19 证据 ≈1.5MiB；清理本轮自有 socket 目录 8 个、测试 fixture 目录 24 个（`prototypeTestTempProject` 每用例不回收的既有泄漏已记录，helper 属他写集）；宿主余 187GiB。未 stage/commit/push/发布。
+
+<a id="public-selection-r19-independent-review"></a>
+## 44.42 r19独立批准与可信公开导航下一步（2026-11-15）
+
+P2 `752c92f2378b469192f706a74e4f5f6b` 已completed，review `fec7f1c40c7440589fd15a8638dea6e2`，generation 2/实修失败历史1保留；P1与r17集合不重开。3份源码及8份提交证据哈希一致。最终exe `8a46e853…` + r17 client `c3c360ec…` 独立复验原空assets和settings纯表单：不存在key均record_not_found、完整上下文/字段保旧；非空目录选择、重复选择不增业务版本、未知/陈旧拒绝成立。复用同身份编辑Cancel原件；测试口径为14 passed/34 skipped/0 failed，不是48项全跑。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-actions-r19/REVIEW.md)
+
+空态最后查看与公共事实相符，仍采用既有fallback表单及校验，不重订空态产品策略；三个自有实例正常AX关闭。SDK不含宿主私有修复，not_applicable，未重建/重导，旧动态/VO/平台证据按原范围保留。非空复核脚本曾过度比较异步scene版本4→5，已保留原响应并按业务版本/全部字段/选择核对，不重发请求。[运行证据](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-actions-r19/assets-checks.json)
+
+新易用性观察 `69f381cfce8e4550b5aa41ed3180f8de`（event `1e01dfdad02d402d9a0a80138e0b1a33`）：概览无条件推荐window-targets/window-context，同descriptor却unauthorized_action；get已有本窗口投影。下一完整包见[任务§24](../ai/2026-11-14-prototype-public-observation-workflow.md#public-discovery-guidance-next)：能力/授权驱动的真实指路、错误恢复与现有普通/target消费者短链，不能靠放宽权限或安装skill绕过。[观察原件](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-actions-r19/discovery-observation.json)
+
+已把此前重复的r19“§44.40”编号更正为§44.41，保留r18§44.40和稳定锚点。指导只修改文档与反馈，未改生产源码、skill或H/W线；无stage/commit/push/发布。空间与自身实例清理见[本次账目](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-actions-r19/space-account.json)。
+
+<a id="public-discovery-r20-delivery"></a>
+## 44.43 r20 公开发现指路与实际能力一致（2026-11-15，执行者自验，独立结论见§44.44）
+
+本节保留原提交记录。包外target发现断言、授权明细归因和当前代次已由§44.44校准；原17/17不能作为本包独立完成结论。
+
+按[任务 §24](../ai/2026-11-14-prototype-public-observation-workflow.md#public-discovery-guidance-next) 认领修复 `69f381cf…`（复核 RED：正常宿主概览推荐 window-targets/window-context，同 descriptor 实际 exit5/unauthorized_action，get 已含本窗口投影；责任在公共 client 的 `summarize_context` 无条件填入指路）。
+
+**source_fix。** `client.py`（`a0297a6f…`，修前 `c3c360ec…`）按 GET_CONTEXT 的 ACTION 行三态化窗口指路：声明 GET_WINDOW_TARGETS → 保持推荐；声明其它动作未声明它 → 已知不可用，不进 next_reads，`limited_return` 具名说明窗口内容已由本上下文 WINDOW_* 行服务且已声明动作无需窗口 token；无 ACTION 行 → 标 unknown 并给验证入口。顺带修正推荐文本 CLI 语法（window-context 位置参数）。ERROR 具名原因/退出码保留；纯查询零业务写入；未新增授权、未改 transport/宿主。
+
+**验证（17/17，r20 安装客户端驱动）。** ①普通宿主 project 连接：概览无窗口枚举指路、limited_return/目标身份如实标注、window-targets 仍具名拒绝；按概览自身指路完成 collection-index→屏外 asset-0108 选择→编辑→Apply→读回，陈旧拒绝后重读继续；截图核对备注精确一致。②同一宿主 v2 workspace 连接（声明 GET_WINDOW_TARGETS）：概览保持真实推荐，window-targets 返回 4 个 live target，window-context 读回成功——合法发现未误删。③仓库外多 target 消费者（对 r20 重建 `2e32795c…`）：概览与自身声明一致，generated 目标发现入口保持并读回。RED：3 项新单测修前 2 FAILED；修后客户端全量套件通过。
+
+**sdk_inclusion=included。** `sdk-public-r20-locked` files=680、closure=653、content `e9676aeb…`（lock sha `c57a45e2…`）；安装 client=生产 `a0297a6f…`。lock diff（r17→r20）除本轮 client.py 外含树内既有批准状态漂移（§13 动效/窗口等 `.cj` 与文档，及一处未认领 transport targeted-only 守卫两行，关联 W 反馈 `89c4521f…`；r18/r19 已批准二进制即由含该改动的树构建；本轮未验证其行为，归属 W 线）。宿主 exe `8a46e853…` 未重编；ext 旧 `d408b96a…` 保留待复核后退役。
+
+**反馈与空间。** attempt `0e0d4f2c…`（passed，失败 0）后 submit pending_review（submission `8d7583a7164a45c8af7b15ce77b467a3`），不自批。新增：r20 SDK 25MiB×2 + 证据 ≈2MiB + ext 重建 target 119MiB；清理本轮自有 socket/描述符目录 10 个；宿主余 184GiB（H 线并行 OHOS 构建未动）。未 stage/commit/push/发布。
+
+<a id="public-discovery-r20-independent-review"></a>
+## 44.44 r20独立复核：公开指路限域返工（2026-11-15）
+
+issue `69f381cfce8e4550b5aa41ed3180f8de` 已rework，review `b1aee4fa6b0240f59834a2f47a1f046e`，实际generation 2/实修失败1；补充观察event `5da517339f4e451d9017d0d96d367078`。P1/P2/r17已批准结果不变。[独立报告](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-discovery-r20/REVIEW.md)
+
+9项冻结源码/证据匹配，r20 SDK680文件逐项一致。原单窗业务链、有权限多窗口正例和3项摘要单测保留。安装client的独立边界探针3个正控通过、3个反例失败：枚举权限被推导为详情权限、WINDOW_PROJECTION NONE仍声称live投影已存在、部分ACTION表被确定判无能力。权限检查在生产transport分别存在，不需要改权限系统才能修好客户端。[反例](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-discovery-r20/summary-boundary-results.json)
+
+包外最终exe `2e32795c…` 实际有两个generated target，公开GET_GENERATED_UI_TARGETS可列举；显式show --target可读，当次结构为空/version0，不能冒充控件内容已验。原驱动以`targets or rc2 == 0`把空目标+targetless成功算作targeted通过；应接通已有目录协议到CLI/概览并改断言。[独立真实请求](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-discovery-r20/ext-discovery-checks.json)
+
+撤销§44.43“AUTH_SCOPES明细未发布”的误述：独立包外get包含AUTH_SCOPES及6行AUTH_SCOPE，原摘要亦含19/17的计数。短摘要省略不等于服务端缺失。当前冻结测试hash为18ba74b7，提交identity里的f1495f6e为旧值。已整理唯一ACTIVE E摘要并把重复r20§44.41改为§44.43；无需为这些文档校准另起收尾轮。
+
+完整接续按[同一任务§27](../ai/2026-11-14-prototype-public-observation-workflow.md#public-discovery-r20-rework)。复用正常消费者和旧绿色，只补公开导航反例/真实target短链；仅Python与帮助变化时不重编仓颉。SDK锁增量、W守卫归属与其它平台未验边界如实保留。指导未改生产源码/skill，未提交或发布；自有包外实例正常AX关闭，PID/descriptor退役。空间见[本轮账目](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-discovery-r20/space-account.json)。
+
+<a id="public-discovery-r21-delivery"></a>
+## 44.45 r21 独立权限判断与真实生成 target 目录（2026-11-15，执行者自验，独立结论见§44.46）
+
+r20 退回（review `b1aee4fa…`，失败累计1）后的续修；按[任务 §27](../ai/2026-11-14-prototype-public-observation-workflow.md#public-discovery-r20-rework) 续领（gen3，`69f381cf…`）。复核三边界反例（仅声明枚举仍推荐详情读、WINDOW_PROJECTION NONE 仍称已有投影、部分 ACTION 表被判确定无能力）为 RED 原件。
+
+**source_fix。** `client.py`（`5a540600…`）：每操作独立 read_guidance 三态（声明/未知/确定未声明）；动作表完整性（TRUNCATED、ACTIONS 计数 vs 实际行数、无 ACTION 行）先于否定，未知给验证入口；投影句子只补充在不可用/未知指引上（NONE 如实表达，已声明读取在 NONE 状态独立成立）；新增 `generated-targets` client 方法/CLI/结构化解析（GET_GENERATED_UI_TARGETS 复用既有协议），概览在声明时写入 next_reads，帮助注明与 window-targets、业务 owner 的 token 区别及 legacy-only 降级。测试 8 新增 + 3 校准；客户端全量套件 OK。
+
+**验证 19/19（r21 安装客户端驱动）。** ①普通宿主 project：概览无窗口指路、limited_return 具名、window-targets 仍拒绝；按概览指路完成屏外选择/编辑/Apply/读回；陈旧拒绝→重读继续。②v2 workspace：两操作均声明均推荐，window-targets 4 live targets、window-context 读回。③仓库外消费者（对 r21 重建 `9882180a…`）：generated-targets 返回 2 真实 token、显式 `show --target` 读回（空结构 v0 如实记录）、retired token `unknown_target` 拒绝；chain 兜底 `targets or rc2 == 0` 修正。
+
+**sdk_inclusion=included。** `sdk-public-r21-locked` files=680、closure=653、content `990e49a8…`（lock sha `47c08afc…`）；安装 client=生产 `5a540600…`。锁增量 r20→r21：client.py（本轮）+ GENERATED_EDITING.md、composable_ui_window.cj、runtime_renderer_session.cj（并行树状态归属其它线，本轮未验证其行为）；故对 r21 重建消费者，宿主 exe `8a46e853…` 无仓颉改动按 §27.4 复用（编译输入为 r18 树状态并如实注明）。
+
+**反馈与空间。** attempt `9c709999…`（passed）后 submit pending_review（submission `607f58593ccd459fb967540926a59178`），失败累计 1 保留；提交身份按最终 gen3/测试 hash `7fd44ce8…` 校准。空间：新增 r21 SDK 25MiB×2 + 证据 ≈2MiB + ext 重建 target 121MiB（`target.r20-retire` 保留至复核通过后退役）；清理本轮自有端点目录 5 个；宿主余 184GiB。未 stage/commit/push/发布。
+
+<a id="public-discovery-r21-independent-review"></a>
+## 44.46 r21 独立复核：生成目录接通保留，公开导航两处续修
+
+69f381cf 已 rework（review ae6f734709cf40db9340d32fb6bb2157，gen3，失败累计2）。3 份冻结源码+6 份证据、r21 SDK 680 文件全部匹配；client 5a540600、外部 exe 9882180a 与交付一致。独立重跑提交者类内 34 项通过，新解析探针 5 正控通过、3 反例失败。[独立原件](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-discovery-r21/REVIEW.md)
+
+两个未闭合处属于原承诺范围：详情权限存在而目录不可用时，仍要求从 window-targets 找身份，已有 WINDOW_TARGET 也未用；WINDOW_PROJECTION NONE 时，limited_return 与 window_context 的内容存在性陈述矛盾。下一轮统一读取路径事实，覆盖已有/缺失身份及无投影，不继续逐文案补丁。生成目录两个真实 token、显式读取、unknown_target 拒绝和原业务链保留；本次未重跑 UI，不把 19 项旧运行改称新验证。
+
+已纠正 r21 重复报告编号和 ACTIVE 段位置。原摘要已有授权计数/资源行，摘要省略不能表述为服务端没有。完整接续见[任务 §30](../ai/2026-11-14-prototype-public-observation-workflow.md#public-discovery-r21-rework)。仅客户端变化时复用二进制、冻结编译输入与适用原件；未改生产源码、skill，未构建/启动 GUI/提交/发布，H/W/L 并行工作不动。空间见[复核账目](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-discovery-r21/space-account.json)。
+
+## 44.47 r22 导航指路一致性与身份来源修正（2026-11-15，执行者自验，独立结论见§44.48）
+
+r21 退回（review `ae6f7347…`，失败累计 2）后的续修；按[任务 §30](../ai/2026-11-14-prototype-public-observation-workflow.md#public-discovery-r21-rework) 续领同一 `69f381cf…`（gen4，actor `zcode:prototype-public-r22`，token `7384c1bd…`），写集不变（client/测试/chain 驱动）。
+
+**source_fix。** `client.py`（`9e1d8fa9…`，修前 `5a540600…`）：
+- **①身份来源先于命令**：GET_WINDOW_CONTEXT 已声明时按三事实排序——响应有合法 WINDOW_TARGET → 直接给 `window-context <该公开身份>`（不要求先枚举）；无身份但 GET_WINDOW_TARGETS 可用 → 先枚举取真实 token 再读；无身份且枚举未声明 → 如实说明「详情能力存在，但本响应缺可用目标身份」，不把未授权目录写成必经路径。session/scene version/owner id/region token 不替代 window target。
+- **②共用投影判断**：`projection_published`（有投影行且非 NONE）作为一处共同事实——『窗口内容由 WINDOW_* 行服务』的 limited_return 声明仅在投影确实发布时追加；NONE/无行改具名如实表述（「本响应不含窗口投影内容」），与已声明的详情读取能力（v2 workspace 在 NONE 下仍可读）互不否定。
+
+**RED→GREEN 与验证（19/19）。** RED：chain 以 r21 安装客户端 `5a540600…` 复跑，两个导航断言失败（[chain-r22-red.log](../../work/prototype-public-observation-20261114/r20/chain-r22-red.log)；复核 [navigation-results.json](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-discovery-r21/navigation-results.json) 同型）；新增单测 5 项（context+WINDOW_TARGET 用身份/无身份有目录先枚举/无身份无目录说明缺口/NONE 不声称 WINDOW_* 服务/published 正控）修前 4 FAILED（正控本过）、修后全过，全量套件 OK。GREEN：r22 安装客户端 `9e1d8fa9…` 复跑同输入 **19/19**——project 概览（两操作未声明+投影已发布指路一致）、v2 workspace（枚举→window-context 实测可用）、ext（generated-targets 目录→显式 token 读→退役 token 拒绝）；截图核对一致。
+
+**sdk_inclusion=included。** `sdk-public-r22-locked` files=680、closure=653、content `9bb406df…`（lock sha `af399a8a…`）；**锁增量 r21→r22 恰为 client.py 一项**；安装 client=生产。纯 Python 改动：宿主 exe `8a46e853…` 与仓库外消费者 `9882180a…` 复用已验二进制（编译输入 r21 树状态，如实注明），未重编仓颉。
+
+**反馈与空间。** attempt `7a1d3637…`（passed，失败累计 2 保留）后 submit pending_review（submission `94e7dc628c78439cab617e88bb0b3dc3`），不自批。『authorized_actions 明细未发布』的 r21 表述已按复核校正：摘要省略≠服务端未发布（host 19 动作/5607 资源行、workspace 17/0、ext 6/6，完整明细走 get）。空间：新增 r22 SDK 25MiB×2 + 证据 ≈1.5MiB；清理本轮自有端点目录 2 个；宿主余 184GiB。未 stage/commit/push/发布。
+
+<a id="public-discovery-r22-independent-review"></a>
+## 44.48 r22 独立复核与明确状态表指导（2026-11-16）
+
+69f381cf submission 94e7dc62经review 1f32d093退回，失败累计3触发needs_guidance；已按新10格反例与确定责任入口guide resume（0d2674fc），返回unclaimed供原执行者重新认领，旧次数保留。[完整复核](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-discovery-r22/REVIEW.md)
+
+r21原8项探针8/8、提交者39/39；3份源码+5份证据冻结核验及SDK680文件全部通过，r21→r22锁增量仅client.py，19项正常消费原件保留。本次不重编或启动GUI。两个组合反例分别为“有权限缺身份被limited_return误称无权限”与“unknown目录验证入口被当成确定可用目录”；都源自把命令字符串/None当权限判断，属于原§30承诺。
+
+[任务§33](../ai/2026-11-14-prototype-public-observation-workflow.md#public-discovery-r22-guided-rework)已提供权限三态与身份路径的明确表格、两个责任条件与有限验收，不再逐文案猜改。保留生成target目录、普通业务链和各平台边界；宿主8a46e853是r19既有交付，包外9882180a在r21重建，不混称同版编译输入。已校准ACTIVE唯一E段。指导未改生产源码、skill、未构建/提交/发布；[空间账](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-discovery-r22/space-account.json)仅保留小型复核证据。
+
+<a id="public-discovery-r23-delivery"></a>
+## 44.49 r23 权限事实与可执行路径分离（2026-11-16，提交时记录；独立结论见§44.50）
+
+r22退回（review `1f32d093…`，失败累计3）后按[任务§33](../ai/2026-11-14-prototype-public-observation-workflow.md#public-discovery-r22-guided-rework)续修；重新认领同一 `69f381cf…`（gen5，actor `qoder:prototype-public-r23`，claim `52b8efb4…`，token `b4f6bac5…`），失败累计3保留，写集不变（client/测试/既有驱动+新只读短链驱动）。
+
+**source_fix。** `client.py`（`c2a4ca83…`，修前 `9e1d8fa9…`）：每操作私有三态（available/unavailable/unknown，复用动作表完整性规则）；详情路径按§33.2事实表独立计算——有公开WINDOW_TARGET直接读、无身份按枚举状态分先枚举/仅unknown验证入口/如实缺身份；「两项均未声明」仅当两状态均unavailable；删除全部字符串非空/None反推授权；target_identity/next_reads/limited_return消费同一事实，projection_published独立。新增5项契约期望单测，类内44项。
+
+**RED→GREEN与验证。** RED（r22安装client）：10格矩阵8/10（缺身份被误称未授权、unknown验证入口被当成确定计划），新单测4/5 FAILED。GREEN（r23）：10格10/10、原8项探针8/8、类内44/44、全量Ran 398 OK(skipped=2)，一次汇合。正常消费只补一条受影响概览→公开读取只读短链（r23安装client+复用宿主）**8/8**、公开关闭exit 0；完整19项业务链保留r22原件不重跑；界面无变化不重拍截图。组合反例为公开解析边界，不冒称实宿主权限场景。
+
+**sdk_inclusion=included。** `sdk-public-r23-locked` files=680、closure=653、content `b82520ab…`（lock sha `28e0368a…`）；安装client=生产。锁增量r22→r23=client.py+`templates/macos_application/mixed_form/src/preset_cards.cj`（并行线模板，非复用exe编译输入，包含未验，不追逐重编）。纯Python改动复用宿主 `8a46e853…`（r19交付构建）与包外 `9882180a…`（r21重建），来源分注。
+
+**反馈与空间。** attempt `73921c3b22d44e2e980e35416d62906e`（passed，失败累计3保留）后submit pending_review，不自批。新增≈53.5MiB（SDK 26MiB×2+证据≈1MiB），宿主余185GiB；短链实例公开关闭、端点清理。未stage/commit/push/发布。收据[final-identity-r23.json](../../work/prototype-public-observation-20261114/r23/final-identity-r23.json)、[空间账](../../work/prototype-public-observation-20261114/r23/space-account-r23.json)；结果详见[任务§34](../ai/2026-11-14-prototype-public-observation-workflow.md#public-discovery-r23-delivery)。
+
+<a id="public-discovery-r23-independent-review"></a>
+## 44.50 r23 独立批准与下一包接续（2026-11-16）
+
+`69f381cfce8e4550b5aa41ed3180f8de` submission `151d7a9e993f4d2b865450ff898f9973` 经独立review `129c206ec6f044db98b27b53a146a19a` 批准，统一库返回completed；历史实修失败3保留。[复核原件](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-discovery-r23/REVIEW.md)。
+
+指导独立核冻结23/23（3源码+20证据）、SDK680/680，安装client重跑组合表10/10、旧探针8/8，相关生产测试44/44。两处权限/身份误导已闭合，源逻辑不再从提示字符串反推授权。正常公开读取短链8/8及公开关闭核原件，完整19项链复用r22；本次未启动GUI或重编，不冒称重跑全部398项。
+
+r23 client `c2a4ca83…`、SDK content `b82520ab…`/closure653；并行模板preset_cards.cj仅包含未验，宿主8a46e853=r19、包外9882180a=r21分别保留原编译身份。批准仅限已下发导航修复，不等于成熟首版、陌生模型盲测或跨平台通过。
+
+[任务§35–36](../ai/2026-11-14-prototype-public-observation-workflow.md#public-work-session-next)已汇合下一完整包：执行模型从公开入口完成跨窗口草稿、操作、保存、失效恢复接续，最后核对画面；复用既有notes四窗和共同owner/target/save机制，针对实际卡点修复，不继续为摘要措辞重开旧矩阵。不在指导线程启动开发；源码未改，未stage/commit/push或发布。[本轮空间账](../../work/prototype-host-workspace-20261110/guidance-review-20261115/public-discovery-r23/space-account.json)仅含小型复核及文档材料。
+
+<a id="public-work-session-r24-review"></a>
+## 44.51 r24 公开跨窗接续独立批准与下一包（2026-11-16）
+
+执行者[完整交付](../../work/prototype-public-observation-20261114/r24-work-session/REPORT.md)及[任务§37](../ai/2026-11-14-prototype-public-observation-workflow.md#public-work-session-r24-delivery)已核。公共client六类生成定向读取接入已有协议；宿主通过已有会话payload/UI文档基线公开两种保存状态，去掉重复生成动作声明。正常四窗原件证明：A输入后后台读B/预览不扰A，Apply/Cancel和只读/stale拒绝正确；UI结构改动保留业务草稿；分别保存UI和会话、不隐式Apply；关窗保护、旧target拒绝、新代际及冷启动恢复成立。执行模型按现场公开结果选下一步，非陌生模型盲测，输入为AX定位+系统合成事件。
+
+独立review `23fe28734fd54bb9a8f01fc3ac875f92` 批准client `b0300c97…`/submission `740850b0…`；review `8cc577eddea44bbf83bdecc164914045` 批准宿主 `73a0a9e7…`/submission `59441c72…`。两项 **completed、失败0**，无需再回传同义确认。[独立原件](../../work/prototype-host-workspace-20261110/guidance-review-20261116/public-work-session-r24/REVIEW.md)：冻结36/36、SDK680/680、宿主490源输入/472 prepared/2 native逐项匹配；相关Python测试72/72、8组原件复算及4幅原图实看。指导没有重新启动GUI或构建。
+
+最终full SDK content `83b66fbd…`/closure653、client `1b2117a6…`；宿主 `7a62a272…`、真正包外 `8ce48ce2…` 均对应本包构建。宿主两文件不在SDK闭包，sdk_inclusion=not_applicable；并行window源码仅编译/运行覆盖，专项行为不在批准范围。IME/VO、其它平台、性能与旧矩阵不自动变绿。
+
+下一完整包已写[任务§39](../ai/2026-11-14-prototype-public-observation-workflow.md#public-collection-work-session-next)：复用r17集合/有界读取与既有多窗口选择/换绑，让模型从库的稳定记录身份找到正确owner与live视图，并修已核实的A输入外观 `518c476c…`。固定记录的A/B窗口不因库选择而被擅自换绑；先公开正常消费，最后看图。按用户[§36.6持续授权](../ai/2026-11-14-prototype-public-observation-workflow.md#public-work-session-next)直接交原Sol/max线程执行与回报。
+
+执行者本包留存约237MiB、回收约364MiB、余约182GiB；指导只新增小型复核/文档原件，未新增构建树或运行实例，实账见[space-account.json](../../work/prototype-host-workspace-20261110/guidance-review-20261116/public-work-session-r24/space-account.json)。未stage/commit/push/发布，未修改生产源码或skill。
+
+## 44.52 r25 多窗集合公开选择与输入外观（2026-11-16，待独立复核）
+
+正常四窗的集合目录、实体版本、已打开视图和记录绑定可以公开发现。模型分页读 32 条，选择 B 并应用正文，人侧改选后旧版本拒绝。固定绑定继续驻留原记录，第二实体的跟随编辑目标只在实际换 owner 时换代。保存并正常退出、冷重开后公开恢复选择、A 的未应用草稿和 B 的应用值。560 点下库尾可滚动并选择。A 输入与只读预览使用主题样式，实际核了亮暗和焦点。 [阶段§40](../ai/2026-11-14-prototype-public-observation-workflow.md#public-collection-work-session-r25-delivery) · [原件与复现](../../work/prototype-public-observation-20261114/r25-workspace-collection/REPORT.md)
+
+候选 `ba930ebd…` 复用 r24 full SDK `83b66fbd…`，491 份源、473 份准备源、2 份链接原生库与签名逐项核验。单项目资产库 200 条虚拟目录通过受影响短链。集合 `83c0d83d…`、外观 `518c476c…` 交独立复核；IME/VO、真实物理输入、其它平台、专项性能和陌生模型盲测待验。 [身份](../../work/prototype-public-observation-20261114/r25-workspace-collection/identity-verification.json) · [提交](../../work/prototype-public-observation-20261114/r25-workspace-collection/REPORT.md#复核与收尾)
+
+<a id="public-collection-work-session-r25-review"></a>
+## 44.53 r25 独立复核与自动接续（2026-11-16）
+
+集合 `83c0d83d…` submission `a731e07f…` 已经 review `42a82c8a90dc40c2bb24f574ce303af3` 批准为 **completed**。原始公开链支持有界32条目录、固定/跟随视图、跨实体同key/owner隔离、过时拒绝、保存冷重开及旧单项目兼容。独立核冻结304项、SDK680项、宿主491源/473准备/2native均匹配，原件复算9组通过，实看6幅原图。宿主 `ba930ebd…`、SDK `83b66fbd…`、client `1b2117a6…`；指导未重编或重启GUI。 [复核原件](../../work/prototype-host-workspace-20261110/guidance-review-20261116/workspace-collection-r25/REVIEW.md)
+
+外观 `518c476c…` submission `7669b906…` 经 review `3e1f9b6be687446d855aecf4301dd3da` 退回 **rework**。A的输入边界已修，予以保留；最终只读预览的主要正文仍明显灰化：暗色约2.66:1，亮色约2.33:1。最终原图及取样位置可复算，非旧截图误用。区域`readonly_region`与生成字段只为`field_read_only`保留可查看状态的接线是调查入口；不准以扩大写权限或用过亮颜色抵消错误灰化刷绿。 [像素原件](../../work/prototype-host-workspace-20261110/guidance-review-20261116/workspace-collection-r25/preview-contrast.json)
+
+此外，资源明示窗口target/区域且窗口有同名节点，通用摘要仍因没有虚拟列表的WINDOW_COLLECTION宣称“仅目录可达”。这属于下一包需消除的公开指路误导，不推翻本包沿原始公开事实完成的功能。完整后续已写[任务§42](../ai/2026-11-14-prototype-public-observation-workflow.md#public-readable-view-continuation)：让模型按公开身份定位只读视图，让人清楚阅读同一内容，并保留编辑区可写/预览拒写。按§36.6直接交原Sol/max线程执行，无需用户再次确认。
+
+本次仅新增小型复核和文档原件，无新构建树或应用实例；空间实账见[space-account.json](../../work/prototype-host-workspace-20261110/guidance-review-20261116/workspace-collection-r25/space-account.json)。未stage/commit/push/发布，未改生产源码或skill。IME/VO、其它平台及专项性能边界不变。
+
+## 44.54 r26 可阅读的只读正文与目录窗口指路（2026-11-16，待独立复核）
+
+区域具备可读、可选的只读正文，同 owner 的 A 编辑并 Apply 后两处同步。预览公开写入和实际字符键均未改写 owner。亮/暗正文对比度 5.31:1 与 5.08:1，A 失焦输入边界保留。摘要使用库资源已发布的窗口身份给出精确下一读；现有窗口中实际有同名节点。 [阶段§43](../ai/2026-11-14-prototype-public-observation-workflow.md#public-readable-view-r26-delivery) · [完整证据](../../work/prototype-public-observation-20261114/r26-readable-view/REPORT.md)
+
+SDK `2268ae42…` 为 680 输出、653 锁输入；宿主和真正包外混合表单已用锁定版构建并完成短链。导航 `7498f5d5…`、外观 `518c476c…` 已交独立复核，后一项保留 r25 累计失败 1。两组应用正常退出、各端点清退，增量留存约151 MiB、退役约498 MiB，宿主余量约181 GiB。 [构建身份](../../work/prototype-public-observation-20261114/r26-readable-view/build-identity.json) · [空间账](../../work/prototype-public-observation-20261114/r26-readable-view/space-account.json)
+
+<a id="public-readable-view-r26-approved"></a>
+## 44.55 r26 独立批准与普通界面无损读取接续（2026-11-16）
+
+外观 `518c476c…` submission `b0f9ad89…` 经 review `bc8e18f48fa74fe6a32960edc21d66a1` 批准，导航 `7498f5d5…` submission `4cd57951…` 经 review `26a6abf8c5f74e438820ed8043464154` 批准；均 completed，失败累计分别保持 1/0。区域只读与字段声明不混淆，共享 A 仍可写，预览可选且拒写。最终亮暗正文独立复算 5.3130:1 / 5.0781:1；显式窗口指路来自真实公开身份与独立权限事实。 [复核原件](../../work/prototype-host-workspace-20261110/guidance-review-20261116/readable-view-r26/REVIEW.md)
+
+冻结141项、r26 SDK680项、宿主491/473/2与包外483/465/2实际输入均匹配，原始消费6组、Python76/76通过，四图实看。指导未重编或启动GUI。包外验证为既有手写只读与公共客户端，新生成只读参数由正常四窗宿主与定向回归消费；物理输入、IME/VO、专项性能和其它平台仍未验。
+
+旧 r24 SDK 的一份客户端出现清单漂移，已保存不符原件并从哈希符合原 manifest 的 pre-edit 副本恢复；r24 重新核680/680，r26和生产源码未变，覆盖者不明。 [恢复收据](../../work/prototype-host-workspace-20261110/guidance-review-20261116/readable-view-r26/r24-baseline-recovery.json)。下一包已写[任务§45](../ai/2026-11-14-prototype-public-observation-workflow.md#public-ui-structure-lossless-next)：处理 `98953e79…` 的普通 `GET_UI_STRUCTURE` 字符边界缺陷，复用共同投影/编码并在macOS正常包外消费，保留原Linux平台回接边界。按§36.6直接交原Sol/max执行，不等待用户确认。指导本次仅小型原件/文档与旧基线精确恢复，空间见[space-account.json](../../work/prototype-host-workspace-20261110/guidance-review-20261116/readable-view-r26/space-account.json)，未提交/推送/发布。
+
+<a id="public-ui-structure-lossless-r27"></a>
+## 44.56 r27 普通界面无损公开读取（2026-11-16，待独立复核）
+
+普通 `GET_UI_STRUCTURE 1` 直接读取 accepted 节点，保留 UTF-8 字段、前序父索引、布局和绑定。真实 macOS 包外 mixed-form 已从 r26 重现到 r27，用同一公开客户端读取普通手写与生成节点，验证纯读保持草稿、焦点、选区和帧号，授权 Apply 后核对 owner 与实际画面。最终 full SDK `6c5c67ae…`，签名应用 `abedddee…`。 [阶段 §46](../ai/2026-11-14-prototype-public-observation-workflow.md#public-ui-structure-lossless-r27-delivery) · [完整证据](../../work/prototype-public-observation-20261114/r27-ordinary-ui-structure/REPORT.md)
+
+`98953e79f51a4aa3943749586cbf81e9` submission `6325cf91706b4fbf8a2581ead83cd174` 等待独立复核，失败累计 0。Linux 旧原帧已重放，原平台 SDK 接回与消费复验由 Linux 线继续。r24 锁包误写已由执行者追溯到上轮暂存符号链接。本轮核验三套锁包各 680/680，保留新 SDK、签名应用及必要原件，两个外部进程和端点均清退。 [构建身份](../../work/prototype-public-observation-20261114/r27-ordinary-ui-structure/sdk-build-identity.json) · [空间账](../../work/prototype-public-observation-20261114/r27-ordinary-ui-structure/space-account.json)
+
+<a id="public-ui-structure-r27-review"></a>
+## 44.57 r27 独立批准与首次模型消费接续（2026-11-16）
+
+`98953e79…` submission `6325cf91…` 经 review `13ae226f4f724b25b51862580b5e0817` 批准为 completed，失败累计 0，范围限定为共同无损公开结构和 macOS 消费。Linux 原平台接回与实机消费仍待其线。指导独立核冻结7+25、SDK680、包外483/465/2均匹配，最终签名app `abedddee…` 与签名验证通过；公共客户端30/30，原始连续链复算通过，两幅原图实看。没有重编或重开窗口。 [复核原件](../../work/prototype-host-workspace-20261110/guidance-review-20261116/ordinary-ui-r27/REVIEW.md)
+
+下一完整包已写[任务 §48](../ai/2026-11-14-prototype-public-observation-workflow.md#public-first-use-next)：给没有应用实现上下文的模型仅公开连接、随包帮助和自然任务，让其实际发现、编辑、应用与读回；修复真实障碍，再核人侧输入接续和画面一致性。没有新缺陷则如实保留首次消费证据，不为补数量造问题。原Sol/max线程直接接续，用户无需再次转发。指导仅小型原件/文档，未改生产代码、未stage/commit/push/发布，空间账随复核目录保存。
+
+<a id="public-first-use-r28"></a>
+## 44.58 r28 新上下文公开消费、绑定修正与接续（2026-11-16，待独立复核）
+
+首个无实现上下文模型在 r27 正常包外 mixed-form 完成卡片 B 的编辑与应用，暴露选择接收方发布错误和按卡片缺少定向读。源端区分卡片资源与集合接收方，接入实际 owner 的 key、草稿及已应用版本，同版概览提供普通结构读入口。第二个新上下文模型用最终 r28 SDK 独立完成卡片 03，A 逐项保留。修后同实例键盘接续读回草稿 7、已应用 6，画面一致。 [阶段 §49](../ai/2026-11-14-prototype-public-observation-workflow.md#public-first-use-r28-delivery) · [完整原件](../../work/prototype-public-observation-20261114/r28-first-model-consumption/REPORT.md)
+
+`3597890150584173ad7b564a09d390ab` submission `1db3b7fbd5e54fc9ac585d803e83a866` 为 `pending_review`，失败累计 0。最终 macOS full SDK `1f7b488a…`、实际包外签名 `7112d3d0…`。两私有实例正常退出，底缘主题用途与表格真实窗口链保留未验。 [构建](../../work/prototype-public-observation-20261114/r28-first-model-consumption/sdk-build-identity.json) · [空间账](../../work/prototype-public-observation-20261114/r28-first-model-consumption/space-account.json)
+
+
+<a id="public-first-use-r28-review"></a>
+## 44.59 r28 独立批准与整窗主题接续（2026-11-16）
+
+`35978901…` submission `1db3b7fb…` 经 review `a43570a5447d4cb4a8f3b78e82699877` 批准为 completed，失败累计0。独立核8项源码/339证据、SDK680、包外483/465/2均匹配，签名app `7112d3d0…` 实物与严格签名通过；受影响Python80/80，原始首次及人机接续读回复算成立，直接核两个子代理的公开请求历史。指导未重编或重启GUI。 [独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261116/first-model-r28/REVIEW.md)
+
+新观察 `2d93e70cc700482a997077f9ceed3300`：浅色短页自然高632，客户区/viewport高680，底缘48pt和窄右缝显示深色。问题在统一hub的 `mixed-form-607405990e9c` 实际应用分区。留白本身不是缺陷，下一包按[任务§51](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-workspace-viewport-theme-next)核模板背景/viewport责任，修正普通SDK消费并验证短页、窄窗长内容滚动、亮暗和一次现有表格选择；不将功能批准推成已完成全部视觉或平台验收。继续原Sol/max线程，指导直接续发，无需用户逐轮转发。
+
+指导本次只写小型反馈/证据与文档，未改生产代码、未stage/commit/push/发布。表格实窗、真人/IME/VO、性能和其它平台边界保留；空间账见[复核目录](../../work/prototype-host-workspace-20261110/guidance-review-20261116/first-model-r28/space-account.json)。
+
+<a id="ordinary-workspace-viewport-theme-r29"></a>
+## 44.60 r29 普通工作区整窗主题与长短内容（2026-11-16）
+
+mixed-form 在占满客户区的 scroll-row 使用主题页色，覆盖自然短页底缘与滚动条前右缝。包外正常窗口已自验 1000×680pt 浅色、1000×853pt 暗色和 640×560pt 窄窗，短页偏移 0，窄窗两层末端实际可达。现有生成表格的 B 行经 AXPress 选择，资源 `6302`、集合接收资源 `6200`、选中键与详情一致，份数公开编辑并应用为 5，A 的 9 个字段保持。 [阶段 §52](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-workspace-viewport-theme-r29-delivery) · [实窗与证据](../../work/prototype-public-observation-20261114/r29-ordinary-workspace-theme/REPORT.md)
+
+反馈 `2d93e70cc700482a997077f9ceed3300` 提交 `66c89f5653344f37a13c384f233c659a` 等待独立复核，实修失败累计 0。最终 macOS full SDK `cf774102…`、签名包外运行件 `09263c70…`，私有实例和端点已退场。物理键鼠、IME、VoiceOver、性能和其它平台待验。 [同源构建](../../work/prototype-public-observation-20261114/r29-ordinary-workspace-theme/sdk-build-identity.json) · [空间账](../../work/prototype-public-observation-20261114/r29-ordinary-workspace-theme/space-account.json)
+
+
+<a id="ordinary-workspace-r29-guidance"></a>
+## 44.61 r29 独立批准与系统输入接续（2026-11-16）
+
+`2d93e70c…` submission `66c89f56…` 经 review `77b99f209d764d7086a49f66a1336fb4` 批准completed，失败0。普通模板完整客户区主题接线成立，短页自然余量保留，窄窗外层/列表末端可达；实际生成表格选B后公开草稿/Apply=5，A九字段保持。独立核3源/170证据、两SDK各680、包外483/465/2配置/2native与签名，全部匹配。复算原始结构/像素/业务通过，五图实看；指导未重编或重启GUI。 [独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261116/workspace-theme-r29/REVIEW.md)
+
+下一完整包[任务§54](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-ime-public-continuation-next)接普通macOS真实系统组字与公开操作：单行Return续写、系统候选确认/取消、读不干扰、公开修改后同框续写，并核同owner生成投影。保留真实IME与合成Unicode、AX、公开写入的证据区别；实际缺陷才认领修复，不自研输入法或重跑旧矩阵。W菜单焦点和H/L平台任务不接管。原Sol6.1/max线程按持续授权直接接续。
+
+指导本轮仅新增小型复核/文档，未改生产源码、未stage/commit/push/发布；[空间账](../../work/prototype-host-workspace-20261110/guidance-review-20261116/workspace-theme-r29/space-account.json)随复核归档。
+
+<a id="ordinary-ime-public-continuation-r30"></a>
+## 44.62 r30 普通系统组字与公开选区（2026-11-16）
+
+真实系统拼音经合成键码在包外手写与生成 A 字段走通标记、提交和取消。组字中的一次公开读取保留候选。新场景接受公开改值与 Apply 后，原框可继续键入，B 字段逐项保持。组字成功后的原生选区经共同窗口发布，修前生成字段 7:7 对公开 5:5，修后两端与独立预期均为 6:6。 [阶段 §55](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-ime-public-continuation-r30-delivery) · [连续链](../../work/prototype-public-observation-20261114/r30-ordinary-ime-continuation/REPORT.md)
+
+组字选区反馈 `52d3f2b35380467d9e6aad63ebd227a2` 提交 `9f85f9f199434df1995b644bc4a8ce65` 至 `pending_review`，实修失败累计 0。最终 macOS SDK `41df33bc…`，包外签名件 `6c2fbe2e…`。快速公开写入与原生旧场景交错后的持续拒绝单列 `a69e07da3e404e6fa590c78a1a6627d8`，根因与恢复仍待处理。三次私有运行已正常退出并恢复输入源。 [构建身份](../../work/prototype-public-observation-20261114/r30-ordinary-ime-continuation/sdk-build-identity.json) · [空间账](../../work/prototype-public-observation-20261114/r30-ordinary-ime-continuation/space-account.json)
+
+
+<a id="ordinary-ime-r30-guidance"></a>
+## 44.63 r30 独立批准与快速交错恢复续修（2026-11-16）
+
+`52d3f2b3…` submission `9f85f9f1…` 经review `10fc8c7686e24a52bb1f7cac7b1eec1c` 批准completed，失败0。指导核1源码/311证据、两SDK各680及包外483源/465准备/2清单/2native全部匹配，签名件严格验签通过；读源码接受条件与原件复算，系统组字成功后公开/原生选区一致，候选和提交两图实看。未重编或启动GUI。 [独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261116/system-ime-r30/REVIEW.md) · [身份](../../work/prototype-host-workspace-20261110/guidance-review-20261116/system-ime-r30/audit.json)
+
+§54仍有真实缺陷：公开Apply后早键7遇旧scene31被拒，新scene56出现后另一键8仍拒，原生4:4/公开12:12。顺序对照成功不能替代此门。新反馈 `a69e07da3e404e6fa590c78a1a6627d8` 按[完整任务§57](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-input-recovery-next)直接交原Sol/max线程修复；先区分单行恢复误入多行arm与恢复刷新打断候选，避免猜改。旧键不安全时保留拒绝，必须恢复后续同焦点输入；不承诺尚未证明的早键无损重放。指导继续独立复核并续发，无需用户逐轮确认。
+
+<a id="ordinary-input-recovery-r31"></a>
+## 44.64 r31 公开 Apply 交错后的单行输入恢复（2026-11-16）
+
+在 r30 原包外签名件命中旧场景拒绝及新场景持续拒绝。诊断轨迹区分旧场景上三次计数与候选反复取消，以及新场景上单行误入多行凭据 arm。共同窗口等待匹配候选结算，单行在当前 accepted 正文上精确恢复并确认会话回执。最终包外链中旧键 `j` 仍以 `owner_version_moved` 被拒，新场景接受后原焦点恢复，另一键 `s` 只写入一次，A 草稿“新稿s” v3、已应用“新稿” v2，B 九字段一致，公开与 AX 均为 3:3。 [任务结果 §58](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-input-recovery-r31-delivery) · [集中交付](../../work/prototype-public-observation-20261114/r31-ordinary-proxy-recovery/REPORT.md)
+
+系统简体拼音、组字中公开读、Esc 及同 owner 生成详情短正控通过。macOS full SDK `e6bd5466…`，包外签名件 `27659a38…`。反馈 `a69e07da3e404e6fa590c78a1a6627d8` 交独立复核。早到拒绝的键需重新输入，物理键盘、VoiceOver、性能与其它平台待验。 [构建身份](../../work/prototype-public-observation-20261114/r31-ordinary-proxy-recovery/sdk-build-identity.json) · [空间账](../../work/prototype-public-observation-20261114/r31-ordinary-proxy-recovery/space-account.json)
+
+本次指导只写复核/反馈/文档，未改生产、未stage/commit/push；空间账见复核目录。真人、完整IME/VO、性能与其它平台边界不变。
+
+
+<a id="ordinary-proxy-r31-guidance"></a>
+## 44.65 r31 独立批准与普通空闲收敛接续（2026-11-16）
+
+`a69e07da…` submission `cbf88711…` 经review `1a6fd991aa14493f8b01e04db21d7fcb`批准completed，失败0。旧景j仍具名拒绝；新候选保持并接受后，原框代理/选区和会话回执恢复，下一键s只写一次。独立核1源码/151证据、SDK各680与包外483/465/2/2、链接/签名件，复算四组因果对照和23份公开owner回包。系统拼音/取消及生成同owner正控保留，两图实看，未重新build或GUI。 [复核](../../work/prototype-host-workspace-20261110/guidance-review-20261116/proxy-recovery-r31/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261116/proxy-recovery-r31/audit.json)
+
+下一整包[任务§60](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-idle-public-read-next)从原r31普通消费者核空闲/焦点/公开只读和五轮短负载的提交、CPU/RSS收敛，按固定预算处理实际异常。历史46646e70混合焦点accepted增长仍未定性，不预设泄漏或修复，不为它无依据重开旧materials。保持原Sol/max执行→指导独立复核→直接续发。早到键无损接纳、真人/VO、完整性能和其它平台仍未验。
+
+<a id="ordinary-idle-public-read-r32-delivery"></a>
+## 44.66 r32 普通空闲与公开只读（2026-11-16，待独立复核）
+
+复用 r31 真正包外 Mixed Form。首屏、编辑后、停读、预热和五轮末 20 秒观察的单核 CPU 均在 5% 内。编辑后首个段的短交互绘制归到复用接受布局的 paint。随后静置接受场景恒定，光标仍绘制。20 次定向公开只读的 owner/焦点/选区和接受场景不变，1.536% 单核 CPU，本机往返 1.44–5.71 ms。预热后五轮同端点 RSS 最高增加 3.59 MiB。 [任务§61](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-idle-public-read-r32) · [数值和原件](../../work/prototype-public-observation-20261114/r32-ordinary-idle-public-read/README.md)
+
+历史 `46646e70` 的混合序列归因仍留开，本轮限定的正常负载无需源码修复或重导。诊断开启下的进度回包错误已另记 `f644d335295944b3b5666a13ed1ee1d2`，未结算诊断段和不完整 owner-turn 导出保留。 [同源身份](../../work/prototype-public-observation-20261114/r32-ordinary-idle-public-read/setup/reused-identity.json) · [诊断错误](../../work/prototype-public-observation-20261114/r32-ordinary-idle-public-read/cost-control/progress-unchanged-correlation.json) · [空间账](../../work/prototype-public-observation-20261114/r32-ordinary-idle-public-read/space-account.json)
+
+本次指导只写小型复核、反馈与文档，空间账随复核目录保留；未改生产、未stage/commit/push/发布。
+
+<a id="ordinary-idle-r32-guidance"></a>
+## 44.67 r32 限定核查批准，公共进度缺口接续（2026-11-16）
+
+`46646e70…` submission `e4d672c3…` 经独立review `18a642da94fe423689736e4c1ad60676`批准completed，失败0。冻结1/证据72/提交归档15及复用SDK680、签名件均匹配；59份owner、46份interaction、39份progress从原始回包重新解码，13段系统计数独立复算。默认无业务段CPU 0.134%–0.990%，只读段1.536%；预热后五轮RSS最高+3.59MiB/预算32MiB。只批准当前限定普通负载，未改生产、重导或重跑GUI。 [独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261116/idle-public-read-r32/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261116/idle-public-read-r32/audit.json)
+
+首焦点段仍含短accepted过渡，其约160ms内部归因是另一个同版诊断实例的对照，不能声称默认全段零接受；历史102→329和长驻内存仍未证。诊断态 `interaction_paint_scene_stale` 两端保留、外层导出不全，不在本次批准内。新 `f644d335…` 已定位为生产合法unchanged/cancelled未被公共transport结果域接纳；下一[完整任务§63](../ai/2026-11-14-prototype-public-observation-workflow.md#window-progress-readability-next)修这个实际缺口，同时区分独立未结算观察与失败终态，不清状态冒充成功。原Sol/max执行、指导独立审后直接续派，不需用户逐轮确认。
+
+<a id="window-progress-r33-delivery"></a>
+## 44.68 r33 公共窗口进度（2026-11-16，待独立复核）
+
+共同协议让五个合法 workload 终态原样通过旧单窗和指定窗口入口。签名包外 Mixed Form 正常点击回读 `unchanged`，启动轨迹记录真实 `cancelled`。诊断开关两种条件下均验证续按键、Apply、业务版本及公开/AX 选区。r32 原生拒绝已在同候选同步接受后恢复，此前进度遗留旧原因，r33 在接受处结算。同路径受控回归通过，新版实机状态 33 再现仍待验。正常业务产生的资源待办有原始候选和接受轨迹，随后只读核对结算。 [任务 §64](../ai/2026-11-14-prototype-public-observation-workflow.md#window-progress-readability-r33) · [定向证据和消费](../../work/prototype-public-observation-20261114/r33-window-progress-contract/README.md)
+
+继承 r31 锁的 r33 full SDK `211757e4…` 和同源签名件 `239c362c…`，三个生产源差异，逐项复核导出、实际编译和归档。两条反馈 `f644d335…` / `149bd56f…` 各自 `pending_review`，实修失败各 0。两次私有实例已退出并恢复输入源，历史 CPU、长驻、真人及平台边界待验。 [同源身份](../../work/prototype-public-observation-20261114/r33-window-progress-contract/sdk-build-identity.json) · [反馈与冻结](../../work/prototype-public-observation-20261114/r33-window-progress-contract/frozen-files.json) · [容量账](../../work/prototype-public-observation-20261114/r33-window-progress-contract/space-account.json)
+
+<a id="window-progress-r33-guidance"></a>
+## 44.69 r33 独立批准，接续普通系统编辑（2026-11-17）
+
+`f644d335…` / `149bd56f…` 分别经review `e4263042057d485ab1607c7d823c1e48` / `4cd1710d74a940aea5c114cd45d698b4`批准completed，失败各0。核5源/6快照/136证据、两提交17/19归档、两SDK680/锁653与包外483/465/2/2编译输入；签名件严格验签，七份owner原回包及选择/业务版本复算一致。受影响画面已实看，无重新build或GUI运行。 [独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261116/window-progress-r33/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261116/window-progress-r33/audit.json)
+
+五结果域保持严格非法拒绝，同步接受只结算旧交互原因；原状态33与受控99、未直接命中的同点refreshRequested交错按边界保留。Apply首读待办在读前已产生并随后接受，不认成只读副作用。下一[完整§66](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-clipboard-continuation-next)复用已有系统剪贴板和共同owner，补普通/生成字段复制剪切粘贴、只读拒绝及公开操作后接续；实际发现才修，不扩成剪贴板服务或重开旧矩阵。指导与原Sol/max继续自主交接，H/W/L、长驻/真人/VO边界不变。指导仅新增小型复核及文档、反馈记录，未改生产/skill或版本控制。
+
+<a id="ordinary-clipboard-r34-delivery"></a>
+## 44.70 r34 系统剪贴板编辑（2026-11-17，待独立复核）
+
+同版包外 Mixed Form 用系统合成键码验证手写字段复制「🙂4」、剪切一次、原框粘回、Apply/Cancel 和续键。公开及 AX 核对 UTF-16 2:5 与写后选区。既有生成详情沿同一 A/6301，公开改值并 Apply 后同框续贴到「新章🙂42s续入」，草稿/应用为 v9/v8，公开与 AX 9:9，A 非目标字段与 B 保持。既有只读多行投影可选中复制，系统剪切和粘贴保持正文及 owner 版本，公开 owner 原授权有独立正控。实看同窗折叠和选中画面，确认选区高亮。 [任务 §67](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-clipboard-continuation-r34) · [消费原件与复算](../../work/prototype-public-observation-20261114/r34-ordinary-clipboard-continuation/README.md)
+
+复用已批准 r33 SDK `211757e4…` 和签名件 `239c362c…`，无实修轮次与新增修复提交。剪贴板项目和类型精确恢复，输入源及私有端点已收尾。保留一次主链关闭保护后的精准进程停止及单独正常退出对照。物理键鼠、真人、VoiceOver、IME、长驻和其它平台待验。 [构建身份](../../work/prototype-public-observation-20261114/r34-ordinary-clipboard-continuation/reused-build-identity.json) · [冻结](../../work/prototype-public-observation-20261114/r34-ordinary-clipboard-continuation/frozen-files.json) · [容量账](../../work/prototype-public-observation-20261114/r34-ordinary-clipboard-continuation/space-account.json)
+
+<a id="ordinary-clipboard-r34-guidance-acceptance"></a>
+## 44.71 r34 指导限定验收与正常关闭接续（2026-11-17）
+
+独立复核认可系统剪贴板与共同owner限定链：86冻结文件、680 SDK输出/653锁项、483/465/2/2编译输入与签名匹配；独立解码13个owner时点，重算中文/非BMP范围，复制/剪切/粘贴与只读系统拒绝成立。三张受影响图实际查看，三次剪贴板条件恢复、四次输入源恢复与五实例端点退场核对。复用r33无源码修复，无新submission，不制造反馈完成记录。[复核原件](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-clipboard-r34/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-clipboard-r34/audit.json)
+
+主链正常退出仍未验：Close送达并被未保存UI保护拦截，最终-15为驱动清理；关闭后的guard/viewport原件缺失，「保护在屏外」仅保留观察，根因未证。另一进程放弃后exit0不能替代。原Sol6.1/max沿[下一完整包§69](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-close-guard-continuation-next)核正常确认可达、取消后同owner续编辑、再次确认正常退出，实证责任后修复并反馈。旧绿线、其它平台与成熟度边界不变。
+
+<a id="ordinary-close-r35-delivery"></a>
+## 44.72 r35 关闭确认与取消续写（2026-11-17，待独立复核）
+
+r33 同版复现确认已接受但因生成字段焦点揭示接受偏移 506，按钮 y=-360。只改焦点的对照回到 0 并可放弃。r35 模板把未保存界面确认放在编辑滚动区上方，回接同一包外应用。同位置两次确认均可达，取消后普通滚动和一次点击回同一 A/6301，实机一键追加，公开和 AX 10:10，已应用值、B 与生成文档保持。再次放弃，同一进程 exit 0，连接释放，输入源恢复。 [任务 §70](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-close-continuation-r35) · [复算和画面](../../work/prototype-public-observation-20261114/r35-ordinary-close-continuation/README.md)
+
+r35 full SDK `cab5fbed…` 只更新原锁中的 Mixed Form 模板，签名件 `ecf8890e…` 和正常包外编译身份通过复核。反馈 `a1c776b0690c4334a6447a2f218c1db3` 已提交 `pending_review`，实修失败 0。记录真实 RED 与强制清理边界。实际关闭确认选择放弃，工作会话、其它尺寸与平台边界待验。 [同源身份](../../work/prototype-public-observation-20261114/r35-ordinary-close-continuation/sdk-build-identity.json) · [反馈与冻结](../../work/prototype-public-observation-20261114/r35-ordinary-close-continuation/frozen-files.json) · [容量账](../../work/prototype-public-observation-20261114/r35-ordinary-close-continuation/space-account.json)
+
+<a id="ordinary-close-r35-guidance-approval"></a>
+## 44.73 r35 独立批准，转入公开入口实际模型消费（2026-11-17）
+
+`a1c776b0…` submission `1f9134ba…` 经review `9be4d6193288475d8717a5e520b7b793` 批准completed，失败0。独立核140冻结文件、2源快照、21份归档、r33/r35两SDK和正常包外编译签名，重算原尺寸focused RED/对照和修后同PID链；5个owner时点及文档保持，实际查看2图。guard移出滚动区的模板修复成立，未改变共同焦点/业务状态机。[复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-close-r35/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-close-r35/audit.json)
+
+取消后普通点击回字段、确认放弃正常退出的边界保留；不称自动焦点恢复、当轮保存分支或全尺寸通过。下一包按[§72](../ai/2026-11-14-prototype-public-observation-workflow.md#public-entry-independent-consumption-next)，一个无任务历史的模型仅凭公开入口和业务要求识别对象/草稿/动作、完成合法修改并读回，主执行者最后核画面。运行期不安装skill、不喂私有ID或回归流程，真实发现才修并反馈，不为已绿旧门重复造证据。
+
+<a id="public-entry-independent-consumption-r36-delivery"></a>
+## 44.74 r36 公开入口的首次实际模型消费（2026-11-17，待独立复核）
+
+一个无任务历史的 Sol 6.1/high 在 r35 包外签名应用中仅凭公开入口和业务要求识别卡片 A/6301、已应用值、未应用草稿与动作，完成两次带最新 CAS 的写入。应用后草稿与已应用均为「公开独立消费🙂36」v2，主执行者独立核 29 张其它卡及默认预设，并实看同窗，签名进程正常关闭并释放端点。 [任务 §73](../ai/2026-11-14-prototype-public-observation-workflow.md#public-entry-independent-consumption-r36) · [真实消费与复算](../../work/prototype-public-observation-20261114/r36-independent-public-consumption/README.md)
+
+原消费保留具名读拒绝。r36 客户端修订普通控件动作归属、定向 owner 读和 scope 预留槽说明。r36 full SDK `e38bfc15…` 只更新客户端，按原编译身份复用签名。修后同一进程走只读路径核定向回包。反馈 `c645aa19fe074375a9105e35b505519e` 已交待独立复核，实修失败 0。修后陌生模型首用与完整集合目录保持未验。 [SDK 与构建身份](../../work/prototype-public-observation-20261114/r36-independent-public-consumption/client-fix/sdk-identity.json) · [反馈提交](../../work/prototype-public-observation-20261114/r36-independent-public-consumption/feedback/submit-result.json) · [冻结](../../work/prototype-public-observation-20261114/r36-independent-public-consumption/frozen-files.json)
+
+<a id="public-consumption-r36-guidance-approval"></a>
+## 44.75 r36 公开入口指引独立批准（2026-11-17）
+
+`c645aa19…` submission `46c3c209…` 经 review `c653c63d761045359b7d5958fb27001c` 批准 completed，失败 0。独立核 448 冻结文件、2 源及快照、22 份归档、r35/r36 SDK 和复用的正常包外编译签名；重算公开草稿/应用、其它 29 卡与默认 owner 保持，81 项相关测试通过，最后核受影响画面。[复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/public-consumption-r36/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/public-consumption-r36/audit.json)
+
+批准客户端指引，不把修前模型的实际成功与修后只读验证混写。初次 80 个调用及 35 个读拒绝保留，完整 live 集合目录未新增；fork_turns=none 只隔离父任务历史，宿主通用注入仍在。原线程按[下一整包 §75](../ai/2026-11-14-prototype-public-observation-workflow.md#public-entry-r36-client-first-use-next)进行一次新上下文 r36 实际消费，父代理核其它对象保持；有真实障碍才修，无问题则收束该验证，既有 GUI/性能/平台门不重开。
+
+<a id="public-entry-r36-client-first-use-r37-delivery"></a>
+## 44.76 r37 实际首用成立，窗口画面待验（2026-11-17）
+
+新上下文 Sol 6.1/high 无追加提示，在 r35 正常签名应用用 r36 已批准公共 CLI，从普通概览、控件归属、关系和定向读取识别 A/6301。写前判明草稿和已应用值。两次带新 CAS 的写入后，两值为「公开首用复验🙂37」v2，独立核 29 卡和默认预设，服务器拒绝 0。客户端和编译件身份复用，原始命令与附加断言保留。最终场景 57 接受并完成提交，锁屏使实际画面待验。同一私有实例标准退出，exit 0，端点释放。 [任务 §76](../ai/2026-11-14-prototype-public-observation-workflow.md#public-entry-r36-client-first-use-r37) · [交付与实录](../../work/prototype-public-observation-20261114/r37-r36-client-first-use/README.md) · [冻结](../../work/prototype-public-observation-20261114/r37-r36-client-first-use/frozen-files.json)
+
+<a id="public-first-use-r37-guidance-acceptance-delivery"></a>
+## 44.77 r37 公开首用限定验收及集合接入（2026-11-17）
+
+独立复核接受 r37 模型业务链：139 冻结文件、r36 client/r35 签名身份、两笔 CAS 与中间草稿、29 卡及默认 owner 保持均成立；16 个 CLI 全成功。Apply 的附加禁用断言不符合已有公开 CAN_APPLY 契约，原失败保留，不作为缺陷修复。没有新的生产变化或反馈提交。 [复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/public-first-use-r37/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/public-first-use-r37/audit.json)
+
+锁屏下 presentation unavailable、视觉 skipped，实际画面仍待验，正常退场已核；后续桌面可用时补图，不重复陌生模型。下一包按[§78](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-collection-public-discovery-next)把已有集合目录/有界读接入普通 Mixed Form，使逻辑集合的屏外对象可发现和精确操作。复用共同 helper、现有 owner/选择及原型宿主接入经验，不把权限槽当目录，不重造协议或接管其它平台。
+
+<a id="ordinary-collection-public-discovery-r38-delivery"></a>
+## 44.78 r38 普通集合公开目录与屏外操作（2026-11-17，待独立复核）
+
+普通 Mixed Form 接通既有有界集合目录及最小授权，30 张真实卡片含未物化部分均可公开发现。目录读取前后业务、焦点和已接受结构一致，换投影后旧续读具名冲突，空筛选及排序增删已验。新上下文模型在包外签名应用找到还未物化的卡片 25，走原集合选择和卡片 owner 编辑、Apply，最终「屏外公开接续🙂38」v1。独立校核原 A 草稿、非目标及接受详情，实际画面因持续锁屏待验，私有实例标准退场并释放端点。 [任务 §79](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-collection-public-discovery-r38) · [实际交付](../../work/prototype-public-observation-20261114/r38-ordinary-collection-index/README.md)
+
+r38 full SDK `89547dad…` 的锁只更新 Mixed Form 三份源，正常包外签名 `5fd2d6a1…`。反馈 `dc9200f8dc9e4813a55d7c4523e25b4e` 提交待独立复核，实修失败 0。已保留原签名反例、真实模型请求、独立复算与锁屏证据。 [身份](../../work/prototype-public-observation-20261114/r38-ordinary-collection-index/fixed/sdk-build-identity.json) · [反馈](../../work/prototype-public-observation-20261114/r38-ordinary-collection-index/feedback/submit-result.json) · [冻结](../../work/prototype-public-observation-20261114/r38-ordinary-collection-index/frozen-files.json)
+
+<a id="ordinary-collection-r38-guidance-approval-delivery"></a>
+## 44.79 r38 独立批准，继续普通集合换绑续用（2026-11-17）
+
+`dc9200f8…` submission `e08ac608…` 经 review `841ae61885d047afb5142c4310a42be0` 批准 completed，失败 0。独立核 438 冻结文件、10 源快照、28 归档及 r36/r38 锁包和正常包外编译签名。重新解码原排序新增 RED、修后增删同步、目录有界纯读/冲突，以及实际模型 22 次调用、三笔写入和其它对象保持。批准本次模板接入与排序结构更新，锁屏实际画面保留未验。 [复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-catalog-r38/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-catalog-r38/audit.json)
+
+下一包按[§81](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-collection-rebind-continuation-next)用现有 REBIND 跑一条同数量换绑→旧身份拒绝→新目录续编辑/应用。检查现时业务与接受物化事实的声明，不为不同请求强加全局原子性；只修实证缺陷，不重复陌生模型或旧全矩阵。原 Sol6.1/max 线程持续执行并回指导，用户无需再次确认。
+
+<a id="ordinary-collection-rebind-r39-delivery"></a>
+## 44.80 r39 普通集合换绑后的身份与续用（2026-11-17，待独立复核）
+
+r38 合法换绑已成立，但允许将 `cardB` 换到 `card03` 的活 owner `6303`，随后显式选中 03 的写入实际落到 B。r39 在普通模板业务集合分配处保证活资源 ID 唯一，拒绝重复换绑并保持所有卡片和接受场景。合法换绑保留 30 卡及稳定 key，旧目录和旧业务/退休 owner 具名拒绝，重新发现 `6500` 后编辑和 Apply 精确读回，保留 A 的未应用草稿。 [任务 §82](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-collection-rebind-r39) · [原版与修后交付](../../work/prototype-public-observation-20261114/r39-ordinary-collection-rebind/README.md)
+
+r39 full SDK `6a1a21e8…` 四项模板源锁变化，同一包外应用正常构建签名 `466a184a…`，三个范围内测试通过。首批读取得到已结算状态，接受前间隔未观察到。锁屏保留普通输入与画面未验，两私有实例标准退出释放端点。反馈 `111d925570b942cf83edaa2707e95e69` 待独立复核，实修失败 0。 [身份](../../work/prototype-public-observation-20261114/r39-ordinary-collection-rebind/fixed/sdk-build-identity.json) · [反馈](../../work/prototype-public-observation-20261114/r39-ordinary-collection-rebind/feedback/submit-result.json) · [冻结](../../work/prototype-public-observation-20261114/r39-ordinary-collection-rebind/frozen-files.json)
+
+<a id="ordinary-rebind-r39-guidance-rework-delivery"></a>
+## 44.81 r39 独立反例与限域返工（2026-11-17）
+
+提交所述活动 ID 冲突修复、正常换绑/版本/应用链，经 473 冻结文件、12 源、33 归档和同源签名复核成立。另在同一 r39 签名件实证：B 经 6331 换到 6500 后，自动 ADD 把已退休 6331 给新 card31；新 context 请求旧 6331 成功写入新卡。当前 ADD 只跳活占用，遗漏既有自动分配不复用退休号的契约。`111d9255…` submission `d07d51eb…` 经 review `042ed482a87f4df6bdc54218880b2791` 退 rework，失败累计 1。 [复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-rebind-r39/REVIEW.md) · [原件复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-rebind-r39/aba-audit.json)
+
+原线程按[完整返工 §84](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-rebind-retired-allocation-rework-next)在同一分配责任内保留已用身份，自动新增跳过，保持显式回绑/会话恢复及共享 owner 既有语义。保留所有 GREEN，只重放这条反例与受影响正常消费，不扩大矩阵。复核 PID 18002 的 SIGTERM -15 仅为清理，不称正常关闭；锁屏画面和接受前间隔边界不变。
+
+<a id="ordinary-rebind-retired-allocation-r39-delivery"></a>
+## 44.82 r39 自动分配退休 owner 返工交付（2026-11-17，待独立复核）
+
+普通 Mixed Form 自动 ADD 跳过本次运行成功用过的 owner，显式回绑恢复正控通过。真实包外签名件重放 `6302 → 6331 → 6500` 后新增 `card31/6332`，对退休 `6331` 的最新 CAS 写返回 `unknown_target`。目录和活对象保持，新卡正常编辑并 Apply，B/6500 和 A 未应用草稿保持。 [任务 §85](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-rebind-retired-allocation-r39) · [交付](../../work/prototype-public-observation-20261114/r39-ordinary-collection-rebind/retired-owner-rework/README.md)
+
+返工 SDK `f8e5d8bb…` 三项模板源锁增量，正常包外签名 `a4924916…`，五项定向测试通过。普通界面输入和实际画面因锁屏未验，返工实例标准退出并清端点。反馈 `111d925570b942cf83edaa2707e95e69` 已重新提交独立复核，实修失败累计 1。 [身份](../../work/prototype-public-observation-20261114/r39-ordinary-collection-rebind/retired-owner-rework/fixed/sdk-build-identity.json) · [反馈](../../work/prototype-public-observation-20261114/r39-ordinary-collection-rebind/retired-owner-rework/feedback/submit-result.json) · [冻结](../../work/prototype-public-observation-20261114/r39-ordinary-collection-rebind/retired-owner-rework/frozen-files.json)
+
+<a id="ordinary-rebind-r39-rework-guidance-approved-delivery"></a>
+## 44.83 r39 退休号返工独立批准与正常分发接续（2026-11-17）
+
+`111d9255…` submission `bbcf267d…` 经 review `479d25bdb49d4eedb0b5404d8b3ee212` 批准 completed，失败累计1保留。独立核235冻结文件、10源快照、37归档及旧473原件、两SDK和正常包外签名，三项模板源增量一致。原四请求不变，新卡6332，旧6331用最新版本仍拒绝，32活资源/目录/版本保持；新卡编辑应用和B/A草稿保持，最终scene64取01批同次结构与progress。批准自动ADD不复用历史号，显式回绑语义不变，锁屏普通输入/画面和接受前间隔仍未验。 [复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-rebind-r39-rework/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-rebind-r39-rework/audit.json)
+
+下一步原Sol6.1/max线程按[完整任务§87](../ai/2026-11-14-prototype-public-observation-workflow.md#macos-fresh-distribution-consumption-next)，由批准锁包仓库外新建含资源的正常Mac应用，检查资源入包、干净cwd启动、完整.app搬迁和公开读写/正常退出。复用collaboration模板及既有创建/打包入口，只修实障，不接管Windows反馈、不重复旧全矩阵；真实图片画面与锁屏边界分开陈述。
+
+<a id="macos-fresh-distribution-consumption-r40-delivery"></a>
+## 44.84 r40 新建和 macOS 分发消费（2026-11-17，待独立复核）
+
+从批准 r39 锁包的独立解压根新建并正常构建 collaboration，证实基线标准 Quit 残留 descriptor/socket。权威模板接已有 Host 退出生命周期，公开写读、关窗探针及标准退出均通过。修后完整同签名 .app 搬迁，前后均从独立空 cwd 解码包内图片、加载两项自带运行库和继续公开操作，端点由应用释放。 [任务 §88](../ai/2026-11-14-prototype-public-observation-workflow.md#macos-fresh-distribution-consumption-r40) · [交付](../../work/prototype-public-observation-20261114/r40-fresh-macos-distribution/README.md)
+
+SDK `48bbc12a…`，签名 `a2882373…`。模板一项源锁增量，反馈 `537532d4e5934e639700f10910990335` 待独立复核，失败 0。锁屏普通输入和实际画面保留未验。 [身份](../../work/prototype-public-observation-20261114/r40-fresh-macos-distribution/build/final-identity.json) · [反馈](../../work/prototype-public-observation-20261114/r40-fresh-macos-distribution/feedback/submit-result.json) · [冻结](../../work/prototype-public-observation-20261114/r40-fresh-macos-distribution/frozen-files.json)
+
+<a id="macos-fresh-distribution-r40-guidance-approved-delivery"></a>
+## 44.85 r40 独立批准与普通 Host 退出接续（2026-11-17）
+
+反馈 `537532d4…` submission `259c308f…` 经 review `92d7d03960c749a6b3847a945feb347a` 批准 completed，失败0。独立核164冻结文件、2源快照、33归档，两SDK各680输出/653输入、模板单项源锁增量、基线ZIP逐文件/模式与最终正常编译/签名。完整.app搬迁后同一实物保持；前后空cwd的包内图片实际解码、运行库映射和公开写读成立，标准退出的端点均由应用在驱动清理前释放，基线残留RED可对照。图片像素与普通界面输入仍未验。 [复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/fresh-distribution-r40/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/fresh-distribution-r40/audit.json)
+
+新观察 `0c07252048144ed3ba04acf8bb144e89` 聚焦默认Host无退出provider时的key/unkey路径与连接收尾，不把r40模板显式许可推广为所有应用默认允许，也不重开已完成的旧退出接入issue。原Sol6.1/max线程继续[完整任务§90](../ai/2026-11-14-prototype-public-observation-workflow.md#macos-default-host-quit-lifecycle-next)：保留legacy意图消费和脏数据许可，修共同生命周期责任，以必要反例和一次最终正常包外连续消费验证。指导本轮只复核、反馈和文档，不新建运行实例或重复已绿矩阵。
+
+<a id="macos-default-host-quit-lifecycle-r41-delivery"></a>
+## 44.86 r41 默认 Host 的退出许可与端点回收（2026-11-17，待独立复核）
+
+默认 Host 与 Application 共用生命周期登记，唯一活动所有者一次领取无 key Quit，应用原有消费入口决定是否关闭。最终普通包外应用真实无 key 前两次拒绝，原进程、连接、正文与 v1 保持。续写及提交许可后第三次退出 0，应用自行释放端点。原生 key 夹具和三项定向测试通过，锁屏真实前台输入及画面保持未验。 [任务 §91](../ai/2026-11-14-prototype-public-observation-workflow.md#macos-default-host-quit-lifecycle-r41) · [交付](../../work/prototype-public-observation-20261114/r41-legacy-host-quit/README.md)
+
+SDK `f6041f3c…`，签名 `f7dedff8…`，五项源锁及宿主说明变化。反馈 `0c07252048144ed3ba04acf8bb144e89` 待独立复核，实修失败 0。 [构建身份](../../work/prototype-public-observation-20261114/r41-legacy-host-quit/build/identity.json) · [反馈](../../work/prototype-public-observation-20261114/r41-legacy-host-quit/feedback/submit-result.json) · [冻结](../../work/prototype-public-observation-20261114/r41-legacy-host-quit/frozen-files.json)
+
+<a id="macos-default-host-quit-r41-guidance-approved-delivery"></a>
+## 44.87 r41 独立批准与键位反馈接续（2026-11-17）
+
+`0c072520…` submission `ec4f0590…` 经 review `9b23fd3a17464fbaad84502c779ca6ab` 批准 completed，失败0。独立核192冻结文件、11源快照、35归档、两个同源SDK和最终正常编译/签名；同PID六份原读回核v0→1→1→1→2→3，两次标准Quit拒绝后原连接继续编辑，第三次许可退出0且端点在驱动清理前已释放。默认意图、兄弟owner、重复合并和退役责任的源码及针对性证据成立；真实前台key/普通输入/画面仍未验。 [复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/default-host-quit-r41/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/default-host-quit-r41/audit.json)
+
+原Sol6.1/max继续[完整任务§93](../ai/2026-11-14-prototype-public-observation-workflow.md#macos-keybinding-intent-consumption-next)：对照同机标准文本控件，收口旧Cmd+Home/End观察 `b9b672c6…`，区分框架漏接与平台键位差异，修实际缺陷或随包说明，不先加别名、不重开旧输入矩阵。指导未新建构建或窗口实例，保留独立审查原件，容量见审查目录。
+
+<a id="macos-text-navigation-r42-delivery"></a>
+## 44.88 r42 macOS 文本首尾键位（2026-11-17）
+
+批准 r41 包外消费者与同机标准单行 NSTextField 对照。Cmd+Home/End 都由 AppKit 派发 `noop:`，Cmd+↑／↓ 可到字段首尾；四次导航后继续普通输入，原 owner 8101 完整字节正确，原提交 v9、标准退出 0，自行清端点。证据为锁屏下真实 AppKit 输入机制，前台物理键盘与画面待验。 [任务 §94](../ai/2026-11-14-prototype-public-observation-workflow.md#macos-text-navigation-r42) · [交付](../../work/prototype-public-observation-20261114/r42-macos-line-edge-key-equivalence/README.md)
+
+包根快速开始随 full SDK `84a4268a…` 导出，653 项编译交付锁输入一致，复用原签名应用 `f7dedff8…`。反馈 `b9b672c6288d433f9d8e56e15eab7956` 归为默认键位与易用性，submission `70c423b7…` 待独立复核，失败 0。 [导出差异](../../work/prototype-public-observation-20261114/r42-macos-line-edge-key-equivalence/source/export-diff.json) · [冻结](../../work/prototype-public-observation-20261114/r42-macos-line-edge-key-equivalence/frozen-files.json)
+
+<a id="macos-text-navigation-r42-guidance-approved-delivery"></a>
+## 44.89 r42 独立批准与普通连续负载接续（2026-11-17）
+
+`b9b672c6…` submission `70c423b7…` 经 review `e40077bba015461c93d6cb698abf1d91` 批准 completed，失败0。独立核144冻结原件、1源快照、6提交归档，两SDK680输出/653输入，源锁相同且交付仅README变；原事件对照、四次导航后owner完整UTF-8和v1–9、正常退出与端点由应用释放均对应。批准平台默认键位与使用说明，框架source_fix=not_needed。锁屏非key的私有观测dylib与真实TextKit路径不替代前台物理键盘/像素。 [复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/macos-keybindings-r42/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/macos-keybindings-r42/audit.json)
+
+原Sol6.1/max继续[完整任务§96](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-sustained-work-resource-next)：在同源普通Mixed Form固定工作集反复编辑/切换/Apply/Cancel，核必要工作结算与资源走势，修实际重复工作或不收敛缺陷。r32短静置和五轮RSS不推广成长驻通过，20次交互接受先区分合法过渡，不预设缺陷或开展大渲染工程。指导本轮未启动GUI或构建，新保留为独立审查原件与完整接续文档，容量见审查目录。
+
+<a id="ordinary-sustained-work-resource-r43-delivery"></a>
+## 44.90 r43 普通连续编辑工作量与资源（2026-11-17）
+
+r42 SDK `84a4268a…` 的正常包外 Mixed Form 签名 `c727ff99…`。预热加正式 30 轮，A Apply／B Cancel 的原 30 卡工作集与每轮全部 owner 匹配；业务 v186，窗口恢复原布局，标准退出 0 自清端点。四段静置均无追加接受/提交工作，CPU ≤0.137% 单核，RSS 峰相对预热 +5.33 MiB，采样到的复用与活资源保持。首轮探针信号触发的 runtime 堆转储异常单列，正式数据使用私有管道。 [任务 §97](../ai/2026-11-14-prototype-public-observation-workflow.md#ordinary-sustained-work-resource-r43) · [结果](../../work/prototype-public-observation-20261114/r43-ordinary-sustained-work-resource/README.md)
+
+第三活动块接受 605 次，原始慢尾与双读跨场景分析留存。受控公开消费及 Metal 完成成立，锁屏前台键鼠、滚动和实际呈现待验。交付沿用 r42 SDK，有限负载证据待指导独立复核。 [复算](../../work/prototype-public-observation-20261114/r43-ordinary-sustained-work-resource/audit.json) · [容量](../../work/prototype-public-observation-20261114/r43-ordinary-sustained-work-resource/setup/space.json) · [冻结](../../work/prototype-public-observation-20261114/r43-ordinary-sustained-work-resource/frozen-files.json)
+
+<a id="ordinary-sustained-r43-guidance-approved-delivery"></a>
+## 44.91 r43 有界批准与生成结构接续（2026-11-17）
+
+指导独立核64冻结文件、SDK680输出/653输入、正常编译483/465/2/2与签名，原1685条记录复算210正式动作、31全量owner检查点、29非目标260字段保持和v186；同PID四段CPU最高0.136498%，RSS峰增5.328125MiB，端点由应用释放。批准当前固定负载证据，无已确认生产缺陷，不制造修复反馈。 [复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-sustained-r43/REVIEW.md) · [独立复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/ordinary-sustained-r43/audit.json)
+
+结论只覆盖采样期间指定计数及资源，不能说所有静置工作/长期资源都正常；私有探针和诊断非零开销、受限417帧归因、第三块慢尾和锁屏呈现未验均保留。原Sol6.1/max接[完整任务§99](../ai/2026-11-14-prototype-public-observation-workflow.md#generated-structure-draft-continuity-next)：同一未Apply草稿存在时公开改变生成结构，核手写/生成绑定继续共用owner、Apply/Cancel和坏候选保旧；沿正常包外Mixed Form，避免重复旧性能和键位矩阵。
+
+<a id="generated-structure-draft-continuity-r44-delivery"></a>
+## 44.92 r44 生成结构改版与共享草稿连续性（2026-11-17）
+
+复用批准 r42 SDK `84a4268a…` 和签名包外 Mixed Form `c727ff99…`。公开从空生成区建立绑定原字段的组合卡，A 有未 Apply 草稿时重排说明与卡片并改变间距。ticket 2 终态接受，生成字段 y604→568，同一手写／生成字段、owner、草稿、applied 与业务 v1 保持；后续编辑、Apply／Cancel 正常。 [任务 §100](../ai/2026-11-14-prototype-public-observation-workflow.md#generated-structure-draft-continuity-r44) · [交付](../../work/prototype-public-observation-20261114/r44-generated-restructure-retains-draft/README.md)
+
+无效字段候选 ticket 3 被服务端 `unknown_field` 拒绝，旧结构 v2 与业务 v6 保旧，原 Cancel 抵达 v7。标准结束经应用原保护释放端点。公开链与接受布局已验，锁屏前台键鼠与画面待验。无确认生产缺陷，证据待独立复核。 [复算](../../work/prototype-public-observation-20261114/r44-generated-restructure-retains-draft/audit.json) · [容量](../../work/prototype-public-observation-20261114/r44-generated-restructure-retains-draft/setup/space.json) · [冻结](../../work/prototype-public-observation-20261114/r44-generated-restructure-retains-draft/frozen-files.json)
+
+<a id="generated-draft-r44-guidance-approved-delivery"></a>
+## 44.93 r44 独立批准与生成换绑接续（2026-11-17）
+
+独立核38冻结文件、SDK680输出/653输入、正常构建与签名，115条原始协议直接复算11个31-owner检查点、269非目标字段、7次业务写入及3次结构提交。同绑定改版保草稿成立；坏候选在服务端拒绝，v2结构及业务v6保旧，原Cancel到v7。批准本公开与接受状态范围，无生产缺陷、无需反馈审批。 [复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/generated-draft-r44/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/generated-draft-r44/audit.json)
+
+原二进制/SDK复用，锁屏实际生成键入、点击和画面仍未验，受控AX退出只触发现有关闭保护。原Sol6.1/max接[完整任务§102](../ai/2026-11-14-prototype-public-observation-workflow.md#generated-owner-rebind-continuation-next)：同key业务换绑后生成与手写控件均指正确owner，旧公开身份拒绝、新身份可继续编辑/Apply/Cancel、非目标草稿保留。r39普通详情与r44同绑定改版不拼接成该组合已通过；不新增全矩阵。
+
+<a id="generated-owner-rebind-continuation-r45-delivery"></a>
+## 44.94 r45 生成卡片换绑后的对象一致性（2026-11-17）
+
+已重现正常场景接受后仍指向退休 owner 的生成字段及动作。在共同 holder 的接受结算点发布同 key 新 owner 路由，回滚保留旧路由。源锁增量 SDK `a4792a68…`，同一包外 Mixed Form 正常重建并严格签名 `2cacd9b6…`。 [任务 §103](../ai/2026-11-14-prototype-public-observation-workflow.md#generated-owner-rebind-continuation-r45) · [构建身份](../../work/prototype-public-observation-20261114/r45-generated-card-owner-rebind/build/identity.json)
+
+`cardA` 6301→6331 后，目录、生成和手写接受路由一致，旧身份具名拒绝，新 owner 编辑／Apply／Cancel 到 v6。结构 v1 及 B 未应用草稿保留，应用正常关闭并释放端点。锁屏前台输入、实际按钮点击、画面及原生迟到事件待验。`04b4533d27c645f7a94cbf9fa4dd4efb` 待独立复核。 [交付](../../work/prototype-public-observation-20261114/r45-generated-card-owner-rebind/README.md) · [原始协议复算](../../work/prototype-public-observation-20261114/r45-generated-card-owner-rebind/audit.json) · [冻结](../../work/prototype-public-observation-20261114/r45-generated-card-owner-rebind/frozen-files.json)
+
+<a id="generated-rebind-r45-guidance-approved-delivery"></a>
+## 44.95 r45 换绑修复独立批准与规则接续（2026-11-17）
+
+指导独立核126冻结原件、10提交归档、2源快照、SDK680输出/653输入单生产文件增量、正常构建与严格签名。修前54条协议证明接受scene4后生成路由仍旧；修后121条协议的10个31-owner检查点与8次写入证明生成/手写同指6331、旧身份拒绝、新编辑/Apply/Cancel及B草稿和260非目标字段保持。共同场景准备、回滚与接受接线和3个定向GREEN已核。反馈 `04b4533d…` 经review `7f63f264…` 批准completed，失败0。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/generated-rebind-r45/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/generated-rebind-r45/audit.json) · [库读回](../../work/prototype-host-workspace-20261110/guidance-review-20261117/generated-rebind-r45/review-result.json)
+
+证据仍是正常包外公开消费/接受状态和holder定向旧事件，锁屏前台、像素、原生队列迟到事件未验。另发现公开binding revision未计owner，与现有契约不符，已登记新issue `b5ceee48…`，并保全同endpoint scene3→4、owner6301→6331但版本不变的[原件](../../work/prototype-host-workspace-20261110/guidance-review-20261117/generated-rebind-r45/binding-revision-counterexample.json)。实际增量消费尚待补证，不冒称缓存误写。原Sol6.1/max接[完整任务§105](../ai/2026-11-14-prototype-public-observation-workflow.md#shared-availability-lock-continuation-next)：先修绑定增量，再在同实例通过现成SET_LOCK核共同资格与解锁接续。不另建通用规则修改系统，不重开他线或已绿矩阵。
+
+<a id="shared-availability-lock-r46-delivery"></a>
+## 44.96 r46 公开绑定增量与卡片锁定（2026-11-17）
+
+同 key owner 6301→6331 后，原 cursor 6 在 scene 4 接受时收到 `BINDINGS`，据此重读新 owner。使用接受绑定的 owner 修复指纹，换绑结构 v1 保留，后续纯布局重排无绑定变化信号。 [任务 §106](../ai/2026-11-14-prototype-public-observation-workflow.md#shared-availability-lock-r46) · [复算](../../work/prototype-public-observation-20261114/r46-binding-changes-and-card-lock/audit.json)
+
+锁定使两份控件禁用，旧请求和当前请求按各自版本与资格具名拒绝。修复正常模板卡片快照的 `CAN_APPLY` 遗漏，汇总、动作资格和执行一致。解锁续做到业务 v9，B 的未应用草稿保留。最终 SDK `2f8003a4…`，包外 Mixed Form 严格签名 `36a9108e…`。反馈 `b5ceee48…` 与 `c71d415e…` 待独立复核。锁屏前台输入、按钮点击及画面待验。 [交付](../../work/prototype-public-observation-20261114/r46-binding-changes-and-card-lock/README.md) · [冻结](../../work/prototype-public-observation-20261114/r46-binding-changes-and-card-lock/frozen-files.json)
+
+<a id="binding-lock-r46-guidance-approved-delivery"></a>
+## 44.97 r46 独立批准与默认锁资格接续（2026-11-17）
+
+两项反馈已独立批准：`b5ceee48…` review `f3c8c869…`、`c71d415e…` review `0cbc7f59…`，均completed、失败0。指导核272冻结文件、两提交归档、新旧SDK680/653与三文件源增量、正常构建483/465/2/2及严格签名；44条旧绑定RED、131条锁汇总RED和135条最终协议独立复算。接受后BINDINGS和单卡锁CAN_APPLY均正确，解锁继续、B草稿和260非目标字段保持。[复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/binding-lock-r46/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/binding-lock-r46/audit.json) · [库状态](../../work/prototype-host-workspace-20261110/guidance-review-20261117/binding-lock-r46/review-results.json)
+
+默认owner在该链未锁，锁屏前台/画面/IME/VO和原生迟到事件仍未验。源码另提示默认锁可能未进入所有表单汇总/卡片反馈，已登记needs_evidence `3f39ae06…`，未冒称运行确认或r46回归。原Sol6.1/max接[完整任务§108](../ai/2026-11-14-prototype-public-observation-workflow.md#inherited-lock-shared-availability-next)：同一正常消费者先确认默认锁反例，属实则回共同资格修复，验证锁保草稿、解除默认锁恢复A且不绕过B独立锁。不重开已绿矩阵或他线。
+
+<a id="inherited-lock-shared-availability-r47-delivery"></a>
+## 44.98 r47 默认锁和独立卡锁的共同资格（2026-11-17）
+
+已在正常签名应用复现默认锁的执行与公开／接受投影矛盾，共同模板用默认 owner 原锁原因驱动汇总、卡片资格和默认控件。最终三个对象在默认锁下统一禁用。当前编辑、Apply、Cancel 具名拒绝；解除默认锁恢复默认及 A，B 独立锁仍拒写。A 续做到 v12，默认与 B 草稿保留。 [任务 §109](../ai/2026-11-14-prototype-public-observation-workflow.md#inherited-lock-shared-availability-r47) · [复算](../../work/prototype-public-observation-20261114/r47-default-and-card-lock/audit.json)
+
+SDK `df9dd040…`，包外 Mixed Form 严格签名 `2fca0a3b…`。反馈 `3f39ae06…` 为 `pending_review`。锁屏前台输入、业务按钮点击、像素、IME／VO 及原生队列迟到事件待验。 [交付](../../work/prototype-public-observation-20261114/r47-default-and-card-lock/README.md) · [冻结](../../work/prototype-public-observation-20261114/r47-default-and-card-lock/frozen-files.json)
+
+<a id="inherited-lock-r47-guidance-approved-delivery"></a>
+## 44.99 r47 独立批准与正常会话冷启动接续（2026-11-17）
+
+`3f39ae06…` submission `ef6c0dd8…` 经review `67375d07…` 独立批准，库读回completed、失败0。指导核257冻结文件、15证据归档、8源快照、680/653同源包和四模板输入增量、正常构建483/465/2/2及签名；159条RED和163条最终协议独立复算20操作/27次31-owner读回。当前默认锁拒绝、解除后保B卡锁与草稿、A继续到v12及252非目标字段成立。批准公开业务/accepted控件范围，锁屏前台/像素和原生迟到事件不追认。[复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/inherited-lock-r47/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/inherited-lock-r47/audit.json) · [库状态](../../work/prototype-host-workspace-20261110/guidance-review-20261117/inherited-lock-r47/review-result.json)
+
+生成多对象适配器双锁原因的前置分支另记needs_evidence `5053a0d5…`，无直接运行结果，不冒称控件或锁失效。下一完整[§111](../ai/2026-11-14-prototype-public-observation-workflow.md#mixed-work-session-continuation-next)先最小确认该线索，再以正常包外Mixed Form分别保存A/B业务会话与UI文件、冷启动并继续共同编辑。遵守既有A/B保存范围，不重复r24宿主恢复或r44–47已绿矩阵。
+
+<a id="mixed-work-session-continuation-r48-delivery"></a>
+## 44.100 r48 正常混合工作会话冷启动接续（2026-11-17）
+
+包外 Mixed Form 的 A/B 工作会话和生成界面分别保存，正常退出后的新端点读回草稿、已应用值、版本、B 选择及锁和接受结构。通过前台合成指针 Apply A，公开版本 3→4，旧版本写入具名拒绝。B 编辑并 Cancel 后通过原保护退出。 [阶段 §112](../ai/2026-11-14-prototype-public-observation-workflow.md#mixed-work-session-continuation-r48) · [交付](../../work/prototype-public-observation-20261114/r48-mixed-work-session-continuation/README.md) · [复算](../../work/prototype-public-observation-20261114/r48-mixed-work-session-continuation/audit.json)
+
+模板修复双锁原因、界面文档区公开读回和生成卡片公开版本。最终 SDK `6099d7bc…`、签名 `d4bcc2e7…`。三项 `pending_review`，IME、VoiceOver、原生迟到事件和其他平台未验。 [反馈](../../work/prototype-public-observation-20261114/r48-mixed-work-session-continuation/feedback/pending-review.json) · [冻结清单](../../work/prototype-public-observation-20261114/r48-mixed-work-session-continuation/frozen-files.json)
+
+<a id="44-101-r48-guidance-approved"></a>
+## 44.101 r48 独立批准与真实 VoiceOver 正常消费接续
+
+2026-11-17 指导独立核466冻结原件、30提交归档、14源快照，SDK680输出/653输入的四模板增量和正常483/465/2/2编译输入、25应用源及签名。74+78条协议、实际898B工作会话/684BUI文件和恢复结构正文逐字节对应；新端点/窗口/票据建立，A/B草稿/字段版本/B选择及锁保留，公开CAS新会话从0开始。最终截图与公开业务一致。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/mixed-work-session-r48/REVIEW.md) · [独立复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/mixed-work-session-r48/audit.json)
+
+双锁原因、文档区invalid_snapshot、生成提交漏推进CAS三项分别以review `5d89989f…` / `c3dc6db6…` / `be983f87…`批准；对应issue `5053a0d5…` / `0d1eefb7…` / `76ae7abe…`均读回completed/gen1/失败0。修前6次文档失败到修后6次成功；前台合成Apply后v3→4、旧v3拒绝保旧，续到7；正常退出原保存文件未变。两项定向RED与最终4个过滤通过，只按其范围解释。[库读回](../../work/prototype-host-workspace-20261110/guidance-review-20261117/mixed-work-session-r48/feedback-readback.json)
+
+下一包按[唯一任务§114](../ai/2026-11-14-prototype-public-observation-workflow.md#mixed-voiceover-normal-consumption-next)推进同一正常Mixed Form真实VoiceOver导航、读出、编辑/Apply及公开接续；复用既有AX/滚动代理，发现阻断则修原责任，不重复已绿保存/锁矩阵。r48仍非真人/VO/IME或其他平台验收。指导仅新增小型独立审阅记录，没有新构建/SDK副本或桌面操作；保留执行者原空间与正常退出边界，不清他线资源。
+
+<a id="44-102-mixed-voiceover-r49-delivery"></a>
+## 44.102 r49 Mixed Form 真实 VoiceOver 正常消费（2026-11-17）
+
+系统 VoiceOver 读出选中对象和 B 的锁原因，定位 A 手写字段后经普通系统按键输入 `490781`，再经 VoiceOver 滚动并在生成卡激活「应用」。公开入口写入 `490782` 后，VoiceOver 返回同一生成字段读出新值并激活「取消」，公共版本 7→8→9→10，两处呈现恢复到 `490781`。B 草稿、锁和其他非目标业务值通过核对。应用正常退出并自行退役端点，VoiceOver 和字幕已恢复。 [阶段 §115](../ai/2026-11-14-prototype-public-observation-workflow.md#mixed-voiceover-normal-consumption-r49) · [交付](../../work/prototype-public-observation-20261114/r49-mixed-voiceover-normal-consumption/README.md) · [复算](../../work/prototype-public-observation-20261114/r49-mixed-voiceover-normal-consumption/audit.json)
+
+修复 macOS 文本输入 AX 对象的当前字符范围读取，补齐旧包缺失的查询。最小增量沿 r48 源锁进入 SDK `239f2355…`，最终签名 `eb9fac0a…`。反馈 `c6f59fd0…` 待独立复核。真人/物理键盘、IME、原生迟到事件及其他平台未验。 [最终字幕](../../work/prototype-public-observation-20261114/r49-mixed-voiceover-normal-consumption/final/captions/36-read-fresh-generated-a_3.png) · [签名身份](../../work/prototype-public-observation-20261114/r49-mixed-voiceover-normal-consumption/build/identity.json) · [反馈](../../work/prototype-public-observation-20261114/r49-mixed-voiceover-normal-consumption/feedback/pending-review.json)
+
+<a id="44-103-r49-guidance-approved"></a>
+## 44.103 r49 独立批准与生成说明的暗色可读性接续（2026-11-17）
+
+指导独立核1200冻结原件、18外部文件、16提交归档、1源快照；SDK680/653和唯一native增量、正常483/465/2/2构建、25应用源及签名一致。73条协议、9次31-owner读回与实际VO字幕/组合键时序证明：公开草稿变为490782后VO顺序返回读新值，再Cancel使两呈现恢复490781，v7→8→9→10；其他30owner和B锁保持。旧顺序读旧值/选取器读新值、单改桥接及最终签名的原图已看。范围末尾空/越界、正常退出及VO恢复均核过。[复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/mixed-voiceover-r49/REVIEW.md) · [独立复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/mixed-voiceover-r49/audit.json)
+
+issue `c6f59fd0…` 以review `39530d155a8f41eab9fb0419c883bc25`批准，库读回completed/gen1/失败0。[库读回](../../work/prototype-host-workspace-20261110/guidance-review-20261117/mixed-voiceover-r49/feedback-readback.json) 仅涵盖这条正常单行A/B的系统VO链；attributed range属性、整数/多行、密码、IME、原生迟到事件及其他平台未扩称通过。
+
+最终暗色图另发现说明“保存后继续处理的预设”近黑难读：保存结构漏用已有主题body/note角色。已独立登记 `7a897cf13b8d46c4a493179cb3809a33`，作为当前消费/易用性项，正确角色明暗运行对照待验；无数值对比度，不称r49回归。[同版归因线索](../../work/prototype-host-workspace-20261110/guidance-review-20261117/mixed-voiceover-r49/dark-label-source-observation.json) 下一完整[§117](../ai/2026-11-14-prototype-public-observation-workflow.md#mixed-generated-theme-consumption-next)只补公开样式发现、正常角色引用、明暗与保存重开，优先无源码重建，保留已绿VO/业务矩阵。指导仅写小型复核记录与反馈，无新构建、SDK副本或桌面操作；执行者r49原空间账仍按其身份保留。
+
+<a id="44-104-mixed-generated-theme-r50-public"></a>
+## 44.104 r50 生成说明主题角色公开接续（2026-11-17）
+
+通过正常 Mixed Form 的公开样式目录发现 `mixed-workbench-note`，只为保存生成结构的说明补这一项 style。公共候选 accepted v1→v2，公开导出文件 837 B，同版正常冷重开读回原说明和样式引用。5 次 31-owner 读回一致，B 草稿和锁保持，进程正常退出自行退役端点。 [阶段 §118](../ai/2026-11-14-prototype-public-observation-workflow.md#mixed-generated-theme-consumption-r50) · [交付](../../work/prototype-public-observation-20261114/r50-mixed-generated-theme-consumption/README.md) · [复算](../../work/prototype-public-observation-20261114/r50-mixed-generated-theme-consumption/audit.json)
+
+本轮复用 r49 SDK 与签名。桌面开工锁定，实际明暗切换及修后窗口画面未验。主问题 `7a897cf1…` 已提交独立复核其公开结构、保存及冷启动范围。公开导出摘要漏列普通节点角色单独记录。 [待复核](../../work/prototype-public-observation-20261114/r50-mixed-generated-theme-consumption/feedback/pending-review.json) · [视觉收据](../../work/prototype-public-observation-20261114/r50-mixed-generated-theme-consumption/visual/receipt.json)
+
+<a id="44-105-r50-guidance-partial"></a>
+## 44.105 r50 独立复核与共同样式文档接续（2026-11-17）
+
+指导核75冻结原件、8外部文件、13提交证据/归档、1写集文件；82条原协议、5次31-owner完整业务字段逐行一致。只新增note角色，导出837B文件hash `f4e2a0de…`与回执一致，冷启动正文除协议头外逐字节相同；B选择、锁及草稿保持，三进程exit0并自行撤销端点，原输入文件不变。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/generated-theme-r50/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/generated-theme-r50/audit.json)
+
+公开声明/保存成果认可。实际明暗和修后窗口仍因锁屏未验，issue `7a897cf1…`经review `0a4dd65f…`退回补验，`repair_failed=false`，rework/gen1/失败0；不把有限公开读回当实际可读性completed，也不重开已批准r49 VO。[状态读回](../../work/prototype-host-workspace-20261110/guidance-review-20261117/generated-theme-r50/feedback-readback.json)
+
+独立核实新issue `f2f2ceb2…`：Python与仓颉均漏采普通node样式依赖；安装旧parser接受遗漏摘要，补正确styles而不改structure SHA就具名mismatch。追加 `10db0c91…` 建议共同修复，最终服务端缺样式仍有拒绝守卫，非授权绕过结论。下一完整[§120](../ai/2026-11-14-prototype-public-observation-workflow.md#portable-style-requirements-and-theme-next)补两端完整推导、精确legacy兼容、真实目录预检和正常同源消费；桌面可用时仅补剩余明暗画面。指导无新构建或窗口/SDK副本，当前新增仅小型审阅记录；r50空间与退出事实原样保留。
+
+<a id="44-106-portable-style-and-theme-r51"></a>
+## 44.106 r51 样式文档互读和 r50 明暗验收（2026-11-17）
+
+Python 与仓颉完整导出命名样式，精确兼容已发行旧摘要。公开导入对确定缺名以及目录不可知具名拒绝。正常签名包启动 r50 旧文件，公开候选 v2→v3 接受，Python 导出的完整文件冷重开，窗口保存反向由 Python 读回。三份结构相同，6 次 31-owner 原始读回一致，B 选择与独立锁保持，退出后端点清理通过。 [阶段 §121](../ai/2026-11-14-prototype-public-observation-workflow.md#portable-style-requirements-and-theme-r51) · [交付](../../work/prototype-public-observation-20261114/r51-portable-style-requirements-and-theme/README.md) · [复算](../../work/prototype-public-observation-20261114/r51-portable-style-requirements-and-theme/audit.json)
+
+r50 同一文件用批准包明暗往返、冷重开实看可读。新 SDK `207457ad…`、签名 `83e4892f…`，待独立复核两项 `f2f2ceb2…`、`7a897cf1…`，失败 0。 [暗色](../../work/prototype-public-observation-20261114/r51-portable-style-requirements-and-theme/visual/first/dark.png) · [视觉收据](../../work/prototype-public-observation-20261114/r51-portable-style-requirements-and-theme/visual/receipt.json) · [同源身份](../../work/prototype-public-observation-20261114/r51-portable-style-requirements-and-theme/build/identity.json)
+
+<a id="44-107-r51-guidance-approved"></a>
+## 44.107 r51 独立批准、指导接续与系统输入下一包（2026-11-17）
+
+新指导 `01a1e807-5800-7b31-8021-b6c466972b7d` 接续旧聊天 Bad Request 停点。独立核 157 冻结原件、13 外部文件、26 提交归档/6 源快照、680 SDK 输出和正常构建 483/465/2/2，严格签名实物 `83e4892f…` 匹配。70 原协议的 6 次 31-owner 业务/版本相同，预检未提交，真实结构 v2→3 接受；三份文件结构逐字节一致，三张明暗/冷开原图可读。原 r49 视觉与 r51 文件互读身份分开，四次退出自清。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/portable-style-r51/REVIEW.md) · [复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/portable-style-r51/audit.json)
+
+共同文档 `f2f2ceb2…` 经 review `0357b74e…`、可读性 `7a897cf1…` 经 review `a159c7db…` 批准；库读回 completed/gen1、completed/gen2，失败均0。[读回](../../work/prototype-host-workspace-20261110/guidance-review-20261117/portable-style-r51/feedback-readback.json) 本次未重编/启动GUI或修改生产源码；新增为审查与文档，空间账见[收尾](../../work/prototype-host-workspace-20261110/guidance-review-20261117/portable-style-r51/space.json)。
+
+下一完整 [§123](../ai/2026-11-14-prototype-public-observation-workflow.md#system-ime-public-write-next) 验证系统拼音组字中公开写同一 owner、旧事务安全结算与恢复、同焦点新中文及 Apply，并在确认缺陷时修正确归属；已有 r30/r31 的组字只读/结束后写证据复用。原 Sol 6.1/max 执行，用户再次授权执行者及指导按需使用6.1 Sol/Terra/Luna，数量/分工/档位自定。**后续只回传新指导，旧 `01a1b890…` 不再接收交付。** 确认的框架缺陷继续修，不以轮数多为跳过理由；未实证问题、工具故障和应用使用遗漏先分清责任。
+
+<a id="44-108-system-ime-public-write-r52"></a>
+## 44.108 r52 正常系统组字中公开写与接续（2026-11-17）
+
+r51 签名正常 Mixed Form 实测 Apple 简体拼音 marked 中 A/6301 同 owner 双 CAS，过期具名拒绝，现行 v2→3 接受 `公🙂新`。旧组合取消，原焦点 UTF-16 `4:4` 恢复，新组合提交「你好」一次后 v4、UTF-16 `6:6`，实际生成卡应用后 v5、draft/applied 4/4。手写和生成公开投影一致，B 与非 A 业务保护通过。 [阶段 §124](../ai/2026-11-14-prototype-public-observation-workflow.md#system-ime-public-write-r52) · [交付](../../work/prototype-public-observation-20261114/r52-system-ime-public-write/README.md) · [复算](../../work/prototype-public-observation-20261114/r52-system-ime-public-write/audit.json) · [最终窗口](../../work/prototype-public-observation-20261114/r52-system-ime-public-write/approved-run/final-window.png)
+
+同版 SDK 独立只读探针确认 `hao`、源版本 2、旧字节 `10:10`、组合 ID 1/token -1 与同绑定，在新中文提交后仍可读取。正常消费者尚无 UI/协作协议取回入口，独立候选浮窗未可靠观察。两实例正常关闭并自行退役端点，原输入源已恢复。此路径未发现框架安全缺陷，生产源码零改动。待新指导独立复核。 [SDK 证据](../../work/prototype-public-observation-20261114/r52-system-ime-public-write/probe-run/app.log) · [退役](../../work/prototype-public-observation-20261114/r52-system-ime-public-write/setup/retirement.json) · [冻结清单](../../work/prototype-public-observation-20261114/r52-system-ime-public-write/frozen-files.json)
+
+<a id="44-109-r52-guidance-reviewed"></a>
+## 44.109 r52 独立复核与正常恢复处理接续（2026-11-17）
+
+独立核 122 冻结原件、26 外部文件、457 SDK 构建输入与 465 prepared sources 的最小探针差异；正常签名实物通过，探针从补丁重建源码与记录相符，退役二进制不冒称再验签。64/62 条原协议复算一致，两张原图已实看。认可真实系统拼音 marked 中同 owner 公开写、旧组合一次取消、原焦点新中文一次提交与生成卡 Apply、非目标保护及退出自清；同绑定 SDK 读回旧 `hao` 成立。[复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/system-ime-r52/REVIEW.md) · [独立核验](../../work/prototype-host-workspace-20261110/guidance-review-20261117/system-ime-r52/identity-audit.json) · [原件复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/system-ime-r52/recomputed-originals.json)
+
+正常 UI/公开草稿取回和放弃、跨解绑/关闭尚未完成，§123 此部分继续；不是已发现的框架丢稿，不计生产修复失败。接入能力 issue `84506ea9e44a4177bcefb10ae2d04cb3` 初始 unclaimed/gen0/失败0，复用既有会话基础和 range_text 示例，最小共同接入由[下一完整 §126](../ai/2026-11-14-prototype-public-observation-workflow.md#normal-composition-recovery-next)落实：人机同源发现/处理、当前版本的新编辑、失败保留/成功不重复、明确生命周期。[反馈](../../work/prototype-host-workspace-20261110/guidance-review-20261117/system-ime-r52/recovery-feedback-readback.json)
+
+原 Sol 6.1/max 执行，指导和执行者均可按用户授权选用 6.1 Sol/Terra/Luna 及档位。集中回传仍只到新指导 `01a1e807-5800-7b31-8021-b6c466972b7d`。本次仅文档/复核/反馈，无生产改动、构建或桌面操作；旧绿线按身份复用，空间账见[收尾](../../work/prototype-host-workspace-20261110/guidance-review-20261117/system-ime-r52/space.json)。
+
+<a id="44-110-normal-composition-recovery-r53"></a>
+## 44.110 r53 人机共同处理输入法恢复草稿（2026-11-17）
+
+正常 Mixed Form 通过共享 SDK 绑定把被外部中断的组字交给原 owner 的恢复记录。窗口与授权客户端使用同一取回及放弃操作。实际人端先见 `hao` 和旧来源，续写中文，拒绝过期版本并重读后取回、Apply，手写/生成同 owner。公开端实测两份同号草稿完整身份不同、切到 B 后在 A 当前末尾追加、拒绝与剩余记录保留、B 锁和草稿保持。独立正常关闭链验证未处理时窗口拒绝关闭，显式放弃后退出并自行退役端点。 [阶段 §127](../ai/2026-11-14-prototype-public-observation-workflow.md#normal-composition-recovery-r53) · [交付](../../work/prototype-public-observation-20261114/r53-normal-composition-recovery/README.md) · [复算](../../work/prototype-public-observation-20261114/r53-normal-composition-recovery/audit.json)
+
+共同/应用定向各 7 项通过，SDK `966c1600…`、签名 `b73afb7f…`，反馈 `84506ea9…` 失败累计 2，交新指导独立复核。边界含前两条驱动中止、第三条正常退出，以及真人物理键盘、候选浮窗、迟到注入和他平台未验。 [具体边界](../../work/prototype-public-observation-20261114/r53-normal-composition-recovery/README.md#最终正常签名包实测) · [构建身份](../../work/prototype-public-observation-20261114/r53-normal-composition-recovery/source/verified-export-and-build.json) · [冻结](../../work/prototype-public-observation-20261114/r53-normal-composition-recovery/frozen-files.json)
+
+<a id="44-111-r53-guidance-rework"></a>
+## 44.111 r53 正常链认可、公共容量契约返工与接续（2026-11-17）
+
+指导核 370 冻结原件、20 外部文件、12 提交归档、9 源快照、681 SDK 输出/654 锁输入的 7 项增量及正常 484/466/2/2 构建、签名实物。83/85/62 条协议复算一致，三张原图已实看；人端取回/Apply、B 选中时公开只写原 A、拒绝保留及第三条正常关闭认可。前两条驱动终止的原件及原两次实修失败保留。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/normal-recovery-r53/REVIEW.md) · [独立身份](../../work/prototype-host-workspace-20261110/guidance-review-20261117/normal-recovery-r53/identity-audit.json)
+
+新 receiver 无完整预留/释放协议，多会话共享有界池的公开承诺不能完整履约；当前单窗口运行未证丢稿，不能混称。submission `8c1fdaea…` 经 review `2e380408…` 退回，issue `84506ea9…` 读回 needs_guidance/gen1/失败3；指导给出有根因依据的显式容量凭据方案，经 guide `47b35333…` 恢复 unclaimed，失败不清零。[源码反例](../../work/prototype-host-workspace-20261110/guidance-review-20261117/normal-recovery-r53/CAPACITY_CONTRACT.md) · [指导回执](../../work/prototype-host-workspace-20261110/guidance-review-20261117/normal-recovery-r53/guide-result.json)
+
+下一完整 [§129](../ai/2026-11-14-prototype-public-observation-workflow.md#composition-recovery-reservation-next) 固化双会话争一槽反例，完成预留/一次释放或转交，再做正常恢复处理后继续输入与退出；同时有界区分 r53 合成 m 的未归因片段。复用已绿恢复操作、r49 VO 等，不扩大恢复矩阵。原 Sol 6.1/max 按用户授权调用子代理，只回新指导 `01a1e807-5800-7b31-8021-b6c466972b7d`。指导本次无生产改动、构建或桌面操作，空间见[记录](../../work/prototype-host-workspace-20261110/guidance-review-20261117/normal-recovery-r53/space.json)。
+
+<a id="44-112-composition-recovery-reservation-r54"></a>
+## 44.112 r54 组字恢复槽与正常续写（2026-11-17）
+
+公共 Preview 接收方在组字准入时预留凭据，由会话真实终态归还或转交一次。Mixed Form 使用同一窗口池，两个会话争最后一槽的仓颉 RED 在最终候选转绿；共同 14 项与应用 7 项通过。基于 r53 源锁的 SDK `7b836088…` 已在包外正常签名 Mixed Form `ad603c51…` 接通。[阶段 §130](../ai/2026-11-14-prototype-public-observation-workflow.md#composition-recovery-reservation-r54) · [交付](../../work/prototype-public-observation-20261114/r54-composition-recovery-reservation/README.md)
+
+同进程完成系统拼音中公开写、窗口取回、Apply、原字段继续输入并正常退出自清。首笔 `m` 的键盘窗口、Apple 拼音和 AppKit marked 回执齐全，随后提交「妈妈」一次。已核对业务版本、手写/生成字段、B 锁和真实画面。r53 首笔 `m` 的历史原因仍未确定。原反馈 `84506ea9…` 第 2 代、失败累计 3，交新指导独立复核。[原协议复算](../../work/prototype-public-observation-20261114/r54-composition-recovery-reservation/audit.json) · [构建](../../work/prototype-public-observation-20261114/r54-composition-recovery-reservation/source/verified-export-and-build.json) · [冻结](../../work/prototype-public-observation-20261114/r54-composition-recovery-reservation/frozen-files.json)
+
+<a id="44-113-r54-guidance-approved"></a>
+## 44.113 r54 独立批准与普通滚动性能接续（2026-11-17）
+
+指导核158阶段/46外部原件、12提交归档/6源快照、681/654同源SDK及四输入增量、484/466/2/2正常构建和签名。共享池最后一槽真实仓颉RED转绿，非重入接收方单次预约/归还/转交成立；95原协议复算、AppKit首m回执与两张实际图证明同进程恢复/Apply后再输「妈妈」一次、非目标保持、正常退出自清。[复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/recovery-reservation-r54/REVIEW.md) · [身份](../../work/prototype-host-workspace-20261110/guidance-review-20261117/recovery-reservation-r54/identity-audit.json)
+
+`84506ea9…` submission `6f29e2dd…` 经 review `28745f0a…` 批准，库读回 completed/gen2/失败3。回调同步重入所属session未纳入支持范围，另记needs_evidence `2c9d322d…` 做有限契约/防误用接续，非正常消费已证故障，关联失败历史不清零。[读回](../../work/prototype-host-workspace-20261110/guidance-review-20261117/recovery-reservation-r54/feedback-readback.json) · [回调边界](../../work/prototype-host-workspace-20261110/guidance-review-20261117/recovery-reservation-r54/CALLBACK_SCOPE.md)
+
+下一完整[§132](../ai/2026-11-14-prototype-public-observation-workflow.md#normal-scroll-presentation-resource-next)以已批准r54正常Mixed Form 30卡为唯一消费者，补前台系统滚轮、实际呈现与资源收敛，有反例才修正确责任。r43锁屏/双读口径按原范围保留；旧Home负载未定位，不用Mixed结果替代其验收。停止扩大恢复/VO矩阵，原Sol执行及子代理授权不变，只回新指导。指导无新构建/生产改动/桌面操作，空间见[记录](../../work/prototype-host-workspace-20261110/guidance-review-20261117/recovery-reservation-r54/space.json)。
+<a id="44-114-normal-scroll-presentation-resource-r55"></a>
+## 44.114 r55 普通集合滚动、呈现与资源（2026-11-17）
+
+r54 正常签名 30 卡三段前台系统滚轮，66 笔均接受，63 笔可关联对应帧的屏幕呈现时间，p95 37.81 ms。每段休息后首笔的时间戳为 0，独立单笔后窗口实际移到 77 点。活动测得单核 22.6%–25.4%，RSS 峰值 163.7 MiB、静置约 144 MiB，正常选择 A 后应用、B 保持、退出自清。已实看窗口和复算原协议。[阶段 §133](../ai/2026-11-14-prototype-public-observation-workflow.md#normal-scroll-presentation-resource-r55) · [交付](../../work/prototype-public-observation-20261114/r55-normal-scroll-presentation-resource/README.md)
+
+恢复回调的直接重入已有两个仓颉 RED/GREEN，应用共池通过。最终 SDK `eb820bb9…`、签名 `0f0fc6e6…` 的默认正常短链通过，回调反馈 `2c9d322d…` 交新指导复核。报告保留零时间戳、原 Home 边界和历史失败。 [正常构建](../../work/prototype-public-observation-20261114/r55-normal-scroll-presentation-resource/source/verified.json) · [冻结](../../work/prototype-public-observation-20261114/r55-normal-scroll-presentation-resource/frozen-files.json)
+
+<a id="44-115-r55-guidance-approved"></a>
+## 44.115 r55 独立批准与真实模型界面创作接续（2026-11-17）
+
+指导核261冻结/36外部文件、9提交归档/2源快照、681/654同源SDK及单一输入变化、484/466/2/2正常构建、468核心归档/494应用输入，两版严格验签通过。回调两条真实RED转绿、串行非重入契约与有限防误用成立；`2c9d322d…` submission `1d6d1a79…` 经 review `fba3c924…` 批准completed/gen1/失败0，原容量仍completed/gen2/失败3。201/47条协议重算正常滚动/Apply、非目标保护和退出自清。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/normal-scroll-r55/REVIEW.md) · [身份](../../work/prototype-host-workspace-20261110/guidance-review-20261117/normal-scroll-r55/identity-audit.json) · [库读回](../../work/prototype-host-workspace-20261110/guidance-review-20261117/normal-scroll-r55/feedback-readback.json)
+
+r54签名的66正式滚轮均接受，63个非零呈现样本p95为37.814ms，起点为AppKit命中路由；3个零时间另列，不能给全部66笔同一分布。孤立单笔窗口后来更新不补正式缺值。诊断开启的CPU/资源仅支持有限静置回落，未证渲染根因、全框架性能或Home修复；r55候选只有默认配置正常短链，性能不移植。[独立性能口径](../../work/prototype-host-workspace-20261110/guidance-review-20261117/normal-scroll-r55/PERFORMANCE_REVIEW.md)
+
+下一完整[§135](../ai/2026-11-14-prototype-public-observation-workflow.md#real-model-generated-layout-next)由原Sol6.1/max接续：新上下文真实模型从公开目录创作一次生成布局，保留活草稿与原owner，电脑工具从新生成控件继续编辑/Apply，模型读回，然后正常保存/重开。复用r36–37首用、r44–45结构/绑定及r48–51文档能力，发现可复用障碍才修，不扩输入/零值诊断矩阵。指导及执行者继续可按需调Sol/Terra/Luna原生子代理；整包只回新指导 `01a1e807…`。本次指导无生产修改/构建/GUI操作，容量见[记录](../../work/prototype-host-workspace-20261110/guidance-review-20261117/normal-scroll-r55/space.json)。
+
+<a id="44-116-real-model-generated-layout-r56"></a>
+## 44.116 r56 真实模型生成布局与正常窗口接续（2026-11-17）
+
+无本任务历史的 6.1 Sol/high 在原 r55 公共入口创作 A 的两组编辑控件，保留首投拒绝，第二票候选成功接受与精确读回。原草稿、手写焦点/选区和 B 锁保持。实际系统输入在生成同一 owner 的字段续写并从生成区应用，同一模型公开读到新值和动作状态。用正常窗口保存两份文档，重开后恢复布局、业务与锁，生成按钮仍可执行。两次正式退出自清，深滚动脏稿守卫未验证通过，布局可用性观察与其独立登记。[阶段 §136](../ai/2026-11-14-prototype-public-observation-workflow.md#real-model-generated-layout-r56) · [交付与边界](../../work/prototype-public-observation-20261114/r56-real-model-generated-layout/README.md)
+
+编辑器必填 `presentation` 预检及指南随 SDK `21565e90…` 交独立复核 `850a93cf…`，真实创作使用原 SDK `eb820bb9…`；签名 `0f0fc6e6…` 一致。定向 RED/GREEN 与 172 项测试、已存结构上的同签名客户端验证、普通构建检查和严格验签通过。新指导负责独立复核和接续。[反馈](../../work/prototype-public-observation-20261114/r56-real-model-generated-layout/feedback/final-readback.json) · [冻结](../../work/prototype-public-observation-20261114/r56-real-model-generated-layout/frozen-files.json)
+
+<a id="44-117-r56-guidance-approved"></a>
+## 44.117 r56 独立批准与可逆改版、安全退出接续（2026-11-17）
+
+545阶段/32外部文件、18提交归档/3源快照、681/654同源SDK、484/466/2/2正常构建及严格签名已核。47/62/8/32条原协议复算、原始结构与保存文档对照、两张实际图支持真实模型创作、人端续写/应用、同模型读回及正常保存重开。缺项预检符合服务端契约，`850a93cf…` submission `fa6a921d…` 经review `0dbd702a…` 批准completed/gen1/失败0。创作属r55 SDK `eb820bb9…`，修后预检SDK `21565e90…` 与其边界分开。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/real-model-layout-r56/REVIEW.md) · [身份](../../work/prototype-host-workspace-20261110/guidance-review-20261117/real-model-layout-r56/identity-audit.json) · [反馈读回](../../work/prototype-host-workspace-20261110/guidance-review-20261117/real-model-layout-r56/feedback-readback.json)
+
+深滚动脏稿关闭是真实阻断，`acf6c959…` 首选修模板将业务守卫挂在滚动内容内的接入，复用既有视口外UI守卫；不能用干净关闭追认或猜改AX。`46d75054…` 的重复标签、未采用已有主题角色可由作者候选修订，空投影高度与全局默认样式边界保留。[独立归属](../../work/prototype-host-workspace-20261110/guidance-review-20261117/real-model-layout-r56/GUARD_LAYOUT_REVIEW.md)
+
+下一完整[§138](../ai/2026-11-14-prototype-public-observation-workflow.md#reversible-layout-safe-close-next)由原Sol6.1/max接续：模型有限改版，窗口撤销、公开重做，原草稿/owner保持，再续写、深滚动关闭取消和保存退出。使用已有历史、主题与守卫编排，不新建状态机/模态/默认隐藏规则。指导及执行者按需用Sol/Terra/Luna原生子代理，集中报告只给新指导 `01a1e807…`。本次指导无生产修改/构建/GUI操作，空间见[收尾](../../work/prototype-host-workspace-20261110/guidance-review-20261117/real-model-layout-r56/space.json)。
+
+<a id="44-118-reversible-layout-safe-close-r57"></a>
+## 44.118 r57 可逆生成界面与深滚动安全退出（2026-11-17）
+
+正常签名 Mixed Form 的实际模型用已有主题角色修订卡片 A，移除重复「份数」并保留输入、动作、错误和限制绑定。窗口撤销还原旧内容，以新基线公开重做恢复原候选，两个动作保住活草稿与业务。生成字段续写并只保存界面后，偏移 452 点的工作会话守卫完整可见，取消后仍能编辑，按明确保存退出为 0、自清。磁盘保留 A 草稿 v6、原已应用 v3 及 B 锁。保留首程驱动断言和第二程重做忙拒绝原件。[阶段 §139](../ai/2026-11-14-prototype-public-observation-workflow.md#reversible-layout-safe-close-r57) · [交付与证据](../../work/prototype-public-observation-20261114/r57-reversible-layout-safe-close/README.md)
+
+同源 SDK `4153459c…`、签名 `f21a26b5…`，旧几何 RED、当前同代几何与窗口测试通过。工作会话守卫 `acf6c959…`、有限作者修订 `46d75054…` 交新指导独立复核。空投影当前留白保留，旧性能和平台范围各按原证据。[反馈读回](../../work/prototype-public-observation-20261114/r57-reversible-layout-safe-close/feedback/final-readback.json) · [冻结](../../work/prototype-public-observation-20261114/r57-reversible-layout-safe-close/frozen-files.json)
+
+<a id="44-119-r57-guidance-approved"></a>
+## 44.119 r57 独立批准与规则集共同校验接续（2026-11-17）
+
+指导核 453/40 原件、两份各20归档及3/1源快照、681/654 SDK、484/466/2/2正常构建与严格签名，复算156条协议和实际保存字节，实看作者改版与关闭守卫。`acf6c959…` 经review `93ce132a…`、`46d75054…` 经review `e1176e45…`，均completed/gen1/失败0。可逆界面操作保业务，深滚动守卫可见、实际取消续写和明确保存正常退出成立；放弃、双脏顺序运行与其他平台不扩验。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/reversible-layout-r57/REVIEW.md) · [身份](../../work/prototype-host-workspace-20261110/guidance-review-20261117/reversible-layout-r57/identity-audit.json) · [库读回](../../work/prototype-host-workspace-20261110/guidance-review-20261117/reversible-layout-r57/feedback-readback.json)
+
+模板守卫接入缺陷、有限作者主题修订和验收驱动/忙拒绝分开，两个失败进程原件保留。r54缺值、Home、空投影和原容量失败史不清零。技术取舍不再追加打印表单矩阵；已有第二领域和新增字段证据复用，下一整包[§141](../ai/2026-11-14-prototype-public-observation-workflow.md#rules-owner-validation-next)接现有 Rules：正常手写空草稿、生成及公开资格与 owner 拒绝核对，确认差异后收回同一业务判据，再生成控件修正、Apply、保存退出。`8107073d…` 是待运行确认的新静态线索，尚非已确认内核缺陷。[取舍与原证](../../work/prototype-host-workspace-20261110/guidance-review-20261117/reversible-layout-r57/RULES_NEXT_EVIDENCE.md)
+
+原执行 Sol6.1/max 继续；指导及执行者按需调用 Sol/Terra/Luna 原生子代理，整包只回新指导 `01a1e807…`。本次指导只改本任务、主交付和 ACTIVE E，无生产改动/构建/桌面操作，空间见[记录](../../work/prototype-host-workspace-20261110/guidance-review-20261117/reversible-layout-r57/space.json)。
+
+<a id="44-120-rules-owner-validation-r58"></a>
+## 44.120 r58 Rules 共同草稿资格与正常保存（2026-11-17）
+
+真实 r57 Rules 基线中，手写空保留天数令同一 owner 的生成 Apply 仍可用，当前 CAS 则拒绝并保稿。领域修复复用同一校验供资格及最终写入。正式签名下生成资格和必填一致，现成生成预设与 Apply 将规则 2 保留天数由 7 改到 90，公开、窗口、私有落盘一致，另一个记录保持。界面临时挂载明确放弃，正常退出自清。原夹具当前为 DS51 后写版本，保留来源和驱动失败原件。[阶段 §142](../ai/2026-11-14-prototype-public-observation-workflow.md#rules-owner-validation-r58) · [交付](../../work/prototype-public-observation-20261114/r58-rules-owner-validation/README.md)
+
+SDK `ee1cd7eb…`、签名 `c98fe622…`，25 项领域测试、正常构建和严格验签通过，反馈 `8107073d…` 待独立复核。复用单一 Rules 构建目录，净增约 242 MiB 含两签名，证据约 7.4 MiB，回收暂存约 88.6 MiB，宿主余约 163 GiB。[反馈](../../work/prototype-public-observation-20261114/r58-rules-owner-validation/feedback/final-readback.json) · [空间](../../work/prototype-public-observation-20261114/r58-rules-owner-validation/disk.json) · [冻结](../../work/prototype-public-observation-20261114/r58-rules-owner-validation/frozen-files.json)
+
+<a id="44-121-r58-guidance-approved"></a>
+## 44.121 r58 独立批准与普通窗口协作寿命接续（2026-11-17）
+
+220/40 原件、25归档/4源快照、681/654 SDK、491/471/2/2普通构建和两签名已独立核验。原22/50协议及实际AX、同PID连续链、文件唯一7→90变化、正常退出自清支持有限验收。领域同锁校验与原CAS/错误发布/长度规则复核无阻断，`8107073d…` 经review `48474271…` completed/gen1/失败0。[复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/rules-owner-validation-r58/REVIEW.md) · [身份及原协议](../../work/prototype-host-workspace-20261110/guidance-review-20261117/rules-owner-validation-r58/identity-audit.json) · [反馈读回](../../work/prototype-host-workspace-20261110/guidance-review-20261117/rules-owner-validation-r58/feedback-readback.json)
+
+现有多实例OWNER读取歧义 `3e120772…`、Rules富表单公开反馈未接 `7c903b20…` 分别登记未认领，不追认完成或自动并入下一包。表单簇按现有正常证据收口；下一完整[§144](../ai/2026-11-14-prototype-public-observation-workflow.md#document-connection-lifecycle-next)转普通共享文档窗口：实际结束协作、同窗本地续写、明确以新凭据恢复、旧凭据拒绝及正常保存退出。复用已验transport/CLI生命周期与Host泵送，补当前正常窗口入口，H4仍暂停。[公开边界](../../work/prototype-host-workspace-20261110/guidance-review-20261117/rules-owner-validation-r58/PUBLIC_READ_LIMITS.md) · [下一消费源身份](../../work/prototype-host-workspace-20261110/guidance-review-20261117/rules-owner-validation-r58/next-window-identity.json)
+
+原Sol6.1/max执行，双方按需使用Sol/Terra/Luna原生子代理，只回新指导 `01a1e807…`。本次指导无生产修改、构建或桌面操作，仅更新现有任务/主交付/ACTIVE E及复核证据；空间见[记录](../../work/prototype-host-workspace-20261110/guidance-review-20261117/rules-owner-validation-r58/space.json)。
+
+<a id="44-122-document-connection-lifecycle-r59"></a>
+## 44.122 r59 普通文档窗口协作生命周期（2026-11-17）
+
+窗口结束协作后旧端点退役，原文档和选区保留，人实际续写并保存。同窗重新授权后 B 首笔无额外输入，旧凭据向新端点读写均被拒绝。B 用当前正文版本写入并继续本地编辑，活文档开关增删 B 的动态范围，最终字节一致且正常退出自清。复用同一 connection、workspace 和 Host 调度。SDK `83738c45…`、正常签名 `c251498f…`，本轮保留约 314 MiB，计量已回收约 302 MiB。执行自验完成，待独立复核。[§145](../ai/2026-11-14-prototype-public-observation-workflow.md#document-connection-lifecycle-r59) · [交付与原件](../../work/prototype-public-observation-20261114/r59-document-connection-lifecycle/README.md)
+
+签名正常窗口和实际 Document 菜单两条入口均已结算。旧标准测试首帧刷新断言失败原件保留，文件绑定用例、无连接模式与启动失败清理通过。另在 r58 基线复现脏稿明确放弃后守卫重现，反馈 `4c211a47…` 未认领。本轮正常保存退出链通过，验收限 macOS 单窗短文档。[测试与失败原件](../../work/prototype-public-observation-20261114/r59-document-connection-lifecycle/README.md#回归与留存) · [反馈](../../work/prototype-public-observation-20261114/r59-document-connection-lifecycle/feedback/readback.json)
+
+<a id="44-123-r59-guidance-approved"></a>
+## 44.123 r59 独立批准与可靠放弃关闭接续（2026-11-17）
+
+正常单窗协作生命周期按范围批准。681/654 SDK、461/443/2普通闭包和两签名已核，安装 `83738c45…` 比实际编译 `0a936bca…` 只改README，候选Mach-O `6637f818…`/CDHash `c251498f…` 分列。独立解析36回复、同一窗口/stream、旧端点和旧凭据拒绝、新授权资源增删，按真实CAS字节独立计算最终33B，实际保存/退出自清对应。[复核](../../work/prototype-host-workspace-20261110/guidance-review-20261117/document-connection-r59/REVIEW.md) · [独立原件复算](../../work/prototype-host-workspace-20261110/guidance-review-20261117/document-connection-r59/identity-audit.json)
+
+只追加一次旧main同filter测试对照，两个472输入归档唯main不同、其余471及用例正文一致；同源native诊断142行归一化一致，archive字节不同。旧版与候选均同点在首帧refresh失败，未进入菜单/Undo/关闭；保未通过，另记测试前提 `d4089eca…`，不当新授权回归。[独立对照](../../work/prototype-host-workspace-20261110/guidance-review-20261117/document-connection-r59/test-comparison-audit.json) · [追加原件](../../work/prototype-public-observation-20261114/r59-document-connection-lifecycle/regression/r58-command-menu-baseline/README.md)
+
+下一完整[§147](../ai/2026-11-14-prototype-public-observation-workflow.md#document-safe-discard-next)接已证旧放弃关闭缺陷 `4c211a47…`：复用实际关闭完成回调，保持同版本决定跨安全重检、新正文版本重拦；正常取消续写、一次明确放弃退出且文件不写。同时恢复该标准测试真实业务覆盖，不删断言刷绿。[归因与有限方案](../../work/prototype-host-workspace-20261110/guidance-review-20261117/document-connection-r59/DISCARD_CLOSE_ANALYSIS.md)
+
+原Sol6.1/max继续，双方按需用Sol/Terra/Luna原生子代理，只回新指导 `01a1e807…`。指导无生产改动/构建/桌面操作；旧平台、Rules公开边界和H4暂停均保持。指导空间见[记录](../../work/prototype-host-workspace-20261110/guidance-review-20261117/document-connection-r59/space.json)，执行者原314MiB及基线补证49.7MiB保留按各原件范围，不算本指导复制。
+
+<a id="44-124-document-safe-discard-r60"></a>
+## 44.124 r60 普通文档取消续写与可靠放弃（2026-11-17）
+
+正常签名同窗公开改到 v1 后取消关闭，保留正文和版本并续写到 v2。一次明确放弃后正常退出、自清端点，绑定文件字节与元数据一致。按版本放弃决定保留到实际关闭提交，测试覆盖同版本重检、新版本重拦、取消及提交清理。既有标准命令菜单测试恢复首帧接受、刷新、菜单、Undo 与关闭覆盖。SDK `34eb1b70…`、签名 `cf8fdb2c…`，`4c211a47…` 和 `d4089eca…` 各待独立复核。验收范围为 macOS 单窗短文档。[§148](../ai/2026-11-14-prototype-public-observation-workflow.md#document-safe-discard-r60) · [交付及原件](../../work/prototype-public-observation-20261114/r60-document-safe-discard/README.md) · [复核读回](../../work/prototype-public-observation-20261114/r60-document-safe-discard/feedback/readback.json)
+
+<a id="44-125-r60-guidance-approved"></a>
+## 44.125 r60 独立批准与公开多行生成接续（2026-11-18）
+
+批准r60原范围。指导核681/654 SDK、461/443/2正常闭包和签名Mach-O `f7735a50…`/CDHash `cf8fdb2c…`；两份472输入归档只有main和菜单包装不同。独立从13回复算出29→37B，取消仍37B/v1，续写为38B/v2；同PID/窗口/stream，一次实际放弃后commit/exit0、自清、原29B文件及元数据不变。controller新稿保护、取消/commit和标准菜单实际业务断言成立。`4c211a47…` review `9f9fecef…`、`d4089eca…` review `4034cc1e…`均completed/gen1/失败0。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261118/document-safe-discard-r60/REVIEW.md) · [原件复算](../../work/prototype-host-workspace-20261110/guidance-review-20261118/document-safe-discard-r60/independent-audit.json) · [状态读回](../../work/prototype-host-workspace-20261110/guidance-review-20261118/document-safe-discard-r60/feedback-readback.json)
+
+本轮修的是消费者生命周期接入和测试就绪前提，共同Host/native未改。旧菜单失败、文件上限exit25、AX取消回执误判保留；新通过不回写旧原件，不宣称新增系统菜单/IME/多窗/平台验收。执行保留约122.4MiB、计量释放约237.2MiB按原报告范围；指导只读核证据及更新三份文档，空间见[记录](../../work/prototype-host-workspace-20261110/guidance-review-20261118/document-safe-discard-r60/space.json)。
+
+下一[完整包§150](../ai/2026-11-14-prototype-public-observation-workflow.md#generated-multiline-next)转向人/AI组件能力对等：复用已有多行leaf与普通任务板唯一notes，让公开catalog发现/生成短多行文本，真实输入、公开SET_NOTES、同key布局修改与继续编辑保持同一owner。首选textInput显式multiline属性，核两条provider/feedback挂载、实际kind映射与迟到事件；不新造业务状态/编辑器。先交普通生成节点，definition slot保现有支持，Rules两项及H4暂停不改。原Sol6.1/max继续，双方按需用Sol/Terra/Luna原生子代理，只回新指导，不回旧线程。
+
+<a id="44-126-generated-multiline-notes-r61"></a>
+## 44.126 r61 普通生成多行备注与同键续写（2026-11-18）
+
+普通 `textInput.multiline` 可发现、默认 false，复用已有多行控件和同一任务 notes owner。定向覆盖标签/权限/校验、旧 kind 的输入与焦点、范围整值去重。gpt-6.1-sol 在正常签名任务板从实时目录生成，同窗系统键入两行、公开 CAS、同键重排后继续键入，版本精确读回，201 Rune 拒绝、默认单行正控和退出自清通过。SDK `473393e6…`、CDHash `01284b63…`，待独立复核 `47d1f6d9…`，初始预置候选拒绝另记 `7cb190a6…`。保留四次启动和同窗测试驱动续验原件。[§151](../ai/2026-11-14-prototype-public-observation-workflow.md#generated-multiline-notes-r61) · [完整交付](../../work/prototype-public-observation-20261114/r61-generated-multiline-notes/README.md)
+
+<a id="44-127-r61-guidance-approved"></a>
+## 44.127 r61 按范围批准与多行定义接续（2026-11-18）
+
+普通生成多行及事件安全按范围批准。指导核682/654 SDK、467/449/2正常闭包、177冻结文件和477/477/494测试归档，直接解60份快照field hex，确认同owner8101/field8103、实际换行、CAS、结构重排无业务写入、原焦点续写、201 Rune拒绝和默认单行正控。正常签名Mach-O `80ba56fe…`/CDHash `01284b63…`对应退出0、自清；`47d1f6d9…` review `be5a515f…` completed/gen1/失败0。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261118/generated-multiline-r61/REVIEW.md) · [原协议/归档核算](../../work/prototype-host-workspace-20261110/guidance-review-20261118/generated-multiline-r61/independent-audit.json) · [状态读回](../../work/prototype-host-workspace-20261110/guidance-review-20261118/generated-multiline-r61/feedback-readback.json)
+
+预置启动四次票据1拒绝未通过，作者从空结构生成不抵销此失败；`7cb190a6…`保unclaimed/失败0，指导已追加原因转发假设。图中低对比是实际作者/消费欠项，已有配色可复用，未证明全局继承缺陷。驱动p/π偏差等原件保留；最终90请求含作者6条不等于全部尝试成本或一般性能。执行保留约222MiB/计量释放约390MiB按原账，指导无构建/桌面操作，空间见[记录](../../work/prototype-host-workspace-20261110/guidance-review-20261118/generated-multiline-r61/space.json)。
+
+下一[完整包§153](../ai/2026-11-14-prototype-public-observation-workflow.md#composition-multiline-startup-next)把多行接入可复用CTEMPLATE definition slot，用Rules一份ruleDetailCard与两owner验证B独立草稿、Apply、真实换行保存且A不变。任务板启动先记录真实rollback reason，若命中现有supersession则复用同票接续并保护transfer元数据，实际接受原预置；不重投刷绿、不迁移任务板整个definition适配。原Sol6.1/max继续，双方按需用Sol/Terra/Luna，仍只回新指导。Rules两项、旧性能/平台及H4暂停保留。
+
+<a id="44-128-composition-multiline-startup-r62"></a>
+## 44.128 r62 可复用多行定义与任务板预置启动（2026-11-18）
+
+CTEMPLATE 公开支持 TEXT 字段的多行表现。普通 Rules 同窗改一份 `ruleDetailCard`，两个原实例成为各自 owner 的多行备注。B 真实输入、一次 Apply 和实际保存得到同一换行值，A 记录和 B 其余字段逐项核对。一次真实原因探针复现旧任务板因 `request_changed` 提前终止票据，共同 holder 接续同一待接受票据，任务板保该票据的 PNG 元数据。正常任务板原预置 39 节点、双备注与双 PNG 接受，实际关窗自清。[§154](../ai/2026-11-14-prototype-public-observation-workflow.md#composition-multiline-startup-r62) · [交付与原件](../../work/prototype-public-observation-20261114/r62-composition-multiline-startup/README.md)
+
+SDK `e62b283b…`，Board CDHash `5a37943d…`、Rules CDHash `b27c6e69…`，本轮新增保留约 258 MiB，实测回收约 1110 MiB。启动反馈 `7cb190a6…` 待独立复核，gen2/失败0。Rules 两项公开边界、其他平台及完整拖放仍待验。执行自验完成，待指导独立复核。[构建与运行身份](../../work/prototype-public-observation-20261114/r62-composition-multiline-startup/identity/verified.json) · [反馈读回](../../work/prototype-public-observation-20261114/r62-composition-multiline-startup/feedback/readback.json)
+
+<a id="44-129-r62-guidance-scoped-feedback"></a>
+## 44.129 r62 启动限域批准与公开表单接续（2026-11-18）
+
+指导独立复核 r62 的200冻结文件、六份测试源码归档、SDK/两普通签名闭包、Rules原始字段与存盘字节。实际request_changed导致旧预置票据提前终止；修后同票原39节点、双备注/双PNG接受并自清，启动反馈7cb190a6已completed，review `6f374912e15441fb9fc0c38472b04699`，gen2/失败0。Rules一份定义两owner多行及B实际输入/Apply/保存链按范围成立。compiled factory多行合法事件因旧占位presentation=text被新类型检查拒绝的源码回归单列c5eed9e0，须针对性RED/GREEN；不把r62整体兼容宣称通过。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261118/composition-multiline-r62/REVIEW.md)
+
+下一[完整包§156](../ai/2026-11-14-prototype-public-observation-workflow.md#rules-scoped-feedback-next)恢复该兼容路径，并从既有共同编码与Rules单锁快照交付scoped FORM_STATE/FIELD/ACTION_STATE。保同owner/版本、精确焦点、跨owner动作边界；OWNER多实例明确歧义，由公开实例目录显式选择后继续修正/Apply。复用r62保存/启动证据，仅做受影响反例和一条普通外部决策/执行链。原Sol6.1/max继续，按需Sol/Terra/Luna子代理，只回新指导。H/W/L、H4暂停及性能/系统输入旧边界不扩张。
+
+执行者本轮保留约258MiB、实际释放约1110MiB，余约156.8GiB；指导新增仅文档、差异与复算原件，实测见[空间账](../../work/prototype-host-workspace-20261110/guidance-review-20261118/composition-multiline-r62/space.json)。没有新增完整SDK、构建或桌面运行；无stage/commit/push。
+
+<a id="44-130-rules-scoped-feedback-r63"></a>
+## 44.130 r63 Rules 表单反馈与编译式多行兼容（2026-11-18）
+
+普通 Rules 一次 scoped 读回公开 B 的草稿、生效值、版本、实际焦点和 Apply 资格。真实同 owner 两实例触发明确 `ambiguous_owner`，客户端经已接受目录选择 `rule2`。系统 Delete 清空 B 名称，禁用原因与窗口对应。旧版本写入被拒，公开修正并 Apply 一次成功，A 值逐项比对。普通关闭自清。编译式工厂多行合法事件经冻结源 RED/GREEN 恢复，真实运行时模板的换类型保护保留。[§157](../ai/2026-11-14-prototype-public-observation-workflow.md#rules-scoped-feedback-r63) · [交付和原件](../../work/prototype-public-observation-20261114/r63-rules-scoped-feedback/README.md)
+
+SDK `f8ce4049…`、Rules 签名 CDHash `c60ab1e5…`。本轮产物约 169 MiB，实测回收约 762 MiB。三项反馈 `c5eed9e0…`、`7c903b20…`、`3e120772…` 待独立复核。实际范围为 macOS 正常 Rules 单窗和标准定向测试，保留早期空值驱动及菜单阻挡的关闭失败。[构建与行为复算](../../work/prototype-public-observation-20261114/r63-rules-scoped-feedback/identity/verified.json) · [反馈状态](../../work/prototype-public-observation-20261114/r63-rules-scoped-feedback/feedback/readback.json)
+
+<a id="44-131-r63-guidance-bundled-ui"></a>
+## 44.131 r63 独立复核与普通应用默认布局接续（2026-11-18）
+
+独立复算264原件、四份测试源码归档、SDK/签名闭包及42条正常窗口请求，compiled factory多行c5eed9e0批准（review f312d33f），OWNER歧义3e120772批准（review c366d790）。明确INSTANCE、真实Delete、旧版本拒绝、公开修正/Apply和A保持的连续链成立。富反馈7c903b20因空名称未Apply被编码为VALIDATION_STATE valid退rework，review 1a9ff2d4，失败1；保UI原错误展示时机，修公开表达。另将旧Rules成功回执BEFORE错误记录215d3852；已核r62同源，业务轨迹用FORM_STATE原件证明。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261118/rules-scoped-r63/REVIEW.md) · [版本回执反例](../../work/prototype-host-workspace-20261110/guidance-review-20261118/rules-scoped-r63/receipt-version-counterexample.json)
+
+下一[完整包§159](../ai/2026-11-14-prototype-public-observation-workflow.md#bundled-default-ui-next)修两项准确性，并复用r57布局、既有UI文档会话和普通bundle资源链，使mixed-form无参启动使用只读包内默认界面且不自动开放协作。保原owner、真实候选、干净基线和包外另存；以一个搬迁签名包验证设计结果可交付。旧矩阵、跨窗/跨平台、IME/VO及H4保持原边界。原Sol6.1/max继续，按需Sol/Terra/Luna子代理，只回新指导。
+
+执行者r63保留约169MiB、实测回收约762MiB，导出临时约52MiB已清；指导没有构建/启动/源码修改，新增复核文档、差异与原件摘要。当前空间与路径见[空间账](../../work/prototype-host-workspace-20261110/guidance-review-20261118/rules-scoped-r63/space.json)。没有stage/commit/push。
+
+<a id="44-132-bundled-default-ui-r64"></a>
+## 44.132 r64 普通应用包内默认界面（2026-11-18）
+
+普通 Mixed Form 的可选资源从搬迁包无参读取，原 r57 布局实际接受为干净只读基线。启动与本地 Apply 后均实测无协作端点。生成卡 A 系统输入与 Apply 对应手写和显式授权后的公开 owner 6301。同窗小布局修改从原工作区另存包外，正常退出自清，签名及原资源复验。Rules 补验空名称真实校验与原界面错误时点，两个成功回执 3→4、4→5 对应 owner 原件。[§160](../ai/2026-11-14-prototype-public-observation-workflow.md#bundled-default-ui-r64) · [应用和交付](../../work/prototype-public-observation-20261114/r64-bundled-default-ui/README.md)
+
+SDK `da0a2396…`，Mixed Form 签名 `244a755a…`、Rules 签名 `edba660a…`，本轮新增留存约 169 MiB、回收约 1295 MiB。两项反馈待独立复核，原实修失败计数保留。运行范围为 macOS 本机单窗。[身份复算](../../work/prototype-public-observation-20261114/r64-bundled-default-ui/identity/verified.json) · [反馈读回](../../work/prototype-public-observation-20261114/r64-bundled-default-ui/feedback/readback.json)
+
+<a id="bundled-default-r64-independent-review"></a>
+## 44.133 r64 默认布局批准与系统选文件接续（2026-11-18）
+
+指导独立复算285个冻结文件、9份测试源归档、13项源码delta及SDK/正常构建/签名闭包。搬迁包内默认布局、干净只读基线、生成输入与Apply、显式协作后同owner读回、原入口包外另存和退出按macOS本机单窗批准。实际从空cwd无参启动包内可执行文件，不称Finder双击已验。字段校验 `7c903b20662043e19747fbc99b8977f8` 已completed，review `3b11260555bd4b4eb373e1dae7174ee0`，gen3/失败累计1保留。[独立复核与原件](../../work/prototype-host-workspace-20261110/guidance-review-20261118/bundled-default-r64/REVIEW.md)
+
+回执 `215d3852b661475682f64be4e5216180` 退rework，review `daf110820a3a4cdb990f9cf477a74f13`，失败1。成功3→4、4→5成立；无效Apply发布错误使实际版本2→3，仍报3→3。原分支已有before，定向交给拒绝回执即可，保业务未提交及原错误时机。补分支断言和短公开读回，不重做已通过的包内布局和全Rules矩阵。[实际反例](../../work/prototype-host-workspace-20261110/guidance-review-20261118/bundled-default-r64/invalid-apply-version-counterexample.json)
+
+下一完整包是公共窗口绑定的异步单文件选择，接普通共享文档“浏览并打开”、原owner编辑与保存。复用现有窗口寿命、owner唤醒、文件绑定和授权边界，解决预置路径队列之外的正常打开入口；旧目录接口、Save As面板及其他平台不扩做。原执行Sol6.1/max继续，按需委派用户授权的子代理，集中回本指导；H4暂停，性能和跨平台旧证据不扩判。[复核与§162任务](../ai/2026-11-14-prototype-public-observation-workflow.md#bundled-default-r64-review) · [指导产物空间](../../work/prototype-host-workspace-20261110/guidance-review-20261118/bundled-default-r64/space.json)
+
+<a id="44-134-window-file-choice-r65"></a>
+## 44.134 r65 macOS 窗口选文件（2026-11-18）
+
+公共实验性选文件接真实 AppKit 父窗 sheet，沿原 owner 唤醒交付一次。原生退役取消、同窗 busy 和过期回调隔离通过。普通共享文档取消保旧文档，选中新文件后正常编辑、写回原路径、显式协作读回同 owner 7200 v1，退出并清理端点。Rules 无效 Apply 回执 2→3 与前后 owner 相符，反馈 `215d3852…` gen2/失败累计1 待独立复核。[§163](../ai/2026-11-14-prototype-public-observation-workflow.md#window-file-choice-r65) · [交付](../../work/prototype-public-observation-20261114/r65-window-file-choice/README.md)
+
+SDK `f7d694d8…`，共享文档 CDHash `3fbe9db0…`、Rules CDHash `772e935d…`。新增净留存约 118.29 MiB、实际回收约 74.63 MiB。macOS 本机范围，定向证据和两个正常构建的实际源码与 native 闭包已归档。[身份复算](../../work/prototype-public-observation-20261114/r65-window-file-choice/identity/verified.json)
+
+<a id="44-135-window-file-choice-r65-review"></a>
+## 44.135 r65 独立批准与首次保存接续（2026-11-18）
+
+macOS单文件选择按范围批准：158冻结文件、1451归档输入、10项源码delta及SDK/普通签名/native闭包独立复算一致。正常窗口真实取消、系统选件、HID输入、原Save及公开owner7200 v1对应；38字节与独立预期一致，旧文档保持，外部任意路径拒绝，正常退出及端点自清。24项native生命周期和7项Cangjie定向结果成立；工具未投递、非零系统码与编译失败原件保留，按实际状态和测试范围解释。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261118/file-choice-r65/REVIEW.md)
+
+回执 `215d3852b661475682f64be4e5216180` 已completed，review `428bbc07e6d34490a4e0b6a8cf1d33e9`，gen2/累计失败1。实际拒绝RESULT和FORM_STATE均2→3，业务未提交、生效版0及原值保持；r64成功路径与本轮漏项共同收口。下一包接普通新建文档首次保存：复用异步窗口请求、原子新目标写入及工作区归属，写入成功才关联原owner，保取消/失败/竞争时数据和未绑定状态。原执行者持续、子代理按需、整包只回新指导；H4和旧平台/性能范围保留。[§164–165](../ai/2026-11-14-prototype-public-observation-workflow.md#window-file-choice-r65-review) · [指导空间](../../work/prototype-host-workspace-20261110/guidance-review-20261118/file-choice-r65/space.json)
+
+<a id="44-136-first-document-save-r66"></a>
+## 44.136 r66 macOS 普通共享文档首次保存（2026-11-18）
+
+普通签名窗口通过新建、真实系统选择取消、首次落盘、同文档继续系统输入和原 Save。读取原 owner 7200 v1→v3、磁盘精确 11→13 字节；显式恢复协作后读回同一 stream，退出与两个端点自清。新文件发布采用 macOS 排他 rename，定向同一时序重现旧覆盖与修复后保护，反馈 `6376d276…` 待独立复核。Open/Save 共用请求槽，原生探针 10 项、文档定向 22 项通过。SDK `ca71af65…`、CDHash `2ab3458a…`，941 项闭包与定向输入归档。H4 暂停，当前交付范围为 macOS 普通共享文档。[执行交付](../../work/prototype-public-observation-20261114/r66-first-document-save/README.md) · [阶段](../ai/2026-11-14-prototype-public-observation-workflow.md#first-document-save-r66)
+
+<a id="44-137-first-document-save-r66-review"></a>
+## 44.137 r66 独立批准与生成动作命令接续（2026-11-18）
+
+指导复算174冻结文件、941归档输入、9项源码diff及SDK/实编/签名闭包，普通首次11字节保存和同owner续存13字节、公开v3及退出链成立。正文绑定 `6376d27617bd42fdab29e376294efed3` completed，review `479f135a7d0344cfb1f7d816644a2c6a`，gen1/失败0：实际竞争RED覆盖，Mac排他发布GREEN保对方字节和未绑定状态。非Mac面板不支持，与共同workspace API的非Mac发布未验分别说明。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261118/first-save-r66/REVIEW.md)
+
+UI文档另存仍用旧原语，新记 `c7a154888b6949cba06ed477a1beed2c` 并related原问题；UI专属竞争尚待直接RED，不合并完成状态。下一完整包新增应用预声明的生成动作快捷键，复用共同catalog、候选身份和原命令事务，在普通包外Mixed Form顶层owner6200按真实键盘验证接受/换动作/旧输入失效；同时让正文与UI新目标共用排他发布。保卡A/B、既有命令和已关联文件边界，H4暂停，不扩全局键/平台或宽性能。[§167–168](../ai/2026-11-14-prototype-public-observation-workflow.md#first-document-save-r66-review) · [指导空间](../../work/prototype-host-workspace-20261110/guidance-review-20261118/first-save-r66/space.json)
+
+<a id="44-138-generated-action-commands-r67"></a>
+## 44.138 r67 应用预声明生成动作快捷键（2026-11-18）
+
+普通签名 Mixed Form 经公开接受、系统快捷键、同 key 改绑、撤销重做、布局另存及正常退出。窗口命令与候选同事务，冲突保旧，业务 owner 6200 和卡 A/B 的公开值已核对。界面文档和正文共用 Mac 新目标排他发布，判明并修复原并发覆盖。界面文档反馈 `c7a15488…` 待复核。SDK `9236b641…`，CDHash `450b3779…`，普通构建与 974 项归档输入已复算，r64 搬迁包保留。H4 暂停，其他平台的发布安全单独验证。[执行交付](../../work/prototype-public-observation-20261114/r67-generated-action-shortcuts/README.md) · [§169](../ai/2026-11-14-prototype-public-observation-workflow.md#generated-action-commands-r67)
+
+<a id="44-139-generated-action-commands-r67-review"></a>
+## 44.139 r67 独立批准与声明项目发布接续（2026-11-18）
+
+普通 Mac 窗口的生成动作可引用应用预声明的快捷键。真实系统键在原表单执行一次；同一节点由应用改为还原后，旧键到窗零写，新键还原，重做后恢复。原协议 11 次字段快照、两张旁侧卡、4 次结构接受和 717 字节已存布局均经独立核对。界面文档另存的竞争者 16 字节和原关联、dirty 保留，正文共用发布原语。反馈 `c7a15488…` completed，review `ab4b2914…`。Undo 后额外键收件与非 Mac 排他发布各有未验边界。[独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261118/generated-commands-r67/REVIEW.md)
+
+下一包让声明式 v1 项目能单独交付为直接进入业务的 macOS 应用，复用通用宿主、同版运行时以及正常资源与签名入口。以器材巡检的一次干净作者到接收方交付检验发布、数据持久化、人机共同操作和实际耗时。执行及复核回传沿现指导与原 Sol 线程。[阶段说明](../ai/2026-11-14-prototype-public-observation-workflow.md#publish-declarative-project-r68-next)
+
+<a id="44-140-r68-independent"></a>
+## 44.140 r68 原型独立发布、公共返页修复和接续（2026-11-18）
+
+从需求到巡检窗口确认 2 分 26 秒，发布完成 3 分 15 秒。同一签名应用独立搬迁后经真实校验、提交、保存重开，修改项和旁项已独立核对；本机 arm64、ad-hoc 签名。公共 SDK `68c11fdd…` 在三种返页路径保持视口 220，实际首键各精确替换原非空选区一次。工作台公共反馈第 2 代 completed，历史失败 1；应用接线及真实作品保存验收已交工作台。下一包让已有用户可显式采用新版布局并保住私有数据，同包处理已复现的原型 reader 记录保存文件重名。[独立复核与成品](../../work/prototype-host-workspace-20261110/guidance-review-20261118/publish-and-reader-r68/REVIEW.md) · [r69](../ai/2026-11-14-prototype-public-observation-workflow.md#r69-adopt-published-layout)
+
+## 44.141 r69 已装布局升级通过，进入可缩窗长文编辑（2026-11-18）
+
+同身份巡检原型可向旧用户提供新版布局，取消、过期拒绝、采用期间保留草稿、原位置保存和两条业务的重开均有真实证据。reader 章节文件冲突修复已由指导独立通过。r70 交付手写与生成可共用的宽窄长文校阅原型，同包处理真实工作台发现的多行行尾光标并归因长章滚动跳行。公共修复回 E，应用首字和实际作品重开由工作台接续。[r69 成品与独立复核](../../work/prototype-host-workspace-20261110/guidance-review-20261118/layout-upgrade-r69/REVIEW.md) · [r70 任务](../ai/2026-11-14-prototype-public-observation-workflow.md#r70-adaptive-long-text)
+
+## 44.142 r70 宽窄校阅与光标通过，接续 macOS 系统文档打开（2026-11-18）
+
+「潮门校阅」已从公开入口发布，缩窗后原选区和草稿保持，续写、提交、保存及新进程读回通过。公共行尾光标裁决已完成，工作台获 r70 SDK。第 420 章录像跳行仍待物理输入，框架和应用的合成输入对照均留原件。下一包让普通应用能从 Finder 打开现有文件并复用文档业务，覆盖冷启动和运行中打开第二份文件时草稿的归属。[独立复核与成品](../../work/prototype-host-workspace-20261110/guidance-review-20261118/adaptive-text-r70/REVIEW.md) · [r71](../ai/2026-11-14-prototype-public-observation-workflow.md#r71-macos-open-documents)
+
+## 44.143 r71 系统打开通过，转入通用滚动视口时延（2026-11-18）
+
+普通签名应用已能冷开真实文档，运行时通过 Finder 打开另一份，保留两份草稿、分别保存原路径及跨进程读回。旧缓存阈值的命中与失效已获定向补证。工作台作者实测正文已顺滑，讨论和素材仍延时。新专项沿同一原单，由 E 线核公共 ScrollArea，工作台核应用构建及实际手感。[独立复核与成品](../../work/prototype-host-workspace-20261110/guidance-review-20261118/system-open-r71/REVIEW.md) · [r72 原任务](../ai/2026-11-14-prototype-public-observation-workflow.md#r72-scroll-area-latency)
+
+## 44.144 r72 长正文相邻视口通过，r73 接真实素材页的布局开销（2026-11-18）
+
+相同公开消费者的可核 Metal 呈现中位从 82.8 降至 33.2 ms。工作台已接 r72，候选 48 的真实讨论中段与尾部每组都看到了 24 次位移，素材页只有两次各 40 像素的大步移动。沿同一反馈续办，下一包交付长短混合资料卡的持续滚动和所见记录的实际操作，从共同布局与已有变高列表区分成本。[独立复核与当前应用结果](../../work/prototype-host-workspace-20261110/guidance-review-20261118/scroll-latency-r72/REVIEW.md) · [r73](../ai/2026-11-14-prototype-public-observation-workflow.md#r73-scroll-content-layout)
+
+## 44.145 r73 资料卡复核通过，r74 接作者可声明的变高记录集合（2026-11-18）
+
+公共整页滚动的重复测量已修。工作台候选 49 已用 r72 的公开变高列表把素材页从 2/24 次接受改善到 24/24 次逐笔可见，宽窄两次点击只改变各自指定的素材，保留原正文。快速原型下一步接正常建项与发布，让作者声明长短记录后可以筛选、定位、编辑并保存，复用同一份业务数据。[独立复核与实际应用](../../work/prototype-host-workspace-20261110/guidance-review-20261118/scroll-layout-r73/REVIEW.md) · [r74](../ai/2026-11-14-prototype-public-observation-workflow.md#r74-authorable-record-collection)
+
+## 44.146 r74 资料册普通链通过，r75 合并必要定位修复与单窗口新增（2026-11-18）
+
+普通作者已能用公开声明与记录文件交付签名资料册。在 64 条记录中筛选、点击编辑、Apply、保存及重开均有原件；窄头部重号已单独通过。独立新种子确认合法键 `key` 与定位框的公开身份相撞，定位回执需按真实行和可见几何补正。下一包复用工作区已有新增语义，在单窗口按应用声明接通人与外部操作、动态记录持久化及新进程恢复。[独立复核与实际反例](../../work/prototype-host-workspace-20261110/guidance-review-20261118/author-records-r74/REVIEW.md) · [r75](../ai/2026-11-14-prototype-public-observation-workflow.md#r75-author-create-record)

@@ -1,0 +1,19 @@
+{
+  "format": "cjgui.ui-document",
+  "format_version": 1,
+  "requirements": {
+    "actions": [],
+    "components": [
+      "label",
+      "vertical"
+    ],
+    "fields": [],
+    "fonts": [],
+    "image_resources": [],
+    "runtime_compositions": [],
+    "styles": []
+  },
+  "structure": "GENERATED_UI_STRUCTURE 1\nNODE 0 workspace-form vertical\nPROPERTY 0 workspace-form gap 8\nPROPERTY 0 workspace-form padding 8\nPROPERTY 0 workspace-form growX 1\nNODE 1 navigation-description label\nPROPERTY 1 navigation-description text 选择一份笔记\nEND",
+  "structure_format": 1,
+  "structure_sha256": "1f4f82b77a0f06e76c16e315ef9d582c79ec26a5ae5ef0194b47d61a1aa04933"
+}

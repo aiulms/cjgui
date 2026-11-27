@@ -989,6 +989,114 @@ class ContractReworkTests(unittest.TestCase):
             editor.initialize_preview(snapshot_for(BASE_STRUCTURE), root, capability_catalog())
         self.assertEqual(existing.exception.code, "structure_not_empty")
 
+    def test_empty_region_at_nonzero_published_version_is_initializable(self):
+        # A host bridge may publish an empty accepted region at a nonzero
+        # version (session band base of a freshly adopted empty session).
+        # Emptiness is the node payload, never the version number; an
+        # initializable empty snapshot still submits against its real version.
+        published_empty = generated.GeneratedStructure(3, 3, "scene_accepted", ())
+        accepted = generated.GeneratedStructure(4, 4, "scene_accepted", editor.generated_nodes_of(
+            editor.EditNode("band-root", "vertical")))
+        session = FakeSession(
+            structures=[published_empty], replies=[submit_reply(before=3, after=4, candidate_version=4)],
+            waits=[accepted_wait(93, 4)],
+            snapshots=[snapshot_for(published_empty), snapshot_for(accepted)])
+        root = editor.EditNode("band-root", "vertical")
+        outcome = editor.initialize_structure(session, root, capability_catalog())
+        self.assertEqual(outcome.outcome, "accepted")
+        self.assertEqual(session.submit_versions, [3])
+        with self.assertRaises(editor.GeneratedEditError) as existing:
+            editor.initialize_preview(snapshot_for(
+                generated.GeneratedStructure(3, 3, "scene_accepted", editor.generated_nodes_of(root))),
+                root, capability_catalog())
+        self.assertEqual(existing.exception.code, "structure_not_empty")
+
+
+TARGET_A = "cjgui_application_17228153035722039843_1_window_1:ext-region-a:1"
+TARGET_B = "cjgui_application_17228153035722039843_1_window_1:ext-region-b:1"
+
+
+def target_submit_reply(token=91, target=TARGET_A):
+    return generated.GeneratedSubmitResult(
+        applied=True, reason="none", path="none", version_before=7, version_after=7,
+        candidate_accepted=True, scene_accepted=False, candidate_version=8,
+        candidate_token=token, receipt="receipt-1", endpoint_identity=IDENTITY,
+        target=target)
+
+
+def outcome_with_target(target=TARGET_A, token=91):
+    """An accepted outcome whose ticket keeps the full endpoint+target+token."""
+    ticket = generated.GeneratedCandidateTicket(
+        token, "receipt-1", IDENTITY, 7, 8, target)
+    return editor.GeneratedEditOutcome(
+        "accepted", "accepted v7->v8 token=91", 7, ContractPreview().preview(),
+        token=token, receipt="receipt-1", terminal_state="ACCEPTED",
+        accepted_version=8, exact_readback=True, endpoint=IDENTITY, ticket=ticket)
+
+
+class ContractPreview:
+    def preview(self):
+        return editor.preview_plan(BASE_STRUCTURE, plan(
+            {"op": "set_property", "key": "root", "name": "gap", "value": "9"}),
+            endpoint=IDENTITY)
+
+
+class TargetReceiptIdentityTests(unittest.TestCase):
+    """The saved receipt keeps the ticket's own endpoint + target + token.
+
+    The r11 review showed a target-less receipt label let target B treat target
+    A's ticket as its own same-numbered candidate. The receipt target now comes
+    from the outcome's ticket identity, and an explicit label can only confirm
+    it, never re-attribute it.
+    """
+
+    def test_receipt_target_derives_from_the_outcome_ticket(self):
+        receipt = editor.receipt_from_outcome(outcome_with_target(TARGET_A))
+        self.assertIsNotNone(receipt)
+        self.assertEqual(receipt["target"], TARGET_A)
+        self.assertEqual(receipt["ticket"]["target"], TARGET_A)
+        self.assertEqual(receipt["ticket"]["token"], 91)
+        loaded = editor.load_receipt_document(json.dumps(receipt))
+        self.assertEqual(loaded.target, TARGET_A)
+        self.assertEqual(loaded.ticket.target, TARGET_A)
+        self.assertEqual(loaded.ticket.token, 91)
+
+    def test_explicit_target_must_agree_with_the_outcome_identity(self):
+        agreeing = editor.receipt_from_outcome(outcome_with_target(TARGET_A),
+                                               target=TARGET_A)
+        self.assertEqual(agreeing["target"], TARGET_A)
+        with self.assertRaises(editor.GeneratedEditError) as raised:
+            editor.receipt_from_outcome(outcome_with_target(TARGET_A), target=TARGET_B)
+        self.assertEqual(raised.exception.code, "receipt_target_mismatch")
+
+    def test_legacy_targetless_ticket_receipts_are_unchanged(self):
+        outcome = outcome_with_target("")
+        receipt = editor.receipt_from_outcome(outcome)
+        self.assertEqual(receipt["target"], "")
+        self.assertEqual(receipt["ticket"]["target"], "")
+        legacy_labelled = editor.receipt_from_outcome(outcome, target=TARGET_A)
+        self.assertEqual(legacy_labelled["target"], TARGET_A)
+        loaded = editor.load_receipt_document(json.dumps(legacy_labelled))
+        self.assertEqual(loaded.target, TARGET_A)
+        self.assertEqual(loaded.ticket.target, "")
+
+    def test_receipt_round_trip_refuses_a_mislabeled_ticket_target(self):
+        receipt = editor.receipt_from_outcome(outcome_with_target(TARGET_A))
+        # Inner and outer labels disagree: the document is corrupt or was
+        # re-labeled after the fact, and parsing refuses instead of picking one.
+        corrupt = dict(receipt, target=TARGET_A,
+                       ticket=dict(receipt["ticket"], target=TARGET_B))
+        with self.assertRaises(editor.GeneratedEditError) as raised:
+            editor.load_receipt_document(json.dumps(corrupt))
+        self.assertEqual(raised.exception.code, "invalid_receipt")
+        self.assertIn("disagrees", raised.exception.detail)
+
+    def test_outcome_report_names_the_ticket_target(self):
+        as_dict = outcome_with_target(TARGET_A).to_dict()
+        self.assertEqual(as_dict["ticket"]["target"], TARGET_A)
+        legacy = outcome_with_target("").to_dict()
+        self.assertEqual(legacy["ticket"]["target"], "")
+
 
 class DeterministicSavedPlanTests(unittest.TestCase):
     OPERATIONS = (
@@ -1365,6 +1473,52 @@ class ChoiceDiscoveryTests(unittest.TestCase):
 
 
 class CompositionInputTests(unittest.TestCase):
+    def test_multiline_slot_is_discoverable_and_round_trips(self):
+        support = generated.parse_generated_capabilities(capability_response(
+            "SUPPORT composition_presentation multiline state=available reason=text_field_only "
+            "source=catalog_admission"))
+        self.assertEqual(support.support_for("composition_presentation", "multiline").state,
+                         "available")
+        replacement = PRESET_CARD_DOCUMENT.replace(
+            "element=name presentation=text", "element=name presentation=multiline height=72")
+        parsed = generated.parse_generated_structure_document(replacement)
+        self.assertTrue(parsed.lossless)
+        encoded = generated.encode_generated_structure_document(parsed)
+        self.assertIn("element=name presentation=multiline height=72", encoded)
+        self.assertEqual(generated.parse_generated_structure_document(encoded), parsed)
+        for source in (
+            replacement.replace("element=name presentation=multiline", "element=apply presentation=multiline", 1),
+            replacement.replace("element=name presentation=multiline", "element=missing presentation=multiline", 1),
+        ):
+            with self.assertRaises(generated.GeneratedUiError):
+                generated.parse_generated_structure_document(source)
+
+    def test_multiline_slot_preview_checks_field_type_and_support(self):
+        structure = editor.structure_from_snapshot(composition_snapshot(PRESET_CARD_DOCUMENT))
+        plan = editor.edit_plan_from_dict({"base_version": structure.version, "operations": [
+            {"op": "set_composition_template", "composition": "runtimePresetCard", "key": "name",
+             "presentation": "multiline", "height": 72}]})
+        base = capability_catalog(max_nodes=40,
+            components=capability_catalog().components + (
+                generated.GeneratedComponentSpec("horizontal", True, 8, ()),))
+        text = replace(base.fields[0], editor_kind="TEXT")
+        published = generated.parse_generated_capabilities(capability_response(
+            "SUPPORT composition_presentation multiline state=available reason=text_field_only "
+            "source=catalog_admission"))
+        good = replace(base, fields=(text,), support=published.support)
+        preview = editor.preview_plan(structure, plan, good)
+        self.assertEqual(len(preview.candidate_compositions), 1)
+        self.assertIn("presentation=multiline height=72",
+                      generated.encode_generated_structure_document(preview.document))
+        for caps, code in (
+            (replace(good, fields=(replace(text, editor_kind="BOOLEAN"),)),
+             "composition_multiline_requires_text_field"),
+            (replace(good, support=()), "composition_multiline_not_advertised"),
+        ):
+            with self.assertRaises(editor.GeneratedEditError) as error:
+                editor.preview_plan(structure, plan, caps)
+            self.assertEqual(error.exception.code, code)
+
     def test_handoff_preset_card_document_parses_losslessly(self):
         document = generated.parse_generated_structure_document(PRESET_CARD_DOCUMENT)
         self.assertEqual(document.format_version, 2)
@@ -1527,6 +1681,16 @@ class CompositionInputTests(unittest.TestCase):
         self.assertNotEqual(preview.submitted_sha256, preview.expected_structure_sha256)
         self.assertNotEqual(preview.base_structure_sha256,
                             preview.expected_structure_sha256)
+
+    def test_preview_refuses_element_without_required_presentation(self):
+        snapshot = composition_snapshot(PRESET_CARD_DOCUMENT, version=3)
+        with self.assertRaises(editor.GeneratedEditError) as error:
+            editor.preview_plan(editor.structure_from_snapshot(snapshot), plan(
+                {"op": "set_composition_template", "composition": "runtimePresetCard",
+                 "key": "duplex", "presentation": ""}, base_version=3))
+        self.assertEqual(error.exception.code, "composition_unknown_presentation")
+        self.assertIn("duplex", str(error.exception))
+        self.assertIn("presentation=text", str(error.exception))
 
     def test_definition_update_and_instances_are_one_candidate(self):
         snapshot = composition_snapshot(PRESET_CARD_DOCUMENT, version=3)
@@ -2398,6 +2562,26 @@ class CliTests(unittest.TestCase):
         payload = json.loads(out)
         self.assertEqual(payload["bounds"]["max_nodes"], 8)
         self.assertEqual(payload["fields"][0]["field_id"], "jobName")
+        self.assertEqual(payload["action_command_options"], [])
+
+    def test_capabilities_cli_exposes_action_command_options_in_both_formats(self):
+        label = "应用 草稿"
+        caps = generated.parse_generated_capabilities(capability_response(
+            "ACTION APPLY_DRAFT argument=none Apply",
+            "ACTION_COMMAND_OPTION apply-main-draft action=APPLY_DRAFT "
+            f"shortcut=shortcut:shift+command+j scope=window label=u8:{label.encode().hex()}",
+        ))
+        session = FakeSession(capabilities=caps)
+        expected = {"id": "apply-main-draft", "action_name": "APPLY_DRAFT",
+                    "shortcut": "shortcut:shift+command+j", "focus_scope_id": "", "display_name": label}
+        code, out, _ = self.run_cli(["desc", "capabilities", "--json"], session)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["action_command_options"], [expected])
+        code, out, _ = self.run_cli(["desc", "capabilities"], session)
+        self.assertEqual(code, 0)
+        prefix = "ACTION_COMMAND_OPTION "
+        options = [json.loads(line[len(prefix):]) for line in out.splitlines() if line.startswith(prefix)]
+        self.assertEqual(options, [expected])
 
     def test_preview_does_not_submit(self):
         path = self.write_plan({"base_version": 7, "operations": [

@@ -102,7 +102,12 @@ public class CjguiSharedFormFieldProjection {
     public let fieldId: String
     public let appliedValue: CjguiSharedOperationValue
     public let draftText: String
+    /// The issue the owner has chosen to show in the UI.
     public let validationError: String
+    /// Experimental. The owner's validation of this exact draft in the same
+    /// snapshot. Some("") means valid, Some(issue) means invalid, and None
+    /// means no explicit evaluation was provided.
+    public let evaluatedValidationError: ?String
     /// Version of THIS field's draft input basis. Unrelated field/Apply changes
     /// should retain it; an owner using a form-wide version must provide its
     /// own selection rebase policy for those advances. It is not contextVersion
@@ -123,11 +128,29 @@ public class CjguiSharedFormFieldProjection {
         selectionStart: Int64,
         selectionEnd: Int64
     ) {
+        this(resourceId, fieldId, appliedValue, draftText, validationError, draftFieldVersion, isFocused,
+            selectionStart, selectionEnd, evaluatedValidationError: None)
+    }
+
+    /// Experimental overload for owners supplying a same-snapshot evaluation.
+    public init(
+        resourceId: Int64,
+        fieldId: String,
+        appliedValue: CjguiSharedOperationValue,
+        draftText: String,
+        validationError: String,
+        draftFieldVersion: Int64,
+        isFocused: Bool,
+        selectionStart: Int64,
+        selectionEnd: Int64,
+        evaluatedValidationError!: ?String
+    ) {
         this.resourceId = resourceId
         this.fieldId = fieldId
         this.appliedValue = appliedValue
         this.draftText = draftText
         this.validationError = validationError
+        this.evaluatedValidationError = evaluatedValidationError
         this.draftFieldVersion = draftFieldVersion
         this.isFocused = isFocused
         this.selectionStart = selectionStart

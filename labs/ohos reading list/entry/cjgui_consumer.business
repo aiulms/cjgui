@@ -1,0 +1,3 @@
+# 项目自持业务包：框架同步只生成清单，不覆盖这里的源码。
+app_dir=reading_app
+app_package=cjgui_reading_list_application

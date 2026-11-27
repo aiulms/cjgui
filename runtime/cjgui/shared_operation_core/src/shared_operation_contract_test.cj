@@ -235,7 +235,20 @@ private func targetedContextAuthorization(): CjguiSharedOperationExternalAuthori
     )
 }
 
-private class WindowProgressProbe <: CjguiSharedOperationWindowProgressProvider {
+private class WindowProgressProbe <: CjguiSharedOperationWindowProgressProvider &
+    CjguiSharedOperationWindowProgressTargetProvider {
+    private let lastAttemptResult: String
+    private let nodeWrites: Int64
+
+    init(lastAttemptResult!: String = "accepted", nodeWrites!: Int64 = 21) {
+        this.lastAttemptResult = lastAttemptResult
+        this.nodeWrites = nodeWrites
+    }
+
+    public func windowProgressForTarget(target: String): ?CjguiSharedOperationWindowProgress {
+        return if (target == "progress_target_1") { Some(this.windowProgress()) } else { None }
+    }
+
     public func windowProgress(): CjguiSharedOperationWindowProgress {
         return CjguiSharedOperationWindowProgress(
             true, 13, 12, "unavailable", "progress_window_1",
@@ -259,8 +272,8 @@ private class WindowProgressProbe <: CjguiSharedOperationWindowProgressProvider 
             windowBackgroundReduceTransparency: true,
             windowBackgroundActive: true,
             windowBackgroundColorScheme: "dark",
-            workload: CjguiSharedOperationWindowWorkload("enabled", 13, 21, 7, 4, 3, 2, 65536,
-                "accepted", 1, 1, 0, 0, 0),
+            workload: CjguiSharedOperationWindowWorkload("enabled", 13, nodeWrites, 7, 4, 3, 2, 65536,
+                lastAttemptResult, 1, 1, 0, 0, 0),
             geometry: CjguiSharedOperationWindowGeometry("available", 320.5, 180.25, 2.0,
                 641, 361, 7, "committed", 320.5, 180.25, 1.0, 321, 181, 6, 12, 44)
         )
@@ -971,6 +984,58 @@ func genericTransportReadsNarrowWindowProgressWithoutSerializingContextResources
         "PROTOCOL CJGUI_SHARED_OPERATION/2\nAUTH window-progress-capability\nGET_WINDOW_INTERACTION"
     )
     @Assert(missingInteractionGrant.contains("ERROR unauthorized_action"), true)
+}
+
+private func windowWorkloadResponses(provider: WindowProgressProbe): (String, String) {
+    let connection = CjguiSharedOperationExternalConnection(
+        BackupRuleContractDomain(), windowProgressAuthorization())
+    @Assert(connection.enableWindowProgressReads(provider), true)
+    @Assert(connection.enableWindowProgressTargetReads(provider), true)
+    let header = "PROTOCOL CJGUI_SHARED_OPERATION/2\nAUTH window-progress-capability\n"
+    return (connection.dispatchPayload(header + "GET_WINDOW_PROGRESS"),
+        connection.dispatchPayload(header + "GET_WINDOW_PROGRESS progress_target_1"))
+}
+
+private func assertWindowWorkloadResultOnBothReads(result: String): Unit {
+    let (single, targeted) = windowWorkloadResponses(WindowProgressProbe(lastAttemptResult: result))
+    let fact = "WINDOW_WORKLOAD_LAST_ATTEMPT_RESULT ${result}\n"
+    if (single.contains("KIND ERROR") || targeted.contains("KIND ERROR")) {
+        println("attempt=${result}\nsingle:\n${single}\ntargeted:\n${targeted}")
+    }
+    @Assert(single.split("\n")[1], "KIND WINDOW_PROGRESS")
+    @Assert(targeted.split("\n")[1], "KIND WINDOW_PROGRESS")
+    @Assert(single.contains(fact), true)
+    @Assert(targeted.contains(fact), true)
+    @Assert(single.contains("WINDOW_TARGET "), false)
+    @Assert(targeted.contains("WINDOW_TARGET progress_target_1\n"), true)
+    @Assert(targeted.contains("WINDOW_SESSION progress_window_1\n"), true)
+}
+
+@Test
+func transportWindowWorkloadReturnsExistingResultsUnchanged(): Unit {
+    for (result in ["none", "accepted", "rejected"]) {
+        assertWindowWorkloadResultOnBothReads(result)
+    }
+}
+
+@Test
+func transportWindowWorkloadReturnsUnchangedAttempt(): Unit {
+    assertWindowWorkloadResultOnBothReads("unchanged")
+}
+
+@Test
+func transportWindowWorkloadReturnsCancelledAttempt(): Unit {
+    assertWindowWorkloadResultOnBothReads("cancelled")
+}
+
+@Test
+func transportWindowWorkloadRejectsUnknownResultAndInvalidCount(): Unit {
+    for (provider in [WindowProgressProbe(lastAttemptResult: "invented"),
+        WindowProgressProbe(nodeWrites: -2)]) {
+        let (single, targeted) = windowWorkloadResponses(provider)
+        @Assert(single.contains("ERROR invalid_window_progress"), true)
+        @Assert(targeted.contains("ERROR invalid_window_progress"), true)
+    }
 }
 
 @Test

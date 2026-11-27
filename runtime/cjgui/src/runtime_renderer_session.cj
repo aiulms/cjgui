@@ -395,6 +395,18 @@ struct CjguiInternalRendererDiagnosticNodeGeometry {
 }
 
 @C
+struct CjguiInternalRendererDiagnosticTextLayout {
+    var sceneVersion: UInt64 = 0
+    var frameIndex: UInt64 = 0
+    var contentX: Float64 = 0.0
+    var contentY: Float64 = 0.0
+    var contentWidth: Float64 = 0.0
+    var contentHeight: Float64 = 0.0
+    var lineCount: UInt32 = 0
+    var ellipsized: UInt32 = 0
+}
+
+@C
 struct CjguiInternalRendererDiagnosticResources {
     var sceneVersion: UInt64 = 0
     var frameIndex: UInt64 = 0
@@ -1330,7 +1342,7 @@ foreign {
     func cjgui_internal_renderer_owner_consumed_pointer_coordinate_lifetime(session: UInt64,
         outSessionGeneration: CPointer<UInt64>, outCoordinateEpoch: CPointer<UInt64>): Int32
 
-    @When[os == "macOS" || os == "Windows"]
+    @When[os == "macOS" || os == "Windows" || cjgui_ohos_slider_capture == "on"]
     func cjgui_internal_renderer_owner_consumed_pointer_fifo(session: UInt64,
         generation: CPointer<UInt64>, binding: CPointer<UInt64>, first: CPointer<UInt64>,
         last: CPointer<UInt64>, previous: CPointer<UInt64>, phase: CPointer<UInt32>): Int32
@@ -1352,6 +1364,11 @@ foreign {
     func cjgui_internal_renderer_selection_background_version(): UInt32
 
     func cjgui_internal_renderer_set_window_title(session: UInt64, title: CString): Int32
+
+    func cjgui_internal_renderer_choose_directory(session: UInt64,
+        outPath: CPointer<UInt8>, capacity: UInt32, outChosen: CPointer<UInt8>): Int32
+
+    func cjgui_internal_renderer_copy_to_pasteboard(text: CPointer<UInt8>): Int32
 
     func cjgui_internal_renderer_stage_window_background(
         session: UInt64, projectionVersion: UInt64, mode: UInt32, colorScheme: UInt32
@@ -1534,6 +1551,11 @@ foreign {
         outNumber: CPointer<Int64>
     ): Int32
 
+    func cjgui_internal_renderer_observed_reduce_motion(
+        outSeq: CPointer<UInt64>,
+        outValue: CPointer<Int32>
+    ): Int32
+
     @When[os == "macOS"]
     func cjgui_internal_renderer_window_state(session: UInt64, words: CPointer<UInt64>): Int32
     @When[os == "macOS"]
@@ -1624,6 +1646,12 @@ foreign {
     func cjgui_internal_renderer_diagnostic_node_geometry(
         session: UInt64, nodeIndex: UInt32,
         outGeometry: CPointer<CjguiInternalRendererDiagnosticNodeGeometry>
+    ): Int32
+
+    @When[os == "macOS"]
+    func cjgui_internal_renderer_diagnostic_text_layout(
+        session: UInt64, sceneVersion: UInt64, nodeIndex: UInt32, nodeId: UInt64,
+        outLayout: CPointer<CjguiInternalRendererDiagnosticTextLayout>
     ): Int32
 
     func cjgui_internal_renderer_diagnostic_resources(
@@ -1856,6 +1884,14 @@ foreign {
 
     func cjgui_internal_renderer_focus_composable_node(session: UInt64, nodeId: UInt64): Int32
 
+    @When[os == "macOS"]
+    func cjgui_internal_renderer_locate_composable_multiline(session: UInt64, nodeId: UInt64, resourceId: Int64,
+        sceneVersion: UInt64, expectedValue: CString, expectedBytes: UInt64, start16: UInt32, end16: UInt32): Int32
+
+    @When[os == "macOS"]
+    func cjgui_internal_renderer_restore_composable_multiline(session: UInt64, nodeId: UInt64, resourceId: Int64,
+        sceneVersion: UInt64, expectedValue: CString, expectedBytes: UInt64, start16: UInt32, end16: UInt32): Int32
+
     func cjgui_internal_renderer_restore_composable_selection(
         session: UInt64,
         nodeId: UInt64,
@@ -1868,6 +1904,11 @@ foreign {
         outSelectionStart: CPointer<UInt32>,
         outSelectionEnd: CPointer<UInt32>
     ): Int32
+
+    @When[os == "macOS"]
+    func cjgui_internal_renderer_restore_composable_page_selection(session: UInt64, node: UInt64,
+        resource: Int64, kind: UInt32, scene: UInt64, body: CString, start: UInt32, end: UInt32,
+        outStart: CPointer<UInt32>, outEnd: CPointer<UInt32>): Int32
 
     @When[os == "Windows"]
     func cjgui_internal_renderer_restore_composable_selection_paint_result(session: UInt64,
@@ -2090,6 +2131,16 @@ foreign {
     func cjgui_internal_renderer_data_transfer_event_source_id(session: UInt64): Int64
     func cjgui_internal_renderer_data_transfer_event_expected_owner_version(session: UInt64): Int64
     func cjgui_internal_renderer_data_transfer_event_delivery_ordinal(session: UInt64): UInt64
+
+    @When[os == "Linux"]
+    func cjgui_internal_renderer_linux_drop_ready(session: UInt64, eventId: UInt64): Int32
+
+    @When[os == "Linux"]
+    func cjgui_internal_renderer_linux_finish_drop(session: UInt64, eventId: UInt64, accepted: UInt8): Unit
+
+    @When[os == "Linux"]
+    func cjgui_internal_renderer_linux_publish_text_copy(session: UInt64, eventId: UInt64,
+        text: CString, length: UInt32): Int32
     func cjgui_internal_renderer_data_transfer_event_binary_size(session: UInt64, eventId: UInt64): UInt32
     func cjgui_internal_renderer_copy_data_transfer_event_binary(
         session: UInt64, eventId: UInt64, outBytes: CPointer<UInt8>, capacity: UInt32
@@ -2098,7 +2149,11 @@ foreign {
     func cjgui_internal_renderer_request_close(session: UInt64): Int32
 
     func cjgui_internal_renderer_destroy(session: UInt64): Int32
+
+    @When[os == "macOS"]
     func cjgui_internal_renderer_exit_preflight(session: UInt64, generation: CPointer<UInt64>): Int32
+
+    @When[os == "macOS"]
     func cjgui_internal_renderer_exit_commit(sessions: CPointer<UInt64>, generations: CPointer<UInt64>,
         count: UInt32): Int32
 
@@ -2131,6 +2186,21 @@ func internalRendererHasUnkeyedApplicationExitRequest(): Bool {
     return unsafe { cjgui_internal_renderer_has_unkeyed_application_exit_request() } != 0u8
 }
 
+@When[os == "macOS"]
+foreign {
+    func cjgui_internal_renderer_take_unkeyed_application_exit_request(): UInt8
+}
+
+@When[os == "macOS"]
+func internalRendererTakeUnkeyedApplicationExitRequest(): Bool {
+    return unsafe { cjgui_internal_renderer_take_unkeyed_application_exit_request() } != 0u8
+}
+
+@When[os != "macOS"]
+func internalRendererTakeUnkeyedApplicationExitRequest(): Bool {
+    return internalRendererHasUnkeyedApplicationExitRequest()
+}
+
 func internalRendererCreate(config: CjguiInternalRendererConfig): InternalRendererCreateResult {
     var cfg = config
     var status: Int32 = 0
@@ -2148,6 +2218,123 @@ func internalRendererSetWindowTitle(session: UInt64, title: String): Int32 {
         unsafe { status = cjgui_internal_renderer_set_window_title(session, titleResource.value) }
     }
     return status
+}
+
+/// Run a directory choice for a live window and copy the platform result.
+func internalRendererChooseDirectory(session: UInt64): CjguiDirectoryChoice {
+    let capacity: UInt32 = 4096u32
+    let buffer = Array<UInt8>(Int64(capacity), repeat: 0u8)
+    let chosen = Array<UInt8>(1, repeat: 0u8)
+    var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+    unsafe {
+        let rawBuffer = acquireArrayRawData(buffer)
+        let rawChosen = acquireArrayRawData(chosen)
+        status = cjgui_internal_renderer_choose_directory(session, rawBuffer.pointer, capacity,
+            rawChosen.pointer)
+        releaseArrayRawData(rawChosen)
+        releaseArrayRawData(rawBuffer)
+    }
+    if (status != CJGUI_INTERNAL_RENDERER_OK) { return CjguiDirectoryChoice.Failed }
+    if (chosen[0] == 0u8) { return CjguiDirectoryChoice.Cancelled }
+    var length: Int64 = 0
+    while (length < Int64(capacity) && buffer[length] != 0u8) {
+        length += 1
+    }
+    if (length == 0 || length == Int64(capacity)) { return CjguiDirectoryChoice.Failed }
+    return CjguiDirectoryChoice.Selected(String.fromUtf8(buffer.slice(0, length)))
+}
+
+// Mirrors the macOS file choice ABI. The buffer is owned by the managed
+// request and borrowed only for the duration of take.
+let CJGUI_FILE_CHOICE_PATH_CAPACITY: Int64 = 4096
+
+@When[os == "macOS"]
+foreign {
+    func cjgui_internal_renderer_begin_file_choice(session: UInt64, request: CPointer<UInt64>): Int32
+    func cjgui_internal_renderer_begin_save_file_choice(session: UInt64, suggestedName: CPointer<UInt8>,
+        length: UInt32, request: CPointer<UInt64>): Int32
+    func cjgui_internal_renderer_take_file_choice(session: UInt64, request: UInt64,
+        path: CPointer<UInt8>, capacity: UInt32, length: CPointer<UInt32>): Int32
+}
+
+@When[os == "macOS"]
+private func fileChoiceFailure(status: Int32): String {
+    return match (status) {
+        case 4 => "busy"
+        case 5 => "window_not_ready"
+        case 7 => "invalid_selection"
+        case 8 => "path_too_long"
+        case 9 => "invalid_suggested_name"
+        case _ => "panel_failed"
+    }
+}
+
+@When[os == "macOS"]
+func internalRendererBeginFileChoice(session: UInt64, suggestedSaveName: ?String): (CjguiFileChoiceStart, UInt64) {
+    var request = 0u64
+    let status = if (let Some(name) <- suggestedSaveName) {
+        if (name.size > 255) { return (CjguiFileChoiceStart.Failed("invalid_suggested_name"), 0u64) }
+        let bytes = name.toArray()
+        unsafe {
+            let borrowed = acquireArrayRawData(bytes)
+            let result = cjgui_internal_renderer_begin_save_file_choice(session, borrowed.pointer,
+                UInt32(bytes.size), inout request)
+            releaseArrayRawData(borrowed)
+            result
+        }
+    } else {
+        unsafe { cjgui_internal_renderer_begin_file_choice(session, inout request) }
+    }
+    if (status == 1 && request != 0u64) { return (CjguiFileChoiceStart.Pending, request) }
+    return (CjguiFileChoiceStart.Failed(fileChoiceFailure(status)), 0u64)
+}
+
+@When[os != "macOS"]
+func internalRendererBeginFileChoice(session: UInt64, suggestedSaveName: ?String): (CjguiFileChoiceStart, UInt64) {
+    return (CjguiFileChoiceStart.Failed("unsupported_platform"), 0u64)
+}
+
+@When[os == "macOS"]
+func internalRendererTakeFileChoice(session: UInt64, request: UInt64,
+    buffer: Array<UInt8>): ?CjguiFileChoiceResult {
+    var length = 0u32
+    let status = unsafe {
+        let borrowed = acquireArrayRawData(buffer)
+        let value = cjgui_internal_renderer_take_file_choice(session, request, borrowed.pointer,
+            UInt32(buffer.size), inout length)
+        releaseArrayRawData(borrowed)
+        value
+    }
+    if (status == 0 || status == 1) { return None }
+    if (status == 3) { return Some(CjguiFileChoiceResult.Cancelled) }
+    if (status != 2) { return Some(CjguiFileChoiceResult.Failed(fileChoiceFailure(status))) }
+    if (length == 0u32 || Int64(length) > buffer.size) {
+        return Some(CjguiFileChoiceResult.Failed("invalid_selection"))
+    }
+    return Some(CjguiFileChoiceResult.Selected(String.fromUtf8(buffer.slice(0, Int64(length)))))
+}
+
+@When[os != "macOS"]
+func internalRendererTakeFileChoice(session: UInt64, request: UInt64,
+    buffer: Array<UInt8>): ?CjguiFileChoiceResult { return None }
+
+/// Experimental narrow user-assistance bridge: write one UTF-8 string to the
+/// general pasteboard (clear-then-set, no read). True on success.
+func internalRendererCopyToPasteboard(text: String): Bool {
+    let bytes = text.toArray()
+    let buffer = Array<UInt8>(bytes.size + 1, repeat: 0u8)
+    var index: Int64 = 0
+    while (index < bytes.size) {
+        buffer[index] = bytes[index]
+        index += 1
+    }
+    var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+    unsafe {
+        let raw = acquireArrayRawData(buffer)
+        status = cjgui_internal_renderer_copy_to_pasteboard(raw.pointer)
+        releaseArrayRawData(raw)
+    }
+    return status == CJGUI_INTERNAL_RENDERER_OK
 }
 
 func internalRendererStageWindowBackground(session: UInt64, projectionVersion: UInt64, mode: UInt32,
@@ -2172,6 +2359,14 @@ func internalRendererConsumedPointerCoordinateLifetime(session: UInt64): (UInt64
 
 @When[os == "macOS"]
 func internalRendererSupportsPointerBeginOrigin(): Bool { return true }
+
+// 鸿蒙（os 复用 Linux）：桥提供"按下节点持续路由 + 逐事件几何 + 坐标生命周期 + 已消费 FIFO"。
+// 用构建 cfg 显式打开；桌面 Linux 不定义该 cfg，保持既有具名拒绝。
+@When[cjgui_ohos_slider_capture == "on"]
+func internalRendererSupportsSliderPointerCapture(): Bool { return true }
+
+@When[cjgui_ohos_slider_capture != "on"]
+func internalRendererSupportsSliderPointerCapture(): Bool { return false }
 // Linux 与 Windows 并列：都没有 macOS 的 pointer BEGIN origin 票据。
 // 消费点 composable_ui_window.cj:16618 的 requiresBeginOrigin 因此恒假，
 // Linux 走普通 pointer BEGIN 守卫链（审计文档 §3.4）。
@@ -2235,7 +2430,21 @@ func internalRendererConsumedPointerFifo(session: UInt64): CjguiMacSliderPointer
 // 而不是「非 macOS 兜底」：全零 FIFO 让 follows()/相位匹配恒假，四个消费点各自的
 // 守卫具名拒绝（审计文档 §3.4）。接通需 native 实现
 // cjgui_internal_renderer_owner_consumed_pointer_fifo 并返回 1。
-@When[os == "Linux"]
+@When[cjgui_ohos_slider_capture == "on"]
+func internalRendererConsumedPointerFifo(session: UInt64): CjguiMacSliderPointerFifo {
+    var generation: UInt64 = 0u64
+    var binding: UInt64 = 0u64
+    var first: UInt64 = 0u64
+    var last: UInt64 = 0u64
+    var previous: UInt64 = 0u64
+    var phase: UInt32 = 0u32
+    let ok = unsafe { cjgui_internal_renderer_owner_consumed_pointer_fifo(session,
+        inout generation, inout binding, inout first, inout last, inout previous, inout phase) }
+    return if (ok == 1) { CjguiMacSliderPointerFifo(generation, binding, first, last, previous, phase) }
+        else { CjguiMacSliderPointerFifo(0u64, 0u64, 0u64, 0u64, 0u64, 0u32) }
+}
+
+@When[os == "Linux" && cjgui_ohos_slider_capture != "on"]
 func internalRendererConsumedPointerFifo(session: UInt64): CjguiMacSliderPointerFifo {
     return CjguiMacSliderPointerFifo(0u64, 0u64, 0u64, 0u64, 0u64, 0u32)
 }
@@ -3502,16 +3711,8 @@ func internalRendererPreparationDiagnosticScalar(session: UInt64, field: UInt32)
 func internalRendererPreparationDiagnosticScalar(session: UInt64, field: UInt32): UInt64 {
     return 0u64
 }
-// Windows draws the frozen scene value and has no empty-string proxy protocol.
-// Preserve still controls input continuity; it does not omit display bytes.
-@When[os == "Windows"]
-func internalRendererComposableDisplayValue(value: String, preserve: Bool): String {
-    return value
-}
-// Linux 显式并入 Windows 支：判据就是本支注释里写死的那条后端事实——「渲染器自己
-// 画冻结的场景值、没有空串代理协议」。X11+Vulkan Linux 侧与 Windows 一样自绘正文，
-// 没有 AppKit text proxy；留在上面那条会把 (preserve && value=="")
-// 解释成"保留原生正文"，Linux 上表现为焦点文本框正文消失。审计文档 §3.7。
+// Windows and Linux draw the frozen scene value without an AppKit text proxy.
+// Preserve controls input continuity; it must not omit the displayed bytes.
 @When[os == "Windows" || os == "Linux"]
 func internalRendererComposableDisplayValue(value: String, preserve: Bool): String {
     // preserve 的连续性提示由 nativeNode.preservesActiveLocalText 承载，
@@ -4370,10 +4571,37 @@ func internalRendererFocusComposableNode(session: UInt64, nodeId: Int64): Int32 
     return status
 }
 
+@When[os == "macOS"]
+func internalRendererLocateComposableMultiline(session: UInt64, nodeId: Int64, resourceId: Int64,
+    sceneVersion: Int64, value: String, start16: Int64, end16: Int64, preserveViewport: Bool): Int32 {
+    if (nodeId < 0 || sceneVersion <= 0 || start16 < 0 || end16 < start16 || end16 > 4294967295) {
+        return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID
+    }
+    let text = unsafe { LibC.mallocCString(value) }
+    var result = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+    try (held = text.asResource()) {
+        unsafe {
+            let install = if (preserveViewport) { cjgui_internal_renderer_restore_composable_multiline } else {
+                cjgui_internal_renderer_locate_composable_multiline
+            }
+            result = install(session, UInt64(nodeId), resourceId, UInt64(sceneVersion),
+                held.value, UInt64(value.size), UInt32(start16), UInt32(end16))
+        }
+    }
+    return result
+}
+
+@When[os != "macOS"]
+func internalRendererLocateComposableMultiline(session: UInt64, nodeId: Int64, resourceId: Int64,
+    sceneVersion: Int64, value: String, start16: Int64, end16: Int64, preserveViewport: Bool): Int32 {
+    return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED
+}
+
 // The positions and the returned range are UTF-16 code units. The native side
 // validates the accepted scene, exact owner value and active input responder.
 func internalRendererRestoreComposableSelection(session: UInt64, nodeId: Int64, resourceId: Int64, nodeKind: Int64,
-    sceneVersion: Int64, value: String, start: Int64, end: Int64): (Int32, Int64, Int64) {
+    sceneVersion: Int64, value: String, start: Int64, end: Int64,
+    preserveViewport!: Bool = false): (Int32, Int64, Int64) {
     if (nodeId < 0 || nodeKind < 0 || sceneVersion < 0 || start < 0 || end < start || end > 4294967295) {
         return (CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR, 0, 0)
     }
@@ -4383,12 +4611,29 @@ func internalRendererRestoreComposableSelection(session: UInt64, nodeId: Int64, 
     var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
     try (valueResource = cValue.asResource()) {
         unsafe {
-            status = cjgui_internal_renderer_restore_composable_selection(session, UInt64(nodeId), resourceId,
+            let restore = internalRendererSelectionRestorer(preserveViewport)
+            status = restore(session, UInt64(nodeId), resourceId,
                 UInt32(nodeKind), UInt64(sceneVersion), valueResource.value, UInt32(start), UInt32(end),
                 inout appliedStart, inout appliedEnd)
         }
     }
     return (status, Int64(appliedStart), Int64(appliedEnd))
+}
+
+@When[os == "macOS"]
+private func internalRendererSelectionRestorer(preserveViewport: Bool):
+    CFunc<(UInt64, UInt64, Int64, UInt32, UInt64, CString, UInt32, UInt32,
+        CPointer<UInt32>, CPointer<UInt32>) -> Int32> {
+    return if (preserveViewport) { cjgui_internal_renderer_restore_composable_page_selection } else {
+        cjgui_internal_renderer_restore_composable_selection
+    }
+}
+
+@When[os != "macOS"]
+private func internalRendererSelectionRestorer(_: Bool):
+    CFunc<(UInt64, UInt64, Int64, UInt32, UInt64, CString, UInt32, UInt32,
+        CPointer<UInt32>, CPointer<UInt32>) -> Int32> {
+    return cjgui_internal_renderer_restore_composable_selection
 }
 
 @When[os == "Windows"]
@@ -4577,7 +4822,7 @@ func internalRendererCancelComposablePointerCaptureGestureKey(session: UInt64,
 /// One bounded entry of the session-local production measurement cache. The
 /// cache owns only Cangjie scalar data; native font and string objects remain
 /// on the sidecar and are never retained across the ABI.
-private class CjguiInternalRendererTextMeasurementCacheEntry {
+class CjguiInternalRendererTextMeasurementCacheEntry {
     let value: String
     let fontSize: Float64
     let fontWeight: Int64
@@ -4615,10 +4860,16 @@ private class CjguiInternalRendererTextMeasurementCacheEntry {
 /// by the native sidecar. The fallback is used only to complete the current
 /// local calculation safely: callers inspect `measurementStatus` and refuse
 /// to publish the scene if any real AppKit query failed.
+private const CJGUI_STATIC_MEASUREMENT_ENTRY_LIMIT: Int64 = 512
+private const CJGUI_STATIC_MEASUREMENT_KEY_BYTE_LIMIT: Int64 = 1048576
+
 class CjguiInternalRendererTextMeasurer <: CjguiComposableUiTextMeasurer & CjguiComposableUiStyledTextMeasurer & CjguiComposableUiMultilineNaturalHeightMeasurer & CjguiComposableUiLayoutMeasurementEnvironment {
     private let session: UInt64
     private let fallback: CjguiComposableUiFallbackTextMeasurer
     private var cache: ArrayList<CjguiInternalRendererTextMeasurementCacheEntry>
+    // A complete static layout can have a working set larger than the short
+    // LRU. Keep one finished pass of scalar facts for the next preparation.
+    private var completedLayoutMeasurements = ArrayList<CjguiInternalRendererTextMeasurementCacheEntry>()
     private var lastMeasurementStatus: Int32
     private var measurementPassNativeElapsedMsValue: Int64
     private var measurementPassNativeCallCountValue: Int64
@@ -4644,6 +4895,7 @@ class CjguiInternalRendererTextMeasurer <: CjguiComposableUiTextMeasurer & Cjgui
     func useMeasurementEnvironment(resizeVersion: UInt64): Unit {
         if (measurementEnvironmentResizeVersion != resizeVersion) {
             cache.clear()
+            completedLayoutMeasurements.clear()
             measurementEnvironmentResizeVersion = resizeVersion
         }
     }
@@ -4668,6 +4920,25 @@ class CjguiInternalRendererTextMeasurer <: CjguiComposableUiTextMeasurer & Cjgui
     func measurementPassCacheHitCount(): Int64 { return measurementPassCacheHitCountValue }
     func measurementPassCacheEvictionCount(): Int64 { return measurementPassCacheEvictionCountValue }
     func measurementCacheEntryCount(): Int64 { return cache.size }
+
+    func completedLayoutMeasurement(value: String, style: CjguiComposableUiStyle,
+        width: Int64, kind: Int64, runsKey!: String = ""): ?CjguiComposableUiTextMeasurement {
+        for (entry in completedLayoutMeasurements) {
+            if (entry.matches(value, style, width, kind, runsKey: runsKey)) {
+                return Some(entry.measurement)
+            }
+        }
+        return None
+    }
+
+    func retainCompletedLayoutMeasurements(entries: ArrayList<CjguiInternalRendererTextMeasurementCacheEntry>,
+        keyBytes: Int64, expectedEnvironment: String): Unit {
+        if (expectedEnvironment == layoutMeasurementEnvironmentKey() &&
+            entries.size <= CJGUI_STATIC_MEASUREMENT_ENTRY_LIMIT &&
+            keyBytes <= CJGUI_STATIC_MEASUREMENT_KEY_BYTE_LIMIT) {
+            completedLayoutMeasurements = ArrayList<CjguiInternalRendererTextMeasurementCacheEntry>(entries)
+        }
+    }
 
     func cachedMeasurement(value: String, style: CjguiComposableUiStyle,
         width: Int64, kind: Int64, runsKey!: String = ""): ?CjguiComposableUiTextMeasurement {
@@ -4932,8 +5203,9 @@ class CjguiPreparedStaticTextMeasurer <: CjguiComposableUiTextMeasurer & CjguiCo
     private var pendingMultiline: ?CjguiAsyncMultilineHeightJob = None
     private var pendingTextMetrics: ?CjguiAsyncTextMetricsJob = None
     private var multilineWorkerStartCount: Int64 = 0
-    init(base: CjguiInternalRendererTextMeasurer, budget: CjguiOwnerTurnBudget, maximumEntries!: Int64 = 512,
-        maximumBytes!: Int64 = 1048576) {
+    init(base: CjguiInternalRendererTextMeasurer, budget: CjguiOwnerTurnBudget,
+        maximumEntries!: Int64 = CJGUI_STATIC_MEASUREMENT_ENTRY_LIMIT,
+        maximumBytes!: Int64 = CJGUI_STATIC_MEASUREMENT_KEY_BYTE_LIMIT) {
         this.base = base
         this.budget = budget
         this.environment = base.layoutMeasurementEnvironmentKey()
@@ -4957,6 +5229,9 @@ class CjguiPreparedStaticTextMeasurer <: CjguiComposableUiTextMeasurer & CjguiCo
     }
     func workerStartCount(): Int64 {
         return multilineWorkerStartCount
+    }
+    func rememberCompletedLayoutMeasurements(): Unit {
+        base.retainCompletedLayoutMeasurements(pins, keyBytes, environment)
     }
     func release(): Unit {
         if (let Some(job) <- pendingMultiline) {
@@ -5036,6 +5311,9 @@ class CjguiPreparedStaticTextMeasurer <: CjguiComposableUiTextMeasurer & CjguiCo
             if (entry.matches(value, style, width, kind, runsKey: runsKey)) {
                 return Some(entry.measurement)
             }
+        }
+        if (let Some(found) <- base.completedLayoutMeasurement(value, style, width, kind, runsKey: runsKey)) {
+            return Some(pin(value, style, width, kind, found, runsKey: runsKey))
         }
         return None
     }
@@ -5372,6 +5650,44 @@ func internalRendererDataTransferEventExpectedOwnerVersion(session: UInt64): Int
 func internalRendererDataTransferEventDeliveryOrdinal(session: UInt64): UInt64 {
     return unsafe { cjgui_internal_renderer_data_transfer_event_delivery_ordinal(session) }
 }
+
+@When[os == "Linux"]
+func internalRendererDropCanDispatch(session: UInt64, eventId: UInt64, sourceKind: String): Bool {
+    if (sourceKind != "external_drop" && sourceKind != "local_file_url") { return true }
+    return unsafe { cjgui_internal_renderer_linux_drop_ready(session, eventId) != 0 }
+}
+
+@When[os != "Linux"]
+func internalRendererDropCanDispatch(_session: UInt64, _eventId: UInt64, _sourceKind: String): Bool { return true }
+
+@When[os == "Linux"]
+func internalRendererFinishDrop(session: UInt64, eventId: UInt64, accepted: Bool): Unit {
+    unsafe { cjgui_internal_renderer_linux_finish_drop(session, eventId, if (accepted) { 1u8 } else { 0u8 }) }
+}
+
+@When[os != "Linux"]
+func internalRendererFinishDrop(_session: UInt64, _eventId: UInt64, _accepted: Bool): Unit {}
+
+@When[os == "Linux"]
+func internalRendererTextCopyUsesProvider(): Bool { return true }
+
+@When[os != "Linux"]
+func internalRendererTextCopyUsesProvider(): Bool { return false }
+
+@When[os == "Linux"]
+func internalRendererPublishTextCopy(session: UInt64, eventId: UInt64, text: String): Bool {
+    let payload = unsafe { LibC.mallocCString(text) }
+    var published = false
+    try (resource = payload.asResource()) {
+        published = unsafe {
+            cjgui_internal_renderer_linux_publish_text_copy(session, eventId, resource.value, UInt32(text.size)) != 0
+        }
+    }
+    return published
+}
+
+@When[os != "Linux"]
+func internalRendererPublishTextCopy(_session: UInt64, _eventId: UInt64, _text: String): Bool { return false }
 
 func internalRendererDataTransferEventBinary(session: UInt64, eventId: UInt64): ?Array<Byte> {
     if (eventId == 0u64) { return None }

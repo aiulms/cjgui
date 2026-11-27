@@ -1,0 +1,15 @@
+[package]
+cjc-version = "__CJGUI_SDK_VERSION__"
+name = "__CJGUI_APP_NAME__"
+version = "0.0.0"
+output-type = "executable"
+src-dir = "src"
+link-option = "--gc-sections -ld3d11 -ld3dcompiler -ldxgi -ldxguid -ldwrite -limm32 -luuid -luser32 -lgdi32 -ladvapi32 -lole32 -lwindowscodecs -lws2_32"
+
+[dependencies]
+cjgui = { path = "__CJGUI_SDK_RELATIVE__/framework" }
+cjgui_shared_operation_core = { path = "__CJGUI_SDK_RELATIVE__/framework/shared_operation_core" }
+cjgui_rule_set_application = { path = "__CJGUI_SDK_RELATIVE__/framework/rule_set_application" }
+
+[ffi.c]
+cjgui_internal_renderer = { path = "./.cjgui/native/lib" }

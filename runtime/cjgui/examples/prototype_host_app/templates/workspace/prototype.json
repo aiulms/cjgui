@@ -1,0 +1,93 @@
+{
+  "schema": "cjgui.prototype-workspace.v2",
+  "id": "notes-workspace",
+  "title": "笔记工作区",
+  "theme": "hig",
+  "window": {
+    "width": 980,
+    "height": 640,
+    "minimumWidth": 600
+  },
+  "session": "session.json",
+  "entities": [
+    {
+      "id": "notes",
+      "title": "笔记",
+      "fields": [
+        {
+          "id": "title",
+          "label": "标题",
+          "kind": "text",
+          "required": true
+        },
+        {
+          "id": "body",
+          "label": "正文",
+          "kind": "text",
+          "maximumLength": 4000
+        }
+      ],
+      "records": {
+        "file": "data/notes.json",
+        "titleField": "title",
+        "filterField": "title"
+      }
+    }
+  ],
+  "regions": [
+    {
+      "id": "navigation",
+      "title": "笔记列表",
+      "entity": "notes",
+      "view": "list",
+      "layout": "left",
+      "ui": "ui/navigation.json"
+    },
+    {
+      "id": "detail",
+      "title": "当前笔记",
+      "entity": "notes",
+      "view": "form",
+      "layout": "center",
+      "ui": "ui/detail.json"
+    },
+    {
+      "id": "shared",
+      "title": "共同编辑",
+      "entity": "notes",
+      "record": "first",
+      "view": "form",
+      "layout": "center",
+      "ui": "ui/shared.json"
+    },
+    {
+      "id": "separate",
+      "title": "另一份笔记",
+      "entity": "notes",
+      "record": "second",
+      "view": "form",
+      "layout": "right",
+      "ui": "ui/separate.json"
+    }
+  ],
+  "windows": [
+    {
+      "id": "library",
+      "title": "笔记库",
+      "role": "workspace",
+      "regions": [
+        "navigation",
+        "detail"
+      ]
+    },
+    {
+      "id": "review",
+      "title": "并排编辑",
+      "role": "workspace",
+      "regions": [
+        "shared",
+        "separate"
+      ]
+    }
+  ]
+}

@@ -83,7 +83,7 @@ private class ScrollRebuildController <: CjguiComposableUiController {
 @When[os == "macOS"]
 @Test
 func scrollLayerHostNestedRebuildKeepsWheelAndOwnerReflowRevealsFocus(): Unit {
-    cjguiMacosOwnerTest({ => scrollLayerHostNestedRebuildKeepsWheelAndOwnerReflowRevealsFocusBody() })
+    cjguiMacosOwnerTestOrDirect({ => scrollLayerHostNestedRebuildKeepsWheelAndOwnerReflowRevealsFocusBody() })
 }
 
 private func scrollLayerHostNestedRebuildKeepsWheelAndOwnerReflowRevealsFocusBody(): Unit {
@@ -324,7 +324,7 @@ private class NestedVirtualWheelController <: CjguiComposableUiController {
 @When[os == "macOS"]
 @Test
 func virtualWheelConsumesBeforeOuterAndRetiredFocusDoesNotWriteOwner(): Unit {
-    cjguiMacosOwnerTest({ => virtualWheelConsumesBeforeOuterAndRetiredFocusDoesNotWriteOwnerBody() })
+    cjguiMacosOwnerTestOrDirect({ => virtualWheelConsumesBeforeOuterAndRetiredFocusDoesNotWriteOwnerBody() })
 }
 
 private func virtualWheelConsumesBeforeOuterAndRetiredFocusDoesNotWriteOwnerBody(): Unit {
@@ -360,7 +360,7 @@ private func virtualWheelConsumesBeforeOuterAndRetiredFocusDoesNotWriteOwnerBody
 @When[os == "macOS"]
 @Test
 func virtualWheelAtStartPassesUnconsumedGestureToOuter(): Unit {
-    cjguiMacosOwnerTest({ => virtualWheelAtStartPassesUnconsumedGestureToOuterBody() })
+    cjguiMacosOwnerTestOrDirect({ => virtualWheelAtStartPassesUnconsumedGestureToOuterBody() })
 }
 
 private func virtualWheelAtStartPassesUnconsumedGestureToOuterBody(): Unit {
@@ -396,7 +396,7 @@ private func virtualWheelAtStartPassesUnconsumedGestureToOuterBody(): Unit {
 @When[os == "macOS"]
 @Test
 func virtualWheelAtEndPassesClampedGestureToOuter(): Unit {
-    cjguiMacosOwnerTest({ => virtualWheelAtEndPassesClampedGestureToOuterBody() })
+    cjguiMacosOwnerTestOrDirect({ => virtualWheelAtEndPassesClampedGestureToOuterBody() })
 }
 
 private func virtualWheelAtEndPassesClampedGestureToOuterBody(): Unit {

@@ -46,6 +46,19 @@ public class CjguiGeneratedUiAcceptedDocument {
 }
 
 public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProvider {
+    /// R9: the same physical step press may reach the region through more than
+    /// one event projection (AX press + activate). One input must step once, so
+    /// the region remembers the last (node, input sequence) it committed.
+    private var lastStepNodeId: Int64 = -1
+    // R9: dedup by EVENT IDENTITY, not by refresh generation. One physical
+    // press that reaches the region through two projections carries the same
+    // native input sequence; two independent presses carry different sequences
+    // and must each step, even when no refresh advanced any revision between
+    // them. Zero sequences (synthetic/AX input) have no native identity and are
+    // never merged.
+    private var lastStepSession: UInt64 = 0u64
+    private var lastStepSequence: UInt64 = 0u64
+
     private let documentSurfaceIdentityValue: Int64 = cjguiNextUiDocumentSurfaceIdentity()
     private let catalog: CjguiGeneratedUiCapabilityCatalog
     private let binding: CjguiGeneratedUiRegionBinding
@@ -97,6 +110,9 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
     private var rangeSessionOwnerTarget: Int64 = -1
     private var rangeSessionInstanceKey: String = ""
     private var rangeSessionInstanceIncarnation: Int64 = 0
+    private var rangeSessionOwned: ?CjguiTextSession = None
+    private var rangeSessionBridge: ?CjguiGeneratedFieldRangeSession = None
+    private var documentHistoryAccessValue: ?CjguiUiDocumentHistoryAccess = None
 
     public init(catalog: CjguiGeneratedUiCapabilityCatalog, binding: CjguiGeneratedUiRegionBinding,
                 rootScopeName: String) {
@@ -160,6 +176,7 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
                 revisionValue += 1
                 return false
             }
+            holder.beginHandwrittenInstanceAliasRefresh()
             return true
         }
     }
@@ -209,7 +226,18 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
     }
 
     public func prepareSceneRefresh(): Bool {
-        return synchronized(lock) { holder.prepareCandidateRefresh() }
+        return synchronized(lock) {
+            if (!holder.prepareCandidateRefresh()) { return false }
+            if (let Some(window) <- attachedWindow) {
+                if (ownsCurrentRangeSession(window) && preparedRangeBindingChanged()) {
+                    // Freeze/retain unfinished input under the OLD accepted
+                    // owner. This does not release the session or publish any
+                    // alias, and a refusal rejects the original scene.
+                    return window.prepareTextSessionUnbind()
+                }
+            }
+            return true
+        }
     }
 
     public func commitSceneRefresh(): Unit {
@@ -225,6 +253,10 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
             let superseded = sceneToken > 0 && holder.pendingCandidateToken() != sceneToken
             let hadCandidate = sceneToken > 0 && !superseded
             let started = MonoTime.now()
+            // The native scene is accepted now. Only a session this region
+            // actually installed may be retired; another region may own the
+            // same numeric node. Old input is settled before alias publication.
+            let rebindAcceptedFocus = retireRangeSessionForAcceptedScene()
             if (hadCandidate) {
                 let committed = holder.commitCandidateRefresh()
                 if (committed) {
@@ -260,10 +292,16 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
             } else {
                 holder.settleAcceptedRenderViewState()
             }
+            let acceptedNodes: ?ArrayList<CjguiComposableUiLayoutNode> = match (attachedWindow) {
+                case Some(window) => Some(window.acceptedSceneNodes())
+                case None => None
+            }
+            holder.commitHandwrittenInstanceAliasRefresh(acceptedNodes: acceptedNodes)
             // Only now is the accepted element table the new authority. A
             // popup whose instance was removed/rebound/disabled is closed here,
             // before another event can reach its stale rows.
             compositionSelects.reconcile()
+            if (rebindAcceptedFocus) { bindAcceptedFocusedRangeSession() }
             commitNanoseconds += (MonoTime.now() - started).toNanoseconds()
             sceneTransactionActive = false
             if (hadCandidate) { revisionValue += 1 }
@@ -301,6 +339,7 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
             // candidate's and the accepted fallback render's staged mounts are
             // dropped with it, so the accepted interface keeps its own facts.
             holder.discardSceneViewState()
+            holder.rollbackHandwrittenInstanceAliasRefresh()
             rollbackNanoseconds += (MonoTime.now() - started).toNanoseconds()
             sceneTransactionActive = false
             if (hadCandidate) { revisionValue += 1 }
@@ -327,21 +366,29 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
             compositionSelects.closeAll()
             catalog.rollbackStagedComposites()
             holder.discardSceneViewState()
+            holder.rollbackHandwrittenInstanceAliasRefresh()
             holder.disposeViewState()
             holder.releaseAcceptedImageIdentities()
         }
     }
 
     public func handleEvent(event: CjguiComposableUiEvent): CjguiComposableUiDispatchResult {
+        return handleEventIfClaimed(event).getOrDefault({ => CjguiComposableUiDispatchResult(false) })
+    }
+
+    /// None means this region does not own the event. Some(false) preserves an
+    /// owned observation, no change or refusal; a caller must not retry it via
+    /// another writer. The legacy handleEvent keeps its didApply contract.
+    public func handleEventIfClaimed(event: CjguiComposableUiEvent): ?CjguiComposableUiDispatchResult {
         // An open instance popup owns its trigger/query/rows/outside guard. Its
         // action family is instance-qualified, so a sibling card's popup can
         // never claim these events.
         if (let Some(result) <- compositionSelects.handleEvent(event, binding)) {
             revisionValue += 1
-            return result
+            return Some(result)
         }
         for (declaredSelect in binding.generatedSelectBindings()) {
-            if (let Some(result) <- declaredSelect.select.applyUiEvent(event)) {
+            if (let Some(result) <- declaredSelect.applyUiEvent(event)) {
                 var didApply = result.didApply
                 if (let Some(option) <- declaredSelect.takeConfirmed()) {
                     didApply = declaredSelect.commit(option)
@@ -350,26 +397,115 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
                     }
                     revisionValue += 1
                 }
-                return CjguiComposableUiDispatchResult(didApply)
+                return Some(CjguiComposableUiDispatchResult(didApply))
             }
+        }
+        // R9: the generated integer stepper's two buttons are dispatched by the
+        // region through the SAME field-intent route as a typed edit. The step
+        // is resolved against the field's declared bounds (never clamped), and
+        // the owner write stays the binding's single applyFieldIntent path.
+        let stepActionName = event.node.actionName
+        if (stepActionName.startsWith(CJGUI_GENERATED_STEP_DECREMENT_PREFIX) ||
+            stepActionName.startsWith(CJGUI_GENERATED_STEP_INCREMENT_PREFIX)) {
+            // One physical press reaches this branch twice — the pointer-end
+            // projection and the native activate command both carry the button's
+            // actionName. The framework's own action contract honours only
+            // ACTIVATE (resolveIntent answers event_not_an_activation for the
+            // rest); the step path follows the SAME rule, so one press steps
+            // exactly once and an activation is never double-applied.
+            if (event.eventKind != CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE) {
+                return Some(CjguiComposableUiDispatchResult(false))
+            }
+            // A genuinely duplicated delivery of ONE physical press (the same
+            // native sequence through two projections) steps once; independent
+            // presses step independently.
+            if (event.node.nodeId == lastStepNodeId && event.inputSequence != 0u64 &&
+                event.inputSessionGeneration == lastStepSession &&
+                event.inputSequence == lastStepSequence) {
+                return Some(CjguiComposableUiDispatchResult(true))
+            }
+            let decrement = stepActionName.startsWith(CJGUI_GENERATED_STEP_DECREMENT_PREFIX)
+            let prefixSize = if (decrement) {
+                CJGUI_GENERATED_STEP_DECREMENT_PREFIX.size
+            } else {
+                CJGUI_GENERATED_STEP_INCREMENT_PREFIX.size
+            }
+            let stepFieldId = stepActionName[prefixSize..]
+            // R9: the step must target the CURRENT accepted stepper control,
+            // not merely carry a matching action prefix. A deleted, rebound or
+            // disabled old node is refused before any owner write.
+            let stepKey = holder.keyForNodeId(event.node.nodeId)
+            if (stepKey.isEmpty()) {
+                return Some(CjguiComposableUiDispatchResult(false))
+            }
+            let acceptedStep = match (holder.acceptedNodeForKey(stepKey)) {
+                case Some(value) => value
+                case None => return Some(CjguiComposableUiDispatchResult(false))
+            }
+            if (acceptedStep.fieldId != stepFieldId || acceptedStep.kind != "integerInput" ||
+                acceptedStep.property("stepper") != "true") {
+                return Some(CjguiComposableUiDispatchResult(false))
+            }
+            if (let Some(stepField) <- catalog.fieldFor(stepFieldId)) {
+                // Step buttons are ACTIONS, not field writers: their identity is
+                // the accepted stepper spec above plus the field resource and
+                // owner target they address (the writer check applies to the
+                // stepper's input node, which is verified by the same spec).
+                if (event.node.resourceId != stepField.resourceId ||
+                    event.node.operationResourceId != binding.fieldOperationResourceId(stepFieldId) ||
+                    !event.node.isEnabled) {
+                    return Some(CjguiComposableUiDispatchResult(false))
+                }
+                let stepAvailability = binding.fieldAvailability(stepFieldId)
+                if (stepAvailability.known && !stepAvailability.isAvailable) {
+                    return Some(CjguiComposableUiDispatchResult(false))
+                }
+                let current = binding.draftText(stepFieldId)
+                let stepResult = CjguiNumericStepper.resolve(current, if (decrement) { -1 } else { 1 },
+                    stepField.minimum, stepField.maximum, 1)
+                if (!stepResult.canWrite()) {
+                    return Some(CjguiComposableUiDispatchResult(false))
+                }
+                let stepIntent = CjguiGeneratedUiIntent(CJGUI_GENERATED_INTENT_FIELD_EDIT,
+                    "", "", fieldId: stepFieldId,
+                    writerOperation: stepField.writeActionName,
+                    ownerTargetResourceId: event.node.operationResourceId,
+                    argumentName: stepField.argumentName,
+                    value: CjguiSharedOperationValue.string(stepResult.text), nodeId: event.node.nodeId)
+                let applied = binding.applyFieldIntent(stepIntent)
+                revisionValue += 1
+                lastStepNodeId = event.node.nodeId
+                lastStepSession = event.inputSessionGeneration
+                lastStepSequence = event.inputSequence
+                return Some(applied)
+            }
+            return Some(CjguiComposableUiDispatchResult(false))
         }
         if (event.node.nodeKind == CJGUI_COMPOSABLE_UI_SLIDER) {
             let current = synchronized(lock) { holder.matchesFieldSlider(event.node) }
-            return if (current) { fieldSliders.handle(event) } else { CjguiComposableUiDispatchResult(false) }
+            return if (current) { Some(fieldSliders.handle(event)) } else { None }
         }
         synchronized(lock) {
             bindFieldRangeSessionIfFocused(event)
         }
         let intent = synchronized(lock) { holder.resolveIntent(event.node, event.eventKind, event.text) }
         if (intent.isFieldEdit()) {
+            // B: a declared read-only field is not writable by any path
+            // (typing, stepper, replay of an old node). The owner enforces it
+            // again; this guard keeps the editor from even attempting a write.
+            if (let Some(field) <- catalog.fieldFor(intent.fieldId)) {
+                if (field.readOnly) {
+                    return Some(CjguiComposableUiDispatchResult(false))
+                }
+            }
             let observation = synchronized(lock) { wholeTextIsOwnedObservation(event, intent) }
             if (observation) {
                 if (getVariable("CJGUI_RANGE_ROUTE_TRACE").isSome()) {
                     println("CJGUI_GEN_RANGE_OBSERVE event=28 node=${event.node.nodeId} field=${intent.fieldId} owner_version=${binding.ownerRevision()}")
                 }
-                return CjguiComposableUiDispatchResult(false)
+                return Some(CjguiComposableUiDispatchResult(false))
             }
-            return binding.applyFieldIntent(intent)
+            return Some(binding.applyFieldIntent(intent))
         }
         if (intent.isAction()) {
             // Resolution and execution are separate steps: the owner mapping
@@ -378,9 +514,16 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
             // target and generation to the owner transaction; it never
             // re-resolves the key here. Execution stays outside this region's
             // lock, exactly as before: the provider takes its own owner locks.
-            return holder.dispatchActionIntent(intent, binding)
+            return Some(holder.dispatchActionIntent(intent, binding))
         }
-        return CjguiComposableUiDispatchResult(false)
+        // Even a metadata mismatch or unsupported event on an accepted target
+        // belongs to this route. Lookup uses accepted tables, never staging or
+        // an application's current selection.
+        let claimed = synchronized(lock) {
+            holder.keyForNodeId(event.node.nodeId).size > 0 ||
+                holder.compositeInstanceKeyForNodeId(event.node.nodeId).size > 0
+        }
+        return if (claimed) { Some(CjguiComposableUiDispatchResult(false)) } else { None }
     }
 
     /// Manual and generated INTEGER sliders use this same field writer.
@@ -440,11 +583,71 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
     ///      会话换走（A→B→A 反例）；只满足前者不跳过：同 node 换 semantic/
     ///      换绑是真正新绑定（semantic_rebind 反例）。真重复聚焦不重建会话，
     ///      组合态与选区保留。
+    private func ownsCurrentRangeSession(window: CjguiComposableUiWindow): Bool {
+        let expected = match (rangeSessionOwned) { case Some(value) => value; case None => return false }
+        let current = match (window.textSession()) { case Some(value) => value; case None => return false }
+        return refEq(expected, current)
+    }
+
+    private func preparedRangeBindingChanged(): Bool {
+        let key = holder.compositeInstanceKeyForPreparedNodeId(rangeSessionNodeId)
+        return key != rangeSessionInstanceKey ||
+            holder.compositeInstanceIncarnationForPreparedNodeId(rangeSessionNodeId) !=
+                rangeSessionInstanceIncarnation ||
+            binding.fieldOperationResourceId(rangeSessionFieldId, key) != rangeSessionOwnerTarget
+    }
+
+    private func rangeSessionMatchesNode(node: CjguiComposableUiLayoutNode): Bool {
+        return node.nodeId == rangeSessionNodeId && node.semanticId == rangeSessionSemanticId &&
+            node.nodeKind == rangeSessionNodeKind && node.fieldId == rangeSessionFieldId &&
+            node.operationActionName == rangeSessionWriterOperation &&
+            node.resourceId == rangeSessionFieldResource && node.operationResourceId == rangeSessionOwnerTarget
+    }
+
+    private func retireRangeSessionForAcceptedScene(): Bool {
+        let window = match (attachedWindow) { case Some(value) => value; case None => return false }
+        if (!ownsCurrentRangeSession(window)) { return false }
+        var unchanged = false
+        if (!preparedRangeBindingChanged()) {
+            for (node in window.acceptedSceneNodes()) {
+                if (rangeSessionMatchesNode(node)) { unchanged = true; break }
+            }
+        }
+        if (unchanged) { return false }
+        window.releaseTextSession()
+        // Release can retain its original carrier when an input/recovery
+        // receipt is unfinished. Retire the adapter in either case: keeping
+        // that carrier cannot write through a newly accepted owner binding.
+        if (let Some(bridge) <- rangeSessionBridge) { bridge.retireAcceptedBinding() }
+        if (ownsCurrentRangeSession(window)) {
+            generatedRegionDiagLog("GEN_RANGE_RETIRE_PENDING node=${rangeSessionNodeId} reason=input_unsettled")
+            return false
+        }
+        rangeSessionOwned = None
+        rangeSessionBridge = None
+        return true
+    }
+
+    private func bindAcceptedFocusedRangeSession(): Unit {
+        let window = match (attachedWindow) { case Some(value) => value; case None => return }
+        let focus = window.windowProgress()
+        if (focus.focusState != CJGUI_WINDOW_FOCUS_STATE_VALID) { return }
+        for (node in window.acceptedSceneNodes()) {
+            if (node.semanticId == focus.focusedControlId) {
+                bindAcceptedFieldRangeSession(node)
+                return
+            }
+        }
+    }
+
     private func bindFieldRangeSessionIfFocused(event: CjguiComposableUiEvent): Unit {
         if (event.eventKind != CJGUI_COMPOSABLE_UI_EVENT_FOCUS) {
             return
         }
-        let node = event.node
+        bindAcceptedFieldRangeSession(event.node)
+    }
+
+    private func bindAcceptedFieldRangeSession(node: CjguiComposableUiLayoutNode): Unit {
         if (node.fieldId.size == 0) {
             generatedRegionDiagLog("GEN_RANGE_BIND_SKIP node=${node.nodeId} reason=no_field_id")
             return
@@ -516,7 +719,7 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
                 "semantic=${node.semanticId} reason=stale_focus_not_accepted")
             return
         }
-        if (window.ownedTextSessionBoundNodeId() == node.nodeId &&
+        if (ownsCurrentRangeSession(window) && window.ownedTextSessionBoundNodeId() == node.nodeId &&
             rangeSessionNodeId == node.nodeId && rangeSessionSemanticId == node.semanticId &&
             rangeSessionNodeKind == node.nodeKind && rangeSessionFieldId == field.fieldId &&
             rangeSessionWriterOperation == field.writeActionName &&
@@ -533,8 +736,17 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
         }
         let session = CjguiGeneratedFieldRangeSession(binding, field.fieldId, instanceKey: instanceKey,
             ownerTarget: node.operationResourceId, bindingCurrent: bindingCurrent)
-        let _ = window.bindRangeTextSession(node.nodeId, node.semanticId, session, session,
+        let previous = window.textSession()
+        let installed = window.bindRangeTextSession(node.nodeId, node.semanticId, session, session,
             field.resourceId, node.nodeKind)
+        if (let Some(old) <- previous) {
+            if (refEq(old, installed)) {
+                generatedRegionDiagLog("GEN_RANGE_BIND_SKIP node=${node.nodeId} reason=previous_input_unsettled")
+                return
+            }
+        }
+        rangeSessionOwned = Some(installed)
+        rangeSessionBridge = Some(session)
         rangeSessionNodeId = node.nodeId
         rangeSessionSemanticId = node.semanticId
         rangeSessionNodeKind = node.nodeKind
@@ -545,8 +757,28 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
         rangeSessionInstanceKey = instanceKey
         rangeSessionInstanceIncarnation = acceptedIncarnation
     }
+    private func documentHistoryAccess(): CjguiUiDocumentHistoryAccess {
+        return synchronized(lock) {
+            if (let Some(value) <- documentHistoryAccessValue) { return value }
+            let value = CjguiUiDocumentHistoryAccess(this)
+            documentHistoryAccessValue = Some(value)
+            value
+        }
+    }
     public func capabilitiesPayload(): String {
-        return CjguiGeneratedUiEncoding.describe(catalog)
+        return CjguiUiDocumentHistoryAccess.capabilitiesPayload(CjguiGeneratedUiEncoding.describe(catalog))
+    }
+    public func attachUiDocumentWorkspace(workspace: CjguiUiDocumentWorkspace): String {
+        return documentHistoryAccess().attach(workspace)
+    }
+    public func detachUiDocumentWorkspace(workspace: CjguiUiDocumentWorkspace): Unit {
+        let access = synchronized(lock) { documentHistoryAccessValue }
+        if (let Some(value) <- access) { value.detach(workspace) }
+    }
+    public func uiDocumentHistoryPayload(): String { return documentHistoryAccess().payload() }
+    public func submitUiDocumentHistory(action: String, expectedVersion: Int64, expectedDigest: String,
+        surfaceIdentity: Int64, historyEpoch: Int64): CjguiSharedOperationGeneratedUiSubmit {
+        return documentHistoryAccess().submit(action, expectedVersion, expectedDigest, surfaceIdentity, historyEpoch)
     }
 
     private func hexValue(value: String): String {
@@ -555,16 +787,18 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
 
     /// Declares the DECLARED instance key one of the consumer's HANDWRITTEN
     /// field editors belongs to (outside any accepted composite). The consumer
-    /// refreshes this mapping with its own selection; the range-session entry
+    /// refreshes this mapping with its own selection. During a scene build it
+    /// changes staging only; acceptance/rollback settle it with that scene.
+    /// The range-session entry
     /// still verifies the resolved provider's actual owner against the node's
     /// frozen operationResourceId before building an owned session.
     public func declareHandwrittenInstanceAlias(nodeId: Int64, instanceKey: String): Unit {
-        holder.declareHandwrittenInstanceAlias(nodeId, instanceKey)
+        synchronized(lock) { holder.declareHandwrittenInstanceAlias(nodeId, instanceKey) }
     }
 
     /// Drops every handwritten alias in one call (selection change).
     public func clearHandwrittenInstanceAliases(): Unit {
-        holder.clearHandwrittenInstanceAliases()
+        synchronized(lock) { holder.clearHandwrittenInstanceAliases() }
     }
 
     private func acceptedInstances(): ArrayList<CjguiGeneratedUiAcceptedInstance> {
@@ -657,7 +891,8 @@ public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProv
                 "APPLIED_HEX ${hexValue(applied)} ERROR ${legacyError} ${focusToken(spec.fieldId, instances)} " +
                 availabilityPayload(availability) + " DRAFT_SOURCE ${source} VERSION ${draftVersion} " +
                 "VALIDATION_STATE ${validation} VALIDATION_MESSAGE_HEX ${hexValue(message)} " +
-                "VALIDATION_VERSION ${validationVersion} FIELD_VERSION ${fieldVersion}\n")
+                "VALIDATION_VERSION ${validationVersion} FIELD_VERSION ${fieldVersion} " +
+                "READONLY ${if (spec.readOnly) { "1" } else { "0" }}\n")
         }
         for (name in catalog.actionNames()) {
             let state = match (feedback) {

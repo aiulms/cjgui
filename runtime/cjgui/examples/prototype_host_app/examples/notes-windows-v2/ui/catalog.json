@@ -1,0 +1,16 @@
+{
+  "format": "cjgui.ui-document",
+  "format_version": 1,
+  "requirements": {
+    "actions": [],
+    "components": [],
+    "fields": [],
+    "fonts": [],
+    "image_resources": [],
+    "runtime_compositions": [],
+    "styles": []
+  },
+  "structure": "GENERATED_UI_STRUCTURE 1\nEND",
+  "structure_format": 1,
+  "structure_sha256": "5bba9dcc7cb00af17cfdd62d02fecf9e304d27e5ae2603a36d53f693f473e6f9"
+}

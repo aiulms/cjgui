@@ -26,6 +26,7 @@
 #define CJGUI_LINUX_WINDOW_H
 
 #include <stdint.h>
+#include <poll.h>
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -34,9 +35,8 @@ extern "C" {
 
 typedef enum CjguiLinuxWindowEventKind {
     CJGUI_LINUX_WINDOW_EVENT_NONE = 0,
-    // WM_DELETE_WINDOW：用户请求关闭。这不是"立即销毁"，上层仍需走完退出握手。
-    // 该状态是闩锁：一旦收到，cjgui_linux_window_close_requested 恒为 1。
-    CJGUI_LINUX_WINDOW_EVENT_CLOSE = 1,
+    // WM_DELETE_WINDOW requests an owner decision while the window is live.
+    CJGUI_LINUX_WINDOW_EVENT_CLOSE_REQUEST = 1,
     // ConfigureNotify 生效后的新尺寸（逻辑点），由 x/y 承载：x = 新逻辑宽，
     // y = 新逻辑高，与 cjgui_linux_window_size() 共用同一份缓存值。窗口创建后的
     // 第一条 ConfigureNotify 无条件上报（服务端对真实尺寸的确认，WM 可能改过尺寸）；
@@ -72,7 +72,10 @@ typedef enum CjguiLinuxWindowEventKind {
     // 文件路径；两者由 kind 区分，上层再按目标声明决定是否受理。
     CJGUI_LINUX_WINDOW_EVENT_DROP_TEXT = 16,
     CJGUI_LINUX_WINDOW_EVENT_DROP_PNG_FILE = 17,
-    CJGUI_LINUX_WINDOW_EVENT_DROP_LEAVE = 18
+    CJGUI_LINUX_WINDOW_EVENT_DROP_BEGIN = 18,
+    CJGUI_LINUX_WINDOW_EVENT_DROP_REJECTED = 19,
+    // DestroyNotify: the native window has already been lost.
+    CJGUI_LINUX_WINDOW_EVENT_DESTROYED = 20
 } CjguiLinuxWindowEventKind;
 
 // 单条窗口事件的文本容量。组合提交可以包含多个字符；超限整条拒绝，绝不截断
@@ -90,6 +93,19 @@ typedef enum CjguiLinuxWindowEventKind {
 #define CJGUI_LINUX_BUTTON_LEFT   1u
 #define CJGUI_LINUX_BUTTON_MIDDLE 2u
 #define CJGUI_LINUX_BUTTON_RIGHT  3u
+
+// Frozen at XdndDrop. The session allocates eventId from its transfer sequence
+// and the window uses that same identity through X11 completion.
+typedef struct CjguiLinuxDropTarget {
+    uint64_t eventId;
+    uint64_t nodeId;
+    int64_t resourceId;
+    uint32_t nodeKind;
+    uint64_t bindingEpoch;
+    int64_t expectedOwnerVersion;
+    uint32_t format;
+    uint32_t maximumBytes;
+} CjguiLinuxDropTarget;
 
 // 一次输入事件。全部为值类型，不含任何 X11/系统指针。
 typedef struct CjguiLinuxWindowEvent {
@@ -112,6 +128,7 @@ typedef struct CjguiLinuxWindowEvent {
     uint32_t compositionCaret16;
     // 事件时间戳（毫秒，X11 服务器时间轴；仅用于顺序与节流，不作 truth）。
     uint64_t timeMs;
+    CjguiLinuxDropTarget drop;
 } CjguiLinuxWindowEvent;
 
 typedef struct CjguiLinuxWindow CjguiLinuxWindow;
@@ -158,11 +175,15 @@ int cjgui_linux_window_pump(CjguiLinuxWindow *window, CjguiLinuxWindowEvent *out
 int cjgui_linux_window_size(CjguiLinuxWindow *window, uint32_t *outWidth, uint32_t *outHeight,
                             int *outResized);
 
-// 是否已收到 WM_DELETE_WINDOW。闩锁语义：收到后恒为 1，不会被本层清零。
 // 真实映射状态：MapNotify 后为 1，UnmapNotify 后为 0。不可绘制不等于销毁，
 // 会话必须在恢复后重画最新 accepted 内容，期间不得伪造 present 完成。
 int cjgui_linux_window_is_mapped(CjguiLinuxWindow *window);
+int cjgui_linux_window_focus(CjguiLinuxWindow *window);
+int cjgui_linux_window_screen_bounds(CjguiLinuxWindow *window, int *x, int *y, int *width, int *height);
+uint64_t cjgui_linux_window_geometry_revision(const CjguiLinuxWindow *window);
+void cjgui_linux_window_reduce_motion(CjguiLinuxWindow *window, uint64_t *seq, int32_t *reduce);
 
+// True after the owner accepts close or the X11 window is destroyed.
 int cjgui_linux_window_close_requested(CjguiLinuxWindow *window);
 
 // 核心的 requestClose：只给这个窗口立关闭闩锁，核心随后 destroy 本会话。
@@ -183,7 +204,14 @@ void cjgui_linux_window_wake(CjguiLinuxWindow *window);
 int cjgui_linux_window_wait_ready(CjguiLinuxWindow *window, uint64_t deadline_ns, uint64_t *out_idle_ns);
 // Poll every window at once; result: 1 X11 ready, 2 wake, 0 deadline, -1 error.
 int cjgui_linux_window_wait_ready_multi(CjguiLinuxWindow **windows, uint32_t count,
-                                        uint64_t deadline_ns, uint64_t *out_idle_ns);
+                                       uint64_t deadline_ns, uint64_t *out_idle_ns,
+                                       const struct pollfd *services, uint32_t service_count);
+
+// Native-only wait during a synchronous system dialog. Preserve the normal
+// window queue for the owner and suppress CJGUI pointer and key input while
+// it is suspended. A negative result interrupts the dialog before dispatch.
+int cjgui_linux_window_wait_modal(CjguiLinuxWindow *const *windows, uint32_t count,
+                                 const struct pollfd *services, uint32_t service_count, int timeout_ms);
 
 // 设置窗口标题（标题被复制，不保留调用方指针）。返回 0 表示成功。
 int cjgui_linux_window_set_title(CjguiLinuxWindow *window, const char *title);
@@ -220,24 +248,20 @@ int cjgui_linux_window_request_clipboard_format(CjguiLinuxWindow *window, int fo
 int cjgui_linux_window_take_clipboard_format(CjguiLinuxWindow *window, int format,
                                              void *outBytes, size_t capacity, size_t *outLength);
 
-// Xdnd 接收能力位：bit0 text/plain，bit1 本地 PNG 文件 URI。会话在场景
-// 接受后按声明目标更新；Enter/Position 只对已声明的能力回 Status。
+// Xdnd formats negotiated against the receiver at the pointer position.
 #define CJGUI_LINUX_DROP_TEXT 0x1u
 #define CJGUI_LINUX_DROP_PNG_FILE 0x2u
-void cjgui_linux_window_set_drop_mask(CjguiLinuxWindow *window, uint32_t mask);
 
-// Per-drop negotiation: the session reports which formats the node under the
-// pointer actually declares (same bits as above). The window then intersects
-// that with the atoms the source offered in XdndEnter. A file URI is never
-// converted into text just because the window has some other text target.
-typedef int (*CjguiLinuxDropFormatProvider)(void *user, double x, double y);
+// Position queries availability with a NULL output. Drop captures the
+// accepted receiver for the one format negotiated with the source.
+typedef int (*CjguiLinuxDropFormatProvider)(void *user, double x, double y, uint32_t format,
+                                            CjguiLinuxDropTarget *out);
 void cjgui_linux_window_set_drop_format_provider(CjguiLinuxWindow *window,
                                                  CjguiLinuxDropFormatProvider provider,
                                                  void *user);
 
-// A file drop defers XdndFinished until the bounded read settles. The session
-// calls this exactly once per delivered PNG_FILE drop with the real outcome.
-void cjgui_linux_window_finish_drop(CjguiLinuxWindow *window, int success);
+int cjgui_linux_window_drop_ready(const CjguiLinuxWindow *window, uint64_t eventId);
+void cjgui_linux_window_finish_drop(CjguiLinuxWindow *window, uint64_t eventId, int success);
 
 // 异步读取状态。Ctrl+V 只发起请求并继续泵键鼠/关闭事件；结果由 take 取走。
 typedef enum CjguiLinuxClipboardReadStatus {
@@ -263,6 +287,8 @@ int cjgui_linux_window_take_clipboard(CjguiLinuxWindow *window, char *outUtf8, s
 
 // 由会话在已接受场景给出光标几何后调用（逻辑点，窗口本地坐标）；用于候选窗定位。
 void cjgui_linux_window_set_ime_spot(CjguiLinuxWindow *window, double x, double y, double height);
+// Called by the session when its accepted text or edit target invalidates the preedit.
+void cjgui_linux_window_cancel_composition(CjguiLinuxWindow *window);
 
 // 旧的同步读取入口。保留给一次性调用；超长时返回 -2 且一个字节都不写，
 // 不再"截断但返回成功"。新的粘贴路径只用上面的异步接口。

@@ -20,7 +20,7 @@ private class OrdinaryPeerReadyController <: CjguiComposableUiController {
 @When[os=="macOS"]
 @Test
 func ordinaryPeerReadyUsesSharedWaitTailWithoutNextCallerTurn():Unit {
-    cjguiMacosOwnerTest({ => ordinaryPeerReadyUsesSharedWaitTailWithoutNextCallerTurnBody() })
+    cjguiMacosOwnerTestOrDirect({ => ordinaryPeerReadyUsesSharedWaitTailWithoutNextCallerTurnBody() })
 }
 
 private func ordinaryPeerReadyUsesSharedWaitTailWithoutNextCallerTurnBody(): Unit {

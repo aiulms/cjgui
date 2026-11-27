@@ -44,6 +44,10 @@ cd "../My Print Tool"
 | 系统 marked text | 预编辑／候选不是已提交 owner 正文；仅按实际系统通道中观察到的提交／取消陈述支持。Unicode 注入、AX 赋值或私有 `insertText` 不代表系统组字。完整输入法、迟到提交等组合未全面验证。 |
 | 关层返回与外部接续 | mixed 的编辑说明使用当前 editing/focus reference 返回，复用窗口的正文／选区恢复；关层后原文字首键不靠补点击或重发。外部写仍执行原 owner／字段 CAS，旧版本、换绑或退休目标按名拒绝，不能回落到另一 owner。 |
 
+焦点在普通单行字段时，macOS 默认键位 `⌘↑` / `⌘↓` 将插入点移到字段首／尾，随后可直接键入。`⌘Home` / `⌘End` 在标准 `NSTextField` 与 CJGUI 单行字段中均保持插入点。本包在 macOS 26.6 用 AppKit 派发事件核对了这四个键位和后续写入，前台物理键盘待验。
+
+无修饰 `Home` / `End` 在 CJGUI 单行字段移动插入点，在多行输入滚动视口。单行的 `Shift+Home` / `Shift+End` 将选区扩到字段首／尾。
+
 Apply、Cancel、保存与应用声明的 Undo/Redo 由业务 owner 决定；Apply 不等于落盘。mixed 只有显式 `--work-session PATH` 才保存卡片 A/B 的业务工作会话，界面文档另存。其他平台、全部输入法和严格输入／呈现性能未由这些消费证明。
 
 当前宿主已用正常 mixed 完成一条单行 TEXT／owned 连续链：微信拼音 marked 取消后保原 owner／选区，说明层关闭后的原文字首键、旧 draft CAS 拒绝、双 owner Apply/Cancel、业务会话精确保存及自然退出。具体编译／运行身份与未扩验范围见[候选说明](MACOS-CANDIDATE.md)。公开 mixed 客户端的正常 `RESULT` 即使 `APPLIED false` 也可运输成功并 exit0；业务成功须读 `card_action.entries` 中的 `APPLIED`／`REASON`，不能把进程退出码或 JSON 返回当作业务已应用。协议 `ERROR` 与客户端异常另行报告。
@@ -202,6 +206,131 @@ cjguiComposableTextInput(field.nodeId, field.semanticId, field.label, field.draf
 `build.cj`、脚本、配置、模板与资产逐项记录原始 SHA-256；仅 `.cj` 的旧扁平锁仍可按
 原有方式使用（兼容保留）。用同一锁再次导出会得到逐字节一致的内容；任一输入漂移
 （包括 native 或脚本先行变化）会在写盘前具名拒绝。
+
+**校验交付包：两层哈希不要混用。** `source-lock.json` 锁的是**作者端源输入**
+（相对 framework 根的原始字节 SHA-256）；`source-manifest.json` 的 `files[]` 才描述
+**解包后的输出**：`path` 是包内相对路径，`sha256`/`size` 是导出字节，`source_sha256`
+是对应源输入哈希，`origin` 区分 `identical`（逐字节复制）与 `rewritten`（导出时
+有意的链接改写等）。因此 rewritten 条目 `source_sha256 != sha256` 是预期行为，
+不是锁损坏或篡改；拿锁里的输入哈希直接比对解包文件，会把这类文档误判成篡改。
+真实篡改的判据是解包文件与 manifest 记录的输出 `sha256`/`size` 不一致（或缺文件），
+必须失败。不要为抹平 rewritten 差异重新生成输入锁，也不要修改已交付的旧包。
+
+下面脚本（Python 3.11+，仅标准库）同时做两层检查：逐文件核对解包输出、用
+manifest 的 `source_lock.sha256` 核对锁文件自身身份、交叉核对 manifest
+`source_sha256` 与锁输入；传 `--source-root` 时改为直接对作者 checkout 逐输入验锁
+（`repository/*` 条目按 `--repo-root` 解析，默认源根上两级）。任一不一致非零退出
+并具名报告：
+
+```sh
+python3 verify_sdk_hashes.py PACKAGE_ROOT
+python3 verify_sdk_hashes.py PACKAGE_ROOT --source-root /path/to/repo/runtime/cjgui
+```
+
+```python
+#!/usr/bin/env python3
+"""Verify an exported CJGUI source package (Python 3.11+, stdlib only).
+
+Two distinct layers — do not mix their hashes:
+  1. Unpacked output: every source-manifest.json files[] entry must exist at
+     `path` with the recorded `size` and `sha256` (the exported bytes). This
+     applies to origin=identical AND origin=rewritten entries alike.
+  2. Source inputs: source-lock.json `inputs` maps author-checkout paths to
+     raw source SHA-256. With --source-root pointing at that checkout
+     (runtime/cjgui), each locked input must hash to the recorded value;
+     'repository/*' inputs resolve against --repo-root (default: two levels
+     above --source-root). Without --source-root, the script cross-checks
+     each manifest entry's source_sha256 against lock.inputs instead.
+
+origin=rewritten means the exporter intentionally changed bytes (e.g. link
+relocation): source_sha256 != sha256 is expected there, not tampering. Any
+deviation from the recorded output sha256/size IS tampering and fails.
+Never regenerate the input lock to silence rewritten entries.
+"""
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("package_root")
+    ap.add_argument("--source-root", default=None,
+                    help="author framework checkout (runtime/cjgui) to verify lock inputs against")
+    ap.add_argument("--repo-root", default=None,
+                    help="repository root for 'repository/*' lock inputs "
+                         "(default: two levels above --source-root)")
+    args = ap.parse_args()
+    root = Path(args.package_root)
+    manifest = json.loads((root / "source-manifest.json").read_text(encoding="utf-8"))
+    lock_path = root / "source-lock.json"
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    errors = []
+
+    pin = manifest.get("source_lock", {}).get("sha256")
+    if pin and sha256(lock_path) != pin:
+        errors.append("lock identity: source-lock.json != manifest.source_lock.sha256")
+
+    files = manifest["files"]
+    rewritten = 0
+    for entry in files:
+        p = root / entry["path"]
+        if entry.get("origin") == "rewritten":
+            rewritten += 1
+        if not p.is_file():
+            errors.append(f"missing: {entry['path']}")
+            continue
+        if p.stat().st_size != entry["size"]:
+            errors.append(f"size: {entry['path']}")
+        if sha256(p) != entry["sha256"]:
+            errors.append(f"output sha256: {entry['path']}")
+
+    inputs = lock["inputs"] if "inputs" in lock else {
+        k: v for k, v in lock.items() if isinstance(v, str) and len(v) == 64}
+    if args.source_root:
+        src_root = Path(args.source_root)
+        repo_root = Path(args.repo_root) if args.repo_root else src_root.parent.parent
+        for rel, want in inputs.items():
+            p = (repo_root / rel[len("repository/"):]) if rel.startswith("repository/") \
+                else (src_root / rel)
+            if not p.is_file():
+                errors.append(f"lock input missing: {rel}")
+            elif sha256(p) != want:
+                errors.append(f"lock input sha256: {rel}")
+        mode = f"author checkout ({len(inputs)} locked inputs)"
+    else:
+        checked = 0
+        for entry in files:
+            src = entry.get("source", "")
+            if src in inputs:
+                checked += 1
+                if inputs[src] != entry["source_sha256"]:
+                    errors.append(f"lock/manifest source_sha256: {entry['path']}")
+        mode = f"manifest<->lock cross-check ({checked} entries)"
+
+    print(f"files={len(files)} rewritten={rewritten} source_inputs={mode}")
+    if errors:
+        for e in errors[:50]:
+            print("FAIL", e)
+        print(f"RESULT=FAIL errors={len(errors)}")
+        return 1
+    print("RESULT=PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
 
 普通入口自行固定本应用的 native 归档，不写框架共享缓存；无需运行历史验收中的私有重链脚本。`.cjgui/macos-build` 是按内容复用的只读仓颉编译输入与配置，源码仍从本包修改；`build-provenance.json` 记录实际 linker 消费、SDK/宏/归档身份。相同应用／target 的 build/test 仍须串行。
 

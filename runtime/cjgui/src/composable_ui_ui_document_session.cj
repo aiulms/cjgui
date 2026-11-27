@@ -11,6 +11,7 @@ package cjgui
 import std.collection.*
 import std.fs.*
 import std.sync.*
+import cjgui_shared_operation_core.cjguiPublishNewFile
 
 public let CJGUI_UI_DOCUMENT_POLICY_MERGE = "merge"
 public let CJGUI_UI_DOCUMENT_POLICY_REPLACE = "replace"
@@ -234,43 +235,64 @@ public class CjguiUiDocumentCloseDecision {
     }
 }
 
-/// Atomic temp-file + rename. `overwrite=true` REPLACES an existing target in
-/// one step (used only after the caller verified the current bytes); a new
-/// file is published with `overwrite=false`, the strongest no-clobber
-/// semantics the existing file API offers, so a target that appears between
-/// the check and the rename fails the write instead of being clobbered.
-/// A pre-read digest plus rename is cooperative, not an atomic CAS against
-/// arbitrary concurrent external writers; the session's named refusals keep
-/// the honest boundary visible.
+/// Writes through a sibling temporary file. Existing-file replacement relies
+/// on the caller's cooperative digest check. A new target uses shared
+/// publication, including Darwin's exclusive rename on macOS.
 private func uiDocumentAtomicWrite(path: String, text: String, overwrite!: Bool = true): String {
     if (path.size == 0) {
         return "ui_document_path_empty"
     }
-    let target = Path(path)
-    let directory = target.parent
-    if (!exists(directory)) {
-        return "ui_document_path"
-    }
     var temporary: ?Path = None
     try {
+        let target = Path(path)
+        let parent = target.parent
+        let directory = if (parent.toString().size == 0) { Path(".") } else { parent }
+        if (!exists(directory)) { return "ui_document_path" }
         let created = Directory.createTemp(directory)
         temporary = Some(created)
         let temporaryPath = created.join("cjgui-ui-document")
         File.writeTo(temporaryPath, text.toArray())
-        rename(temporaryPath, to: target, overwrite: overwrite)
-        let _ = removeIfExists(created, recursive: true)
-        temporary = None
+        if (overwrite) {
+            rename(temporaryPath, to: target, overwrite: true)
+        } else {
+            cjguiPublishNewFile(temporaryPath, target)
+        }
         return ""
     } catch (_) {
+        if (!overwrite) {
+            if (let Some(issue) <- uiDocumentUnusedTargetIssue(path, "ui_document_write_failed_target_busy")) {
+                return issue
+            }
+        }
+        return "ui_document_write_failed"
+    } finally {
         if (let Some(created) <- temporary) {
             try {
                 let _ = removeIfExists(created, recursive: true)
             } catch (_) {}
         }
-        return if (overwrite) {
-            "ui_document_write_failed"
-        } else {
-            "ui_document_write_failed_target_busy"
+    }
+}
+
+private func uiDocumentUnusedTargetIssue(path: String, occupied: String): ?String {
+    try {
+        return if (exists(Path(path))) { Some(occupied) } else { None }
+    } catch (_) {
+        return Some("ui_document_path")
+    }
+}
+
+private func uiDocumentSourcePath(path: String): Path {
+    let value = Path(path)
+    try {
+        return canonicalize(value)
+    } catch (_) {
+        let directory = value.parent
+        let parent = if (directory.toString().size == 0) { Path(".") } else { directory }
+        try {
+            return canonicalize(parent).join(value.fileName)
+        } catch (_) {
+            return value.normalize()
         }
     }
 }
@@ -896,19 +918,38 @@ private func uiDocSamePreview(left: CjguiUiDocumentPreview, right: CjguiUiDocume
     return true
 }
 
+private class UiDocumentStartupLoad {
+    let readOnly: Bool
+
+    init(readOnly: Bool) { this.readOnly = readOnly }
+}
+
+private func uiDocumentSameStartup(left: ?UiDocumentStartupLoad, right: ?UiDocumentStartupLoad): Bool {
+    if (let Some(a) <- left) {
+        return match (right) {
+            case Some(b) => refEq(a, b)
+            case None => false
+        }
+    }
+    return right.isNone()
+}
+
 public class CjguiGeneratedUiDocumentSession {
     private let lock = Mutex()
     private var pathValue: String
     private var savedDigestValue: String = ""
     private var savedBaselineValue: Int64 = -1
+    // Accepted structure used to detect edits after an unassociated startup.
+    // It is never an observation that authorizes writing an existing file.
+    private var readOnlyBaselineDigestValue: String = ""
+    private let readOnlySourcePaths = HashSet<Path>()
     /// "idle" | "preview" | "submitted".
     private var modeValue: String = "idle"
     private var previewValue: ?CjguiUiDocumentPreview = None
     private var previewPathValue: String = ""
     private var submittedTokenValue: Int64 = 0
-    // Provenance of the existing submitted operation, not another ticket or
-    // lifecycle state machine. Close and ordinary turns publish the SAME fact.
-    private var submittedFromStartup: Bool = false
+    // The startup call that owns this preview and its subsequent ticket.
+    private var startupLoadValue: ?UiDocumentStartupLoad = None
     private let historyValue: ?CjguiUiDocumentHistory
     private var submittedHistoryActionValue: String = ""
     private var submittedHistoryEpochValue: Int64 = 0
@@ -1027,7 +1068,7 @@ public class CjguiGeneratedUiDocumentSession {
             previewValue = Some(plan)
             previewPathValue = ""
             submittedTokenValue = 0
-            submittedFromStartup = false
+            startupLoadValue = None
             submittedHistoryActionValue = action
             submittedHistoryEpochValue = history.epoch
             submittedHistoryTargetValue = target
@@ -1105,6 +1146,23 @@ public class CjguiGeneratedUiDocumentSession {
         }
     }
 
+    // Caller holds the session lock. Compare the file as well as the path
+    // so that an existing source cannot be adopted through an alias.
+    private func isReadOnlySource(path: String): Bool {
+        if (path.size == 0 || readOnlySourcePaths.isEmpty()) { return false }
+        try {
+            let target = uiDocumentSourcePath(path)
+            if (readOnlySourcePaths.contains(target)) { return true }
+            let targetFile = FileInfo(target)
+            for (source in readOnlySourcePaths) {
+                try {
+                    if (FileInfo(source) == targetFile) { return true }
+                } catch (_) {}
+            }
+        } catch (_) {}
+        return false
+    }
+
     /// Changes the save/load target only when no operation is in flight. An
     /// in-flight ticket is never silently discarded; the refusal is visible in
     /// the next status read.
@@ -1118,6 +1176,10 @@ public class CjguiGeneratedUiDocumentSession {
                 lastResultValue = "已有待确认预览，请先确认或取消后再更换界面文件"
                 return
             }
+            if (isReadOnlySource(path)) {
+                lastResultValue = "只读初始布局不能作为保存路径（ui_document_read_only_source）"
+                return
+            }
             if (pathValue != path) {
                 if (let Some(history) <- historyValue) { history.clear("ui_document_history_path_changed") }
                 pathValue = path
@@ -1127,6 +1189,7 @@ public class CjguiGeneratedUiDocumentSession {
                 // file's save fact must not represent the new target.
                 savedDigestValue = ""
                 savedBaselineValue = -1
+                readOnlyBaselineDigestValue = ""
                 modeValue = "idle"
                 lastResultValue = if (path.size > 0) {
                     "界面文件已设为 ${path}"
@@ -1156,6 +1219,7 @@ public class CjguiGeneratedUiDocumentSession {
             }
             savedDigestValue = digest
             savedBaselineValue = version
+            readOnlyBaselineDigestValue = ""
             if (let Some(history) <- historyValue) { history.clear("ui_document_history_rebased") }
             modeValue = "idle"
             previewValue = None
@@ -1195,7 +1259,7 @@ public class CjguiGeneratedUiDocumentSession {
             return false
         }
         return synchronized(lock) {
-            modeValue == "submitted" && submittedFromStartup
+            modeValue == "submitted" && startupLoadValue.isSome()
         }
     }
 
@@ -1203,24 +1267,39 @@ public class CjguiGeneratedUiDocumentSession {
     /// startup. A busy interactive operation is never replaced by this entry.
     public func beginStartup(region: CjguiUiDocumentSurface, path: String,
         policy!: String = CJGUI_UI_DOCUMENT_POLICY_REPLACE): CjguiUiDocumentSessionResult {
+        return beginStartupLoad(region, path, policy, false)
+    }
+
+    func beginReadOnlyStartup(region: CjguiUiDocumentSurface, path: String,
+        policy: String): CjguiUiDocumentSessionResult {
+        return beginStartupLoad(region, path, policy, true)
+    }
+
+    private func beginStartupLoad(region: CjguiUiDocumentSurface, path: String, policy: String,
+        readOnly: Bool): CjguiUiDocumentSessionResult {
         if (!bindSurface(region)) {
             return surfaceMismatch()
         }
-        if (synchronized(lock) {
-            modeValue != "idle"
-        }) {
+        let idle = synchronized(lock) {
+            if (modeValue != "idle") {
+                false
+            } else {
+                if (readOnly && path.size > 0) {
+                    try { readOnlySourcePaths.add(uiDocumentSourcePath(path)) } catch (_) {}
+                }
+                true
+            }
+        }
+        if (!idle) {
             return CjguiUiDocumentSessionResult(false, "ui_document_operation_pending",
                 detail: "已有界面操作；启动载入未抢占该操作", path: path, startup: true)
         }
-        let preview = previewReloadPath(region, path, policy: policy)
+        let startup = Some(UiDocumentStartupLoad(readOnly))
+        let preview = previewReloadOperation(region, path, policy, startup)
         if (!preview.applied) {
             return CjguiUiDocumentSessionResult(false, preview.reason, detail: preview.detail, path: path, startup: true)
         }
-        let result = confirmReloadOperation(region, true)
-        if (!result.applied) {
-            return CjguiUiDocumentSessionResult(false, result.reason, detail: result.detail, path: path, startup: true)
-        }
-        return result
+        return confirmReloadOperation(region, startup)
     }
 
     public func previewText(): String {
@@ -1255,9 +1334,9 @@ public class CjguiGeneratedUiDocumentSession {
     }
 
     public func statusTextFor(surface: ?CjguiUiDocumentSurface): String {
-        let (path, savedDigest, savedBaseline, mode, token, last, preview) = synchronized(lock) {
+        let (path, savedDigest, savedBaseline, mode, token, last, readOnlyBaselineDigest) = synchronized(lock) {
             (pathValue, savedDigestValue, savedBaselineValue, modeValue, submittedTokenValue, lastResultValue,
-                previewValue)
+                readOnlyBaselineDigestValue)
         }
         var acceptedVersion: Int64 = -1
         var acceptedDigest = ""
@@ -1267,7 +1346,7 @@ public class CjguiGeneratedUiDocumentSession {
             let accepted = value.acceptedUiDocument()
             acceptedVersion = accepted.version
             acceptedDigest = accepted.digest
-            if (mode == "submitted") {
+            if (mode == "submitted" && token != 0) {
                 let ticket = value.uiDocumentTicket(token)
                 ticketState = ticket.terminalState
                 ticketReason = ticket.reason
@@ -1288,7 +1367,13 @@ public class CjguiGeneratedUiDocumentSession {
         } else {
             "未读取"
         }
-        let dirty = if (savedDigest.size > 0) {
+        let dirty = if (readOnlyBaselineDigest.size > 0) {
+            if (acceptedDigest.size > 0 && acceptedDigest != readOnlyBaselineDigest) {
+                "有未保存界面变更"
+            } else {
+                "与只读初始布局一致"
+            }
+        } else if (savedDigest.size > 0) {
             if (acceptedDigest.size > 0 && acceptedDigest != savedDigest) {
                 "有未保存界面变更"
             } else {
@@ -1329,9 +1414,9 @@ public class CjguiGeneratedUiDocumentSession {
             return CjguiUiDocumentSessionState("", "", -1, -1, "", "mismatch", 0, "UNKNOWN",
                 "ui_document_surface_mismatch", last, true, None)
         }
-        let (path, savedDigest, savedBaseline, mode, token, last, preview) = synchronized(lock) {
+        let (path, savedDigest, savedBaseline, mode, token, last, preview, readOnlyBaselineDigest) = synchronized(lock) {
             (pathValue, savedDigestValue, savedBaselineValue, modeValue, submittedTokenValue, lastResultValue,
-                previewValue)
+                previewValue, readOnlyBaselineDigestValue)
         }
         let accepted = surface.acceptedUiDocument()
         let historyState: ?CjguiUiDocumentHistoryState = synchronized(lock) {
@@ -1345,7 +1430,7 @@ public class CjguiGeneratedUiDocumentSession {
         }
         var ticketState = "none"
         var ticketReason = ""
-        if (mode == "submitted") {
+        if (mode == "submitted" && token != 0) {
             let ticket = surface.uiDocumentTicket(token)
             ticketState = if (ticket.known) {
                 ticket.terminalState
@@ -1358,7 +1443,9 @@ public class CjguiGeneratedUiDocumentSession {
         // has nothing to save and must not block closing; initialization or a
         // real structure change advances the version, and THAT state without a
         // saved file is unsaved.
-        let unsaved = if (savedDigest.size == 0) {
+        let unsaved = if (readOnlyBaselineDigest.size > 0) {
+            accepted.digest != readOnlyBaselineDigest
+        } else if (savedDigest.size == 0) {
             accepted.version > 0
         } else {
             accepted.digest != savedDigest
@@ -1472,10 +1559,11 @@ public class CjguiGeneratedUiDocumentSession {
             }
             return None
         }
-        if (exists(Path(path))) {
+        if (let Some(reason) <- uiDocumentUnusedTargetIssue(path, "ui_document_save_target_exists")) {
             return Some(
-                ("ui_document_save_target_exists", "目标界面文件已存在，而本次会话还没有对它的可信观察；" +
-                        "请先打开预览采用该文件，或换一个新路径"))
+                (reason, if (reason == "ui_document_path") { "无效的界面文件路径" } else {
+                    "目标界面文件已存在，而本次会话还没有对它的可信观察；请先打开预览采用该文件，或换一个新路径"
+                }))
         }
         return None
     }
@@ -1499,31 +1587,36 @@ public class CjguiGeneratedUiDocumentSession {
         if (!exported.ok) {
             return finishRefusal(exported.issue, "界面导出失败：${exported.issue}")
         }
-        let (path, knownDigest) = synchronized(lock) {
-            (pathValue, savedDigestValue)
-        }
-        if (path.size == 0) {
-            return finishRefusal("ui_document_path_empty", "未配置界面文件路径；请先另存选择位置")
-        }
-        // An existing target is written only through the shared protection
-        // gate; a brand-new path is published without clobber semantics.
-        if (let Some((reason, detail)) <- uiDocumentExistingTargetGate(path, knownDigest)) {
-            return finishRefusal(reason, detail)
-        }
-        let writeIssue = uiDocumentAtomicWrite(path, exported.text, overwrite: knownDigest.size > 0)
-        if (writeIssue.size > 0) {
-            return finishRefusal(writeIssue, "界面保存被拒：${writeIssue}")
-        }
-        synchronized(lock) {
+        return synchronized(lock) {
+            if (modeValue == "submitted") {
+                return recordRefusal("ui_document_submitted", "已提交载入，不能同时保存界面；请等待票据结算")
+            }
+            if (modeValue == "preview") {
+                return recordRefusal("ui_document_preview_pending", "已有待确认预览；请先确认或取消")
+            }
+            let path = pathValue
+            if (path.size == 0) {
+                return recordRefusal("ui_document_path_empty", "未配置界面文件路径；请先另存选择位置")
+            }
+            if (isReadOnlySource(path)) {
+                return recordRefusal("ui_document_read_only_source", "只读初始布局不能作为保存路径")
+            }
+            let knownDigest = savedDigestValue
+            // Check the associated file or an as-yet unused target.
+            if (let Some((reason, detail)) <- uiDocumentExistingTargetGate(path, knownDigest)) {
+                return recordRefusal(reason, detail)
+            }
+            let writeIssue = uiDocumentAtomicWrite(path, exported.text, overwrite: knownDigest.size > 0)
+            if (writeIssue.size > 0) {
+                return recordRefusal(writeIssue, "界面保存被拒：${writeIssue}")
+            }
             savedDigestValue = exported.digest
             savedBaselineValue = accepted.version
-            modeValue = "idle"
-            previewValue = None
-            previewPathValue = ""
+            readOnlyBaselineDigestValue = ""
             lastResultValue = "已保存 v${accepted.version} ${path} sha=${exported.digest}"
+            return CjguiUiDocumentSessionResult(true, "saved",
+                detail: "已保存 accepted v${accepted.version}\n${path}\nstructure_sha256=${exported.digest}")
         }
-        return CjguiUiDocumentSessionResult(true, "saved",
-            detail: "已保存 accepted v${accepted.version}\n${path}\n" + "structure_sha256=${exported.digest}")
     }
 
     /// Writes the current complete accepted document to a NEW path and only
@@ -1548,32 +1641,30 @@ public class CjguiGeneratedUiDocumentSession {
         if (!exported.ok) {
             return finishRefusal(exported.issue, "界面导出失败：${exported.issue}")
         }
-        let (currentPath, knownDigest) = synchronized(lock) {
-            (pathValue, savedDigestValue)
-        }
-        let sameAssociatedTarget = currentPath.size > 0 && path == currentPath
-        var overwrite = true
-        if (sameAssociatedTarget) {
-            // Saving over the associated file takes the SAME protection as an
-            // ordinary save: observed bytes must still match, and an existing
-            // file without an observation is refused by the gate.
-            if (let Some((reason, detail)) <- uiDocumentExistingTargetGate(path, knownDigest)) {
-                return finishRefusal(reason, detail)
+        return synchronized(lock) {
+            if (modeValue != "idle") {
+                return recordRefusal("ui_document_operation_pending", "存在待处理界面操作；请先确认或取消")
             }
-            overwrite = knownDigest.size > 0
-        } else if (exists(Path(path))) {
-            return finishRefusal("ui_document_save_as_target_exists",
-                "另存目标已存在：${path}\n本次会话没有对该文件的可信观察，不能覆盖；" +
-                    "请换一个新路径，或先打开预览采用该文件")
-        } else {
-            // Brand-new target: publish with the strongest no-clobber write.
-            overwrite = false
-        }
-        let writeIssue = uiDocumentAtomicWrite(path, exported.text, overwrite: overwrite)
-        if (writeIssue.size > 0) {
-            return finishRefusal(writeIssue, "另存被拒：${writeIssue}")
-        }
-        synchronized(lock) {
+            if (isReadOnlySource(path)) {
+                return recordRefusal("ui_document_read_only_source", "只读初始布局不能作为另存路径")
+            }
+            let sameAssociatedTarget = path == pathValue
+            let knownDigest = savedDigestValue
+            if (sameAssociatedTarget) {
+                if (let Some((reason, detail)) <- uiDocumentExistingTargetGate(path, knownDigest)) {
+                    return recordRefusal(reason, detail)
+                }
+            } else if (let Some(reason) <- uiDocumentUnusedTargetIssue(path, "ui_document_save_as_target_exists")) {
+                return recordRefusal(reason, if (reason == "ui_document_path") { "无效的界面文件路径" } else {
+                    "另存目标已存在：${path}\n本次会话没有对该文件的可信观察，不能覆盖；" +
+                        "请换一个新路径，或先打开预览采用该文件"
+                })
+            }
+            let writeIssue = uiDocumentAtomicWrite(path, exported.text,
+                overwrite: sameAssociatedTarget && knownDigest.size > 0)
+            if (writeIssue.size > 0) {
+                return recordRefusal(writeIssue, "另存被拒：${writeIssue}")
+            }
             if (pathValue != path) {
                 if (let Some(history) <- historyValue) {
                     history.reset(accepted, "ui_document_history_document_changed")
@@ -1582,10 +1673,11 @@ public class CjguiGeneratedUiDocumentSession {
             pathValue = path
             savedDigestValue = exported.digest
             savedBaselineValue = accepted.version
+            readOnlyBaselineDigestValue = ""
             lastResultValue = "已另存 v${accepted.version} ${path} sha=${exported.digest}"
+            return CjguiUiDocumentSessionResult(true, "saved_as",
+                detail: "已另存 accepted v${accepted.version}\n${path}\nstructure_sha256=${exported.digest}")
         }
-        return CjguiUiDocumentSessionResult(true, "saved_as",
-            detail: "已另存 accepted v${accepted.version}\n${path}\n" + "structure_sha256=${exported.digest}")
     }
 
     public func previewReload(region: CjguiUiDocumentSurface): CjguiUiDocumentSessionResult {
@@ -1596,6 +1688,11 @@ public class CjguiGeneratedUiDocumentSession {
     /// association does not move until this operation is really accepted (or
     /// a no-op preview is explicitly confirmed as a file association).
     public func previewReloadPath(region: CjguiUiDocumentSurface, path: String, policy!: String): CjguiUiDocumentSessionResult {
+        return previewReloadOperation(region, path, policy, None)
+    }
+
+    private func previewReloadOperation(region: CjguiUiDocumentSurface, path: String, policy: String,
+        startup: ?UiDocumentStartupLoad): CjguiUiDocumentSessionResult {
         if (!bindSurface(region)) {
             return surfaceMismatch()
         }
@@ -1626,21 +1723,6 @@ public class CjguiGeneratedUiDocumentSession {
         }
         let plan = uiDocBuildPlan(accepted, loaded.structureText, loaded.structureSha256, policy)
         let preview = plan.preview
-        if (!preview.changed) {
-            let detail = StringBuilder()
-            detail.append("预览载入 ${path}\n")
-            detail.append("策略 ${policy}\n")
-            detail.append("当前 accepted v${accepted.version} sha=${accepted.digest}\n")
-            detail.append("文件 sha=${loaded.structureSha256}\n")
-            detail.append("结构无变化；确认只采用该文件关联，不提交候选\n")
-            synchronized(lock) {
-                previewValue = Some(preview)
-                previewPathValue = path
-                modeValue = "preview"
-                lastResultValue = "文件与当前界面语义一致，确认仅采用文件关联"
-            }
-            return CjguiUiDocumentSessionResult(true, "ui_document_no_changes", detail: detail.toString())
-        }
         let detail = StringBuilder()
         detail.append("预览载入 ${path}\n")
         detail.append("策略 ${policy}\n")
@@ -1653,13 +1735,28 @@ public class CjguiGeneratedUiDocumentSession {
         for (line in preview.diff) {
             detail.append("${line}\n")
         }
-        synchronized(lock) {
+        if (!preview.changed) {
+            detail.append("结构无变化，不提交候选\n")
+        }
+        return synchronized(lock) {
+            if (modeValue == "submitted" || startupLoadValue.isSome() ||
+                (startup.isSome() && modeValue != "idle")) {
+                return CjguiUiDocumentSessionResult(false, "ui_document_operation_pending",
+                    detail: "已有界面操作；保留当前操作")
+            }
+            let readOnly = startup.map({ initial => initial.readOnly }).getOrDefault({ => false })
+            if (!readOnly && isReadOnlySource(path)) {
+                lastResultValue = "只读初始布局不能作为工作文件打开"
+                return CjguiUiDocumentSessionResult(false, "ui_document_read_only_source", detail: lastResultValue)
+            }
             previewValue = Some(preview)
             previewPathValue = path
+            startupLoadValue = startup
             modeValue = "preview"
             lastResultValue = "预览待确认 v${preview.acceptedVersion} " + "file=${uiDocShort(preview.fileDigest)}"
+            return CjguiUiDocumentSessionResult(true, if (preview.changed) { "preview" } else { "ui_document_no_changes" },
+                detail: detail.toString())
         }
-        return CjguiUiDocumentSessionResult(true, "preview", detail: detail.toString())
     }
 
     /// Build ONE immutable preview from the current accepted document, current
@@ -1679,98 +1776,161 @@ public class CjguiGeneratedUiDocumentSession {
     }
 
     public func confirmReload(region: CjguiUiDocumentSurface): CjguiUiDocumentSessionResult {
-        return confirmReloadOperation(region, false)
+        return confirmReloadOperation(region, None)
     }
 
-    private func confirmReloadOperation(region: CjguiUiDocumentSurface, startup: Bool): CjguiUiDocumentSessionResult {
+    // Caller holds the session lock.
+    private func ownsReloadPreview(pending: CjguiUiDocumentPreview): Bool {
+        return match (previewValue) {
+            case Some(current) => refEq(current, pending)
+            case None => false
+        }
+    }
+
+    // The preview and its path must still belong to the operation that was
+    // checked. Startup failures retire their own automatic preview.
+    private func refuseCheckedPreview(pending: CjguiUiDocumentPreview, path: String, startup: Bool,
+        reason: String, detail: String): CjguiUiDocumentSessionResult {
+        return synchronized(lock) {
+            if (modeValue != "preview" || !ownsReloadPreview(pending)) {
+                return CjguiUiDocumentSessionResult(false, "ui_document_operation_replaced",
+                    path: path, fileDigest: pending.fileDigest, startup: startup)
+            }
+            let result = CjguiUiDocumentSessionResult(false, reason, detail: detail,
+                path: path, fileDigest: pending.fileDigest, startup: startup)
+            if (startup) {
+                clearReloadPreview()
+                lastStartupResult = result
+            }
+            lastResultValue = detail
+            return result
+        }
+    }
+
+    private func clearReloadPreview(): Unit {
+        modeValue = "idle"
+        previewValue = None
+        previewPathValue = ""
+        startupLoadValue = None
+    }
+
+    // Called under the lock only for a checked no-op or an exact acceptance.
+    private func adoptReloadBaseline(current: CjguiGeneratedUiAcceptedDocument, fileDigest: String, path: String,
+        startup: ?UiDocumentStartupLoad): Unit {
+        if (let Some(history) <- historyValue) {
+            if (startup.isSome() || path != pathValue) {
+                history.reset(current, "ui_document_history_document_changed")
+            } else { history.observe(current) }
+        }
+        if (let Some(initial) <- startup) {
+            if (initial.readOnly) {
+                pathValue = ""
+                savedDigestValue = ""
+                savedBaselineValue = -1
+                readOnlyBaselineDigestValue = current.digest
+                return
+            }
+        }
+        pathValue = path
+        savedDigestValue = fileDigest
+        savedBaselineValue = current.version
+        readOnlyBaselineDigestValue = ""
+    }
+
+    private func confirmReloadOperation(region: CjguiUiDocumentSurface,
+        startupLoad: ?UiDocumentStartupLoad): CjguiUiDocumentSessionResult {
         if (!bindSurface(region)) {
             return surfaceMismatch()
         }
-        if (synchronized(lock) {
-            modeValue == "submitted"
-        }) {
+        let (mode, stored, operationPath, currentStartup) = synchronized(lock) {
+            (modeValue, previewValue, previewPathValue, startupLoadValue)
+        }
+        let startup = startupLoad.isSome()
+        if (mode == "submitted") {
             return finishRefusal("ui_document_already_submitted", "本次载入已经提交，不能重复提交")
         }
-        let stored = synchronized(lock) {
-            previewValue
+        if (!uiDocumentSameStartup(startupLoad, currentStartup)) {
+            return CjguiUiDocumentSessionResult(false, "ui_document_operation_replaced",
+                detail: "当前预览属于另一操作", startup: startup)
         }
         let pending = match (stored) {
             case Some(value) => value
             case None => return finishRefusal("ui_document_no_preview", "没有待确认的载入预览")
         }
-        let operationPath = synchronized(lock) {
-            if (previewPathValue.size > 0) {
-                previewPathValue
-            } else {
-                pathValue
-            }
-        }
         let loaded = cjguiReadUiDocument(operationPath)
         if (!loaded.ok) {
-            return finishRefusal(loaded.issue, "界面文件被拒：${loaded.issue}")
+            return refuseCheckedPreview(pending, operationPath, startup, loaded.issue, "界面文件被拒：${loaded.issue}")
         }
         if (loaded.structureSha256 != pending.fileDigest) {
-            return finishRefusal("ui_document_file_changed", "文件在预览后发生变化，请重新预览")
+            return refuseCheckedPreview(pending, operationPath, startup,
+                "ui_document_file_changed", "文件在预览后发生变化，请重新预览")
         }
         let accepted = region.acceptedUiDocument()
         if (accepted.version != pending.acceptedVersion || accepted.digest != pending.acceptedDigest) {
-            return finishRefusal("ui_document_baseline_changed", "界面基线在预览后变化，请重新预览")
+            return refuseCheckedPreview(pending, operationPath, startup,
+                "ui_document_baseline_changed", "界面基线在预览后变化，请重新预览")
         }
         let rebuilt = uiDocBuildPlan(accepted, loaded.structureText, loaded.structureSha256, pending.policy).preview
         if (!uiDocSamePreview(pending, rebuilt)) {
-            return finishRefusal("ui_document_preview_stale", "当前目录或基线无法再产生同一计划，请重新预览")
+            return refuseCheckedPreview(pending, operationPath, startup,
+                "ui_document_preview_stale", "当前目录或基线无法再产生同一计划，请重新预览")
         }
         if (!pending.changed) {
+            let readOnly = startupLoad.map({ initial => initial.readOnly }).getOrDefault({ => false })
+            let message = if (readOnly) { "已采用只读初始布局（无结构提交）" } else { "已采用文件关联（无结构提交）" }
             let result = CjguiUiDocumentSessionResult(true, "ui_document_file_adopted",
-                detail: "文件与当前界面语义一致；只采用文件关联，未提交候选\n" +
+                detail: message + "\n" +
                     "${operationPath}\nstructure_sha256=${loaded.structureSha256}", path: operationPath,
                 version: accepted.version, fileDigest: loaded.structureSha256, startup: startup)
-            synchronized(lock) {
-                if (let Some(history) <- historyValue) {
-                    if (startup || pathValue != operationPath) {
-                        history.reset(accepted, "ui_document_history_document_changed")
-                    }
+            return synchronized(lock) {
+                if (modeValue != "preview" || !ownsReloadPreview(pending)) {
+                    return CjguiUiDocumentSessionResult(false, "ui_document_operation_replaced",
+                        path: operationPath, fileDigest: pending.fileDigest, startup: startup)
                 }
-                pathValue = operationPath
-                savedDigestValue = loaded.structureSha256
-                savedBaselineValue = accepted.version
-                modeValue = "idle"
-                previewValue = None
-                previewPathValue = ""
-                lastResultValue = "已采用文件关联（无结构提交）${operationPath}"
+                adoptReloadBaseline(accepted, loaded.structureSha256, operationPath, startupLoad)
+                clearReloadPreview()
+                lastResultValue = message + operationPath
                 if (startup) {
                     lastStartupResult = result
                 }
+                return result
             }
-            return result
+        }
+        let reserved = synchronized(lock) {
+            if (modeValue != "preview" || !ownsReloadPreview(pending)) {
+                false
+            } else {
+                modeValue = "submitted"
+                submittedTokenValue = 0
+                submittedHistoryActionValue = ""
+                submittedHistoryEpochValue = 0
+                submittedHistoryTargetValue = -1
+                true
+            }
+        }
+        if (!reserved) {
+            return CjguiUiDocumentSessionResult(false, "ui_document_operation_replaced",
+                path: operationPath, fileDigest: pending.fileDigest, startup: startup)
         }
         let submitted = region.submitUiDocument(pending.candidateText, accepted.version)
-        if (!submitted.accepted) {
-            synchronized(lock) {
-                modeValue = "idle"
-                previewValue = None
+        return synchronized(lock) {
+            let result = if (submitted.accepted) {
+                submittedTokenValue = submitted.token
+                lastResultValue = "已提交载入 token=${submitted.token} 预期 v${pending.expectedVersion}"
+                CjguiUiDocumentSessionResult(true, "submitted",
+                    detail: lastResultValue + " ${pending.expectedDigest}", submitted: true,
+                    token: submitted.token, path: operationPath, fileDigest: pending.fileDigest, startup: startup)
+            } else {
+                clearReloadPreview()
                 lastResultValue = "载入被当前 catalog 拒绝：${submitted.reason}"
+                CjguiUiDocumentSessionResult(false, "ui_document_rejected:${submitted.reason}", detail: lastResultValue,
+                    token: submitted.token, path: operationPath, fileDigest: pending.fileDigest, startup: startup)
             }
-            return CjguiUiDocumentSessionResult(false, "ui_document_rejected:${submitted.reason}",
-                detail: "载入被当前 catalog 拒绝：${submitted.reason}")
-        }
-        let result = CjguiUiDocumentSessionResult(true, "submitted",
-            detail: "已通过同一预览计划提交\ntoken=${submitted.token}\n" +
-                "预期 accepted v${pending.expectedVersion} ${pending.expectedDigest}", submitted: true,
-            token: submitted.token, path: operationPath, fileDigest: pending.fileDigest, startup: startup)
-        synchronized(lock) {
-            modeValue = "submitted"
-            submittedTokenValue = submitted.token
-            submittedFromStartup = startup
-            submittedHistoryActionValue = ""
-            submittedHistoryEpochValue = 0
-            submittedHistoryTargetValue = -1
-            lastResultValue = "已提交载入 token=${submitted.token} " + "预期 v${pending.expectedVersion}"
             if (startup) {
                 lastStartupResult = result
             }
+            return result
         }
-        return result
     }
 
     /// Commit one result only while the SAME submitted operation still owns
@@ -1778,16 +1938,15 @@ public class CjguiGeneratedUiDocumentSession {
     private func publishOperationResult(token: Int64, pending: CjguiUiDocumentPreview, operationPath: String,
         startup: Bool, result: CjguiUiDocumentSessionResult, terminal: Bool, message: String): CjguiUiDocumentSessionResult {
         return synchronized(lock) {
-            if (modeValue != "submitted" || submittedTokenValue != token) {
+            if (modeValue != "submitted" || submittedTokenValue != token || !ownsReloadPreview(pending)) {
                 return CjguiUiDocumentSessionResult(false, "ui_document_operation_replaced",
                     detail: "该票据不再属于当前操作；没有改动新操作或文件基线", token: token, path: operationPath,
                     startup: startup)
             }
             var outcome = result
             if (terminal) {
-                modeValue = "idle"
-                previewValue = None
-                previewPathValue = ""
+                let startupLoad = startupLoadValue
+                clearReloadPreview()
                 if (submittedHistoryActionValue.size > 0) {
                     if (let Some(history) <- historyValue) {
                         if (result.accepted) {
@@ -1803,16 +1962,9 @@ public class CjguiGeneratedUiDocumentSession {
                         }
                     }
                 } else if (result.accepted) {
-                    if (let Some(history) <- historyValue) {
-                        let current = CjguiGeneratedUiAcceptedDocument(pending.expectedText,
-                            result.version, pending.expectedDigest)
-                        if (startup || (operationPath.size > 0 && operationPath != pathValue)) {
-                            history.reset(current, "ui_document_history_document_changed")
-                        } else { history.observe(current) }
-                    }
-                    if (operationPath.size > 0) { pathValue = operationPath }
-                    savedDigestValue = pending.fileDigest
-                    savedBaselineValue = result.version
+                    let current = CjguiGeneratedUiAcceptedDocument(pending.expectedText,
+                        result.version, pending.expectedDigest)
+                    adoptReloadBaseline(current, pending.fileDigest, operationPath, startupLoad)
                 } else if (result.reason == "accepted_then_changed") {
                     if (let Some(history) <- historyValue) { history.clear("ui_document_history_unobserved_change") }
                 }
@@ -1837,7 +1989,7 @@ public class CjguiGeneratedUiDocumentSession {
             return surfaceMismatch()
         }
         let (mode, token, preview, operationPath, startup) = synchronized(lock) {
-            (modeValue, submittedTokenValue, previewValue, previewPathValue, submittedFromStartup)
+            (modeValue, submittedTokenValue, previewValue, previewPathValue, startupLoadValue.isSome())
         }
         if (mode != "submitted") {
             observeHistoryTurn(region)
@@ -1851,6 +2003,10 @@ public class CjguiGeneratedUiDocumentSession {
         let pending = match (preview) {
             case Some(value) => value
             case None => return finishRefusal("ui_document_no_preview", "提交记录缺少预览事实，不能判定结算")
+        }
+        if (token == 0) {
+            return CjguiUiDocumentSessionResult(false, "ui_document_pending",
+                detail: "正在提交界面载入", path: operationPath, fileDigest: pending.fileDigest, startup: startup)
         }
         let ticket = region.uiDocumentTicket(token)
         if (ticket.token != token) {
@@ -1920,9 +2076,7 @@ public class CjguiGeneratedUiDocumentSession {
             if (modeValue != "preview") {
                 return CjguiUiDocumentSessionResult(false, "ui_document_no_preview", detail: "没有待取消的载入预览")
             }
-            modeValue = "idle"
-            previewValue = None
-            previewPathValue = ""
+            clearReloadPreview()
             lastResultValue = "已取消载入预览（未提交）"
             return CjguiUiDocumentSessionResult(true, "cancelled", detail: "已取消载入预览，未提交任何候选")
         }
@@ -1930,8 +2084,12 @@ public class CjguiGeneratedUiDocumentSession {
 
     private func finishRefusal(reason: String, detail: String): CjguiUiDocumentSessionResult {
         synchronized(lock) {
-            lastResultValue = detail
+            return recordRefusal(reason, detail)
         }
+    }
+
+    private func recordRefusal(reason: String, detail: String): CjguiUiDocumentSessionResult {
+        lastResultValue = detail
         return CjguiUiDocumentSessionResult(false, reason, detail: detail)
     }
 }

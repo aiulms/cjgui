@@ -6,6 +6,7 @@
 //    不持有业务真相。
 //  - 结构定义直接包含 runtime/cjgui/native/cjgui_internal_renderer.h
 //    （与仓颉 @C struct 同源的权威 ABI 头，快照同步）。
+#include <cstring>
 //  - 渲染线程：单个固定原生线程拥有 OH_Drawing GPU context、on-screen surface
 //    与全部 OH_Drawing 排版/绘制调用（仓颉 M:N 线程不保证 OS 亲和，
 //    GPU/排版对象不跨线程共享）。
@@ -314,6 +315,34 @@ extern "C" void ohos_renderer_set_keyboard_overlay_px(int32_t topPxInSurface)
     }
 }
 
+// 系统外观（2026-11-10）：深色模式与系统文字缩放。**定义在应用库内**——平台桥
+// （libentry.so，napi）经 dlsym 写入，仓颉 owner 经 C ABI 读出，两侧看到同一份
+// 声明。未声明时保持历史默认（-1 未知 / 1000 = 1.0 倍率），不猜用户设置。
+std::atomic<int32_t> g_systemColorMode{-1};
+std::atomic<int32_t> g_systemFontScaleMilli{1000};
+
+extern "C" void ohos_renderer_set_system_appearance(int32_t colorMode, int32_t fontScaleMilli)
+{
+    int32_t milli = fontScaleMilli;
+    if (milli < 500) milli = 500;
+    if (milli > 3500) milli = 3500;
+    const int32_t previousMode = g_systemColorMode.exchange(colorMode);
+    const int32_t previousMilli = g_systemFontScaleMilli.exchange(milli);
+    if (previousMode != colorMode || previousMilli != milli) {
+        RLOGI("system appearance color_mode=%{public}d font_scale_milli=%{public}d "
+              "(was %{public}d/%{public}d)", colorMode, milli, previousMode, previousMilli);
+    }
+}
+
+// 仓颉 owner 的读取入口（与上面的写入同一定义单元，避免跨库未定义符号）。
+// 高 32 位 = colorMode（0 深色 / 1 浅色 / -1 未声明），低 32 位 = 千分之一倍率。
+extern "C" int64_t cjgui_ohos_system_appearance_packed(void)
+{
+    const int64_t mode = static_cast<int64_t>(g_systemColorMode.load());
+    const int64_t milli = static_cast<int64_t>(g_systemFontScaleMilli.load()) & 0xFFFFFFFFLL;
+    return (mode << 32) | milli;
+}
+
 // H 连续写作包 D：通用文档意图通道（平台桥注册 napi sink，这里只搬运 JSON）。
 int32_t (*g_documentIntentSink)(const char *json) = nullptr;
 
@@ -394,6 +423,8 @@ static double cjguiOhosTextLayoutWidth(double outerWidth, uint32_t kind)
     constexpr double horizontalInset = 7.0;
     if (kind == kKindText || kind == kKindMultiline)
         return std::max(1.0, outerWidth - 2.0 * horizontalInset);
+    if (kind == kKindButton)
+        return std::max(1.0, outerWidth - 2.0 * kTextInsetMultiline);
     return outerWidth;
 }
 
@@ -1023,6 +1054,9 @@ constexpr size_t kImageMaxEncoded = 4u * 1024u * 1024u;
 constexpr size_t kImageMaxPixels = 4194304u;
 constexpr size_t kImageMaxDecoded = 16u * 1024u * 1024u;
 constexpr size_t kImageMaxOutstanding = 8u;
+// 同一 (key,version,path) 的失败重试上限：资产永久缺失时不得无限重解码，
+// 超过即进入终态（state=3）只画占位，不再驱动重绘。
+constexpr uint64_t kImageMaxAttempts = 3u;
 constexpr size_t kImageMaxRecords = 64u;
 constexpr size_t kImageMaxBindings = 256u;
 constexpr size_t kImageIdleBytes = 16u * 1024u * 1024u;
@@ -1063,6 +1097,9 @@ struct OhosImageEntry {
     std::shared_ptr<OhosDecodedImage> awaiting;
     bool realizationPosted = false;
     bool decoding = false;
+    // 因容量（在途数/预算）被推迟的请求：容量释放后必须自动重试，
+    // 否则第 N+1 张图在应用空转时永远不会被画出来。
+    bool deferred = false;
 #ifdef CJGUI_OHOS_TEST_GATES
     bool completionHeld = false;
 #endif
@@ -1086,6 +1123,8 @@ struct OhosImageDomain {
     std::map<std::pair<std::string, uint64_t>, std::string> bindings;
     std::map<std::pair<std::string, uint64_t>, OhosImageRef> entries;
     std::deque<OhosImageRef> pending;
+    // 容量不足被拒、等待容量释放后重试的有界队列（不去重地重放输入）。
+    std::deque<OhosImageRef> deferred;
     size_t outstanding = 0;
     size_t reservedBytes = 0;
     uint64_t decodeStarts = 0, encodedReadBytes = 0, decodeMicros = 0, cacheHits = 0;
@@ -1106,6 +1145,10 @@ struct OhosImageDomain {
     void decoderLoop();
     void releaseReservationLocked(const OhosImageRef &entry);
     bool validLocked(const OhosImageRef &entry) const;
+    /// 在持锁状态下尝试把一条请求排进解码队列；容量不足返回 false（不改账）。
+    bool tryEnqueueLocked(const OhosImageRef &entry);
+    /// 容量释放后按到达顺序补排 deferred；在持锁状态下调用。
+    void drainDeferredLocked();
     void trimIdleLocked(std::vector<OhosImageRef> *retired, bool reserveAdmissionSlot);
     bool pruneReleasedIdle();
 };
@@ -1489,6 +1532,17 @@ struct Session {
     uint64_t consumedPointerGeneration = 0;
     uint64_t consumedPointerEpoch = 0;
     bool consumedPointerValid = false;
+    // 滑块捕获协议的"已消费指针 FIFO"（2026-11-11）：只记录**真的被 pump 交付**的
+    // 指针事件，且必须带精确几何与坐标生命周期；sequence 按交付顺序在同一 binding 内
+    // 递增（BEGIN 从 1 开始），previous = sequence - 1。全零表示"无有效的已消费事实"，
+    // 消费点据此具名拒绝，不做非 mac 兜底。
+    uint64_t pointerFifoGeneration = 0;
+    uint64_t pointerFifoCoordinate = 0;
+    uint64_t pointerFifoBinding = 0;
+    uint64_t pointerFifoSequence = 0;
+    uint32_t pointerFifoPhase = 0;
+    uint64_t consumedPointerSeqBinding = 0;
+    uint64_t consumedPointerSeq = 0;
     // Window background request staged with one candidate projection.
     uint32_t stagedBackgroundMode = 0;
     uint32_t stagedBackgroundColorScheme = 0;
@@ -1707,6 +1761,11 @@ struct Session {
         int64_t contextId = 0;
         std::string fieldName;
         bool settleOnDelivery = false;  // 投递前按失焦语义结算组合缓冲（恰好一次）
+        // Full focus identity frozen at the retirement site. The pump must not
+        // substitute the generation/mount visible when the notification finally
+        // leaves: a newer focus acquired during the delivery window owns those.
+        uint64_t generation = 0;
+        CjguiOhosProxyKey mount;
     };
     std::deque<PendingEnd> pendingEnds;
     // C：本编辑上下文是否已经公共通道请求过屏外 reveal（核心 flush 一次到
@@ -1911,6 +1970,17 @@ struct Session {
     // 关系，来源判定已前移到结算入口的来源上下文比较（PendingSettlement），本
     // 字段退役。
     bool editingContextLive = false;
+    // Focus identity of the editing session being retired, captured before a
+    // new acquisition issues its generation. The cross-field end notification
+    // is enqueued after acquire; beginningEditing must publish this snapshot,
+    // not the newly issued focus.
+    struct RetiringFocusSnapshot {
+        int64_t contextId = 0;
+        uint64_t generation = 0;
+        CjguiOhosProxyKey mount;
+        bool valid = false;
+    };
+    RetiringFocusSnapshot retiringFocusSnapshot;
     // D2（S3 抖动修复）：新上下文对「过渡 accepted 帧」的宽限计数。rebind 后
     // 最早一两帧可能是模式切换的过渡场景（编辑节点缺席/旗标退化）；编辑缓冲
     // 同步在此宽限期内不 kill 上下文，稳定后才按原判据收场。
@@ -2122,19 +2192,35 @@ int sessionSlotLocked(uint64_t token)
 static bool cjguiOhosImagePathAllowed(const char *path)
 {
     // startHost publishes the OS-provided filesDir before starting the owner.
-    // On some devices it is .../haps/entry/files rather than the short alias
-    // .../base/files. Match that one bound directory exactly; never accept an
-    // arbitrary caller-supplied path or an old app instance's directory.
+    // That value is not stable across images: this device reports the long
+    // /data/app/el2/<uid>/base/.../haps/entry/files form while applications
+    // commonly build paths from the short /data/storage/el2/base/files alias.
+    // Both spellings address this application's own sandbox, so a path is
+    // accepted when it is inside EITHER the published root or that alias —
+    // only the published-root spelling is additionally charset-checked (the
+    // alias prefix is a constant), and the file name rules below still apply.
+    // Never accept an arbitrary caller-supplied directory.
     constexpr char sandboxPrefix[] = "/data/storage/el2/base/";
+    constexpr char sandboxAliasFiles[] = "/data/storage/el2/base/files";
     constexpr char filesSuffix[] = "/files";
     const char *root = std::getenv("CJGUI_IMAGE_FIXTURE_DIR");
     if (!root || !path) return false;
-    const size_t rootLength = std::strlen(root);
     const size_t length = std::strlen(path);
-    if (rootLength < 28 || rootLength > 255 || length <= rootLength + 1 || length > 512 ||
-        std::strncmp(root, sandboxPrefix, sizeof(sandboxPrefix) - 1) != 0 ||
-        std::strcmp(root + rootLength - (sizeof(filesSuffix) - 1), filesSuffix) != 0 ||
-        std::strncmp(path, root, rootLength) != 0 || path[rootLength] != '/') return false;
+    if (length <= 1 || length > 512) return false;
+    const char *bound = nullptr;
+    const size_t rootLength = std::strlen(root);
+    if (rootLength >= 28 && rootLength <= 255 &&
+        std::strncmp(root, sandboxPrefix, sizeof(sandboxPrefix) - 1) == 0 &&
+        std::strcmp(root + rootLength - (sizeof(filesSuffix) - 1), filesSuffix) == 0 &&
+        std::strncmp(path, root, rootLength) == 0 && path[rootLength] == '/') {
+        bound = root;
+    } else if (std::strncmp(path, sandboxAliasFiles, sizeof(sandboxAliasFiles) - 1) == 0 &&
+               path[sizeof(sandboxAliasFiles) - 1] == '/') {
+        bound = sandboxAliasFiles;
+    }
+    if (bound == nullptr) return false;
+    const size_t boundLength = std::strlen(bound);
+    if (length <= boundLength + 1) return false;
     for (const char *p = root; *p; ++p) {
         if ((*p == '.' && p[1] == '.') || (*p == '/' && p[1] == '/') ||
             !( (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
@@ -2142,8 +2228,8 @@ static bool cjguiOhosImagePathAllowed(const char *path)
             return false;
         }
     }
-    const char *name = path + rootLength + 1;
-    const size_t nameLength = length - rootLength - 1;
+    const char *name = path + boundLength + 1;
+    const size_t nameLength = length - boundLength - 1;
     if (nameLength < 5 || nameLength > 255 || name[0] == '.' ||
         std::strcmp(name + nameLength - 4, ".png") != 0) return false;
     for (const char *p = name; *p; ++p) {
@@ -2413,6 +2499,9 @@ void OhosImageDomain::releaseReservationLocked(const OhosImageRef &entry)
     reservedBytes -= entry->reservation;
     entry->reservation = 0;
     outstanding -= 1;
+    // 每一次容量释放都是补排机会：解码成功后的结算同样会走到这里，
+    // 因此推迟的请求不依赖应用再产生输入或新帧。
+    drainDeferredLocked();
 }
 
 void OhosImageDomain::trimIdleLocked(std::vector<OhosImageRef> *retired, bool reserveAdmissionSlot)
@@ -2455,6 +2544,57 @@ bool OhosImageDomain::pruneReleasedIdle()
     return !retired.empty();
 }
 
+bool OhosImageDomain::tryEnqueueLocked(const OhosImageRef &entry)
+{
+    constexpr size_t reservation = kImageMaxEncoded + 2 * kImageMaxDecoded;
+    if (outstanding >= kImageMaxOutstanding ||
+        reservedBytes + g_imageLiveBytes.load() + reservation > kImageProcessBytes) {
+        return false;
+    }
+    pending.push_back(entry);  // may allocate; all accounting still unchanged
+    entry->attempt += 1;
+    entry->state = 1;
+    entry->failure.clear();
+    entry->reservation = reservation;
+    reservedBytes += reservation;
+    peakTrackedBytes = std::max(peakTrackedBytes, reservedBytes + g_imageLiveBytes.load());
+    outstanding += 1;
+    queued += 1;
+    if (!decoderStarted) {
+        try {
+            decoder = std::thread([this]() { decoderLoop(); });
+            decoderStarted = true;
+        } catch (...) {
+            pending.pop_back();
+            queued -= 1;
+            releaseReservationLocked(entry);
+            entry->state = 3;
+            entry->failure = "decoder-start";
+            entry->completionSerial += 1;
+        }
+    }
+    // 入队必须唤醒解码线程：补排（drainDeferredLocked）发生在释放预留的路径上，
+    // 那里没有 access 末尾的 notify；不在这里唤醒会让第 N+1 张图永远停在队列里。
+    if (entry->state == 1 && !pending.empty()) cv.notify_one();
+    return entry->state == 1;
+}
+
+void OhosImageDomain::drainDeferredLocked()
+{
+    // 一行一行按到达顺序补排；容量仍满就停下，等下一次释放再继续。
+    while (!deferred.empty()) {
+        OhosImageRef next = deferred.front();
+        if (!validLocked(next)) {
+            next->deferred = false;
+            deferred.pop_front();
+            continue;
+        }
+        if (!tryEnqueueLocked(next)) return;
+        next->deferred = false;
+        deferred.pop_front();
+    }
+}
+
 CjguiInternalRendererStatus OhosImageDomain::access(const char *path, const char *key,
     uint64_t version, bool request, bool explicitRetry, OhosImageRef *outEntry, uint32_t *outState)
 {
@@ -2493,37 +2633,22 @@ CjguiInternalRendererStatus OhosImageDomain::access(const char *path, const char
                 entry->lastUse = ++accessClock;
                 if (entry->state == 2) cacheHits += 1;
             }
-            if (request && (entry->state == 0 || (explicitRetry && (entry->state == 3 || entry->state == 4)))) {
-                constexpr size_t reservation = kImageMaxEncoded + 2 * kImageMaxDecoded;
-                if (outstanding >= kImageMaxOutstanding ||
-                    reservedBytes + g_imageLiveBytes.load() + reservation > kImageProcessBytes) {
+            if (request && entry->attempt >= kImageMaxAttempts && entry->state != 1 && entry->state != 2) {
+                // 已用尽重试：保持终态失败，不再入队、不再产生新的完成事件。
+                entry->state = 3;
+                if (entry->failure.empty()) entry->failure = "attempts-exhausted";
+                if (outState) *outState = 3;
+            } else if (request && (entry->state == 0 || (explicitRetry && (entry->state == 3 || entry->state == 4)))) {
+                if (!tryEnqueueLocked(entry)) {
+                    // 容量拒绝不是终态：登记到有界 deferred，容量释放后自动补排。
+                    // 对外仍如实报 state=4（busy），不伪称已开始解码。
                     entry->state = 4;
-                } else {
-                    pending.push_back(entry);  // may allocate; all accounting still unchanged
-                    entry->attempt += 1;
-                    entry->state = 1;
-                    entry->failure.clear();
-                    entry->reservation = reservation;
-                    reservedBytes += reservation;
-                    peakTrackedBytes = std::max(peakTrackedBytes,
-                        reservedBytes + g_imageLiveBytes.load());
-                    outstanding += 1;
-                    queued += 1;
-                    if (!decoderStarted) {
-                        try {
-                            decoder = std::thread([this]() { decoderLoop(); });
-                            decoderStarted = true;
-                        } catch (...) {
-                            pending.pop_back();
-                            queued -= 1;
-                            releaseReservationLocked(entry);
-                            entry->state = 3;
-                            entry->failure = "decoder-start";
-                            entry->completionSerial += 1;
-                        }
+                    if (!entry->deferred && deferred.size() < kImageMaxRecords) {
+                        entry->deferred = true;
+                        deferred.push_back(entry);
                     }
-                    notify = entry->state == 1;
                 }
+                notify = entry->state == 1;
             }
             if (outEntry) *outEntry = entry;
             if (outState) *outState = entry->state;
@@ -2556,6 +2681,11 @@ void OhosImageDomain::invalidate()
     std::map<std::pair<std::string, uint64_t>, std::string> retiredBindings;
     {
         std::lock_guard<std::mutex> g(lock);
+        // 旧代际的推迟请求不得跨实例重放：身份失效后直接丢弃（持锁内清空）。
+        for (const OhosImageRef &entry : deferred) {
+            if (entry) entry->deferred = false;
+        }
+        deferred.clear();
         epoch += 1;
         retiredBindings.swap(bindings);
 #ifdef CJGUI_OHOS_TEST_GATES
@@ -3068,7 +3198,10 @@ static bool cjguiOhosCanReuseEditingTypography(const PaintedTextLayout &last,
         last.node.nodeId == node.nodeId && last.node.resourceId == node.resourceId &&
         last.node.nodeKind == node.nodeKind && last.node.acceptedBindingEpoch == node.acceptedBindingEpoch &&
         last.node.width == node.width && last.node.fontSize == node.fontSize &&
-        last.node.fontWeight == node.fontWeight && last.node.textRed == node.textRed &&
+        last.node.fontWeight == node.fontWeight &&
+        last.node.letterSpacing == node.letterSpacing && last.node.lineHeightPoints == node.lineHeightPoints &&
+        last.node.maxLines == node.maxLines && last.node.ellipsisEnabled == node.ellipsisEnabled &&
+        last.node.contentAlignX == node.contentAlignX && last.node.textRed == node.textRed &&
         last.node.textGreen == node.textGreen && last.node.textBlue == node.textBlue &&
         last.node.textAlpha == node.textAlpha;
 }
@@ -3150,6 +3283,20 @@ static OwnedFrameTextSource cjguiOhosOwnedFrameTextSource(const Session &s,
         frame.ownedMirrorBindingEpoch == 0 ||
         frame.ownedMirrorBindingEpoch != s.ownedTextSessionBindingEpoch ||
         frame.ownedMirrorDeclaredBindingEpoch != s.ownedTextSessionBindingEpoch) {
+#ifdef CJGUI_OHOS_TEST_GATES
+        RLOGW("owned source reject1 frozen=%{public}d current=%{public}d valid=%{public}d mirror_v=%{public}lld "
+              "session=%{public}d proj=%{public}llu/%{public}llu ticket=%{public}llu own_bind=%{public}llu "
+              "frame_bind=%{public}llu declared=%{public}llu node_bind=%{public}llu",
+              frozenTarget?1:0,currentTarget?1:0,frame.ownedMirrorValid?1:0,
+              static_cast<long long>(frame.ownedMirrorOwnerVersion),frame.session==s.token?1:0,
+              static_cast<unsigned long long>(frame.projectionVersion),
+              static_cast<unsigned long long>(node.projectionVersion),
+              static_cast<unsigned long long>(frame.ticket),
+              static_cast<unsigned long long>(s.ownedTextSessionBindingEpoch),
+              static_cast<unsigned long long>(frame.ownedMirrorBindingEpoch),
+              static_cast<unsigned long long>(frame.ownedMirrorDeclaredBindingEpoch),
+              static_cast<unsigned long long>(node.acceptedBindingEpoch));
+#endif
         return OwnedFrameTextSource::Reject;
     }
     if ((s.previewActive || s.markedActive) && s.acceptedPaintTicketId == frame.ticket &&
@@ -3171,8 +3318,32 @@ static OwnedFrameTextSource cjguiOhosOwnedFrameTextSource(const Session &s,
            c->ownerVersion!=frame.ownedMirrorOwnerVersion ||
            basis.value[2]!=c->ownerVersion || basis.value[3]!=c->ownerVersion ||
            basis.value[6]!=c->ownerVersion || basis.value[4]!=c->layoutOrigin ||
-           *c->layout!=frame.ownedMirrorText || utf8ToUtf16(candidate.value)!=frame.ownedMirrorText)
+           *c->layout!=frame.ownedMirrorText || utf8ToUtf16(candidate.value)!=frame.ownedMirrorText) {
+#ifdef CJGUI_OHOS_TEST_GATES
+            RLOGW("owned source reject2 c=%{public}d basis=%{public}d node=%{public}d res=%{public}d kind=%{public}d "
+                  "owner_bind=%{public}d accepted=%{public}d cov_v=%{public}lld frame_v=%{public}lld "
+                  "basis_v=%{public}lld/%{public}lld/%{public}lld layout_origin=%{public}lld frame_origin=%{public}d "
+                  "layout_match=%{public}d value_match=%{public}d",
+                  c?1:0,basis.valid?1:0,c&&c->node==node.nodeId?1:0,c&&c->resource==node.resourceId?1:0,
+                  c&&c->kind==node.nodeKind?1:0,c&&c->ownerBinding==frame.ownedMirrorBindingEpoch?1:0,
+                  c&&(!c->acceptedBinding||c->acceptedBinding==node.acceptedBindingEpoch)?1:0,
+                  c?static_cast<long long>(c->ownerVersion):-1,
+                  static_cast<long long>(frame.ownedMirrorOwnerVersion),
+                  basis.valid?static_cast<long long>(basis.value[2]):-1,
+                  basis.valid?static_cast<long long>(basis.value[3]):-1,
+                  basis.valid?static_cast<long long>(basis.value[6]):-1,
+                  c?static_cast<long long>(c->layoutOrigin):-1,
+                  basis.valid&&c&&basis.value[4]==c->layoutOrigin?1:0,
+                  c&&*c->layout==frame.ownedMirrorText?1:0,
+                  utf8ToUtf16(candidate.value)==frame.ownedMirrorText?1:0);
+            const auto mirrorText=utf16ToUtf8(frame.ownedMirrorText);
+            const auto candidateText=candidate.value;
+            RLOGW("owned source values candidate_utf16=%{public}zu mirror_utf16=%{public}zu candidate=%{public}s mirror=%{public}s",
+                  utf8ToUtf16(candidateText).size(), frame.ownedMirrorText.size(),
+                  candidateText.substr(0,120).c_str(), mirrorText.substr(0,120).c_str());
+#endif
             return OwnedFrameTextSource::Reject;
+        }
     }
     return OwnedFrameTextSource::Frozen;
 }
@@ -6586,6 +6757,18 @@ struct RenderThread {
             OH_Drawing_CanvasClipRect(canvas, bounds, INTERSECT, true);
         }
         auto found = imageBitmaps.find(node.image->id);
+        // 缺位图不是终态：这里补发一次解码请求。此前只有"暂存阶段请求一次"，
+        // 一旦那次请求因容量/时机被推迟，绘制路径只会画占位、不再请求，
+        // 于是"没有位图就不请求、不请求就永远没有位图"自锁（4 张图时第 4 张常驻占位）。
+        // access 自身按状态去重（ready/loading 为 O(1) 命中，busy 才重试），
+        // 解码完成经既有 realization→refresh 链回画一帧。
+        if (found == imageBitmaps.end() || !found->second.bitmap || !found->second.backing) {
+            uint32_t retryState = 0;
+            const CjguiInternalRendererStatus retryStatus = cjguiOhosImageAccessNoThrow(
+                node.image->path.c_str(), node.image->key.c_str(), node.image->version,
+                true, true, nullptr, &retryState);
+            (void)retryStatus;
+        }
         // Monochrome tint: alpha carries presence (0 = untouched). MODULATE
         // multiplies sampled RGB by the tint colour and sampled alpha by the
         // tint alpha, matching the authoritative ABI. This keeps non-white
@@ -7145,13 +7328,22 @@ struct RenderThread {
         } else {
             const auto traceStarted = std::chrono::steady_clock::now();
             const double layoutWidth = cjguiOhosTextLayoutWidth(static_cast<double>(node.pod.width), kind);
+            // Single-line inputs own one line plus a horizontal viewport; wrapping
+            // them would put later lines (and the caret) outside their own box.
+            const bool singleLineUnlimited = kind == kKindTextInput || kind == kKindIntegerInput;
             TextLayoutExtras extras;
             extras.letterSpacing = node.pod.letterSpacing;
             extras.lineHeight = node.pod.lineHeightPoints;
             extras.maxLines = node.pod.maxLines;
             extras.ellipsis = node.pod.ellipsisEnabled != 0;
+            if (kind == kKindButton) {
+                // The shared style places the title inside the button, independently
+                // of the button's placement in its parent.
+                if (node.pod.contentAlignX == 2) extras.alignment = TEXT_ALIGN_CENTER;
+                if (node.pod.contentAlignX == 3) extras.alignment = TEXT_ALIGN_RIGHT;
+            }
             m = layoutTextStyled(text, node.pod.fontSize, node.pod.fontWeight,
-                layoutWidth, false, textColor,
+                layoutWidth, singleLineUnlimited, textColor,
                 node.textStyleRuns.data(), node.textStyleRuns.size(),node.pod.nodeId,&frame,extras);
             const auto traceFinished = std::chrono::steady_clock::now();
             if (text.size() >= 4096) RLOGI("text work phase=paint session=%{public}llu ticket=%{public}llu ctx=%{public}lld projection=%{public}llu owner=%{public}lld node=%{public}llu bytes=%{public}zu textHash=%{public}llu width=%{public}llu layout_us=%{public}lld job=%{public}llu jobQueue_us=%{public}lld",
@@ -7176,6 +7368,36 @@ struct RenderThread {
                                                 static_cast<double>(node.pod.y),
                                                 static_cast<double>(node.pod.height), kind, m,
                                                 node.pod.fontSize);
+        if (kind == kKindButton && node.pod.contentAlignY == 3) {
+            geom.originY = std::max(static_cast<double>(node.pod.y) + kTextInsetMultiline,
+                static_cast<double>(node.pod.y) + node.pod.height - kTextInsetMultiline - m.height);
+        }
+        // Single-line inputs own exactly their bounds. Long owner text may wrap
+        // into several typography lines; without this clip those lines paint
+        // over the field below. The value itself stays complete in the owner.
+        const bool singleLineInput = kind == kKindTextInput || kind == kKindIntegerInput;
+        // Single-line horizontal viewport: text, selection, caret and the hit
+        // lease share this origin. Keep the caret inside the field instead of
+        // wrapping the text and painting the caret onto the row below.
+        if (singleLineInput && (isEditingNode || presentFeedback)) {
+            const std::u16string &viewportText = presentFeedback ? presentUnits : editComposed;
+            double vx = 0.0, vt = 0.0, vb = 0.0;
+            if (caretRectFor(m.typography, caretUtf16, viewportText, caretAffinity, vx, vt, vb)) {
+                const double viewWidth = std::max(1.0, static_cast<double>(node.pod.width) - 2.0 * kTextInsetMultiline);
+                double scrollX = vx > viewWidth - 1.0 ? vx - viewWidth + 1.0 : 0.0;
+                const double maxScroll = std::max(0.0, std::max(0.0, m.longestLine) - viewWidth);
+                if (scrollX > maxScroll) scrollX = maxScroll;
+                if (scrollX > 0.0) geom.originX -= scrollX;
+            }
+        }
+        if (singleLineInput) {
+            OH_Drawing_CanvasSave(canvas);
+            OH_Drawing_Rect *inputBounds = OH_Drawing_RectCreate(
+                node.pod.x, node.pod.y,
+                node.pod.x + node.pod.width, node.pod.y + node.pod.height);
+            OH_Drawing_CanvasClipRect(canvas, inputBounds, INTERSECT, true);
+            OH_Drawing_RectDestroy(inputBounds);
+        }
         // 选区高亮先画（字形压在上面），矩形与字形出自同一排版对象。
         if (isEditingNode && nativeSelectionPaintCurrent && !declaredOwnedChoice && selEndUtf16 > selStartUtf16) {
             drawSelectionBoxes(canvas, m.typography, selStartUtf16, selEndUtf16, geom);
@@ -7187,6 +7409,9 @@ struct RenderThread {
             }
         }
         OH_Drawing_TypographyPaint(m.typography, canvas, geom.originX, geom.originY);
+        // The single-line clip stays until the caret (and handles) painted from
+        // the same typography are done; otherwise the caret leaks into the row
+        // below while the text itself is clipped.
         if (renderOnlyEligible) {
             if (reuseRenderOnly) ++frame.renderOnlyHits;
             else ++frame.renderOnlyMisses;
@@ -7299,6 +7524,7 @@ struct RenderThread {
                               caretX, caretTop, caretBottom)) {
                 // 拒答不能变成首行 longestLine 的假落点；正文仍照常绘制。
                 RLOGW("caret geometry unavailable caret=%{public}u units=%{public}zu", caret, caretText.size());
+                if (singleLineInput) OH_Drawing_CanvasRestore(canvas);
                 if (!isEditingNode && !reusePresentation && !reuseRenderOnly) cjguiOhosDestroyObservedTypography(m.typography);
                 return;
             }
@@ -7341,6 +7567,9 @@ struct RenderThread {
             OH_Drawing_CanvasDetachBrush(canvas);
             OH_Drawing_BrushDestroy(cb);
             }
+        }
+        if (singleLineInput) {
+            OH_Drawing_CanvasRestore(canvas);
         }
         if (!isEditingNode) {
             // A2：pointerInteractive 且非只读的 presentation TEXT 节点——把**实际
@@ -7476,10 +7705,12 @@ struct RenderThread {
         double lineHeight;      // 逻辑点；<=0 表示不干预
         uint32_t maxLines;      // 0 = 不限
         bool ellipsis;          // 仅当 maxLines > 0 生效（尾部省略）
+        OH_Drawing_TextAlign alignment;
         // 用显式构造函数而不是默认成员初始化器：嵌套结构在类内的默认参数位置
         // 引用默认成员初始化器时，标准不允许（CWG 认为此时外层类尚未完整）。
         TextLayoutExtras(double spacing = 0.0, double height = 0.0, uint32_t lines = 0, bool tail = false)
-            : letterSpacing(spacing), lineHeight(height), maxLines(lines), ellipsis(tail) {}
+            : letterSpacing(spacing), lineHeight(height), maxLines(lines), ellipsis(tail),
+              alignment(TEXT_ALIGN_LEFT) {}
     };
 
     Measured layoutText(const std::string &text, double fontSize, uint32_t fontWeight,
@@ -7568,6 +7799,8 @@ struct RenderThread {
             std::chrono::steady_clock::now() - collectionStarted).count() : 0;
         phase("collection-acquire");
         OH_Drawing_TypographyStyle *style = OH_Drawing_CreateTypographyStyle();
+        if (extras.alignment != TEXT_ALIGN_LEFT)
+            OH_Drawing_SetTypographyTextAlign(style, static_cast<int>(extras.alignment));
         // 最大行数与省略号是"整段文字"的属性，挂在 TypographyStyle 上，
         // 必须在创建 handler 之后、销毁之前设好。
         if (extras.maxLines > 0) {
@@ -8010,21 +8243,39 @@ bool hitTestAccepted(Session &s, float x, float y, size_t *outIndex)
     double visibleWidth = 0.0, visibleHeight = 0.0;
     effectiveVisibleBand(s, visibleWidth, visibleHeight);
     if (x < 0 || y < 0 || x >= visibleWidth || y >= visibleHeight) return false;
-    // 自后向前：场景列表后段绘制在上层。
-    // 命中必须与绘制使用同一有效裁剪：越界内容不可见也不可命中，
-    // 空裁剪（零尺寸约束）同理。圆角按钮（cornerRadius>0）四分圆外的
-    // 点不可命中——命中几何与绘制几何一致（第六次复核第 4 项：圆角命中
-    // 按已声明契约断言，D4 圆角外点必须不推进 owner）。
+    // Start with paint order. Match the macOS containment rule so a
+    // containing scroll/click surface cannot steal a smaller control's tap.
+    size_t best = s.accepted.size();
+    double bestX = 0, bestY = 0, bestRight = 0, bestBottom = 0;
     for (size_t i = s.accepted.size(); i-- > 0;) {
         const SceneNode &node = s.accepted[i];
-        if (node.pod.isInteractive == 0) continue;
-        // Paint and input share the accepted rect + sidecar translation. The
-        // un-translated layout position must not hit after the node moved.
-        if (!RenderThread::visualPointHitsNode(node, x, y)) continue;
-        *outIndex = i;
-        return true;
+        if (node.pod.isInteractive == 0 || !RenderThread::visualPointHitsNode(node, x, y)) continue;
+        if (node.pod.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_LAYER_BACKDROP) {
+            if (best == s.accepted.size()) best = i;
+            break;
+        }
+        // A scroll viewport is a fallback for blank space. In particular, a
+        // document's full layout rect can be larger than the viewport that
+        // clips it. That container must not take its child's captured tap.
+        if (node.pod.nodeKind == kKindScrollArea && best != s.accepted.size() &&
+            s.accepted[best].pod.nodeKind != kKindScrollArea) continue;
+        double left = 0, top = 0;
+        cjguiOhosNodeVisualOrigin(node, &left, &top);
+        const double right = left + node.pod.width;
+        const double bottom = top + node.pod.height;
+        const bool contained = left >= bestX && top >= bestY && right <= bestRight && bottom <= bestBottom;
+        const bool smaller = left > bestX || top > bestY || right < bestRight || bottom < bestBottom;
+        if (best == s.accepted.size() || (contained && smaller)) {
+            best = i;
+            bestX = left;
+            bestY = top;
+            bestRight = right;
+            bestBottom = bottom;
+        }
     }
-    return false;
+    if (best == s.accepted.size()) return false;
+    *outIndex = best;
+    return true;
 }
 
 // B：滚动归属与子控件命中分开（macOS scrollNodeContainingPoint 的 H 对应）。
@@ -8123,6 +8374,7 @@ void cancelTouchGestureLocked(Session &s)
         ev.nodeKind = s.gesture.targetNodeKind;
         ev.projectionVersion = s.gesture.targetProjectionVersion;
         ev.acceptedBindingEpoch = s.gesture.targetBindingEpoch;
+    ev.bindingEpoch = s.gesture.targetBindingEpoch;
         stampTouchEvent(s, ev);
         ev.pointerX = static_cast<int64_t>(s.gesture.lastX);
         ev.pointerY = static_cast<int64_t>(s.gesture.lastY);
@@ -8266,8 +8518,14 @@ static void clearHumanSelectionAnchorLocked(Session &s)
 
 // R1（Astra s2-identity-handoff）：统一收场出口。每个退役/结束入口都在冻结
 // 旧身份的同一临界区调用；pump 按 FIFO 投递，旧身份之间互不覆盖。
-static void pushPendingEndLocked(Session &s, int64_t contextId, const std::string &fieldName,
-                                  bool settleOnDelivery)
+static void pushPendingEndLockedLogged(Session &s, int64_t contextId, const std::string &fieldName,
+                                       bool settleOnDelivery, const char *site);
+
+// Store the identity captured by the retirement site. This function is the only
+// writer of PendingEnd.generation/mount; the pump never re-reads the live focus.
+static void pushPendingEndCapturedLocked(Session &s, int64_t contextId, const std::string &fieldName,
+                                         bool settleOnDelivery, uint64_t generation,
+                                         const CjguiOhosProxyKey &mount)
 {
     // 同一上下文的重复收场（多入口先后到达）只保留首条：结算语义恰好一次，
     // end 通知也只发一次。
@@ -8278,7 +8536,54 @@ static void pushPendingEndLocked(Session &s, int64_t contextId, const std::strin
     entry.contextId = contextId;
     entry.fieldName = fieldName;
     entry.settleOnDelivery = settleOnDelivery;
+    entry.generation = generation;
+    entry.mount = mount;
     s.pendingEnds.push_back(std::move(entry));
+}
+
+static void pushPendingEndLockedLogged(Session &s, int64_t contextId, const std::string &fieldName,
+                                       bool settleOnDelivery, const char *site)
+{
+    // 有界诊断：谁在什么状态下结束了编辑上下文（解析"end 由谁生产"）。
+    static std::atomic<uint64_t> endReports{0};
+    if (endReports.fetch_add(1) < 24) {
+        RLOGI("edit-end push site=%{public}s ctx=%{public}lld field=%{public}s settle=%{public}d "
+              "live=%{public}d editing=%{public}d retired=%{public}d currentCtx=%{public}lld node=%{public}llu",
+              site, static_cast<long long>(contextId), fieldName.c_str(), settleOnDelivery ? 1 : 0,
+              s.editingContextLive ? 1 : 0, s.editing ? 1 : 0, s.editorRetired ? 1 : 0,
+              static_cast<long long>(s.editingContextId),
+              static_cast<unsigned long long>(s.editingNodeId));
+    }
+    pushPendingEndCapturedLocked(s, contextId, fieldName, settleOnDelivery,
+        s.focusAuthority.generation, s.focusAuthority.mounted);
+}
+
+static void pushPendingEndLocked(Session &s, int64_t contextId, const std::string &fieldName,
+                                  bool settleOnDelivery)
+{
+    pushPendingEndLockedLogged(s, contextId, fieldName, settleOnDelivery, "call");
+}
+
+// Settle only the identity retired by this notification. A newer generation
+// may have inherited the platform-unmounted key; drop just that key and keep
+// its reservation, pending notifications and admitted-input transfer alive.
+static void settleRetiredEndLocked(Session &s, const Session::PendingEnd &end,
+                                   bool noLiveReplacement)
+{
+    if (noLiveReplacement && end.generation != 0 &&
+        s.focusAuthority.generation == end.generation &&
+        s.focusAuthority.mounted.valid() &&
+        s.focusAuthority.mounted.context == end.contextId) {
+        s.focusAuthority.revoke(end.generation);
+        s.focusNotifyPending = false;
+        s.reconcileNotifyPending = false;
+        return;
+    }
+    if (end.generation != 0 && end.mount.valid() &&
+        s.focusAuthority.generation != end.generation &&
+        s.focusAuthority.mounted == end.mount) {
+        s.focusAuthority.mounted = {};
+    }
 }
 
 void enqueueEndEditingForTapLocked(Session &s)
@@ -8290,7 +8595,8 @@ void enqueueEndEditingForTapLocked(Session &s)
     if (s.editing && !s.editorRetired) {
         s.editorRetired = true;
         s.editingContextLive = false;
-        pushPendingEndLocked(s, s.editingContextId, s.editingFieldName, true);
+        pushPendingEndLockedLogged(s, s.editingContextId, s.editingFieldName, true, "enqueueEndEditingForTapLocked");
+        s.retiringFocusSnapshot = {};
         // 上下文退役：未完成的恢复请求一并作废（旧回执不得再解任何锁）。
         cancelProxyRestoreRequest(s, "retired");
         clearHumanSelectionAnchorLocked(s);
@@ -8338,6 +8644,7 @@ void beginEditingOnNodeLocked(Session &s, const SceneNode &node)
         // 却会移走组件焦点）。重发焦点通知，宿主 requestProxyFocus 重新挂键盘。
         s.focusAuthority.preparePendingMount(s.appInstance, s.token, s.editingContextId, s.editingContextGeneration);
         s.focusNotifyPending = true;
+        s.retiringFocusSnapshot = {};
         return;
     }
     // 换绑/换焦：旧上下文号、旧字段与旧节点identity都要退场，旧恢复请求连同其
@@ -8350,7 +8657,16 @@ void beginEditingOnNodeLocked(Session &s, const SceneNode &node)
     // 读新字段。
     if (s.editing && !s.editorRetired && s.editingContextLive && !sameBindingAsBefore) {
         settleComposedBufferOnBlurLocked(s);
-        pushPendingEndLocked(s, s.editingContextId, s.editingFieldName, false);
+        uint64_t retiringGeneration = s.focusAuthority.generation;
+        CjguiOhosProxyKey retiringMount = s.focusAuthority.mounted;
+        if (s.retiringFocusSnapshot.valid &&
+            s.retiringFocusSnapshot.contextId == s.editingContextId) {
+            retiringGeneration = s.retiringFocusSnapshot.generation;
+            retiringMount = s.retiringFocusSnapshot.mount;
+        }
+        pushPendingEndCapturedLocked(s, s.editingContextId, s.editingFieldName, false,
+            retiringGeneration, retiringMount);
+        s.retiringFocusSnapshot = {};
     }
     s.editing = true;
     s.editorRetired = false;          // 新交互：重新成为绘制方与回调接收方
@@ -8587,17 +8903,47 @@ bool queueSelectionExtentLocked(Session &s, float x, float y, bool terminal)
 static bool acquireEditingGestureFocusLocked(Session &s, const SceneNode &node)
 {
     auto &g=s.gesture;
+    static std::atomic<uint64_t> focusAcquireRefusals{0};
+    auto refuse=[&](const char *reason,bool oldKeyValid,bool mountedMatch,size_t prefixSize){ if(focusAcquireRefusals.fetch_add(1)<12)
+        RLOGW("focus acquire refused reason=%{public}s node=%{public}llu oldValid=%{public}d mounted=%{public}d "
+              "prefix=%{public}zu gen=%{public}llu focusGen=%{public}llu binding=%{public}llu",
+              reason,static_cast<unsigned long long>(node.pod.nodeId),oldKeyValid?1:0,mountedMatch?1:0,prefixSize,
+              static_cast<unsigned long long>(s.focusAuthority.generation),
+              static_cast<unsigned long long>(g.focusGeneration),
+              static_cast<unsigned long long>(s.ownedTextSessionBindingEpoch)); return false; };
     if(!g.active || !g.hasTarget || g.targetNodeId!=node.pod.nodeId ||
        g.targetResourceId!=node.pod.resourceId || g.targetNodeKind!=node.pod.nodeKind ||
-       g.targetBindingEpoch!=node.pod.acceptedBindingEpoch || g.targetSemanticId!=node.semanticId)return false;
-    if(g.focusGeneration) return s.focusAuthority.eligible(g.focusGeneration) &&
-        s.focusAuthority.target(node.pod.nodeId,node.pod.resourceId,node.pod.nodeKind,
-            node.pod.acceptedBindingEpoch,node.semanticId);
+       g.targetBindingEpoch!=node.pod.acceptedBindingEpoch || g.targetSemanticId!=node.semanticId)
+        return refuse("gesture_mismatch",s.focusAuthority.mounted.valid(),false,0);
+    if(g.focusGeneration) {
+        if(s.focusAuthority.eligible(g.focusGeneration) &&
+           s.focusAuthority.target(node.pod.nodeId,node.pod.resourceId,node.pod.nodeKind,
+               node.pod.acceptedBindingEpoch,node.semanticId))return true;
+        return refuse("gesture_focus_stale",s.focusAuthority.mounted.valid(),false,0);
+    }
     const auto oldKey=s.focusAuthority.mounted;
     const auto oldFocus=s.focusAuthority.generation;
-    const auto prefix=s.inputTickets.unpublishedPrefix(oldKey,oldFocus,s.editingMirrorOwnerVersion);
+    const bool sameBindingAsBefore = s.editingNodeId==node.pod.nodeId &&
+        s.editingResourceId==node.pod.resourceId && s.editingNodeKind==node.pod.nodeKind &&
+        s.editingFieldName==node.semanticId &&
+        s.editingAcceptedBindingEpoch==node.pod.acceptedBindingEpoch;
+    // A retired editing session can never publish through its old mount again:
+    // enqueueEndEditingForTapLocked already rejects late input for it. Carrying
+    // that unpublished prefix into a new acquisition would block every later
+    // tap on any text field until a foreground cycle clears the registry.
+    const bool previousEditingLive = s.editing && s.editingContextLive && !s.editorRetired;
+    // Freeze the retiring session's focus identity before issue() advances the
+    // generation. The cross-field end notification is enqueued after acquire;
+    // it must publish this snapshot, never the newly issued focus.
+    s.retiringFocusSnapshot = (previousEditingLive && !sameBindingAsBefore) ?
+        Session::RetiringFocusSnapshot{s.editingContextId, oldFocus, oldKey, true} :
+        Session::RetiringFocusSnapshot{};
+    const auto prefix = previousEditingLive ?
+        s.inputTickets.unpublishedPrefix(oldKey,oldFocus,s.editingMirrorOwnerVersion) :
+        std::vector<uint64_t>{};
     auto next=s.focusAuthority;
     auto &tr=next.transfer;
+    if(!previousEditingLive && tr.retainedByFocus)tr={};
     if(tr.retainedByFocus && !tr.operation) {
         for(size_t i=tr.inputPrefix.size();i>0;--i)if(!s.inputTickets.retainsPublication(tr.inputPrefix[i-1],s.editingMirrorOwnerVersion)) {
             tr.inputPrefix.erase(tr.inputPrefix.begin()+i-1);
@@ -8607,8 +8953,10 @@ static bool acquireEditingGestureFocusLocked(Session &s, const SceneNode &node)
     }
     const auto generation=next.issue(node.pod.nodeId,node.pod.resourceId,node.pod.nodeKind,
         node.pod.acceptedBindingEpoch,node.semanticId);
-    if(!generation || !next.retainAdmittedInput(oldKey,oldFocus,prefix,
-        s.ownedTextSessionBindingEpoch,proxyRestoreNowMs()+kProxyRestoreDeadlineMs))return false;
+    if(!generation)return refuse("not_foreground",oldKey.valid(),false,prefix.size());
+    if(!next.retainAdmittedInput(oldKey,oldFocus,prefix,
+        s.ownedTextSessionBindingEpoch,proxyRestoreNowMs()+kProxyRestoreDeadlineMs))
+        return refuse("retain_refused",oldKey.valid(),oldKey==next.mounted,prefix.size());
     s.focusAuthority=std::move(next);g.focusGeneration=generation;
     return true;
 }
@@ -8921,6 +9269,7 @@ void executePendingTapLocked(Session &s, float x, float y, int64_t nowMs)
         ev.resourceId = node.pod.resourceId;
         ev.nodeKind = kind;
         ev.acceptedBindingEpoch = s.gesture.targetBindingEpoch;
+    ev.bindingEpoch = s.gesture.targetBindingEpoch;
         ev.text = (node.value == "true") ? "false" : "true";
         stampTouchEvent(s, ev);
         s.events.push_back(ev);
@@ -8938,6 +9287,7 @@ void executePendingTapLocked(Session &s, float x, float y, int64_t nowMs)
         ev.resourceId = node.pod.resourceId;
         ev.nodeKind = kind;
         ev.acceptedBindingEpoch = s.gesture.targetBindingEpoch;
+    ev.bindingEpoch = s.gesture.targetBindingEpoch;
         ev.pointerX = static_cast<int64_t>(x);
         ev.pointerY = static_cast<int64_t>(y);
         stampTouchEvent(s, ev);
@@ -8999,6 +9349,7 @@ void executePendingTapLocked(Session &s, float x, float y, int64_t nowMs)
     begin.resourceId = node.pod.resourceId;
     begin.nodeKind = kind;
     begin.acceptedBindingEpoch = s.gesture.targetBindingEpoch;
+    begin.bindingEpoch = s.gesture.targetBindingEpoch;
     begin.pointerX = static_cast<int64_t>(x);
     begin.pointerY = static_cast<int64_t>(y);
     s.events.push_back(begin);
@@ -9055,6 +9406,7 @@ static bool openPointerStreamAtGestureStartLocked(Session &s)
     ev.resourceId = node.pod.resourceId;
     ev.nodeKind = node.pod.nodeKind;
     ev.acceptedBindingEpoch = s.gesture.targetBindingEpoch;
+    ev.bindingEpoch = s.gesture.targetBindingEpoch;
     ev.pointerX = static_cast<int64_t>(s.gesture.startX);
     ev.pointerY = static_cast<int64_t>(s.gesture.startY);
     stampTouchEvent(s, ev);
@@ -9079,6 +9431,7 @@ static void queuePointerPhaseLocked(Session &s, uint32_t kind, float x, float y)
     ev.resourceId = node.pod.resourceId;
     ev.nodeKind = node.pod.nodeKind;
     ev.acceptedBindingEpoch = s.gesture.targetBindingEpoch;
+    ev.bindingEpoch = s.gesture.targetBindingEpoch;
     ev.pointerX = static_cast<int64_t>(x);
     ev.pointerY = static_cast<int64_t>(y);
     stampTouchEvent(s, ev);
@@ -9347,6 +9700,7 @@ void synthesizeEventsFromRawTouch(Session &s, const RawTouchSample &sample)
             ev.resourceId = node.pod.resourceId;
             ev.nodeKind = node.pod.nodeKind;
             ev.acceptedBindingEpoch = s.gesture.targetBindingEpoch;
+    ev.bindingEpoch = s.gesture.targetBindingEpoch;
             ev.pointerX = static_cast<int64_t>(x);
             ev.pointerY = static_cast<int64_t>(y);
             stampTouchEvent(s, ev);
@@ -9474,6 +9828,7 @@ void synthesizeEventsFromRawTouch(Session &s, const RawTouchSample &sample)
                     ev.resourceId = node.pod.resourceId;
                     ev.nodeKind = node.pod.nodeKind;
                     ev.acceptedBindingEpoch = s.gesture.targetBindingEpoch;
+    ev.bindingEpoch = s.gesture.targetBindingEpoch;
                     ev.pointerX = static_cast<int64_t>(x);
                     ev.pointerY = static_cast<int64_t>(y);
                     stampTouchEvent(s, ev);
@@ -10173,7 +10528,7 @@ void ImeSendEnterKey(InputMethod_TextEditorProxy *proxy, InputMethod_EnterKeyTyp
     std::lock_guard<std::mutex> g(g_sessions.lock);
     Session *s = findEditingSessionLocked();
     if (s && s->editing && !s->editorRetired) {
-        pushPendingEndLocked(*s, s->editingContextId, s->editingFieldName, false);
+        pushPendingEndLockedLogged(*s, s->editingContextId, s->editingFieldName, false, "ImeSendEnterKey");
     }
 }
 
@@ -10444,6 +10799,39 @@ uint64_t cjgui_internal_renderer_create(const CjguiInternalRendererConfig *confi
     }
     *outStatus = CJGUI_INTERNAL_RENDERER_SESSION_TABLE_FULL;
     return CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN;
+}
+
+// macOS-only 的用户协助桥（目录选择/剪贴板写入）在鸿蒙上没有系统对应能力。
+// 但共同核心仍会解析这两个符号（同一份 runtime_renderer_session 源），因此这里
+// 必须提供**具名拒绝**的实现，而不是让 dlopen 因缺符号整体失败（第 33 轮实测：
+// 冻结核心升到含 choose_directory 的版本后，libcjgui.so 重定位失败、应用起不来）。
+// 语义：不改任何状态、不写输出缓冲、返回 INTERNAL_ERROR 让调用方按"不支持"分支处理。
+extern "C" __attribute__((visibility("default")))
+CjguiInternalRendererStatus cjgui_internal_renderer_choose_directory(uint64_t session,
+                                                                    char *out_path,
+                                                                    uint32_t capacity,
+                                                                    uint8_t *out_chosen)
+{
+    (void)session;
+    (void)out_path;
+    (void)capacity;
+    if (out_chosen) *out_chosen = 0;
+    static std::atomic<uint64_t> refuseCount{0};
+    if (refuseCount.fetch_add(1) < 4) {
+        RLOGW("choose_directory refused: unsupported on OHOS");
+    }
+    return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+}
+
+extern "C" __attribute__((visibility("default")))
+CjguiInternalRendererStatus cjgui_internal_renderer_copy_to_pasteboard(const char *text)
+{
+    (void)text;
+    static std::atomic<uint64_t> refuseCount{0};
+    if (refuseCount.fetch_add(1) < 4) {
+        RLOGW("copy_to_pasteboard refused: unsupported on OHOS");
+    }
+    return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_set_window_title(uint64_t session, const char *title)
@@ -10939,6 +11327,111 @@ extern "C" int32_t cjgui_ohos_test_inject_touch(uint32_t action, float x, float 
 {
     if (g_ingress.injectTouch == nullptr) return -1;
     return g_ingress.injectTouch(action, x, y);
+}
+
+
+// Test-only readback of the registry terminal produced by the production
+// Cangjie owner-completion glue. No completion is manufactured here.
+
+extern "C" int32_t cjgui_ohos_test_last_typed_result(uint64_t session, int64_t *ticket,
+    int64_t *version, int64_t *origin, int32_t *accepted_result, int32_t *dependency,
+    int32_t *accepted_body)
+{
+    if (!ticket || !version || !origin || !accepted_result || !dependency || !accepted_body) return -2;
+    std::lock_guard<std::mutex> g(g_sessions.lock);
+    const Session *s = lookupSessionLocked(session);
+    if (!s || !s->lastEventInputTicket) return -1;
+    const auto t = *s->lastEventInputTicket;
+    *ticket = static_cast<int64_t>(t.id);
+    *accepted_result = s->inputTickets.acceptedResult(t.id, *version, *origin) ? 1 : 0;
+    CjguiOhosPublicationDependency d; d.id = t.id;
+    int64_t dv = -1, dor = -1; std::string basis;
+    *dependency = s->inputTickets.dependencyResult(d, dv, dor, basis) ? 1 : 0;
+    *accepted_body = basis.empty() ? 0 :
+        (s->inputTickets.acceptedForBody(t.ownerBinding, dv, basis) ? 1 : 0);
+    return 1;
+}
+
+
+// Test-only real event producer: admit one exact ticket against the current
+// owned mirror and queue a kind-51 event. The native pump and the Cangjie
+// owner session remain the only consumers; no completion is manufactured.
+extern "C" int64_t cjgui_ohos_test_inject_owned_range(uint64_t session, const char *field,
+    const char *text)
+{
+    if (!field || !text) return -1;
+    std::lock_guard<std::mutex> g(g_sessions.lock);
+    Session *s = lookupSessionLocked(session);
+    if (!s || !s->ownedTextSessionEnabled || !s->ownedMirrorStaged.valid ||
+        s->ownedTextSessionBindingEpoch == 0) return -1;
+    const auto before = s->ownedMirrorStaged.text;
+    const auto inserted = utf8ToUtf16(std::string(text));
+    if (before.size() + inserted.size() > 262144) return -1;
+    CjguiOhosEditTicket o;
+    o.key = CjguiOhosProxyKey{1, session, s->editingContextGeneration, 1, s->editingContextId};
+    o.focusGeneration = 1;
+    o.node = s->ownedTextSessionNodeId; o.resource = s->ownedTextSessionResourceId;
+    o.kind = s->ownedTextSessionNodeKind; o.projection = s->editingProjectionVersion;
+    o.acceptedBinding = s->editingAcceptedBindingEpoch; o.ownerBinding = s->ownedTextSessionBindingEpoch;
+    o.field = field; o.sourceBasis = s->ownedMirrorStaged.sourceBasis;
+    o.before = before; o.inserted = inserted; o.after = before + inserted;
+    o.start = static_cast<uint32_t>(before.size()); o.end = o.start;
+    o.afterStart = static_cast<uint32_t>(before.size() + inserted.size());
+    o.afterEnd = o.afterStart;
+    const auto ticket = s->inputTickets.admit(std::move(o));
+    if (!ticket) return -1;
+    QueuedEvent ev;
+    ev.kind = kEvTextRangeChanged; ev.nodeId = ticket->node; ev.resourceId = ticket->resource;
+    ev.nodeKind = ticket->kind; ev.projectionVersion = ticket->projection;
+    ev.bindingEpoch = ticket->ownerBinding; ev.acceptedBindingEpoch = ticket->acceptedBinding;
+    ev.selectionStart = ticket->start; ev.selectionEnd = ticket->end;
+    ev.text = text; ev.inputTicket = ticket;
+    ev.editingContextId = s->editingContextId; ev.editingContextGeneration = s->editingContextGeneration;
+    s->events.push_back(ev);
+    return static_cast<int64_t>(ticket->id);
+}
+
+extern "C" int64_t cjgui_ohos_test_editing_owner_version(uint64_t session)
+{
+    std::lock_guard<std::mutex> g(g_sessions.lock);
+    const Session *s = lookupSessionLocked(session);
+    return s ? s->editingMirrorOwnerVersion : -1;
+}
+extern "C" int32_t cjgui_ohos_test_input_result(uint64_t session, uint64_t ticket,
+    int64_t *version, int64_t *origin)
+{
+    if (!version || !origin) return -2;
+    std::lock_guard<std::mutex> g(g_sessions.lock);
+    const Session *s = lookupSessionLocked(session);
+    if (!s) return -1;
+    int64_t v = -1, o = -1;
+    if (!s->inputTickets.acceptedResult(ticket, v, o)) return 0;
+    *version = v; *origin = o; return 1;
+}
+extern "C" int32_t cjgui_ohos_test_input_accepted_for_body(uint64_t session, uint64_t binding,
+    int64_t version, const char *basis)
+{
+    std::lock_guard<std::mutex> g(g_sessions.lock);
+    const Session *s = lookupSessionLocked(session);
+    if (!s) return -1;
+    return s->inputTickets.acceptedForBody(binding, version, basis ? basis : "") ? 1 : 0;
+}
+extern "C" int32_t cjgui_ohos_test_input_dependency(uint64_t session, uint64_t ticket,
+    int64_t *version, int64_t *origin, char *basis, int32_t capacity)
+{
+    if (!version || !origin) return -2;
+    std::lock_guard<std::mutex> g(g_sessions.lock);
+    const Session *s = lookupSessionLocked(session);
+    if (!s) return -1;
+    CjguiOhosPublicationDependency d; d.id = ticket;
+    int64_t v = -1, o = -1; std::string b;
+    if (!s->inputTickets.dependencyResult(d, v, o, b)) return 0;
+    *version = v; *origin = o;
+    if (basis && capacity > 0) {
+        const size_t n = std::min(b.size(), static_cast<size_t>(capacity - 1));
+        std::memcpy(basis, b.data(), n); basis[n] = 0;
+    }
+    return 1;
 }
 
 extern "C" int32_t cjgui_ohos_test_simulate_surface_retired(void)
@@ -13305,7 +13798,7 @@ static void syncEditingBufferAfterAcceptedSceneLocked(Session *s)
             // 不捕获时投递端回退读"当前"上下文——rebind 已把编号换成新的，
             // end 会误杀刚挂载的新代理（"end 贴着 mount"，旧两帧宽限靠时序
             // 侥幸掩盖了这一误寄）。R1：统一走待发队列，身份在冻结点入队。
-            pushPendingEndLocked(*s, s->editingContextId, s->editingFieldName, false);
+            pushPendingEndLockedLogged(*s, s->editingContextId, s->editingFieldName, false, "syncEditingBufferAfterAcceptedSceneLocked");
             s->editing = false;          // 节点不可编辑：连同绘制一起结束
             s->editorRetired = true;
             s->editingContextLive = false;
@@ -13615,7 +14108,7 @@ static void syncEditingBufferAfterAcceptedSceneLocked(Session *s)
         // R1：将死身份随通知冻结进待发队列。
         RLOGW("editing sync kills context (node absent) node=%{public}llu",
               static_cast<unsigned long long>(s->editingNodeId));
-        pushPendingEndLocked(*s, s->editingContextId, s->editingFieldName, false);
+        pushPendingEndLockedLogged(*s, s->editingContextId, s->editingFieldName, false, "syncEditingBufferAfterAcceptedSceneLocked");
         s->editing = false;
         s->editorRetired = true;
         s->editingContextLive = false;
@@ -13707,7 +14200,10 @@ static uint32_t settlePendingTicketLocked(Session *s, int slot, bool *outImageCh
         s->accepted.swap(p.nodes);
         s->acceptedProjectionVersion = p.projectionVersion;
         s->acceptedPaintTicketId = p.ticketId;
-        s->acceptedSceneVersion += 1;
+        // The accepted scene generation is the committed projection version.
+        // Incrementing an independent counter drifts after a repaint commit
+        // that reuses the projection; preparation base then falsely goes stale.
+        s->acceptedSceneVersion = p.projectionVersion;
         // S1（Astra）：晋升**票据冻结的**声明快照——延迟成功绝不回读提交后
         // 可能已被下一候选改写的 working 表。
         s->acceptedRunTable = p.runTable;
@@ -14016,7 +14512,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_present_composable_scene(uin
         s->accepted.swap(nodes);
         s->acceptedProjectionVersion = projectionVersion;
         s->acceptedPaintTicketId = ticketId;
-        s->acceptedSceneVersion += 1;
+        s->acceptedSceneVersion = projectionVersion;
         // S1（Astra）：声明快照与节点同一次提交晋升（发布快照 = 冻结表）。
         s->acceptedRunTable = frozenRunTable;
         s->ownedMirrorAccepted = frozenOwnedMirror;
@@ -14720,7 +15216,7 @@ static std::string editorCaretNotificationPayloadLocked(Session &s)
     return payload;
 }
 
-static void appendPendingFocusScheduleLocked(std::string &payload, const Session &s)
+static void appendPendingFocusScheduleLocked(std::string &payload, Session &s)
 {
     const auto &a=s.focusAuthority;const auto &t=a.transfer;
     const bool mountedPredecessor=!t.pendingFocusSource.valid() && t.old.valid();
@@ -14729,6 +15225,23 @@ static void appendPendingFocusScheduleLocked(std::string &payload, const Session
     if (!source.valid() || a.mounted.valid() || !a.eligible(source.focus) || !t.operation ||
         t.generation!=source.focus || t.targetContext!=s.editingContextId ||
         t.targetEdit!=s.editingContextGeneration || !s.editingContextLive || s.editorRetired) return;
+    {
+        // 有界诊断：记录一次结构转移下发的完整身份，便于把"拒绝→结束→丢提交"链对上。
+        static std::atomic<uint64_t> transferReports{0};
+        if (transferReports.fetch_add(1) < 12) {
+            RLOGI("edit-transfer emit op=%{public}llu oldCtx=%{public}lld oldEdit=%{public}llu oldMount=%{public}llu "
+                  "targetCtx=%{public}lld targetEdit=%{public}llu node=%{public}llu field=%{public}s binding=%{public}llu "
+                  "baseV=%{public}llu mounted=%{public}d",
+                  static_cast<unsigned long long>(t.operation),
+                  static_cast<long long>(t.old.context), static_cast<unsigned long long>(t.old.edit),
+                  static_cast<unsigned long long>(t.old.mount),
+                  static_cast<long long>(t.targetContext), static_cast<unsigned long long>(t.targetEdit),
+                  static_cast<unsigned long long>(s.editingNodeId), s.editingFieldName.c_str(),
+                  static_cast<unsigned long long>(s.editingAcceptedBindingEpoch),
+                  static_cast<unsigned long long>(s.editingContextBaseVersion),
+                  mountedPredecessor ? 1 : 0);
+        }
+    }
     payload += std::string(mountedPredecessor ? ",\"unmountedTransfer\":{\"appInstance\":" :
         ",\"pendingFocus\":{\"appInstance\":")+std::to_string(source.app)+
         ",\"sessionToken\":"+std::to_string(source.session)+
@@ -15184,10 +15697,15 @@ CjguiInternalRendererStatus cjgui_internal_renderer_pump_event(uint64_t session,
         // 不得拆掉后来建立的 B 的会话（当前 native 代理从未 attach，此处为
         // 语义正确性守卫）。
         const bool newerContextLive = s->editingContextLive;
+        // The end identity was captured at its retirement site, before any new
+        // acquisition issued a generation. Delivery-time focus may already
+        // belong to a newer session, so it must never be substituted here.
         g.unlock();
         if (!newerContextLive) imeDetach();
         if (sink) sink(payload.c_str());
         g.lock();
+        const bool stillNoNewerContext = !s->editingContextLive;
+        settleRetiredEndLocked(*s, end, !newerContextLive && stillNoNewerContext);
     }
     s->choiceSources.expire(proxyRestoreNowMs());
     cjguiOhosExpireSelectionCommandLocked(*s);
@@ -15352,6 +15870,135 @@ static void appendJsonEscaped(std::string &out, const std::string &value)
 // 但**不含正文/预览文本**——体积 O(1)，供 ArkUI 菜单周期消费；正文只在真正
 // 复制/剪切动作时按冻结身份经整文查询取一次（imeMenuCommand 仍原子复验）。
 // 返回 0 = 无有效上下文；1 = 已写入元数据 JSON。
+
+// ---------------------------------------------------------------------------
+// Accessibility projection (2026-11-09)
+//
+// The platform accessibility layer cannot see inside the XComponent, so the
+// renderer publishes a read-only snapshot of the ACCEPTED scene's semantic
+// nodes. Semantics stay Cangjie-owned: this function only projects the accepted
+// POD plus the semantic sideband that is already staged with each node. It
+// never creates, mutates, admits or authorizes anything; the overlay that reads
+// it re-enters the ordinary touch queue for activation.
+//
+// Each node carries both coordinate facts the two consumers need: the layout
+// rect in scene points (what the ArkUI overlay positions with) and the
+// activation point in surface pixels (what a synthetic press uses). One
+// thread-local buffer per thread, borrowed exactly like
+// ohos_renderer_accepted_state: the next call on the same thread overwrites it.
+namespace {
+
+constexpr size_t kAxSnapshotMaxNodes = 96;
+
+// ArkUI AccessibilityRoleType numbers (public enum, captured here so the
+// projection stays a pure mapping and the platform layer needs no ArkTS enum).
+constexpr uint32_t kAxRoleButton = 5;
+constexpr uint32_t kAxRoleCheckbox = 13;
+constexpr uint32_t kAxRoleScroll = 89;
+constexpr uint32_t kAxRoleText = 108;
+constexpr uint32_t kAxRoleTextInput = 111;
+
+uint32_t axArkUiRole(const SceneNode &n)
+{
+    const uint32_t kind = n.pod.nodeKind;
+    const uint32_t role = n.pod.semanticRole;
+    if (role == 6u || kind == kKindButton) return kAxRoleButton;
+    if (role == 7u || kind == kKindBooleanInput) return kAxRoleCheckbox;
+    if (kind == kKindTextInput || kind == kKindIntegerInput || kind == kKindMultiline) return kAxRoleTextInput;
+    if (role == 3u || kind == kKindScrollArea) return kAxRoleScroll;
+    return kAxRoleText;
+}
+
+}  // namespace
+
+extern "C" const char *ohos_renderer_ax_snapshot(uint64_t session)
+{
+    static thread_local std::string storage;
+    std::lock_guard<std::mutex> sessionGuard(g_sessions.lock);
+    Session *s = nullptr;
+    if (session != 0) {
+        if (sessionSlotLocked(session) < 0) return nullptr;
+        s = lookupSessionLocked(session);
+    } else {
+        for (size_t i = 0; i < kMaxSessions; ++i) {
+            if (g_sessions.sessions[i].inUse) {
+                s = &g_sessions.sessions[i];
+                break;
+            }
+        }
+    }
+    if (s == nullptr) return nullptr;
+    const double density = s->surfaceDensity > 0.0 ? s->surfaceDensity : 1.0;
+    storage.clear();
+    storage += "{\"density\":";
+    storage += std::to_string(density);
+    storage += ",\"nodes\":[";
+    bool first = true;
+    size_t emitted = 0;
+    for (const SceneNode &n : s->accepted) {
+        if (emitted >= kAxSnapshotMaxNodes) break;
+        const uint32_t kind = n.pod.nodeKind;
+        const uint32_t role = n.pod.semanticRole;
+        const bool interactive = n.pod.isInteractive != 0;
+        std::string name = n.semanticLabel;
+        if (name.empty() && (kind == kKindButton || kind == kKindText || kind == kKindMultiline)) {
+            name = n.label;
+        }
+        // A control without its own name falls back to the value, but a node whose
+        // value repeats its name must not make a screen reader say it twice.
+        std::string value = n.value;
+        if (name.empty()) name = value;
+        if (value == name) value.clear();
+        // Expose semantic nodes, interactive controls and readable text. Static
+        // labels matter to a screen reader even without an action, so text is
+        // included once it has an accessible name.
+        const bool expose = role != 0u || interactive || kind == kKindText || kind == kKindMultiline;
+        if (!expose || name.empty()) continue;
+        if (n.pod.width <= 0 || n.pod.height <= 0) continue;
+        const uint32_t state = n.pod.semanticState;
+        double originX = 0.0, originY = 0.0;
+        cjguiOhosNodeVisualOrigin(n, &originX, &originY);
+        const long long cxPx = static_cast<long long>((originX + static_cast<double>(n.pod.width) / 2.0) * density);
+        const long long cyPx = static_cast<long long>((originY + static_cast<double>(n.pod.height) / 2.0) * density);
+        if (!first) storage += ",";
+        first = false;
+        storage += "{\"id\":\"";
+        storage += std::to_string(n.pod.nodeId);
+        storage += "\",\"role\":";
+        storage += std::to_string(axArkUiRole(n));
+        storage += ",\"kind\":";
+        storage += std::to_string(kind);
+        storage += ",\"name\":\"";
+        appendJsonEscaped(storage, name);
+        storage += "\",\"value\":\"";
+        appendJsonEscaped(storage, value);
+        storage += "\",\"x\":";
+        storage += std::to_string(n.pod.x);
+        storage += ",\"y\":";
+        storage += std::to_string(n.pod.y);
+        storage += ",\"w\":";
+        storage += std::to_string(n.pod.width);
+        storage += ",\"h\":";
+        storage += std::to_string(n.pod.height);
+        storage += ",\"cx\":";
+        storage += std::to_string(cxPx);
+        storage += ",\"cy\":";
+        storage += std::to_string(cyPx);
+        storage += ",\"enabled\":";
+        storage += ((state & 8u) != 0) ? "0" : "1";
+        storage += ",\"selected\":";
+        storage += ((state & 1u) != 0) ? "1" : "0";
+        storage += ",\"checked\":";
+        storage += ((state & 16u) != 0) ? "1" : "0";
+        storage += ",\"interactive\":";
+        storage += interactive ? "1" : "0";
+        storage += "}";
+        emitted += 1;
+    }
+    storage += "]}";
+    return storage.c_str();
+}
+
 extern "C" int32_t ohos_renderer_ime_menu_meta_json(char *out, int32_t capacity)
 {
     if (!out || capacity <= 0) return 0;
@@ -15954,7 +16601,7 @@ extern "C" int32_t ohos_renderer_ime_finish_editing_ctx(int64_t contextId)
     // 冻结将死身份。此前不冻结，pump 回读"当前"上下文——finish 后再绑定 B 时
     // end 会误寄 14/B，A 的代理永远收不到收场通知。
     // 平台已提交，不再重复结算（settle=false）。
-    pushPendingEndLocked(*s, contextId, s->editingFieldName, false);
+    pushPendingEndLockedLogged(*s, contextId, s->editingFieldName, false, "editorCommitPlainChangeLocked");
     cancelProxyRestoreRequest(*s, "finished");
     return 0;
 }
@@ -15978,7 +16625,7 @@ extern "C" int32_t ohos_renderer_finish_proxy(const char *text, size_t length,
     s->focusNotifyPending = false; s->reconcileNotifyPending = false;
     s->editingContextLive = false; s->editorRetired = true;
     s->previewActive = false; s->previewText.clear(); s->markedActive = false;
-    pushPendingEndLocked(*s, context, s->editingFieldName, false);
+    pushPendingEndLockedLogged(*s, context, s->editingFieldName, false, "editorCommitPlainChangeLocked");
     cancelProxyRestoreRequest(*s, "platform_end_unknown");
     return rc;
 }
@@ -15997,7 +16644,30 @@ extern "C" int64_t ohos_renderer_focus_transfer_authority(uint64_t app, uint64_t
         (action!=3 && action!=5) || !s->editingContextLive || s->editorRetired ||
         s->editingContextId!=targetContext || s->editingContextGeneration!=targetEdit ||
         s->editingNodeId!=node || s->editingResourceId!=resource || s->editingNodeKind!=kind ||
-        s->editingAcceptedBindingEpoch!=binding || s->editingFieldName!=field) return 0;
+        s->editingAcceptedBindingEpoch!=binding || s->editingFieldName!=field) {
+        static std::atomic<uint64_t> transferAuthRefusals{0};
+        if (transferAuthRefusals.fetch_add(1) < 12) {
+            RLOGW("transfer-authority refused action=%{public}d askedCtx=%{public}lld nativeCtx=%{public}lld "
+                  "askedEdit=%{public}llu nativeEdit=%{public}llu askedNode=%{public}llu nativeNode=%{public}llu "
+                  "askedRes=%{public}lld nativeRes=%{public}lld askedKind=%{public}u nativeKind=%{public}u "
+                  "askedBinding=%{public}llu nativeBinding=%{public}llu live=%{public}d retired=%{public}d "
+                  "op=%{public}llu expectedOp=%{public}llu field=%{public}s nativeField=%{public}s",
+                  action, static_cast<long long>(targetContext),
+                  s ? static_cast<long long>(s->editingContextId) : -1LL,
+                  static_cast<unsigned long long>(targetEdit),
+                  s ? static_cast<unsigned long long>(s->editingContextGeneration) : 0ULL,
+                  static_cast<unsigned long long>(node),
+                  s ? static_cast<unsigned long long>(s->editingNodeId) : 0ULL,
+                  static_cast<long long>(resource), s ? static_cast<long long>(s->editingResourceId) : -1LL,
+                  kind, s ? s->editingNodeKind : 0u, static_cast<unsigned long long>(binding),
+                  s ? static_cast<unsigned long long>(s->editingAcceptedBindingEpoch) : 0ULL,
+                  s ? (s->editingContextLive ? 1 : 0) : -1, s ? (s->editorRetired ? 1 : 0) : -1,
+                  s ? static_cast<unsigned long long>(s->focusAuthority.transfer.operation) : 0ULL,
+                  static_cast<unsigned long long>(expectedOperation), field ? field : "",
+                  s ? s->editingFieldName.c_str() : "");
+        }
+        return 0;
+    }
     auto &a=s->focusAuthority;
     const auto &t=a.transfer;
     if (t.operation!=expectedOperation || (request && t.restoreRequest!=request) ||
@@ -16027,7 +16697,45 @@ extern "C" int64_t ohos_renderer_focus_authority(uint64_t app, uint64_t session,
         return static_cast<int64_t>(operation == 6 ? a.registerPendingTransfer(source,targetContext,targetEdit) :
             a.registeredPendingTransfer(source,targetContext,targetEdit));
     }
-    if (operation == 3) return static_cast<int64_t>(a.registerTransfer(key, generation, targetContext, targetEdit));
+    {
+        static std::atomic<uint64_t> authorityCalls{0};
+        if ((operation == 3 || operation == 5) && authorityCalls.fetch_add(1) < 24) {
+            RLOGI("focus-authority op=%{public}d key=ctx%{public}lld/edit%{public}llu/mount%{public}llu "
+                  "gen=%{public}llu target=%{public}lld/%{public}llu authGen=%{public}llu transferGen=%{public}llu "
+                  "transferOp=%{public}llu oldValid=%{public}d oldCtx=%{public}lld",
+                  operation, static_cast<long long>(context), static_cast<unsigned long long>(edit),
+                  static_cast<unsigned long long>(mount), static_cast<unsigned long long>(generation),
+                  static_cast<long long>(targetContext), static_cast<unsigned long long>(targetEdit),
+                  static_cast<unsigned long long>(a.generation), static_cast<unsigned long long>(a.transfer.generation),
+                  static_cast<unsigned long long>(a.transfer.operation), a.transfer.old.valid() ? 1 : 0,
+                  static_cast<long long>(a.transfer.old.context));
+        }
+    }
+    if (operation == 3) {
+        const uint64_t registered = a.registerTransfer(key, generation, targetContext, targetEdit);
+        if (!registered) {
+            static std::atomic<uint64_t> transferRegRefusals{0};
+            if (transferRegRefusals.fetch_add(1) < 8) {
+                RLOGW("transfer-authority refused key=ctx%{public}lld/edit%{public}llu/mount%{public}llu "
+                      "expected=%{public}llu transferGen=%{public}llu op=%{public}llu oldValid=%{public}d "
+                      "oldCtx=%{public}lld oldEdit=%{public}llu oldMount=%{public}llu "
+                      "target=%{public}lld/%{public}llu vs asked=%{public}lld/%{public}llu authGen=%{public}llu",
+                      static_cast<long long>(context), static_cast<unsigned long long>(edit),
+                      static_cast<unsigned long long>(mount), static_cast<unsigned long long>(generation),
+                      static_cast<unsigned long long>(a.transfer.generation),
+                      static_cast<unsigned long long>(a.transfer.operation),
+                      a.transfer.old.valid() ? 1 : 0,
+                      static_cast<long long>(a.transfer.old.context),
+                      static_cast<unsigned long long>(a.transfer.old.edit),
+                      static_cast<unsigned long long>(a.transfer.old.mount),
+                      static_cast<long long>(a.transfer.targetContext),
+                      static_cast<unsigned long long>(a.transfer.targetEdit),
+                      static_cast<long long>(targetContext), static_cast<unsigned long long>(targetEdit),
+                      static_cast<unsigned long long>(a.generation));
+            }
+        }
+        return static_cast<int64_t>(registered);
+    }
     if (operation == 5) return static_cast<int64_t>(a.registeredTransfer(key,generation,targetContext,targetEdit));
     if (operation == 4 && a.retiredTerminal(key, generation)) return 0;
     if (s->editingContextId != context || s->editingContextGeneration != edit || !s->editingContextLive) return -1;
@@ -16052,7 +16760,7 @@ extern "C" int64_t ohos_renderer_focus_authority(uint64_t app, uint64_t session,
     s->focusNotifyPending = false; s->reconcileNotifyPending = false;
     s->editingContextLive = false; s->editorRetired = true;
     s->previewActive = false; s->previewText.clear(); s->markedActive = false;
-    pushPendingEndLocked(*s, context, s->editingFieldName, false);
+    pushPendingEndLockedLogged(*s, context, s->editingFieldName, false, "editorCommitPlainChangeLocked");
     cancelProxyRestoreRequest(*s, "platform_end_unknown");
     RLOGI("focus authority revoked ctx=%{public}lld generation=%{public}llu reason=platform_end_unknown",
         static_cast<long long>(context), static_cast<unsigned long long>(generation));
@@ -16068,7 +16776,7 @@ extern "C" void ohos_renderer_focus_foreground(uint64_t app, int32_t foreground)
         if (foreground != 1) { s.inputTickets.clear(); s.lastCompletedInputTicket.reset(); s.choiceSources.clear(); s.lastEventChoice.reset(); s.inputOwnerCompleted=0; s.inputOwnerFailed=false;s.dirtyInputTicket.reset();s.consumedRestoreChoice.reset(); }
         if (foreground == 1) continue; // Foreground is not a new focus intent.
         s.focusNotifyPending = false; s.reconcileNotifyPending = false;
-        if (s.editingContextLive) pushPendingEndLocked(s, s.editingContextId, s.editingFieldName, false);
+        if (s.editingContextLive) pushPendingEndLockedLogged(s, s.editingContextId, s.editingFieldName, false, "editorCommitPlainChangeLocked");
         s.editingContextLive = false; s.editorRetired = true;
         cancelProxyRestoreRequest(s, "background_focus_fence");
     }

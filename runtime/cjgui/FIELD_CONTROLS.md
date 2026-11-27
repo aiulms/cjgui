@@ -155,6 +155,11 @@ Boolean/选择控件没有可编辑只读状态，保持可见并禁止切换。
 描述声明只读，而 writer 路由仍存在，`isWritable()` 仍仅检查是否声明 writer，
 以便只读字段继续参与组合注册。动态可用性以同快照 fields 为准。
 
+同一 owner 可在编辑区可写、在预览区只读。预览绑定用
+`CjguiGeneratedUiFormFeedback(..., readOnlyTextFields: Some(...))` 指定该区域允许查看、选择的文本字段，
+并在同一反馈保留这些字段的写入拒绝及原因。生成器只对匹配该反馈的 owner 和字段使用只读文本状态。
+底层声明仍来自共享 owner。真正不可用的字段沿原可用性处理。
+
 公开 `FIELD ... READONLY 0|1` 与 typed `GeneratedFieldValue.read_only` 对应。
 旧生产方缺 token 时客户端保留 `None`，不会推断可写；非法 READONLY 值具名拒绝。
 生成结构不能覆盖该事实。真实 owner 的 writer 必须验证只读，不能只靠 UI 禁用。

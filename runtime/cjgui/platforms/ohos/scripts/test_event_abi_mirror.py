@@ -168,7 +168,7 @@ _Static_assert(offsetof(CjguiInternalRendererEvent, acceptedBindingEpoch) == 176
         # 这里把 C 侧尺寸与关键偏移钉死为契约（与头部尾部 _Static_assert 互补）。
         source = f'''
 #include "{HEADER.name}"
-_Static_assert(sizeof(CjguiInternalRendererComposableNode) == 1024, "node size");
+_Static_assert(sizeof(CjguiInternalRendererComposableNode) == 1088, "node size");
 _Static_assert(offsetof(CjguiInternalRendererComposableNode, inputScope) == 416, "input scope offset");
 _Static_assert(offsetof(CjguiInternalRendererComposableNode, tabGroupId) == 424, "tab group offset");
 _Static_assert(offsetof(CjguiInternalRendererComposableNode, tabSelected) == 432, "tab selected offset");
@@ -184,6 +184,12 @@ _Static_assert(offsetof(CjguiInternalRendererComposableNode, pointerControlMinim
                "slider minimum offset");
 _Static_assert(offsetof(CjguiInternalRendererComposableNode, pointerControlMaximum) == 1016,
                "slider maximum offset");
+_Static_assert(offsetof(CjguiInternalRendererComposableNode, scrollProjectionPresent) == 1024,
+               "scroll projection offset");
+_Static_assert(offsetof(CjguiInternalRendererComposableNode, scrollOffset) == 1032,
+               "scroll offset");
+_Static_assert(offsetof(CjguiInternalRendererComposableNode, contentAlignX) == 1072,
+               "content align offset");
 '''
         completed = subprocess.run(
             ["cc", "-std=c11", "-fsyntax-only", "-x", "c", "-", "-I", str(HEADER.parent)],
@@ -217,7 +223,10 @@ _Static_assert(offsetof(CjguiInternalRendererComposableNode, pointerControlMaxim
                           "cornerRadiiPresent", "cornerTopLeft", "cornerTopRight",
                           "cornerBottomRight", "cornerBottomLeft", "zIndex", "rotateDegrees",
                           "iconTintRed", "iconTintGreen", "iconTintBlue", "iconTintAlpha",
-                          "pointerControlMinimum", "pointerControlMaximum"])
+                          "pointerControlMinimum", "pointerControlMaximum",
+                      "scrollProjectionPresent", "scrollRangePresent", "scrollOffset",
+                      "scrollMinimum", "scrollMaximum", "scrollContentExtent",
+                      "scrollViewportExtent", "contentAlignX", "contentAlignY"])
 
     def test_host_copies_the_full_c_node_pod(self):
         host = HOST.read_text()

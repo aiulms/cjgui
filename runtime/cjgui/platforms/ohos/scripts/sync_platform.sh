@@ -23,7 +23,7 @@ SNAPSHOT="$PLATFORM/snapshot"
 CORE_PROFILE="${CJGUI_CORE_PROFILE:-snapshot}"
 case "$CORE_PROFILE" in
   main|snapshot) ;;
-  *) echo "未知核心 profile: $CORE_PROFILE（只接受 main/snapshot）" >&2; exit 1 ;;
+  *) echo "未知核心 profile: ${CORE_PROFILE}（只接受 main/snapshot）" >&2; exit 1 ;;
 esac
 if [ "$CORE_PROFILE" = "main" ]; then
   CORE_SRC="$PLATFORM/main_core/src"
@@ -76,7 +76,7 @@ if [ -n "${CJGUI_FROZEN_INPUT_MANIFEST:-}" ]; then
 fi
 for marker in CjguiSharedOperationOwnerWriteAdmission CjguiSharedOperationOwnerWriteGate; do
   grep -q "$marker" "$MODULE/shared_operation_core/src/shared_operation_contract.cj" || {
-    echo "共享操作核心漂移: 同步结果缺 $marker（来源 $SHARED_CORE_SRC）" >&2; exit 1; }
+    echo "共享操作核心漂移: 同步结果缺 ${marker}（来源 ${SHARED_CORE_SRC}）" >&2; exit 1; }
 done
 echo "  共享操作核心来源: $SHARED_CORE_SRC"
 
@@ -86,14 +86,55 @@ echo "  共享操作核心来源: $SHARED_CORE_SRC"
 mkdir -p "$MODULE/src/main/cpp"
 rsync -a --delete --exclude '*.o' --exclude '*.a' "$HOST/" "$MODULE/src/main/cpp/"
 
+# 2b) 框架身份清单（2026-11-09）：让消费方目录里的核心副本可被 cjgui-app-dev 的
+#     identify.py 识别为「reported」而不是 unknown。清单只描述真实复制进来的文件
+#     （路径相对 entry/cjgui），不含任何凭据或构建产物。
+python3 - "$MODULE/cjgui" "$CORE_PROFILE" "$PLATFORM" <<'PY'
+import hashlib, json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+profile = sys.argv[2]
+platform = pathlib.Path(sys.argv[3])
+files = []
+for path in sorted(root.rglob('*.cj')):
+    rel = path.relative_to(root).as_posix()
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    files.append({'path': rel, 'sha256': digest, 'source_sha256': digest})
+content = hashlib.sha256(json.dumps([(f['path'], f['sha256']) for f in files], separators=(',', ':')).encode()).hexdigest()
+core_manifest = platform / 'main_core' / 'MANIFEST.sha256'
+manifest = {
+    'format': 2,
+    'profile': f'ohos-{profile}',
+    'source_origin': 'runtime/cjgui common core synced into a HarmonyOS consumer module',
+    'production_package_sources': len(files),
+    'source_content_sha256': content,
+    'exported_content_sha256': content,
+    'delivery_closure': {'inputs': len(files), 'categories': {'cjgui': len(files)},
+                          'closure_sha256': content},
+    'source_lock': {'mode': 'synced', 'sha256': '', 'inputs': 0},
+    'source_drift': [],
+    'core_manifest_sha256': hashlib.sha256(core_manifest.read_bytes()).hexdigest() if core_manifest.is_file() else '',
+    'files': files,
+}
+(root / 'source-manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+print(f"  框架身份清单: {len(files)} 个源文件，content={content[:12]}…")
+PY
+
 # 3) 共享 ABI 头（快照是权威副本）
 cp "$CORE_HEADER" "$MODULE/src/main/cpp/cjgui_internal_renderer.h"
+
+# 4b) 让增量构建真的看到同步内容（2026-11-10 实测）。
+#     rsync -a 保留源文件 mtime，hvigor 按 mtime 判定增量，于是「刚同步完的 cpp 头/宿主」
+#     会被判 UP-TO-DATE，构建 2s 结束、HAP 里仍是旧代码（本轮两次踩中）。框架是这些文件
+#     的唯一写入者，同步后统一把 mtime 提到当前时间即可；只动框架拥有的文件。
+if [ -d "$MODULE/src/main/cpp" ]; then
+  find "$MODULE/src/main/cpp" -maxdepth 1 -type f \( -name '*.cpp' -o -name '*.h' \) -exec touch {} +
+fi
 
 # 4) 生成 ohos 目标的包清单（去 darwin 框架、补 ohos 目标段）
 cat > "$MODULE/cjgui/cjpm.toml" <<'TOML'
 [package]
   cjc-version = "1.1.3"
-  compile-option = "--dy-std -O2"
+  compile-option = "--dy-std -O2 --cfg=\"cjgui_ohos_slider_capture=on\""
   description = "CJGUI core (ohos ${CORE_PROFILE})"
   name = "cjgui"
   output-type = "static"
@@ -143,18 +184,52 @@ TOML
 APP_SRC="${CJGUI_APP_SRC:-$REPO_ROOT/runtime/cjgui/examples/settings_counter_application/src}"
 APP_DIR_NAME="${CJGUI_APP_DIR_NAME:-settings_counter_application}"
 APP_PKG_NAME="${CJGUI_APP_PKG_NAME:-cjgui_settings_counter_application}"
-[ -d "$APP_SRC" ] || { echo "缺少共享应用源码: $APP_SRC"; exit 1; }
+# 消费方自持业务包（2026-11-09）：`entry/cjgui_consumer.business` 声明
+# app_dir/app_package 时，业务源码就是项目自己的，框架不再从示例覆盖它——
+# 只按声明生成包的 cjpm.toml。没有该文件时保持旧行为（同步共享示例）。
+APP_OWNED=0
+BUSINESS_DECL="$MODULE/cjgui_consumer.business"
+if [ -f "$BUSINESS_DECL" ]; then
+  DECLARED_DIR="$(sed -n 's/^[[:space:]]*app_dir[[:space:]]*=[[:space:]]*//p' "$BUSINESS_DECL" | tail -1 | tr -d '[:space:]')"
+  DECLARED_PKG="$(sed -n 's/^[[:space:]]*app_package[[:space:]]*=[[:space:]]*//p' "$BUSINESS_DECL" | tail -1 | tr -d '[:space:]')"
+  if [ -n "$DECLARED_DIR" ] && [ -n "$DECLARED_PKG" ] && [ -d "$MODULE/$DECLARED_DIR/src" ]; then
+    APP_DIR_NAME="$DECLARED_DIR"
+    APP_PKG_NAME="$DECLARED_PKG"
+    APP_SRC="$MODULE/$APP_DIR_NAME/src"
+    APP_OWNED=1
+  else
+    echo "消费方业务声明无效（缺目录或包名）: $BUSINESS_DECL" >&2
+    exit 1
+  fi
+fi
+[ -d "$APP_SRC" ] || { echo "缺少应用源码: $APP_SRC"; exit 1; }
 mkdir -p "$MODULE/$APP_DIR_NAME/src"
 # Cangjie unit tests live beside the application source for local `cjpm test`.
 # They are not part of either normal HarmonyOS consumer's runtime package.
-rsync -a --delete --exclude 'target' --exclude 'build' --exclude '*_test.cj' \
-  "$APP_SRC/" "$MODULE/$APP_DIR_NAME/src/"
+if [ "$APP_OWNED" = "1" ]; then
+  # 项目自持业务源码：不做镜像（框架不覆盖消费方代码），只生成清单。
+  echo "  业务包（项目自持）: ${APP_DIR_NAME}（包 ${APP_PKG_NAME}）"
+else
+  rsync -a --delete --exclude 'target' --exclude 'build' --exclude '*_test.cj' \
+    "$APP_SRC/" "$MODULE/$APP_DIR_NAME/src/"
+fi
 # 消费方附加依赖（CJGUI_APP_EXTRA_DEPS）：独立产品把共享包（document/session/
 # 服务/表面）作为同一应用模块的依赖，而框架生成的清单只含 cjgui/共享核心。
 # 由环境变量注入而不是「生成后再由产品脚本打补丁」：这样框架入口每次重新
 # 同步都不会把消费方的依赖清单覆盖掉（旧做法补丁在二次 sync 后丢失）。
 # 取值是多行 TOML 依赖行，缩进与路径由消费方负责，框架只原样写入。
 APP_EXTRA_DEPS="${CJGUI_APP_EXTRA_DEPS:-}"
+# 业务源码若 import 平台传输包（cjgui_ohos_transport，外观/日志等公开 API 在它里面），
+# 依赖必须出现在清单里；否则 cjpm 直接报 "imports package ... but it is not added as a
+# dependency"，**新工程建项后第一次构建就失败**（2026-11-10 用 p 候选冷建实测踩中）。
+# 这里按源码自动补齐：消费方不必记得传 CJGUI_APP_EXTRA_DEPS，传入的同名依赖也不会重复。
+if grep -rqs "import cjgui_ohos_transport" "$MODULE/$APP_DIR_NAME/src"; then
+  case "$APP_EXTRA_DEPS" in
+    *cjgui_ohos_transport*) : ;;
+    *) APP_EXTRA_DEPS="${APP_EXTRA_DEPS}
+  cjgui_ohos_transport = { path = \"../ohos_transport\" }" ;;
+  esac
+fi
 cat > "$MODULE/$APP_DIR_NAME/cjpm.toml" <<TOML
 [package]
   cjc-version = "1.1.3"
@@ -202,6 +277,9 @@ if [ -d "$TRANSPORT/src" ]; then
   version = "0.0.0"
   output-type = "static"
   src-dir = "src"
+
+[dependencies]
+  cjgui = { path = "../cjgui" }
 
 [target.aarch64-linux-ohos]
   compile-option = "-B \\"\${DEVECO_CANGJIE_HOME}/build-tools/third_party/llvm/bin\\" -B \\"\${DEVECO_OH_NATIVE_HOME}/sysroot/usr/lib/aarch64-linux-ohos\\" -L \\"\${DEVECO_OH_NATIVE_HOME}/sysroot/usr/lib/aarch64-linux-ohos\\" -L \\"\${DEVECO_OH_NATIVE_HOME}/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos\\" -L \\"\${DEVECO_OH_NATIVE_HOME}/llvm/lib/aarch64-linux-ohos\\" --sysroot \\"\${DEVECO_OH_NATIVE_HOME}/sysroot\\""

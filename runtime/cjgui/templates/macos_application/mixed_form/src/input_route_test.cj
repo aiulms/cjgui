@@ -113,6 +113,115 @@ func mixedRouteOwnedWholeIsObservationAndRangeWritesOnce(): Unit {
     })
 }
 
+private func mixedRouteGeneratedJob(multiline: Bool): String {
+    return "GENERATED_UI_STRUCTURE 1\nNODE 0 form vertical\n" +
+        "NODE 1 job textInput field=jobName\n" +
+        "PROPERTY 1 job multiline " + (if (multiline) { "true" } else { "false" }) + "\n" +
+        "PROPERTY 1 job fixedHeight 64\nPROPERTY 1 job labelVisible false\nEND"
+}
+
+@Test
+func mixedGeneratedMultilineKeepsBoundFeedback(): Unit {
+    let domain = PrintPresetDomain()
+    let owner = PrintPresetDomain.ownerId
+    let binding = CjguiGeneratedUiFormBinding(domain, owner)
+    let region = CjguiGeneratedUiWindowRegion(binding.capabilityCatalog(), binding, "multiline-feedback-test")
+    @Assert(region.capabilitiesPayload().contains("PROPERTY textInput multiline BOOLEAN 0 0 0 0 default=false"), true)
+    @Assert(domain.editTextFromHuman(6201, "", 0, 0).applied, true)
+    let snapshot = domain.formSnapshot()
+    let error = snapshot.fieldForResourceId(6201).validationError
+    @Assert(error.size > 0, true)
+    let fieldStates = HashMap<String, CjguiSharedAvailability>()
+    fieldStates.add("jobName", CjguiSharedAvailability.blocked("view_write_blocked", owner, snapshot.contextVersion))
+    let actions = HashMap<String, CjguiSharedAvailability>()
+    let viewFeedback = CjguiGeneratedUiFormFeedback(snapshot, domain.formBinding(), owner, fieldStates, actions,
+        readOnlyTextFields: Some(ArrayList<String>(["jobName"])))
+    @Assert(region.submitStructure(mixedRouteGeneratedJob(true), 0).candidateAccepted, true)
+    @Assert(region.beginSceneRefresh(), true)
+    let children = region.buildNode(feedback: Some(viewFeedback)).children()[0].children()
+    let editor = children[0]
+    @Assert(editor.nodeKind, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    @Assert(editor.label, "")
+    @Assert(editor.semanticLabel, "打印任务")
+    @Assert(editor.value, "")
+    @Assert(editor.isEnabled, true)
+    @Assert(editor.isReadOnly, true)
+    @Assert(editor.tabInsertsText, false)
+    @Assert(editor.fieldId, "jobName")
+    @Assert(editor.resourceId, 6201)
+    @Assert(editor.operationResourceId, owner)
+    @Assert(editor.operationActionName, "EDIT_DRAFT_TEXT")
+    @Assert(children[1].value, error)
+    @Assert(editor.semanticHelp.contains(error), true)
+    @Assert(region.prepareSceneRefresh(), true)
+    region.commitSceneRefresh()
+    @Assert(region.beginSceneRefresh(), true)
+    let disabledFeedback = CjguiGeneratedUiFormFeedback(snapshot, domain.formBinding(), owner, fieldStates, actions)
+    let disabled = region.buildNode(feedback: Some(disabledFeedback)).children()[0].children()[0]
+    @Assert(disabled.nodeKind, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    @Assert(disabled.isEnabled, false)
+    region.rollbackSceneRefresh()
+    @Assert(domain.formSnapshot().contextVersion, snapshot.contextVersion)
+}
+
+@Test
+func mixedGeneratedMultilineRetiresOldFocusAndWritesRangeOnce(): Unit {
+    mixedRouteWindow(true, { domain, controller, window =>
+        controller.collaborationOpened(true)
+        let region = controller.region
+        let scene = window.windowProgress().acceptedSceneVersion
+        @Assert(region.submitStructure(mixedRouteGeneratedJob(false), 0).candidateAccepted, true)
+        window.requestRefresh()
+        mixedRouteComplete(window, scene)
+        @Assert(region.acceptedStructureVersion(), 1)
+        let nodeId = region.acceptedNodeIdForKey("job")
+        let oldNode = mixedRouteNode(window, nodeId)
+        @Assert(oldNode.nodeKind, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+        @Assert(window.focusAcceptedNodeById(nodeId), true)
+        @Assert(window.ownedTextSessionBoundNodeId(), nodeId)
+        let oldSession = window.textSession().getOrThrow()
+        let oldScene = window.windowProgress().acceptedSceneVersion
+        @Assert(region.submitStructure(mixedRouteGeneratedJob(true), 1).candidateAccepted, true)
+        window.requestRefresh()
+        mixedRouteComplete(window, oldScene)
+        @Assert(region.acceptedStructureVersion(), 2)
+        @Assert(region.acceptedNodeIdForKey("job"), nodeId)
+        let node = mixedRouteNode(window, nodeId)
+        @Assert(node.nodeKind, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+        @Assert(node.operationResourceId, oldNode.operationResourceId)
+        @Assert(node.operationActionName, oldNode.operationActionName)
+        let before = domain.formSnapshot().fieldForResourceId(6201)
+        let retained = window.textSession()
+        let currentScene = window.windowProgress().acceptedSceneVersion
+        @Assert(region.handleEvent(CjguiComposableUiEvent(oldNode, CJGUI_COMPOSABLE_UI_EVENT_FOCUS,
+            "", 0, 0, currentScene)).didApply, false)
+        if (let Some(session) <- retained) {
+            @Assert(refEq(window.textSession().getOrThrow(), session), true)
+        } else {
+            @Assert(window.textSession().isNone(), true)
+        }
+        @Assert(oldSession.replaceRange16(0, 0, "late").accepted, false)
+        @Assert(region.handleEvent(CjguiComposableUiEvent(oldNode, CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED,
+            "late", 4, 4, currentScene)).didApply, false)
+        @Assert(domain.formSnapshot().fieldForResourceId(6201).draftFieldVersion, before.draftFieldVersion)
+
+        @Assert(window.focusAcceptedNodeById(nodeId), true)
+        @Assert(window.ownedTextSessionBoundNodeId(), nodeId)
+        let session = window.textSession().getOrThrow()
+        @Assert(refEq(session, oldSession), false)
+        let value = "甲\n乙"
+        let mirror = CjguiComposableUiEvent(node, CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED,
+            value, value.size, value.size, currentScene)
+        @Assert(region.handleEvent(mirror).didApply, false)
+        @Assert(domain.formSnapshot().fieldForResourceId(6201).draftFieldVersion, before.draftFieldVersion)
+        @Assert(session.replaceRange16(0, cjguiUtf16Length(before.draftText), value).accepted, true)
+        @Assert(region.handleEvent(mirror).didApply, false)
+        let after = domain.formSnapshot().fieldForResourceId(6201)
+        @Assert(after.draftFieldVersion, before.draftFieldVersion + 1)
+        @Assert(after.draftText, value)
+    })
+}
+
 @Test
 func mixedRouteWholeValueBooleanAndRefusalsKeepOriginalOwner(): Unit {
     mixedRouteWindow(false, { domain, controller, window =>

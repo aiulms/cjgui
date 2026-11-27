@@ -211,11 +211,15 @@ func externalCreateIsIdempotentAndChangesRequireResyncAfterHistoryExpires(): Uni
         initialVersion, "Agent 规则", true, 14, "tmp", "agent-request-1"
     ))
     @Assert(first.applied, true)
+    @Assert(first.versionBefore, initialVersion)
+    @Assert(first.versionAfter, domain.version())
     let retry = domain.executeFromExternal(CjguiRuleSetInvocationFactory.create(
         initialVersion, "Agent 规则", true, 14, "tmp", "agent-request-1"
     ))
     @Assert(retry.applied, true)
     @Assert(retry.reason, "already_applied_request")
+    @Assert(retry.versionBefore, first.versionAfter)
+    @Assert(retry.versionAfter, first.versionAfter)
     @Assert(domain.snapshot().records.size, 1)
 
     let changes = domain.changesSince(initialVersion, ArrayList<Int64>())
@@ -229,6 +233,83 @@ func externalCreateIsIdempotentAndChangesRequireResyncAfterHistoryExpires(): Uni
         index += 1
     }
     @Assert(domain.changesSince(initialVersion, ArrayList<Int64>()).requiresResync, true)
+    let laterRetry = domain.executeFromExternal(CjguiRuleSetInvocationFactory.create(
+        initialVersion, "Agent 规则", true, 14, "tmp", "agent-request-1"
+    ))
+    @Assert(laterRetry.reason, "already_applied_request")
+    @Assert(laterRetry.versionBefore, first.versionAfter)
+    @Assert(laterRetry.versionAfter, first.versionAfter)
+}
+
+@Test
+func rulesEditAndApplyReceiptsReportAdjacentOwnerVersions(): Unit {
+    let domain = CjguiRuleSetEditingDomain.newUntitled()
+    @Assert(domain.createRecordFromHuman("原值", true, 7, "cache", "receipt-record").applied, true)
+    let targets = ArrayList<Int64>([domain.selectedRecordId()])
+    let beforeEdit = domain.selectedFormSnapshot()
+    let editArgs = ArrayList<CjguiSharedOperationActionArgument>([
+        CjguiSharedOperationActionArgument("fieldId", CjguiSharedOperationValue.string("label")),
+        CjguiSharedOperationActionArgument("text", CjguiSharedOperationValue.string("新值")),
+        CjguiSharedOperationActionArgument("expectedDraftVersion", CjguiSharedOperationValue.integer(beforeEdit.draftVersion))
+    ])
+    let edit = domain.executeFromExternal(CjguiSharedOperationActionInvocation("EDIT_DRAFT_TEXT",
+        beforeEdit.contextVersion, targets, editArgs))
+    let beforeApply = domain.selectedFormSnapshot()
+    @Assert(edit.reason, "draft_updated")
+    @Assert(edit.versionBefore, beforeEdit.contextVersion)
+    @Assert(edit.versionAfter, beforeApply.contextVersion)
+    @Assert(beforeApply.contextVersion > beforeEdit.contextVersion, true)
+
+    let stale = domain.executeFromExternal(CjguiSharedOperationActionInvocation("EDIT_DRAFT_TEXT",
+        beforeEdit.contextVersion, targets, editArgs))
+    @Assert(stale.applied, false)
+    @Assert(stale.isVersionConflict, true)
+    @Assert(stale.reason, "version_conflict")
+    @Assert(stale.versionBefore, beforeApply.contextVersion)
+    @Assert(stale.versionAfter, beforeApply.contextVersion)
+    editArgs[2] = CjguiSharedOperationActionArgument("expectedDraftVersion",
+        CjguiSharedOperationValue.integer(beforeApply.draftVersion))
+    let noChange = domain.executeFromExternal(CjguiSharedOperationActionInvocation("EDIT_DRAFT_TEXT",
+        beforeApply.contextVersion, targets, editArgs))
+    @Assert(noChange.applied, true)
+    @Assert(noChange.reason, "already_at_target")
+    @Assert(noChange.versionBefore, beforeApply.contextVersion)
+    @Assert(noChange.versionAfter, beforeApply.contextVersion)
+
+    let apply = domain.executeFromExternal(CjguiSharedOperationActionInvocation("APPLY_DRAFT",
+        beforeApply.contextVersion, targets, ArrayList<CjguiSharedOperationActionArgument>([
+            CjguiSharedOperationActionArgument("expectedDraftVersion",
+                CjguiSharedOperationValue.integer(beforeApply.draftVersion))
+        ])))
+    let afterApply = domain.selectedFormSnapshot()
+    @Assert(apply.reason, "draft_applied")
+    @Assert(apply.versionBefore, beforeApply.contextVersion)
+    @Assert(apply.versionAfter, afterApply.contextVersion)
+    @Assert(afterApply.contextVersion > beforeApply.contextVersion, true)
+    @Assert(domain.snapshot().recordById(targets[0]).label, "新值")
+}
+
+@Test
+func invalidApplyReceiptIncludesPublishedErrorVersion(): Unit {
+    let domain = CjguiRuleSetEditingDomain.newUntitled()
+    @Assert(domain.createRecordFromHuman("原值", true, 7, "cache", "rejected-receipt").applied, true)
+    let recordId = domain.selectedRecordId()
+    @Assert(domain.editSelectedLabelFromHuman("", 0, 0).applied, true)
+    let before = domain.selectedFormSnapshot()
+    let reply = domain.executeFromExternal(CjguiSharedOperationActionInvocation("APPLY_DRAFT",
+        before.contextVersion, ArrayList<Int64>([recordId]), ArrayList<CjguiSharedOperationActionArgument>([
+            CjguiSharedOperationActionArgument("expectedDraftVersion",
+                CjguiSharedOperationValue.integer(before.draftVersion))
+        ])))
+    let after = domain.selectedFormSnapshot()
+    @Assert(reply.applied, false)
+    @Assert(reply.isVersionConflict, false)
+    @Assert(reply.reason, "invalid_draft")
+    @Assert(after.contextVersion, before.contextVersion + 1)
+    @Assert(after.draftVersion, before.draftVersion + 1)
+    @Assert(domain.snapshot().recordById(recordId).label, "原值")
+    @Assert(reply.versionBefore, before.contextVersion)
+    @Assert(reply.versionAfter, after.contextVersion)
 }
 
 @Test
@@ -516,6 +597,43 @@ func declaredRetentionBoundaryDrivesBindingAndOwnerValidation(): Unit {
     @Assert(domain.applyDraftForCollectionItemFromHuman(recordId,
         domain.draftVersionForCollectionItem(recordId), domain.baseAppliedVersionForCollectionItem(recordId)).applied, true)
     @Assert(domain.snapshot().recordById(recordId).retentionCount, 500)
+}
+
+@Test
+func emptyRetentionBlocksQualificationAndStillPublishesRefusal(): Unit {
+    let domain = CjguiRuleSetEditingDomain.newUntitled()
+    @Assert(domain.createRecordFromHuman("空草稿", true, 7, "cache", "empty-retention").applied, true)
+    let retention = CjguiRuleSetEditingDomain.formRetentionResourceId
+    @Assert(domain.editTextFromHuman(retention, "", 0, 0).applied, true)
+    let empty = domain.formSnapshot()
+    @Assert(empty.canApply, false)
+    let (sameDraft, apply) = domain.formStateForRecord(domain.selectedRecordId()).getOrThrow()
+    @Assert(sameDraft.draftVersion, empty.draftVersion)
+    @Assert(apply.isAvailable, false)
+    @Assert(apply.reason, "retention_count_required")
+    @Assert(apply.stateVersion, empty.contextVersion)
+    @Assert(empty.fieldForResourceId(retention).draftText, "")
+    @Assert(empty.fieldForResourceId(retention).validationError, "")
+    @Assert(domain.version(), empty.contextVersion)
+
+    let refused = domain.applyDraftFromHuman(empty.draftVersion, empty.baseAppliedConfigVersion)
+    @Assert(refused.applied, false)
+    @Assert(refused.isVersionConflict, false)
+    @Assert(refused.reason, "invalid_draft")
+    let after = domain.formSnapshot()
+    @Assert(after.draftVersion, empty.draftVersion + 1)
+    @Assert(after.contextVersion, empty.contextVersion + 1)
+    @Assert(after.appliedConfigVersion, empty.appliedConfigVersion)
+    @Assert(after.fieldForResourceId(retention).validationError, "retention_count_required")
+    @Assert(after.fieldForResourceId(retention).draftText, "")
+    @Assert(after.fieldForResourceId(retention).appliedValue.integerValue, 7)
+
+    @Assert(domain.editTextFromHuman(retention, "8", 1, 1).applied, true)
+    let corrected = domain.formSnapshot()
+    @Assert(corrected.canApply, true)
+    @Assert(corrected.fieldForResourceId(retention).validationError, "")
+    @Assert(domain.applyDraftFromHuman(corrected.draftVersion, corrected.baseAppliedConfigVersion).applied, true)
+    @Assert(domain.formSnapshot().fieldForResourceId(retention).appliedValue.integerValue, 8)
 }
 
 @Test

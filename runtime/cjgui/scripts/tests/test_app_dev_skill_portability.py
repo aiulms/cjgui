@@ -15,6 +15,10 @@ class Portability(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='cjgui portable ')
         self.root = Path(self.temp.name)
+        import os
+        from unittest.mock import patch
+        env=patch.dict(os.environ,{'CJGUI_FEEDBACK_HOME':str(self.root/'feedback-hub')})
+        env.start(); self.addCleanup(env.stop)
 
     def tearDown(self):
         self.temp.cleanup()

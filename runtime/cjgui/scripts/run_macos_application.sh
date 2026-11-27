@@ -85,8 +85,10 @@ export CJGUI_RUNTIME_DIR="$RUNTIME_DIR"
 export CJGUI_APP_DIR="$APP_DIR"
 unset CJGUI_MACOS_APP_BUNDLE_NAME CJGUI_MACOS_APP_EXECUTABLE_NAME
 unset CJGUI_MACOS_APP_IDENTIFIER CJGUI_MACOS_APP_DISPLAY_NAME
-typeset -a CJGUI_MACOS_APP_RESOURCES
+unset CJGUI_MACOS_APP_DOCUMENT_TYPE_NAME CJGUI_MACOS_APP_DOCUMENT_CONTENT_TYPES
+typeset -a CJGUI_MACOS_APP_RESOURCES CJGUI_MACOS_APP_DOCUMENT_CONTENT_TYPES
 CJGUI_MACOS_APP_RESOURCES=()
+CJGUI_MACOS_APP_DOCUMENT_CONTENT_TYPES=()
 source "$APP_CONFIG"
 
 : "${CJGUI_MACOS_APP_BUNDLE_NAME:?config must set CJGUI_MACOS_APP_BUNDLE_NAME}"
@@ -95,6 +97,21 @@ source "$APP_CONFIG"
 : "${CJGUI_MACOS_APP_DISPLAY_NAME:?config must set CJGUI_MACOS_APP_DISPLAY_NAME}"
 if [[ "$CJGUI_MACOS_APP_BUNDLE_NAME" == *'/'* || "$CJGUI_MACOS_APP_BUNDLE_NAME" == *'.app'* || "$CJGUI_MACOS_APP_EXECUTABLE_NAME" == *'/'* || "$CJGUI_MACOS_APP_IDENTIFIER" == *'/'* ]]; then
   echo 'cjgui macOS application host: bundle, executable and identifier must be plain configured names' >&2
+  exit 2
+fi
+if (( ${#CJGUI_MACOS_APP_DOCUMENT_CONTENT_TYPES[@]} )); then
+  if [[ "${CJGUI_MACOS_APP_DOCUMENT_TYPE_NAME:-}" != *[^[:space:]]* ]]; then
+    echo 'cjgui macOS application host: document content types require CJGUI_MACOS_APP_DOCUMENT_TYPE_NAME' >&2
+    exit 2
+  fi
+  for document_content_type in "${CJGUI_MACOS_APP_DOCUMENT_CONTENT_TYPES[@]}"; do
+    if [[ ! "$document_content_type" =~ '^[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+$' ]]; then
+      print -r -- "cjgui macOS application host: invalid document content type: $document_content_type" >&2
+      exit 2
+    fi
+  done
+elif [[ -n "${CJGUI_MACOS_APP_DOCUMENT_TYPE_NAME:-}" ]]; then
+  echo 'cjgui macOS application host: a document type name requires CJGUI_MACOS_APP_DOCUMENT_CONTENT_TYPES' >&2
   exit 2
 fi
 
@@ -307,18 +324,42 @@ plutil -replace CFBundlePackageType -string APPL "$INFO_PLIST"
 plutil -replace CFBundleShortVersionString -string 0.0.0 "$INFO_PLIST"
 plutil -replace LSMinimumSystemVersion -string 12.0 "$INFO_PLIST"
 plutil -replace NSHighResolutionCapable -bool true "$INFO_PLIST"
+if (( ${#CJGUI_MACOS_APP_DOCUMENT_CONTENT_TYPES[@]} )); then
+  plutil -insert CFBundleDocumentTypes -array "$INFO_PLIST"
+  plutil -insert CFBundleDocumentTypes.0 -dictionary "$INFO_PLIST"
+  plutil -insert CFBundleDocumentTypes.0.CFBundleTypeName -string "$CJGUI_MACOS_APP_DOCUMENT_TYPE_NAME" "$INFO_PLIST"
+  plutil -insert CFBundleDocumentTypes.0.CFBundleTypeRole -string Editor "$INFO_PLIST"
+  plutil -insert CFBundleDocumentTypes.0.LSHandlerRank -string Alternate "$INFO_PLIST"
+  plutil -insert CFBundleDocumentTypes.0.LSItemContentTypes -array "$INFO_PLIST"
+  document_type_index=0
+  for document_content_type in "${CJGUI_MACOS_APP_DOCUMENT_CONTENT_TYPES[@]}"; do
+    plutil -insert "CFBundleDocumentTypes.0.LSItemContentTypes.$document_type_index" -string "$document_content_type" "$INFO_PLIST"
+    document_type_index=$((document_type_index + 1))
+  done
+fi
 plutil -lint "$INFO_PLIST" >/dev/null
 
 typeset -A RESOURCE_DESTINATIONS
 for resource in "${CJGUI_MACOS_APP_RESOURCES[@]}"; do
-  if [[ ! -f "$resource" ]]; then
-    echo "cjgui macOS application host: missing configured resource $resource" >&2
+  # An entry may carry an explicit destination as `SOURCE::DEST_PATH` (used for
+  # staged directories whose app-relative path should stay clean). Without the
+  # marker the historic app-relative/basename derivation below applies.
+  resource_source="${resource%%::*}"
+  if [[ "$resource" == *"::"* ]]; then
+    destination="${resource##*::}"
+  else
+    destination=""
+  fi
+  if [[ ! -f "$resource_source" && ! -d "$resource_source" ]]; then
+    echo "cjgui macOS application host: missing configured resource $resource_source" >&2
     exit 2
   fi
-  # App-local files keep their path relative to the application root so a
-  # declared `assets/icon.png` resolves under bundle Resources/assets. Shared
-  # runtime resources retain the historic flat-basename destination.
-  destination="$(python3 -c 'import os, sys; root = os.path.realpath(sys.argv[1]); source = os.path.realpath(sys.argv[2]); relative = os.path.relpath(source, root); print(relative if relative != os.pardir and not relative.startswith(os.pardir + os.sep) else os.path.basename(sys.argv[2]))' "$APP_DIR" "$resource")"
+  if [[ -z "$destination" ]]; then
+    # App-local files keep their path relative to the application root so a
+    # declared `assets/icon.png` resolves under bundle Resources/assets. Shared
+    # runtime resources retain the historic flat-basename destination.
+    destination="$(python3 -c 'import os, sys; root = os.path.realpath(sys.argv[1]); source = os.path.realpath(sys.argv[2]); relative = os.path.relpath(source, root); print(relative if relative != os.pardir and not relative.startswith(os.pardir + os.sep) else os.path.basename(sys.argv[2]))' "$APP_DIR" "$resource_source")"
+  fi
   if [[ "$destination" == /* || "$destination" == . || "$destination" == .. || "$destination" == ../* || "$destination" == */../* || "$destination" == */.. ]]; then
     echo "cjgui macOS application host: invalid resource destination $destination" >&2
     exit 2
@@ -329,8 +370,21 @@ for resource in "${CJGUI_MACOS_APP_RESOURCES[@]}"; do
   fi
   RESOURCE_DESTINATIONS[$destination]=1
   resource_destination="$BUNDLE_STAGING_DIR/Contents/Resources/$destination"
-  mkdir -p "${resource_destination:h}"
-  cp "$resource" "$resource_destination"
+  if [[ -d "$resource_source" ]]; then
+    if [[ -e "$resource_destination" ]]; then
+      echo "cjgui macOS application host: resource destination already staged $destination" >&2
+      exit 2
+    fi
+    mkdir -p "${resource_destination:h}"
+    cp -R "$resource_source" "$resource_destination"
+    # 拖入/构建环境可能带入的 AppleDouble 与 Finder 元数据不进交付包。
+    find "$resource_destination" -name '.DS_Store' -delete
+    find "$resource_destination" -name '._*' -delete
+    find "$resource_destination" -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
+  else
+    mkdir -p "${resource_destination:h}"
+    cp "$resource_source" "$resource_destination"
+  fi
 done
 
 cp "$APP_EXECUTABLE" "$BUNDLE_STAGING_DIR/Contents/MacOS/$CJGUI_MACOS_APP_EXECUTABLE_NAME"

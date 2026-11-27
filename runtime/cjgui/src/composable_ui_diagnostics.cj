@@ -105,6 +105,38 @@ public class CjguiComposableUiDiagnosticFloatRect {
     }
 }
 
+/// Experimental facts of one submitted read-only text layout. The content
+/// rectangle uses node-local points (top left, y down) before visual transforms.
+/// Line count and ellipsis describe the layout before the ancestor clip.
+public class CjguiComposableUiDiagnosticTextLayout {
+    public let status: String
+    public let acceptedSceneVersion: Int64
+    public let submittedFrameIndex: Int64
+    public let contentRect: ?CjguiComposableUiDiagnosticFloatRect
+    public let lineCount: Int64
+    public let ellipsized: Bool
+
+    init(status: String, acceptedSceneVersion: Int64, submittedFrameIndex: Int64,
+        contentRect!: ?CjguiComposableUiDiagnosticFloatRect = None, lineCount!: Int64 = -1,
+        ellipsized!: Bool = false) {
+        this.status = status
+        this.acceptedSceneVersion = acceptedSceneVersion
+        this.submittedFrameIndex = submittedFrameIndex
+        this.contentRect = contentRect
+        this.lineCount = lineCount
+        this.ellipsized = ellipsized
+    }
+
+    public func summary(): String {
+        if (let Some(rect) <- contentRect) {
+            return "scene=${acceptedSceneVersion} frame=${submittedFrameIndex} " +
+                "content=${rect.x},${rect.y},${rect.width}x${rect.height}pt node-local " +
+                "lines=${lineCount} ellipsized=${ellipsized}"
+        }
+        return "text_layout=${status} scene=${acceptedSceneVersion}"
+    }
+}
+
 public class CjguiComposableUiDiagnosticSnapshot {
     public let status: String
     public let geometry: CjguiSharedOperationWindowGeometry

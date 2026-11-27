@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "kind": "windows-prototype-host",
+  "sdk": "__CJGUI_SDK_RELATIVE__",
+  "sdkManifestSha256": "__CJGUI_SDK_MANIFEST_SHA256__",
+  "frameworkOptimization": 0,
+  "readyMarker": "CJGUI_PROTOTYPE_HOST_READY",
+  "closedMarker": "CJGUI_PROTOTYPE_HOST_CLOSED",
+  "evidence": true,
+  "workingDirectory": "app",
+  "arguments": ["--project", "assets-project"]
+}

@@ -2,6 +2,7 @@
 // real libpng decode, bounded cache, version replacement, failure states,
 // duplicate-request suppression and worker teardown. GPU upload is stubbed:
 // texture upload/draw is covered by the real application chain.
+#include <dirent.h>
 #include <errno.h>
 #include <png.h>
 #include <pthread.h>
@@ -11,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <jpeglib.h>
 
 // 线程创建/join 注入点：只在 harness 内替换 image.c 的调用，生产代码不变。
 static int g_createAttempts = 0;
@@ -51,6 +53,7 @@ static int g_gateRelease = 0;
 static void test_hold_after_decode(struct CjguiLinuxImageDomain *domain) {
     (void)domain;
     pthread_mutex_lock(&g_gateMutex);
+    if (g_gateEntered) { pthread_mutex_unlock(&g_gateMutex); return; }
     g_gateEntered = 1;
     pthread_cond_broadcast(&g_gateCond);
     while (!g_gateRelease) pthread_cond_wait(&g_gateCond, &g_gateMutex);
@@ -125,6 +128,74 @@ static int write_png(const char *path, uint32_t width, uint32_t height, uint8_t 
     return ok;
 }
 
+// Each invocation owns a fresh private directory; remove only its immediate
+// test-created files, including on a normal early return.
+static char g_testRoot[] = "/tmp/cjgui-image-harness-XXXXXX";
+static void cleanup_test_root(void) {
+    DIR *dir = opendir(g_testRoot);
+    if (dir == NULL) return;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        char path[1024];
+        int n = snprintf(path, sizeof(path), "%s/%s", g_testRoot, entry->d_name);
+        if (n > 0 && (size_t)n < sizeof(path)) unlink(path);
+    }
+    closedir(dir);
+    rmdir(g_testRoot);
+}
+
+// Uniform RGB gives an independent tolerance oracle despite lossy encoding.
+static int write_jpeg(const char *path, unsigned width, unsigned height, int progressive) {
+    FILE *file = fopen(path, "wb");
+    if (!file) return 0;
+    struct jpeg_compress_struct c;
+    struct jpeg_error_mgr errors;
+    c.err = jpeg_std_error(&errors);
+    jpeg_create_compress(&c);
+    jpeg_stdio_dest(&c, file);
+    c.image_width = width; c.image_height = height;
+    c.input_components = 3; c.in_color_space = JCS_RGB;
+    jpeg_set_defaults(&c);
+    jpeg_set_quality(&c, 95, TRUE);
+    // 4:4:4 exercises the largest common progressive coefficient buffers.
+    for (int component = 0; component < 3; ++component) {
+        c.comp_info[component].h_samp_factor = 1;
+        c.comp_info[component].v_samp_factor = 1;
+    }
+    if (progressive) jpeg_simple_progression(&c);
+    jpeg_start_compress(&c, TRUE);
+    JSAMPROW row = malloc((size_t)width * 3u);
+    if (!row) { jpeg_destroy_compress(&c); fclose(file); return 0; }
+    for (unsigned x = 0; x < width; ++x) {
+        row[x * 3u] = 180; row[x * 3u + 1u] = 80; row[x * 3u + 2u] = 30;
+    }
+    while (c.next_scanline < c.image_height) jpeg_write_scanlines(&c, &row, 1);
+    free(row);
+    jpeg_finish_compress(&c);
+    jpeg_destroy_compress(&c);
+    return fclose(file) == 0;
+}
+
+static int write_gray_jpeg(const char *path) {
+    FILE *file = fopen(path, "wb");
+    if (!file) return 0;
+    struct jpeg_compress_struct c;
+    struct jpeg_error_mgr errors;
+    c.err = jpeg_std_error(&errors);
+    jpeg_create_compress(&c);
+    jpeg_stdio_dest(&c, file);
+    c.image_width = 8; c.image_height = 8;
+    c.input_components = 1; c.in_color_space = JCS_GRAYSCALE;
+    jpeg_set_defaults(&c); jpeg_set_quality(&c, 95, TRUE);
+    jpeg_start_compress(&c, TRUE);
+    JSAMPLE samples[8] = { 100, 100, 100, 100, 100, 100, 100, 100 };
+    JSAMPROW row = samples;
+    while (c.next_scanline < c.image_height) jpeg_write_scanlines(&c, &row, 1);
+    jpeg_finish_compress(&c); jpeg_destroy_compress(&c);
+    return fclose(file) == 0;
+}
+
 static uint32_t wait_settled(CjguiLinuxImageDomain *domain, const char *path, const char *id,
                              uint64_t version) {
     uint32_t state = CJGUI_LINUX_IMAGE_UNREQUESTED;
@@ -138,10 +209,9 @@ static uint32_t wait_settled(CjguiLinuxImageDomain *domain, const char *path, co
 }
 
 int main(void) {
-    const char *root = "/tmp/cjgui-image-harness";
-    char command[512];
-    snprintf(command, sizeof(command), "rm -rf %s && mkdir -p %s", root, root);
-    if (system(command) != 0) return 2;
+    const char *root = mkdtemp(g_testRoot);
+    if (root == NULL) return 2;
+    atexit(cleanup_test_root);
 
     char good[256], bad[256], oversized[256];
     snprintf(good, sizeof(good), "%s/good.png", root);
@@ -212,6 +282,84 @@ int main(void) {
           "oversized_loading");
     check(wait_settled(domain, oversized, "oversized", 1) == CJGUI_LINUX_IMAGE_FAILED,
           "oversized_failed");
+
+    // JPEG must enter the same file domain, irrespective of filename suffix.
+    {
+        char jpg[256], progressive[256], truncated[256], large[256];
+        snprintf(jpg, sizeof(jpg), "%s/jpeg-resource.dat", root);
+        snprintf(progressive, sizeof(progressive), "%s/progressive.jpg", root);
+        snprintf(truncated, sizeof(truncated), "%s/truncated.jpg", root);
+        snprintf(large, sizeof(large), "%s/large.jpg", root);
+        check(write_jpeg(jpg, 8, 8, 0), "jpeg_fixture_created");
+        check(write_jpeg(progressive, 8, 8, 1), "jpeg_progressive_fixture_created");
+        check(write_jpeg(truncated, 8, 8, 0), "jpeg_truncated_fixture_created");
+        check(write_jpeg(large, 2049, 1, 0), "jpeg_oversized_fixture_created");
+        FILE *tf = fopen(truncated, "r+b");
+        check(tf && fseek(tf, 0, SEEK_END) == 0 && ftell(tf) > 2 &&
+              ftruncate(fileno(tf), ftell(tf) - 2) == 0, "jpeg_truncate_eoi");
+        if (tf) fclose(tf);
+        FILE *jf = fopen(jpg, "rb");
+        uint8_t jpegPrefix[8] = {0};
+        check(jf && fread(jpegPrefix, 1, sizeof(jpegPrefix), jf) == sizeof(jpegPrefix),
+              "jpeg_transfer_fixture_prefix");
+        if (jf) fclose(jf);
+        check(cjgui_linux_image_prepare_bytes(domain, "cjgui-transfer:jpeg", "cjgui-transfer:jpeg",
+                                             1, jpegPrefix, sizeof(jpegPrefix)) == CJGUI_LINUX_IMAGE_FAILED,
+              "jpeg_transfer_rejected");
+        (void)cjgui_linux_image_prepare(domain, jpg, "jpeg", 1);
+        check(wait_settled(domain, jpg, "jpeg", 1) == CJGUI_LINUX_IMAGE_READY,
+              "jpeg_file_ready");
+        char key[CJGUI_LINUX_IMAGE_KEY_CAPACITY];
+        cjgui_linux_image_cache_key(jpg, "jpeg", 1, key, sizeof(key));
+        CjguiLinuxImageResource *res = cjgui_linux_image_find(domain, key);
+        check(res && res->rgba && res->width == 8 && res->height == 8 &&
+              abs((int)res->rgba[0] - 180) <= 3 && abs((int)res->rgba[1] - 80) <= 3 &&
+              abs((int)res->rgba[2] - 30) <= 3 && res->rgba[3] == 255,
+              "jpeg_rgba_pixel_and_dimensions");
+        (void)cjgui_linux_image_prepare(domain, progressive, "progressive", 1);
+        check(wait_settled(domain, progressive, "progressive", 1) == CJGUI_LINUX_IMAGE_READY,
+              "jpeg_progressive_ready");
+        (void)cjgui_linux_image_prepare(domain, truncated, "truncated", 1);
+        check(wait_settled(domain, truncated, "truncated", 1) == CJGUI_LINUX_IMAGE_FAILED,
+              "jpeg_truncated_failed");
+        (void)cjgui_linux_image_prepare(domain, large, "large", 1);
+        check(wait_settled(domain, large, "large", 1) == CJGUI_LINUX_IMAGE_FAILED,
+              "jpeg_oversized_failed");
+        check(write_jpeg(truncated, 8, 8, 0), "jpeg_recovery_fixture_created");
+        (void)cjgui_linux_image_prepare(domain, truncated, "truncated", 2);
+        check(wait_settled(domain, truncated, "truncated", 2) == CJGUI_LINUX_IMAGE_READY,
+              "jpeg_new_version_recovers");
+    }
+
+    // Exercise the boundary-sized progressive 4:4:4 coefficient buffer and
+    // grayscale output without retaining another 16 MiB cache entry.
+    {
+        char path[256];
+        uint8_t *pixels = NULL;
+        uint32_t w = 0, h = 0;
+        uint64_t micros = 0;
+        snprintf(path, sizeof(path), "%s/progressive-boundary.jpg", root);
+        check(write_jpeg(path, 2048, 2048, 1), "jpeg_boundary_fixture");
+        int ok = cjgui_linux_image_decode_file(path, &pixels, &w, &h, &micros);
+        check(ok && w == 2048 && h == 2048 && pixels && pixels[3] == 255,
+              "jpeg_progressive_444_dimension_boundary");
+        free(pixels); pixels = NULL;
+        snprintf(path, sizeof(path), "%s/gray.jpg", root);
+        check(write_gray_jpeg(path), "jpeg_gray_fixture");
+        ok = cjgui_linux_image_decode_file(path, &pixels, &w, &h, &micros);
+        check(ok && w == 8 && h == 8 && pixels && abs((int)pixels[0] - 100) <= 3 &&
+              pixels[0] == pixels[1] && pixels[1] == pixels[2] && pixels[3] == 255,
+              "jpeg_gray_rgba");
+        free(pixels); pixels = NULL;
+        snprintf(path, sizeof(path), "%s/encoded-too-large.jpg", root);
+        check(write_jpeg(path, 8, 8, 0), "jpeg_encoded_limit_fixture");
+        FILE *fp = fopen(path, "r+b");
+        check(fp && ftruncate(fileno(fp), CJGUI_LINUX_IMAGE_MAX_ENCODED_BYTES + 1u) == 0,
+              "jpeg_encoded_limit_expand");
+        if (fp) fclose(fp);
+        ok = cjgui_linux_image_decode_file(path, &pixels, &w, &h, &micros);
+        check(!ok && !pixels, "jpeg_encoded_limit_failed");
+    }
 
     // Bounded ready cache: path0 is referenced by the accepted scene and must
     // survive; the other small versions are evicted under the 8-entry cap.
@@ -344,8 +492,8 @@ int main(void) {
         CjguiLinuxImageDomain *held = cjgui_linux_image_domain_create(NULL, NULL);
         check(held != NULL, "close_gate_domain_create");
         char hpath[256];
-        snprintf(hpath, sizeof(hpath), "%s/close-held.png", root);
-        write_png(hpath, 64, 64, 170);
+        snprintf(hpath, sizeof(hpath), "%s/close-held.jpg", root);
+        check(write_jpeg(hpath, 64, 64, 1), "close_gate_jpeg_fixture");
         g_gateEntered = 0;
         g_gateRelease = 0;
         held->testAfterDecode = test_hold_after_decode;
@@ -369,6 +517,43 @@ int main(void) {
         int joinsBefore = g_joinCalls;
         cjgui_linux_image_domain_destroy(held);
         check(g_joinCalls - joinsBefore == 2, "close_gate_all_workers_joined");
+    }
+
+    // The same key can be retired and recreated while an older JPEG completion
+    // is still owned by a worker. Its stale generation must never replace the
+    // later 16x16 ready resource. The hook stops only the first completion.
+    {
+        CjguiLinuxImageDomain *stale = cjgui_linux_image_domain_create(NULL, NULL);
+        char path[256], key[CJGUI_LINUX_IMAGE_KEY_CAPACITY];
+        snprintf(path, sizeof(path), "%s/stale.jpg", root);
+        check(write_jpeg(path, 8, 8, 0), "jpeg_stale_first_fixture");
+        g_gateEntered = 0; g_gateRelease = 0;
+        stale->testAfterDecode = test_hold_after_decode;
+        (void)cjgui_linux_image_prepare(stale, path, "stale", 1);
+        check(wait_gate_entered(5000), "jpeg_stale_first_held");
+        check(cjgui_linux_image_cache_key(path, "stale", 1, key, sizeof(key)), "jpeg_stale_key");
+        pthread_mutex_lock(&stale->mutex);
+        CjguiLinuxImageResource *old = cjgui_linux_image_find(stale, key);
+        if (old) cjgui_linux_image_remove_at(stale, (uint32_t)(old - stale->resources));
+        pthread_mutex_unlock(&stale->mutex);
+        check(old != NULL, "jpeg_stale_first_retired");
+        check(write_jpeg(path, 16, 16, 0), "jpeg_stale_second_fixture");
+        (void)cjgui_linux_image_prepare(stale, path, "stale", 1);
+        check(wait_settled(stale, path, "stale", 1) == CJGUI_LINUX_IMAGE_READY,
+              "jpeg_stale_new_generation_ready");
+        pthread_mutex_lock(&g_gateMutex);
+        g_gateRelease = 1;
+        pthread_cond_broadcast(&g_gateCond);
+        pthread_mutex_unlock(&g_gateMutex);
+        for (int n = 0; n < 5000 && cjgui_linux_image_inflight_bytes(stale) != 0u; ++n) {
+            cjgui_linux_image_pump(stale);
+            usleep(1000);
+        }
+        uint32_t w = 0, h = 0, ignored = 0;
+        check(cjgui_linux_image_inflight_bytes(stale) == 0u &&
+              cjgui_linux_image_texture(stale, path, "stale", 1, &w, &h, &ignored) &&
+              w == 16 && h == 16, "jpeg_stale_completion_cannot_replace_new");
+        cjgui_linux_image_domain_destroy(stale);
     }
 
     // ---- 出队搬移清空尾槽：一次性结算两个完成后再销毁，ASan 不应出现二次释放。

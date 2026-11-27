@@ -1,0 +1,27 @@
+{
+  "format": "cjgui.ui-document",
+  "format_version": 1,
+  "requirements": {
+    "actions": [
+      "APPLY_DRAFT",
+      "CANCEL_DRAFT"
+    ],
+    "components": [
+      "action",
+      "horizontal",
+      "label",
+      "textInput",
+      "vertical"
+    ],
+    "fields": [
+      "title"
+    ],
+    "fonts": [],
+    "image_resources": [],
+    "runtime_compositions": [],
+    "styles": []
+  },
+  "structure": "GENERATED_UI_STRUCTURE 1\nNODE 0 reader-detail-root vertical\nPROPERTY 0 reader-detail-root gap 12\nPROPERTY 0 reader-detail-root padding 14\nPROPERTY 0 reader-detail-root growX 1\nNODE 1 reader-detail-title label\nPROPERTY 1 reader-detail-title text 对象详情\nPROPERTY 1 reader-detail-title style heading\nNODE 1 reader-detail-card vertical\nPROPERTY 1 reader-detail-card style card\nPROPERTY 1 reader-detail-card gap 8\nPROPERTY 1 reader-detail-card growX 1\nNODE 2 reader-detail-help label\nPROPERTY 2 reader-detail-help text 标题来自当前选中对象；正文由阅读区独立维护。\nPROPERTY 2 reader-detail-help style caption\nNODE 2 title-row horizontal\nPROPERTY 2 title-row gap 16\nPROPERTY 2 title-row alignY center\nPROPERTY 2 title-row growX 1\nNODE 3 title-label label\nPROPERTY 3 title-label text 标题\nPROPERTY 3 title-label style body\nNODE 3 field-title textInput field=title\nPROPERTY 3 field-title style input\nPROPERTY 3 field-title label 标题\nPROPERTY 3 field-title labelVisible false\nPROPERTY 3 field-title growX 1\nNODE 2 reader-detail-actions horizontal\nPROPERTY 2 reader-detail-actions gap 8\nPROPERTY 2 reader-detail-actions alignX end\nPROPERTY 2 reader-detail-actions growX 0\nNODE 3 reader-detail-action-cancel action action=CANCEL_DRAFT\nPROPERTY 3 reader-detail-action-cancel label 取消草稿\nPROPERTY 3 reader-detail-action-cancel style secondary_action\nPROPERTY 3 reader-detail-action-cancel fixedWidth 96\nPROPERTY 3 reader-detail-action-cancel growX 0\nNODE 3 reader-detail-action-apply action action=APPLY_DRAFT\nPROPERTY 3 reader-detail-action-apply label 应用草稿\nPROPERTY 3 reader-detail-action-apply style primary_action\nPROPERTY 3 reader-detail-action-apply fixedWidth 110\nPROPERTY 3 reader-detail-action-apply growX 0\nEND",
+  "structure_format": 1,
+  "structure_sha256": "7f10fe6d9646e13bd6dc615af413026303ddfa027c75cc6f10612a07059bb3ef"
+}

@@ -431,6 +431,7 @@ private class CjguiUiDocumentRequirements {
     let fields: HashSet<String>
     let actions: HashSet<String>
     let styles: HashSet<String>
+    let templateStyles: HashSet<String>
     let images: HashSet<String>
     let fonts: HashSet<String>
     let runtimeCompositions: HashSet<String>
@@ -440,6 +441,7 @@ private class CjguiUiDocumentRequirements {
         this.fields = HashSet<String>()
         this.actions = HashSet<String>()
         this.styles = HashSet<String>()
+        this.templateStyles = HashSet<String>()
         this.images = HashSet<String>()
         this.fonts = HashSet<String>()
         this.runtimeCompositions = HashSet<String>()
@@ -449,6 +451,10 @@ private class CjguiUiDocumentRequirements {
         components.add(node.kind)
         if (node.fieldId.size > 0) { fields.add(node.fieldId) }
         if (node.actionName.size > 0) { actions.add(node.actionName) }
+        for (name in ["style", "titleStyle"]) {
+            let reference = node.property(name)
+            if (reference.size > 0) { styles.add(reference) }
+        }
         let resource = node.property("resource")
         let resourceVersion = Int64.tryParse(node.property("resourceVersion"))
         if (resource.size > 0 && resourceVersion.isSome() && resourceVersion.getOrThrow() > 0) {
@@ -468,7 +474,7 @@ private class CjguiUiDocumentRequirements {
     }
 
     func addTemplate(node: CjguiCompositionTemplateNode): Unit {
-        if (node.styleName.size > 0) { styles.add(node.styleName) }
+        if (node.styleName.size > 0) { templateStyles.add(node.styleName) }
         for (child in node.children) { addTemplate(child) }
     }
 }
@@ -487,6 +493,7 @@ private func uiDocumentDerivedRequirements(
         }
         derived.addTemplate(definition.template)
     }
+    derived.styles.add(all: derived.templateStyles)
     return derived
 }
 
@@ -516,10 +523,13 @@ private func uiDocumentDeclaredRequirements(value: CjguiUiJsonValue):
 
 private func uiDocumentRequirementsMatch(declared: CjguiUiDocumentRequirements,
     derived: CjguiUiDocumentRequirements): Bool {
+    // Released files summarized only composition-template style references.
+    // Accept that exact legacy style set while retaining all other checks.
     return uiJsonSameSet(declared.components, derived.components) &&
         uiJsonSameSet(declared.fields, derived.fields) &&
         uiJsonSameSet(declared.actions, derived.actions) &&
-        uiJsonSameSet(declared.styles, derived.styles) &&
+        (uiJsonSameSet(declared.styles, derived.styles) ||
+            uiJsonSameSet(declared.styles, derived.templateStyles)) &&
         uiJsonSameSet(declared.images, derived.images) &&
         uiJsonSameSet(declared.fonts, derived.fonts) &&
         uiJsonSameSet(declared.runtimeCompositions, derived.runtimeCompositions)
@@ -831,7 +841,7 @@ public func cjguiExportUiDocument(structureText: String): CjguiUiDocumentExport 
 }
 
 @OverflowWrapping
-private func cjguiSha256Hex(input: Array<UInt8>): String {
+public func cjguiSha256Hex(input: Array<UInt8>): String {
     var hash = Array<UInt32>(8, repeat: 0u32)
     hash[0] = 0x6a09e667u32
     hash[1] = 0xbb67ae85u32

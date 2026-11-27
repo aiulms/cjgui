@@ -432,6 +432,7 @@ public class OhosTransportBridge {
             // 任何退出路径（含异常）都保证关闭判据可见。
             var server: ?TcpServerSocket = None
             try {
+                cjguiOhosInfo("CjguiTransport", "listen begin port=${port} identity=${context.identity}")
                 let s = TcpServerSocket(bindAt: port)
                 s.bind()
                 server = Some(s)
@@ -472,7 +473,10 @@ public class OhosTransportBridge {
                     }
                 }
             } catch (e: Exception) {
-                cjguiOhosInfo("CjguiTransport", "listener exit: ${e.message}")
+                // 端口占用/绑定失败等必须可诊断：这是"应用起来了但外部通道不可用"的
+                // 唯一现场线索（第 29 轮实测同机两个应用争用 7856 时静默）。
+                cjguiOhosError("CjguiTransport",
+                    "listen failed port=${port} identity=${context.identity} reason=${e.message}")
             } finally {
                 match (server) {
                     case Some(s) =>

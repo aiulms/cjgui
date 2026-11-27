@@ -1,6 +1,6 @@
 # CJGUI 当前方向与实施状态
 
-更新：2026-10-24。方向保持“仓颉核心、高性能自绘 GUI、人和 AI 共同理解/操作/生成界面”；具体能力按正常消费者证据分层，不以某个编辑器样例替代框架完整度。**2026-10-19 起执行主线收束为「共同 CJGUI + macOS 参考实现」，其他平台按稳定能力簇接入，见下。**
+更新：2026-11-14。方向保持“仓颉核心、高性能自绘 GUI、人和 AI 共同理解/操作/生成界面”；具体能力按正常消费者证据分层，不以某个编辑器样例替代框架完整度。**2026-10-19 起执行主线收束为「共同 CJGUI + macOS 参考实现」，其他平台按稳定能力簇接入，见下。**
 
 **阅读与更新：** 执行者读 [AGENTS](../../AGENTS.md)、本页自己这一线和当前任务，再查直接相关源码；不默认读历史全文。每线只替换下面一段当前摘要，原则上不超过600字；逐笔原数、哈希清单与过程写既有阶段页/证据目录，不继续扩长摘要。指导规划另看[共同源码与资产导航](../../docs/plans/DESIGN_INTENT_INDEX.md#shared-code-entrypoints)。
 
@@ -12,36 +12,35 @@
 
 ## 执行主线：共同 CJGUI + macOS 参考实现（2026-10-19）
 
-用户决定收束平台并行：**通用能力在仓颉核心实现，macOS 先做成真实可用的参考实现。2026-10-27用户明确鸿蒙已有独立线程正在执行同源复用，沿H当前任务接续；DS仍与Sol负责框架，不把DS下一包派成鸿蒙移植。W保留已有交付与缺口；Linux按2026-10-23决定封存，不自动接续。** Pharos 继续做真实消费者、暴露框架问题，但编辑器全部需求不再决定框架进度；新簇若破坏它原本可用的输入、保存或关闭，按回归缺陷修复，旧 GiB 与性能门不重新成为新能力的前置。集中 Mac 验证不等于把通用逻辑写进 Objective-C：组件、布局、状态、事件、资源声明与共同操作入口仍归仓颉核心，Metal、系统输入、线程与原生资源留在平台层。
+用户决定收束平台并行：**通用能力在仓颉核心实现，macOS 先做成真实可用的参考实现。2026-10-27用户明确鸿蒙已有独立线程正在执行同源复用，沿H当前任务接续；DS仍与Sol负责框架，不把DS下一包派成鸿蒙移植。W保留已有交付与缺口。2026-11-14 用户授权 [L 线](#linux-current)从 Linux r33 恢复独立推进。** Pharos 继续做真实消费者、暴露框架问题，但编辑器全部需求不再决定框架进度；新簇若破坏它原本可用的输入、保存或关闭，按回归缺陷修复，旧 GiB 与性能门不重新成为新能力的前置。集中 Mac 验证不等于把通用逻辑写进 Objective-C：组件、布局、状态、事件、资源声明与共同操作入口仍归仓颉核心，Metal、系统输入、线程与原生资源留在平台层。
 
 **首个成熟版本优先（用户最新决定，2026-10-19）：** 以高性能、可供普通应用稳定使用的公共框架为目标，先补齐[首版范围内的实际缺口](../../docs/plans/2026-09-26-framework-capability-roadmap.md#first-mature-version)，再扩展平台与高级能力。布局表达、正常输入与无障碍、手写/生成共同接入、开发分发与轻量诊断、普通负载性能和资源责任共同收束；已有能力复用，不能凭组件名或关键词缺失重造，也不能凭测试数宣称成熟。后续每簇解决一个有交付收益的缺口，不继续堆样例功能；必要验证随实现汇合，不为每个小修复重跑历史矩阵。
 
 **2026-10-23 用户优先级确认：** Linux 在 r33 复核后封存，保留交付与未完成项，不再下发平台扩展或为封存补跑旧验证；资源转向共同框架缺失能力。Sol 主责共同运行时/Mac 连续输入、普通负载性能与资源，DS 主责公共声明、手写/生成接入和唯一 SDK，并在下一包统一接管原 C 的公共客户端与编辑工具。有限运行时组合定义、保存计划/跨进程执行/票据接续已有交付，后续复用现有 region、typed client、字段/动作与 owner，收束真实使用和开发成本，不从零重造。C 已关闭，不再独立派工；Mac 首版独立验收，共同能力不取各平台当前支持的交集；Linux 恢复须有用户新指令。详见[关键缺口与首版结束条件](../../docs/plans/2026-09-26-framework-capability-roadmap.md#first-mature-three-lines-20261021)。
 
-**2026-10-23 方向补充（交付后校准）：** 减少 UI 修改的编译/重启与现场恢复继续是主目标。有限组合、不同 owner 复用与零重启公开修改已有证据；DS47 已补最终包的不同 owner 输入/Select/Apply 和正常关闭，本批真实模型消费与普通性能仍分开判断。下一步 Sol 修连续交互与成本，DS 按[统一施工图](../../docs/plans/2026-10-23-ds-runtime-ui-development-blueprint.md)推进多定义一次提交、界面文档保存/载入、公共工作区组件与低重复接线的多对象接入，贯通客户端、正常消费者和 SDK。依据实际接入代码、构建/重启次数、反馈和资源成本判断收益；Linux 保持封存，不另开全量调研、平台追平或旧验证工程。
+**2026-10-23 方向补充（交付后校准）：** 减少 UI 修改的编译/重启与现场恢复继续是主目标。有限组合、不同 owner 复用与零重启公开修改已有证据；DS47 已补最终包的不同 owner 输入/Select/Apply 和正常关闭，本批真实模型消费与普通性能仍分开判断。下一步 Sol 修连续交互与成本，DS 按[统一施工图](../../docs/plans/2026-10-23-ds-runtime-ui-development-blueprint.md)推进多定义一次提交、界面文档保存/载入、公共工作区组件与低重复接线的多对象接入，贯通客户端、正常消费者和 SDK。依据实际接入代码、构建/重启次数、反馈和资源成本判断收益。当时 Linux 保持封存，现行安排见 [L 线](#linux-current)。
 
 既有三阶段及其范围：
 
 1. **普通应用组件组合与公共接入收束（已按原范围交付）**：复用组件、虚拟列表、可搜索面板、主题、弹层与视觉效果，打通列表筛选、详情编辑、菜单与弹层、键盘导航、窗口缩放、图片及状态反馈。已有能力直接消费，缺失才补；沿用现有普通消费者，不新造大应用。完成标准：**既定七类操作完成一条正常连续会话，并实际换一次业务字段和布局，不需要修改 native，也不需要在应用里复制输入或提交状态机。** 满足后进入阶段 2，不顺手扩成完整控件库；必要失败检查仍按改动风险执行。
 2. **手写与动态界面的共同接入与开发分发（已交付）**：通知混合表单与新建 `mixed-form` 打印预设共用字段、动作和 owner；公开生成／同 key 重排后人继续编辑，独立客户端可读写／Apply，默认手写无需连接。复用现有创建脚本与公共 catalog，未另造解释器或控件库。最终候选受影响连续链通过；共享target测试结束后一次根skip-script成功、输入前后无漂移。开发预览包从仓库外解压根完成独立创建／编译与人＋公开客户端短链，实际分发出口已交付。后续新能力另按完整任务簇安排。
-3. **稳定能力簇的跨平台复用（2026-10-27用户已另线启动鸿蒙）**：迁移同一组组件和同一个消费者，检查平台还需补哪些接口；若仍要复制大量业务或共同状态逻辑，先修正共享边界。H按既定独立任务并行，不让Mac首版或DS公共接入等待全量追平，不另派重复平台任务。Linux已有独立接入成果保留并封存，W保持现行边界；本条不自动恢复其开发。
+3. **稳定能力簇的跨平台复用**：迁移同一组组件和同一个消费者，检查平台还需补哪些接口；若仍要复制大量业务或共同状态逻辑，先修正共享边界。H、W、L 的平台接入各沿下方当前任务推进，Mac 首版按共同框架和参考实现的范围独立验收。
 
 性能随能力做，不做无限专项：普通操作卡顿、输入丢失、内存持续增长仍须处理；已确认的滚动纹理反复分配在相关绘制能力中优化；1GiB 极端编辑、轻微残余顿挫、所有平台统一性能数字保留未完成状态，退出主线关键路径。每簇采用「必要反例 + 一次正常连续消费」，没有新问题不重复整包；不能用缩小负载把旧门改成通过，但可以明确后置旧门。
 
-阶段2候选、公共接入和根构建已按原范围收口，不等于首个成熟版本已完成。2026-10-29按用户最新指令，由下方同一Mac主执行线程持续补首版能力与使用质量，旧Sol/DS两线保持停止，不再按历史分工等待交接；H独立执行，Mac不等待鸿蒙。既有版本、缺口与原件保留，不宣称鸿蒙已全量同版；W/Linux不自动恢复。
+阶段2候选、公共接入和根构建已按原范围收口，不等于首个成熟版本已完成。2026-10-29按用户指令，由下方同一Mac主执行线程持续补首版能力与使用质量，旧Sol/DS两线保持停止。各平台当前任务和同版证据见下方各段。
 
 ## 当前阶段与执行状态
 
 
 ### E · macOS
 
-**2026-11-09 E当前（AI原型工作流待转交执行）** 用户已确定下一阶段，指导已整理[完整实施任务](../../docs/ai/2026-11-09-ai-prototype-workflow-prompt.md)，由用户另行启动执行AI，尚未开始开发。唯一目标：预构建宿主无参打开、新建/打开项目、交给AI连接说明、公开生成与续改、主动质量检查、保存重开和可搬移交付；以独立书籍/章节管理原型及有限HTML对照验证。目标内新发现允许自主归因修复，仍须skill反馈；不修改skill或现有小说工作台。H1–H5已验范围保留，H5-B接受依据见[报告§53.2](../../docs/plans/2026-11-08-prototype-host-delivery.md#532)：宿主fefd5b72、SDKec9237f6/锁a630a7e6、包外70bf07ad，反馈29 issue/127 event为历史基线。只补受影响验证；涉及公共分发变更再同源导出并包外消费。整体仍experimental，未提交/发布，不重开旧收口或无关矩阵。
+**2026-11-27 E 当前 · r75 独立复核通过，下一阶段转入首版收口。** 执行改为 GLM-5.4 主会话规划复核、两个 flash 子智能体（DeepSeek 4.1、GLM-5.3）执行；旧 codex 线程已停并交接。r75：列表声明 `allowCreate` 后，人在窗口或外部经公开 `CREATE_RECORD` 走同一 owner 新增记录，`createdKeys` 随会话恢复，兼容旧格式；定位只认同视口列表内可点击的同记录标题，只认请求后新接受的场景，筛选、收起、新请求均结算在途状态；外部键首尾空白按 `invalid_record_key` 拒绝。复核在定稿成品独立复跑：新增 46 项通过、会话解码一致，定位 R1–R5、R7 复现；单测 74/74。反馈 `e4af8ef0…` 已 completed，失败 0；观察 `11b6f487…`、`83563e40…` 未认领。未验：滚动接管（执行者观察到两次，复核 17 次未复现）、空种子首条、定位输入框与键 `key` 的标题同名、新增后列表不滚到新行、真手感、其他平台。Kit `c8ba4267…`、宿主 `ed3bf7de…`、成品 `8a512df6…`，框架沿 r73 SDK `b4d00a0a…`。原型宿主到 r75 不再加功能，留作参考消费者。[r75 复核](../../work/prototype-public-observation-20261114/r75-author-create-record/review-20261127/REVIEW.md) · [r75 交付](../../work/prototype-public-observation-20261114/r75-author-create-record/README.md) · [§194](../../docs/ai/2026-11-14-prototype-public-observation-workflow.md#r75-author-create-record-review)
 
-**旧线状态（2026-10-28）：**Sol 01a16db2-14c6-7540-bf23-0048536bc8cd已由用户暂停（idle/interrupted）；DS 01a17bea-9bcd-7872-a89b-2e357baf2311已完成冻结并结束（idle/completed），源写集/前台已释放。[DS交接](artifacts/ds51-normal-workspace-delivery-20261024/section-18-20261028/mixed-routing/README.md)及旧Sol原件由上方新整包线接管；旧两线不再分派、不自动恢复，转交不等于最终验收完成。
 
 ### CJGUI 应用开发技能
 
-**2026-11-09 当前：** `cjgui-app-dev` v7 增加不可省略的独立只读显示审查：主入口触发，diagnostics 给五步流程，layout-theme 给证据类型判断（裁字行框/clip+像素、对齐实测盒内余量、留白不按面积比），正常留白/左对齐/显式省略/滚动边缘半行不得误报；scripts/schema 未改。同 kit 独立盲测：v6 命中 2/3（按钮对齐漏检并反断居中）、对照误报 0/4；v7 命中 3/3、误报 0/4、约 10 分钟，确认/疑似分列。诊断缺口 issue a9c7b065…（事件 53b8be6d…）；自动裁字检测因缺行框/clip 字段未实现。Codex/agents 同源 v7；新 SDK skill-v7 候选已同步完整16文件，通过四模板创建、637文件/612闭包、独立安装识别及21链接检查，其余630个交付文件不变；旧 review-2 仍 v4，未构建/运行 GUI。证据见[SDK同步](../../docs/ai/CJGUI_SKILLIZATION_PLAN.md#2026-11-09-sdk-内置-skill-v7-同步)；v6及更早边界保留。
+**2026-11-13 当前：** v9 原视觉收据机制已独立批准（9d6d2170），本轮新增两项易用性修订待独立复核：需求词能定位已有绘制/动画能力，布局指南与 scroll-layout.space 明确余量用途、滚动自然高度和手机组合；40项相关/基础测试通过，不代表GUI自动审美。Windows页面外空区7d1b3868、鸿蒙详情卡内余量462e28e6已分别保全用户图与疑似审查，身份/同候选几何待各平台补证，不合并根因、不宣称底层已修。链接安装跟随维护源，冻结SDK未改；检索91a78cab/空间095756cb交待复核。见[增补交付](../../work/cjgui-skill-usability-20261113/README.md)，保留[原独立审查](../../work/cjgui-skill-visual-workflow-20261112/independent-review/REPORT.md)。
 
 ### C · 公共运行时界面编辑入口（2026-10-23 当前）
 
@@ -49,21 +48,24 @@
 
 ### H · HarmonyOS
 
-**2026-10-28 H当前（续）：**冻结图补丁函数hunk已重放并核身份（前像eebe/7d11，后像整文件4d702f33、函数9859cd4e、清单04a681e9，shasum全过）。标准生产入口两次真实重编核心均在llc编译cjgui包崩溃（exit139/138），无新HAP/核心库/函数机器码，修复运行时未验。同入口未打补丁`--build-only`对照PASS（身份04a681e9→cf43815a失效重编，HAP f5ae0d6f，1209项），失败限定为补丁IR诱导的后端崩溃；需DS/工具链给可编译等价形态，H未换写法试绿。产品c399与设备PID30981未动；未重跑换名/O0矩阵，无Git/顾问/代理。原件[接入结果](platforms/ohos/evidence/harmonyos-common-integration-20261027/README.md#h-frozen-fix-ohos-result-20261028)，宿主197GiB。
+**2026-11-16 H 当前（au8真实51进展保留，限域补交，原执行者接续）。** unsupported claim归普通owned及接受后重声明修正成立；真实插入typed v93/origin0、delivery commitv7与受控替换/删空至v94有原件。SDK仅替换两文件，缺session/range配套方法、inner641两项失配、身份仍au-final；需补完整闭包/公开owned配置并包外消费。重投旧事件、静置未消费和Will拒绝未覆盖完整typed重复、发布干扰及owner拒绝，按原ticket窄补；受控包原件身份另核。955/b552同修复review`3989a3a8…`退rework，repair_failed=false，失败仍2。HAP`a71e8931…`为O1，继承au6有效范围；因字段改走51补一次受影响人链。O2/外部门未验，不称移植完成。[复核/提示词](../../work/harmonyos-port-20261109/REPORT.md#h-au8-guidance-sdk-closure-20261116)
 
 ### W · Windows
 
-**2026-10-31 W当前（T11d复核）：**T11c源9e57/510、mixed4a33、Rulesc278未变，无源改/重建。四组正反5键遍历无落点异常/中途focus_install；13是投影节点，含7控件。末键→Apply/Cancel两次exit0/forced=False，Alpha2及dv0→2/2→4、四字段、保存关闭成立；无途中读回，每键25+25ms，不证明claim在途。旧fc252初焦正确/预检5却落excludedType，仍未归因，不能判无生产缺陷；诊断exit32强杀保留。UI文档save-as/存在已验，96为路径长度。此包按范围收口，不再重复Tab矩阵；mixed claim在途、cjpm AV及旧边界保留。共源回接归Mac本包，不转派W诊断。work4.1GiB/交付1GiB/宿主188GiB沿报告；无Git，模型入口不可用如实未调。[记录](../../artifacts/windows-pharos-20261005/delivery/Pharos%20Windows%20W82%20-%20sdk-17eec5e0/README.md#t11d-20261031)。
+**2026-11-16 W 当前（preview27复核完成，§10待执行）。** 03a7e500/66650b90已批准completed，失败0；preview27 `59f1773f…`303文件及导出一致。已核B可见→窗口输入→Apply、图片v2可见、移除/再加入后首笔、双窗图片关闭链；未证明异步旧完成/在途关闭。新确认正常建项缺resources/图片`f8d9f613`，菜单后焦点`25f7027d`未修。原执行AI按[§10](../../docs/ai/2026-11-15-windows-shared-core-consumer-migration-prompt.md#windows-v2-workspace-next)修两项，并复用共同PrototypeWorkspaceSession/MultiHost和Windows宿主接通v2两窗四区域；目录选择器/安装签名/全DPI与IME后置。保留冻结包，不重跑旧矩阵。见[复核](../../work/windows-shared-core-review-20261116/preview27/REVIEW.md)、[报告](../../work/windows-shared-core-migration-20261115/REPORT.md)。未stage/commit/push。
 
 **历史摘要（2026-10-18，候选81，用户决定收口）：** W交付完成，未证项按用户决定保留。**交付**`delivery/Pharos Windows Preview 81.zip`（sha 28a35e3b…，8,016,927B；EXE 1fd5530d…；源 046f7e00…）。**四项验收在 81 上实跑为绿**：发布包开箱运行、连续操作链（保存252035B/v23/`82df1664…`→新PID续写）、真实系统IME外部改版（failures=0）、设备恢复（failures=0）。**用户决定（2026-10-18）**：屏幕像素100ms门保持未证（呈现104ms；本机几何仪器分辨不出），主树三特性移植暂不进行。主树已回接`refreshIfNeeded`门并经独立消费者验证；三特性闭包、补丁与清单留在 evidence/…/W-BACKPORT-TO-MAIN-TREE.md。固定15GiB；无咨询/Git写。
 
-### L · Linux（已按用户决定封存，不自动接续）
+<a id="linux-current"></a>
+### L · Linux
 
-**2026-10-23 Linux封存：**按用户决定在r33停止平台开发，不开r34、不补整套验证。build631dcdec、EXE6495f0c3、包b2b96c46及9项源码/runner摘要已核；真实PNG解码、声明commit/discard、正常文本/PNG收发、公开回执、包外读写与关闭按原件范围保留。非整包无缺陷：外改后复制旧offer已实证；Xdnd旧回应与新请求隔离仍有源码缺口，3s迟到用例不覆盖重叠；Finished在入队后即成功，早于owner裁定；PNG预算预留不等于完整资源租约。换绑/移除交错、r27及其他平台边界仍未证。精确候选、增量、回执与原件留在本阶段；来宾87MB构建输入暂留以保护旧共同源，统一SDK不自动收入未复核路径。复核仅文档/原件/源码，未重建或操作桌面，无代理/顾问/Git写；宿主实余239.58GiB，来宾34GB沿执行报告。资源转共同框架；恢复需用户新指令。[封存复核](platforms/linux/evidence/ordinary-transfer-r33-20261023/README.md#guidance-seal-20261023)。
+**2026-11-16 L 当前（待独立复核）。** 接替 `dsh:session-61e721e1`。A：选区通知按系统所见区间、发布栈帧 272B、旧 5/6 轮 SIGSEGV vs 新 8/8、51/51 链；最终 SDK 复验后重交 `f208fdaa`。B：组透明度隔离合成等绘制组合探针 30/30（RED 27/27）。C：目录项目、R19 公共操作、双窗继续、普通负载（启动 0.3s、静置 0 重绘、FD 稳定）通过。D：仓库外含空格路径建项构建（`720a0ee9`/`0652cd7d`），mutter 两流程 8/8、6/6，修首帧映射竞态。余：Wayland/物理 GPU/读屏/IME 未验。[A](platforms/linux/evidence/accessibility-20261115/rework-20261116/README.md) · [B](platforms/linux/evidence/visual-composition-20261116/README.md) · [C](platforms/linux/evidence/workspace-integration-20261116/README.md) · [D](platforms/linux/evidence/sdk-delivery-20261116/README.md)
 
 ### V · 跨平台视觉能力（2026-10-19 收口）
 
 普通入口 `runtime/cjgui/examples/range_text_window_app`：点击验证 translate 可见命中、zIndex 顶/同值后写者命中、组 0.45/0.65 隔离合成、tint 乘色、1.5×+20° 与恢复。修 macOS 首帧纹理竞态（补一次 completion+snapshot），首帧即出图。effectGroup 含组自身 `[i,i+count)`，OHOS 两端改齐用 SaveLayer；OHOS translate 命中/tint MODULATE 已接；macOS effect hash 含 scale、输出范围按旋转包络；局部快路遇组内非单位 scale/非零 rotation 退出到通用路径，纯平移复用保留。非等比 2×/0.5×+45°、3×/0.5×+90° 确认 macOS 先 scale 后 rotate，恢复后复用正控通过；OHOS/Windows/Linux 未跑该组合，不写四端同序。Windows 仅 mingw 语法编译，R7 未动，来宾未跑；OHOS 新计数/交互/双素材未真机重验，HAP 构建受既有 ArkTS 错误阻塞。[阶段页与证据](platforms/ohos/evidence/visual-capabilities-20261018/README.md)。
+
+**2026-11-16 L 视觉组合（B 包）：** Linux 已消费 `effectGroup` 有效组不透明度的隔离合成（在途 slot×嵌套深度上限 4 的离屏目标 + 预乘 over 合成；非 normal/mask/backdrop/超深按内联，不逐节点乘 alpha）。普通探针 30/30 像素与真实命中读回通过，同源码 RED 27/27 按修复前行为通过；已消费图片 tint、有效圆角裁剪、2×/0.5×+45° 与 3×/0.5×+90° 的「先 scale 后 rotate」、translate 可见命中/原位不中、1.5× 恢复。共同层修复 `sameStyle` 漏比较 `scaleX/scaleY`（只改缩放不提交 native present）。边界：全视口目标、无局部目标/内容签名复用，multiply/mask/backdrop 未绘制。[证据](platforms/linux/evidence/visual-composition-20261116/README.md)
 
 ## 已接受的交付
 

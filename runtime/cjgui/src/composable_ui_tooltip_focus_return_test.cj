@@ -75,7 +75,7 @@ private func tooltipAwaitScene(window: CjguiComposableUiWindow, budget: CjguiOwn
 @When[os == "macOS"]
 @Test
 func tooltipDismissWithClippedAnchorKeepsScrollFocusAndAccepts(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let owner = TooltipReturnOwner()
         let window = CjguiComposableUiWindow(owner,
             configuration: CjguiMacosApplicationWindowConfiguration("tooltip clipped return", 480u32, 320u32))
@@ -113,7 +113,7 @@ func tooltipDismissWithClippedAnchorKeepsScrollFocusAndAccepts(): Unit {
 @When[os == "macOS"]
 @Test
 func tooltipFixKeepsInteractiveModalFocusReturn(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let owner = TooltipReturnOwner()
         let window = CjguiComposableUiWindow(owner,
             configuration: CjguiMacosApplicationWindowConfiguration("interactive modal return", 480u32, 320u32))
@@ -143,7 +143,7 @@ func tooltipFixKeepsInteractiveModalFocusReturn(): Unit {
 @When[os == "macOS"]
 @Test
 func tooltipFixKeepsInteractivePopupFocusReturn(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let owner = TooltipReturnOwner()
         owner.nonmodalPopup = true
         let window = CjguiComposableUiWindow(owner,

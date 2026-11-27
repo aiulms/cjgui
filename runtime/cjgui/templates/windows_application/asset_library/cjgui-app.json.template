@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "kind": "windows-asset-library",
+  "sdk": "__CJGUI_SDK_RELATIVE__",
+  "sdkManifestSha256": "__CJGUI_SDK_MANIFEST_SHA256__",
+  "frameworkOptimization": 0,
+  "readyMarker": "CJGUI_RULE_SET_READY",
+  "closedMarker": "CJGUI_RULE_SET_CLOSED",
+  "evidence": true,
+  "workingDirectory": "resources"
+}

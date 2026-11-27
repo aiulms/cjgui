@@ -23,6 +23,7 @@ private let PRESET_CARD_WORK_SESSION_MAX_VERSION: Int64 = 9000000000000000
 // the observed version go backwards or collide with an earlier card sum.
 class PresetCardRevisionClock {
     var value: Int64 = 0
+    var onCardWrite: ?() -> Unit = None
     func advance(): Unit { value += 1 }
 }
 
@@ -50,13 +51,16 @@ class PresetCard {
     private var locked: Bool = false
     private var revision: Int64 = 0
     private let revisionClock: PresetCardRevisionClock
+    private let defaultLockReason: () -> String
 
     init(ownerId: Int64, title: String, declarations: CjguiSharedFormBinding,
-        defaults: ArrayList<CjguiSharedOperationValue>, clock: PresetCardRevisionClock) {
+        defaults: ArrayList<CjguiSharedOperationValue>, clock: PresetCardRevisionClock,
+        defaultLockReason: () -> String) {
         this.ownerId = ownerId
         this.title = title
         this.declarations = declarations
         this.revisionClock = clock
+        this.defaultLockReason = defaultLockReason
         this.applied = ArrayList<CjguiSharedOperationValue>(defaults)
         this.draft = ArrayList<String>()
         this.fieldVersions = ArrayList<Int64>()
@@ -70,9 +74,12 @@ class PresetCard {
         return revision
     }
 
-    private func advanceRevision(): Unit {
+    private func advanceRevision(publishContext!: Bool = true): Unit {
         revision += 1
         revisionClock.advance()
+        if (publishContext) {
+            if (let Some(onWrite) <- revisionClock.onCardWrite) { onWrite() }
+        }
     }
 
     public func draftVersionValue(): Int64 {
@@ -98,10 +105,10 @@ class PresetCard {
         return "卡片已锁定，暂不可编辑"
     }
 
-    /// The owner's reason while this card is locked ("" when editable), so a
-    /// refused write names the SAME condition the projection published.
+    /// A card's own lock takes precedence over the default preset's lock.
+    /// The inherited reason is read from its owner and is never stored on the card.
     public func lockedReason(): String {
-        return if (locked) { PresetCard.lockReason() } else { "" }
+        return if (locked) { PresetCard.lockReason() } else { defaultLockReason() }
     }
 
     public func binding(): CjguiSharedFormBinding {
@@ -225,7 +232,8 @@ class PresetCard {
             rememberFieldBody(declarations.fieldAtControlIndex(index).fieldId,
                 fieldVersions[index], draft[index])
         }
-        advanceRevision()
+        // Cold restoration installs the baseline before the new endpoint publishes it.
+        advanceRevision(publishContext: false)
         return true
     }
 
@@ -318,8 +326,9 @@ class PresetCard {
         if (!isTextField(fieldId)) {
             return CjguiRangeTextEditOutcome.rejected(expectedVersion, "text_edit_unsupported")
         }
-        if (locked) {
-            return CjguiRangeTextEditOutcome.rejected(expectedVersion, PresetCard.lockReason())
+        let reason = lockedReason()
+        if (!reason.isEmpty()) {
+            return CjguiRangeTextEditOutcome.rejected(expectedVersion, reason)
         }
         let current = fieldVersions[index]
         if (current != expectedVersion) {
@@ -335,7 +344,8 @@ class PresetCard {
 
     /// Serial version confirmation used by session recovery.
     public func confirmTextVersion(fieldId: String, expectedVersion: Int64, action: () -> Bool): Bool {
-        return isTextField(fieldId) && fieldVersion(fieldId) == expectedVersion && action()
+        return defaultLockReason().isEmpty() &&
+            isTextField(fieldId) && fieldVersion(fieldId) == expectedVersion && action()
     }
 
     /// Maps a selection this owner accepted at `fromVersion` onto the CURRENT
@@ -378,7 +388,7 @@ class PresetCard {
     }
 
     public func setText(fieldId: String, text: String): Bool {
-        if (locked) {
+        if (!lockedReason().isEmpty()) {
             // The owner refuses the write with the same reason the projection
             // published; the UI cannot buy a write with an old enabled state.
             return false
@@ -404,7 +414,7 @@ class PresetCard {
     }
 
     public func setBoolean(fieldId: String, value: Bool): Bool {
-        if (locked) {
+        if (!lockedReason().isEmpty()) {
             return false
         }
         let index = indexOf(fieldId)
@@ -420,12 +430,9 @@ class PresetCard {
 
     /// Apply admits only a valid draft, exactly like the handwritten preset.
     public func apply(): (Bool, String) {
-        if (locked) {
-            return (false, PresetCard.lockReason())
-        }
-        let error = firstError()
-        if (!error.isEmpty()) {
-            return (false, error)
+        let availability = actionAvailability("APPLY_DRAFT")
+        if (!availability.isAvailable) {
+            return (false, availability.reason)
         }
         for (index in 0..declarations.fieldCount()) {
             let kind = declarations.fieldAtControlIndex(index).editorKind
@@ -447,8 +454,9 @@ class PresetCard {
 
     /// Cancel restores the applied values for THIS card only.
     public func cancel(): (Bool, String) {
-        if (locked) {
-            return (false, PresetCard.lockReason())
+        let reason = lockedReason()
+        if (!reason.isEmpty()) {
+            return (false, reason)
         }
         var changed = false
         for (index in 0..declarations.fieldCount()) {
@@ -458,6 +466,9 @@ class PresetCard {
                 fieldVersions[index] += 1
                 changed = true
             }
+        }
+        if (!changed && draftVersion == appliedVersion) {
+            return (false, "draft_already_applied")
         }
         if (changed) {
             draftVersion += 1
@@ -473,19 +484,21 @@ class PresetCard {
         let fields = ArrayList<CjguiSharedFormFieldProjection>()
         for (index in 0..declarations.fieldCount()) {
             let field = declarations.fieldAtControlIndex(index)
+            let error = validation(field.fieldId)
             fields.add(CjguiSharedFormFieldProjection(field.resourceId, field.fieldId, applied[index], draft[index],
-                validation(field.fieldId), fieldVersions[index], false, 0, 0))
+                error, fieldVersions[index], false, 0, 0, evaluatedValidationError: Some(error)))
         }
-        let error = firstError()
+        let apply = actionAvailability("APPLY_DRAFT")
         // The owner CONTEXT version is the one the shared protocol checks for
         // CAS; the per-card draft version stays this object's own input basis.
         return CjguiSharedFormSnapshot(contextVersion, appliedVersion, draftVersion, appliedVersion, fields,
-            error.isEmpty(), if (error.isEmpty()) { "卡片 ${title}" } else { error })
+            apply.isAvailable, if (apply.isAvailable) { "卡片 ${title}" } else { apply.reason })
     }
 
     public func actionAvailability(actionName: String): CjguiSharedAvailability {
-        if (locked) {
-            return CjguiSharedAvailability.blocked(PresetCard.lockReason(), ownerId, revision)
+        let reason = lockedReason()
+        if (!reason.isEmpty()) {
+            return CjguiSharedAvailability.blocked(reason, ownerId, revision)
         }
         if (actionName == "APPLY_DRAFT") {
             let error = firstError()
@@ -495,7 +508,7 @@ class PresetCard {
             return CjguiSharedAvailability.allowed(ownerId, revision)
         }
         if (actionName == "CANCEL_DRAFT") {
-            var dirty = false
+            var dirty = draftVersion != appliedVersion
             for (index in 0..declarations.fieldCount()) {
                 if (draft[index] != applied[index].displayText()) {
                     dirty = true
@@ -513,8 +526,9 @@ class PresetCard {
         if (indexOf(fieldId) < 0) {
             return CjguiSharedAvailability.blocked("unknown_field", ownerId, revision)
         }
-        if (locked) {
-            return CjguiSharedAvailability.blocked(PresetCard.lockReason(), ownerId, revision)
+        let reason = lockedReason()
+        if (!reason.isEmpty()) {
+            return CjguiSharedAvailability.blocked(reason, ownerId, revision)
         }
         return CjguiSharedAvailability.allowed(ownerId, revision)
     }
@@ -548,6 +562,7 @@ class PresetCardCollection {
     /// report THIS version so a client's CAS is the same CAS every other
     /// operation uses; a per-card counter would make every write stale.
     public var contextVersionReader: ?() -> Int64 = None
+    var defaultLockReason: () -> String = { => "" }
 
     // The ordered key log is the collection's identity order. A card's key never
     // changes when the view sorts/filters; only this list's PRESENTATION moves.
@@ -558,42 +573,57 @@ class PresetCardCollection {
     // it); it never renumbers keys or touches a draft.
     private var sortColumnValue: String = ""
     private var sortAscendingValue: Bool = true
+    // The filtered/sorted view caches indices and owner ids across builds.
+    // Only changes to the rows invalidate it; drafts and selection do not.
+    private var structureVersionValue: Int64 = 0
     private var nextCardSuffix: Int64 = 3
-    // Monotonic owner allotment. A retired owner id is NEVER reused: an old
-    // request/session that still names it must stay refused instead of silently
-    // becoming a write to a new object.
+    // Automatic allotment skips IDs used by this collection, including retired
+    // ones. Explicit rebind still allows returning to a currently free ID.
     private var nextOwnerValue: Int64 = 6303
+    private let usedOwnerIds = HashSet<Int64>()
 
     init(declarations: CjguiSharedFormBinding) {
         this.declarations = declarations
         this.cards = HashMap<String, PresetCard>()
-        cards.add("cardA", PresetCard(PresetCardCollection.cardAOwner, "卡片 A", declarations,
+        cards.add("cardA", makeCard(PresetCardCollection.cardAOwner, "卡片 A",
             ArrayList<CjguiSharedOperationValue>([
                 CjguiSharedOperationValue.string("资料 A"),
                 CjguiSharedOperationValue.integer(4),
                 CjguiSharedOperationValue.boolean(false)
-            ]), revisionClock))
-        cards.add("cardB", PresetCard(PresetCardCollection.cardBOwner, "卡片 B", declarations,
+            ])))
+        cards.add("cardB", makeCard(PresetCardCollection.cardBOwner, "卡片 B",
             ArrayList<CjguiSharedOperationValue>([
                 CjguiSharedOperationValue.string("资料 B"),
                 CjguiSharedOperationValue.integer(2),
                 CjguiSharedOperationValue.boolean(true)
-            ]), revisionClock))
+            ])))
+        usedOwnerIds.add(PresetCardCollection.cardAOwner)
+        usedOwnerIds.add(PresetCardCollection.cardBOwner)
         // 28 more ordinary objects: 30 in total, so the collection has to use its
         // existing bounded virtualization instead of laying every row out.
         for (index in 3..31) {
             let key = PresetCardCollection.orderedKey(index)
             let owner = 6300 + index
-            cards.add(key, PresetCard(owner, "卡片 ${PresetCardCollection.twoDigit(index)}", declarations,
+            cards.add(key, makeCard(owner, "卡片 ${PresetCardCollection.twoDigit(index)}",
                 ArrayList<CjguiSharedOperationValue>([
                     CjguiSharedOperationValue.string("资料 ${PresetCardCollection.twoDigit(index)}"),
                     CjguiSharedOperationValue.integer(Int64(index % 9 + 1)),
                     CjguiSharedOperationValue.boolean(index % 2 == 0)
-                ]), revisionClock))
+                ])))
+            usedOwnerIds.add(owner)
             order.add(key)
         }
         nextOwnerValue = 6301 + 30
         nextCardSuffix = 31
+    }
+
+    private func makeCard(owner: Int64, title: String,
+        defaults: ArrayList<CjguiSharedOperationValue>): PresetCard {
+        return PresetCard(owner, title, declarations, defaults, revisionClock, { => defaultLockReason() })
+    }
+
+    func observeCardWrites(observer: () -> Unit): Unit {
+        revisionClock.onCardWrite = Some(observer)
     }
 
     public func card(key: String): ?PresetCard {
@@ -755,19 +785,26 @@ class PresetCardCollection {
     }
 
     /// Adds one ordinary object at the END of the identity order. The key is a
-    /// stable new identity, never a reused one; the owner id is derived from the
-    /// same scale the seeded cards use (6301, 6302, ... => 6303, 6304, ...).
+    /// stable new identity. Automatic owner allotment follows the seeded
+    /// numbering and skips previously used IDs and fixed resources.
     public func addCard(title: String, defaults: ArrayList<CjguiSharedOperationValue>): ?String {
-        while (nextCardSuffix < 1000) {
-            let key = PresetCardCollection.orderedKey(nextCardSuffix)
-            nextCardSuffix += 1
+        var suffix = nextCardSuffix
+        while (suffix < 1000) {
+            let key = PresetCardCollection.orderedKey(suffix)
+            suffix += 1
             if (cards.contains(key)) {
                 continue
             }
-            let owner = nextOwnerValue
-            nextOwnerValue += 1
-            cards.add(key, PresetCard(owner, title, declarations, defaults, revisionClock))
+            var owner = nextOwnerValue
+            while (usedOwnerIds.contains(owner) || resourceIdInUse(owner)) {
+                owner += 1
+            }
+            cards.add(key, makeCard(owner, title, defaults))
+            usedOwnerIds.add(owner)
+            nextCardSuffix = suffix
+            nextOwnerValue = owner + 1
             order.add(key)
+            structureVersionValue += 1
             revisionClock.advance()
             return Some(key)
         }
@@ -815,21 +852,32 @@ class PresetCardCollection {
             let remaining = keysInOrder()
             selectedKeyValue = remaining[0]
         }
+        structureVersionValue += 1
         revisionClock.advance()
         return true
     }
 
     /// Explicit rebind: `key` now names a NEW owner object with its own values.
     /// The accepted scene keeps the old owner until the next structure canary is
-    /// accepted; writes addressed to the retired owner are refused below.
+    /// accepted. A retired ID is unavailable for writes while it has no live
+    /// binding. An explicit rebind may restore a currently free ID.
     public func rebind(key: String, newOwner: Int64, title: String,
         defaults: ArrayList<CjguiSharedOperationValue>): Bool {
-        if (!cards.contains(key) || newOwner <= 0) {
+        if (!cards.contains(key) || newOwner <= 0 || resourceIdInUse(newOwner)) {
             return false
         }
-        cards.add(key, PresetCard(newOwner, title, declarations, defaults, revisionClock))
+        cards.add(key, makeCard(newOwner, title, defaults))
+        usedOwnerIds.add(newOwner)
+        structureVersionValue += 1
         revisionClock.advance()
         return true
+    }
+
+    /// Mixed Form dispatch resolves a resource id to one card or fixed resource.
+    func resourceIdInUse(resourceId: Int64): Bool {
+        return resourceId == PrintPresetDomain.ownerId || resourceId == PresetCardIndex.resourceId ||
+            resourceId == PresetCompositionRecovery.resourceId ||
+            !keyForOwner(resourceId).isEmpty()
     }
 
     public func ownerFor(key: String): Int64 {
@@ -850,6 +898,10 @@ class PresetCardCollection {
 
     public func revision(): Int64 {
         return revisionClock.value
+    }
+
+    func structureVersion(): Int64 {
+        return structureVersionValue
     }
 
     public func feedback(key: String): ?CjguiGeneratedUiFormFeedback {
@@ -1292,6 +1344,14 @@ class MixedPresetProvider <: CjguiGeneratedUiRegionBinding {
         this.domain = domain
     }
 
+    // The fallback guards its own operations. Each card already enforces the
+    // inherited lock and can report its own, higher-priority lock reason.
+    func withCards(): CjguiGeneratedUiMultiObjectBinding {
+        return CjguiGeneratedUiMultiObjectBinding(this,
+            { key => key.size > 0 && key.startsWith("card") },
+            { key => presetCardObjectBinding(cards, key) })
+    }
+
     public func ownerRevision(): Int64 {
         return form.ownerRevision()
     }
@@ -1394,22 +1454,27 @@ class MixedPresetProvider <: CjguiGeneratedUiRegionBinding {
     }
 
     public func actionAvailable(actionName: String): Bool {
-        return form.actionAvailable(actionName)
+        return actionAvailability(actionName).isAvailable
     }
 
     public func actionOperationResourceId(actionName: String, instanceKey: String): Int64 {
-        let _ = actionName
-        let _ = instanceKey
-        return -1
+        return form.actionOperationResourceId(actionName, instanceKey)
     }
 
     public func executeAction(actionName: String, nodeKey: String): CjguiGeneratedUiActionResult {
+        if (let Some(refusal) <- defaultLockRefusal()) { return refusal }
         return form.executeAction(actionName, nodeKey)
     }
 
     public func executeAction(actionName: String, nodeKey: String, instanceKey: String):
         CjguiGeneratedUiActionResult {
-        return form.executeAction(actionName, nodeKey, instanceKey)
+        let _ = instanceKey
+        return executeAction(actionName, nodeKey)
+    }
+
+    private func defaultLockRefusal(): ?CjguiGeneratedUiActionResult {
+        let reason = domain.lockReason()
+        return if (reason.isEmpty()) { None } else { Some(CjguiGeneratedUiActionResult(false, reason)) }
     }
 
     /// The collection's row activation. The collection composite is NOT a card
@@ -1435,7 +1500,7 @@ class MixedPresetProvider <: CjguiGeneratedUiRegionBinding {
 
     public func executeAction(actionName: String, nodeKey: String, instanceKey: String,
         ownerTargetResourceId: Int64, instanceIncarnation: Int64): CjguiGeneratedUiActionResult {
-        let _ = instanceIncarnation
+        if (let Some(refusal) <- defaultLockRefusal()) { return refusal }
         if (actionName == "SELECT_CARD") {
             return selectCollectionRow(nodeKey, ownerTargetResourceId)
         }
@@ -1444,6 +1509,7 @@ class MixedPresetProvider <: CjguiGeneratedUiRegionBinding {
     }
 
     public func applyFieldIntent(intent: CjguiGeneratedUiIntent): CjguiComposableUiDispatchResult {
+        if (!domain.lockReason().isEmpty()) { return CjguiComposableUiDispatchResult(false) }
         return form.applyFieldIntent(intent)
     }
 
@@ -1457,12 +1523,14 @@ class MixedPresetProvider <: CjguiGeneratedUiRegionBinding {
 
     public func confirmFieldTextVersion(fieldId: String, expectedVersion: Int64, action: () -> Bool,
         instanceKey: String): Bool {
-        return form.confirmFieldTextVersion(fieldId, expectedVersion, action, instanceKey)
+        let _ = instanceKey
+        return confirmFieldTextVersion(fieldId, expectedVersion, action)
     }
 
     public func applyTextEdit(fieldId: String, expectedVersion: Int64, newText: String,
         instanceKey: String): CjguiRangeTextEditOutcome {
-        return form.applyTextEdit(fieldId, expectedVersion, newText, instanceKey)
+        let _ = instanceKey
+        return applyTextEdit(fieldId, expectedVersion, newText)
     }
 
     public func rebaseFieldTextSelection(fieldId: String, fromVersion: Int64, startByte: Int64,
@@ -1479,10 +1547,12 @@ class MixedPresetProvider <: CjguiGeneratedUiRegionBinding {
     }
 
     public func confirmFieldTextVersion(fieldId: String, expectedVersion: Int64, action: () -> Bool): Bool {
-        return form.confirmFieldTextVersion(fieldId, expectedVersion, action)
+        return domain.lockReason().isEmpty() && form.confirmFieldTextVersion(fieldId, expectedVersion, action)
     }
 
     public func applyTextEdit(fieldId: String, expectedVersion: Int64, newText: String): CjguiRangeTextEditOutcome {
+        let reason = domain.lockReason()
+        if (!reason.isEmpty()) { return CjguiRangeTextEditOutcome.rejected(expectedVersion, reason) }
         let outcome = form.applyTextEdit(fieldId, expectedVersion, newText)
         getStdOut().writeln("PRESET_FORM_RANGE_EDIT field=${fieldId} expected=${expectedVersion} " +
             "applied=${outcome.applied} conflict=${outcome.isVersionConflict} before=${outcome.versionBefore} " +
@@ -1680,9 +1750,104 @@ public class PresetCardRows <: CjguiComposableUiVariableHeightListSource {
             item.resourceId, CjguiComposableUiStyle(fixedHeight: 24, minWidth: 56, padding: 2,
                 background: theme.card.background, textColor: theme.body.textColor,
                 border: theme.card.border, borderWidth: 1, textMaxLines: 1, textOverflow: "ellipsis"),
-            operationActionName: "SELECT_CARD", operationResourceId: item.resourceId,
+            operationActionName: "SELECT_CARD", operationResourceId: PrintPresetDomain.ownerId,
             identity: Some(scope.child(item.key).local("select"))))
         return row
+    }
+}
+
+/// Public catalog for the main window's ordinary list. It reads the same
+/// filtered/sorted order as that list and uses the existing accepted interval.
+class PresetCardIndex <: CjguiSharedOperationRangeReadDomain {
+    static let resourceId: Int64 = 6290
+    static let semanticId = "preset-business-collection"
+    private let cards: PresetCardCollection
+    private let collection: CjguiGeneratedUiCollection
+    private let window: CjguiComposableUiWindow
+    private let projection = CjguiComposableUiCollectionIndexProjection()
+
+    init(cards: PresetCardCollection, collection: CjguiGeneratedUiCollection,
+        window: CjguiComposableUiWindow) {
+        this.cards = cards
+        this.collection = collection
+        this.window = window
+    }
+
+    private func project(): ?(CjguiSharedOperationWindowCollection, String) {
+        let current = window.windowProjection()
+        if (!current.isActive || current.sceneVersion != current.acceptedSceneVersion ||
+            current.submittedSceneVersion != current.acceptedSceneVersion ||
+            current.pendingRefreshReason != "none") {
+            return None
+        }
+        for (view in current.collections) {
+            if (view.semanticId != semanticId) { continue }
+            let order = collection.order()
+            if (order.count() != view.totalCount) { return None }
+            let rows = ArrayList<CjguiComposableUiCollectionIndexRow>()
+            for (position in 0..view.totalCount) {
+                let key = order.keyAt(position)
+                if (let Some(card) <- cards.card(key)) {
+                    rows.add(CjguiComposableUiCollectionIndexRow(key, card.title, "${card.ownerId}"))
+                } else {
+                    return None
+                }
+            }
+            let selected = ArrayList<String>()
+            if (!cards.selectedKey().isEmpty()) { selected.add(cards.selectedKey()) }
+            let focus = if (view.focusedKey.startsWith("data:")) { view.focusedKey[5..] } else { "" }
+            let text = projection.project({ version: Int64 =>
+                cjguiComposableUiCollectionIndexText(CjguiComposableUiCollectionIndexFacts(
+                    semanticId, cards.count(), view.totalCount, view.materializedStart, view.materializedEnd,
+                    selected, focus, version), rows)
+            })
+            return Some((view, text))
+        }
+        return None
+    }
+
+    func resource(): ?CjguiSharedOperationResource {
+        if (let Some(snapshot) <- project()) {
+            let (view, text) = snapshot
+            let fields = ArrayList<CjguiSharedOperationField>([
+                CjguiSharedOperationField("collection", CjguiSharedOperationValue.string(semanticId)),
+                CjguiSharedOperationField("encoding",
+                    CjguiSharedOperationValue.string(CJGUI_COMPOSABLE_UI_COLLECTION_INDEX_ENCODING)),
+                CjguiSharedOperationField("total", CjguiSharedOperationValue.integer(cards.count())),
+                CjguiSharedOperationField("visible", CjguiSharedOperationValue.integer(view.totalCount)),
+                CjguiSharedOperationField("materializedStart",
+                    CjguiSharedOperationValue.integer(view.materializedStart)),
+                CjguiSharedOperationField("materializedEnd", CjguiSharedOperationValue.integer(view.materializedEnd)),
+                CjguiSharedOperationField("selectedKey", CjguiSharedOperationValue.string(cards.selectedKey())),
+                CjguiSharedOperationField("indexBytes", CjguiSharedOperationValue.integer(cjguiUtf8Length(text))),
+                CjguiSharedOperationField("version", CjguiSharedOperationValue.integer(projection.currentVersion()))
+            ])
+            return Some(CjguiSharedOperationResource(resourceId, "预设卡片目录", fields))
+        }
+        return None
+    }
+
+    public func readRangeFromExternal(target: Int64, start: Int64, end: Int64,
+        expectedVersion: Int64): CjguiSharedOperationRangeRead {
+        if (target != resourceId) {
+            return CjguiSharedOperationRangeRead(false, false, target, 0, start, end, "", "unknown_resource")
+        }
+        let text = match (project()) {
+            case Some((_, text)) => text
+            case None =>
+                return CjguiSharedOperationRangeRead(false, false, target, 0, start, end, "",
+                    "collection_unavailable")
+        }
+        let version = projection.currentVersion()
+        if (expectedVersion >= 0 && expectedVersion != version) {
+            return CjguiSharedOperationRangeRead(false, true, target, version, start, end, "", "version_conflict")
+        }
+        let slice = cjguiComposableUiCollectionIndexRange(text, version, start, end)
+        if (!slice.complete) {
+            return CjguiSharedOperationRangeRead(false, false, target, version, start, end, "", slice.pendingReason)
+        }
+        return CjguiSharedOperationRangeRead(true, false, target, version,
+            slice.actualStart, slice.actualStart + slice.byteCount(), slice.content, "available")
     }
 }
 
@@ -1734,7 +1899,8 @@ public class PresetCardList {
             CjguiComposableUiColor(0.95, 0.96, 1.0, 1.0), CjguiComposableUiColor(1.0, 1.0, 1.0, 1.0),
             CjguiComposableUiColor(0.70, 0.75, 0.85, 1.0), CjguiComposableUiColor(0.30, 0.60, 1.0, 1.0))
         this.table = CjguiComposableUiTableSource(filtered, "preset-card-table", [name, owner], style,
-            rowAction: Some({item => CjguiComposableUiTableRowAction("SELECT_CARD", item.resourceId)}),
+            rowAction: Some({item => CjguiComposableUiTableRowAction("SELECT_CARD", item.resourceId,
+                operationResourceId: PrintPresetDomain.ownerId)}),
             rowSelected: Some({key => selected.isSelected(key)}))
         this.collection = CjguiGeneratedUiCollection("presetCards", "presetCardList", rows, table, selection)
         let view = CjguiComposableUiCollectionViewState(table, ["list", "table"], "list")
@@ -1781,6 +1947,7 @@ public class PresetCardList {
     /// Applies the owner's current filter and sort to the view. This is the ONLY
     /// place either moves; the collection composite reads the same table.
     public func syncFilter(): Bool {
+        table.dataChanged(cards.structureVersion())
         if (getVariable("CJGUI_VIEW_TRACE") == Some("1")) {
             getStdOut().writeln("PRESET_VIEW_TRACE owner=[${cards.filterText()}] " +
                 "sort=[${cards.sortColumn()}] asc=${cards.sortAscending()} " +

@@ -1,0 +1,36 @@
+{
+  "schema": "cjgui.prototype-project.v1",
+  "id": "blank-form",
+  "title": "新原型",
+  "view": "form",
+  "theme": "hig",
+  "window": { "width": 980, "height": 760, "minimumWidth": 720 },
+  "groups": [
+    { "id": "main", "title": "基本信息", "help": "字段可在声明中扩展；界面由 AI 经公开连接生成。" }
+  ],
+  "fields": [
+    {
+      "id": "title",
+      "label": "名称",
+      "kind": "text",
+      "group": "main",
+      "required": true,
+      "maximumLength": 80,
+      "value": "",
+      "help": "原型的关键字段之一；按需要改名或扩展。",
+      "error": "名称不能为空，最多 80 个字符"
+    },
+    {
+      "id": "note",
+      "label": "备注",
+      "kind": "text",
+      "group": "main",
+      "maximumLength": 200,
+      "value": "",
+      "help": "可选说明字段。"
+    }
+  ],
+  "actions": [
+    { "name": "RESTORE_DEFAULTS", "label": "恢复默认", "emphasis": "secondary" }
+  ]
+}

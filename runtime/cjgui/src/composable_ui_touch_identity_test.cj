@@ -1,6 +1,7 @@
 package cjgui
 
 import std.collection.*
+import std.env.*
 
 private class GestureTerminalController <: CjguiComposableUiController {
     public var fieldId: String = "A"
@@ -48,79 +49,140 @@ private func countPointerPhase(phases: ArrayList<Int64>, kind: Int64): Int64 {
     return count
 }
 
+// 与 refresh() 同一入口语义（requestRefresh + 结算），按既有窗口测试的
+// settle 模式跨 owner 轮推进：首帧走原生异步准备，单次 refresh 在准备未完成
+// 时为假。传入 budget 时按 translation 系测试的既有协议（budget.begin →
+// refreshIfNeeded/pump → finishScheduling → end）显式推进保留候选——无 budget
+// 的 pump 唤醒服务在宿主进程里不确定（第 88 轮实测同流程跨进程一会聚一挂起）。
+// 不睡眠、不放宽原断言。
+private func settleTouchIdentityRefresh(window: CjguiComposableUiWindow,
+    budget!: ?CjguiOwnerTurnBudget = None): Bool {
+    window.requestRefresh()
+    var turns: Int64 = 0
+    while (turns < 240) {
+        if (window.refreshIfNeeded()) { return true }
+        let _ = window.pump(0u32)
+        if (let Some(owner) <- budget) {
+            @Assert(owner.begin(), true)
+            try {
+                let _ = window.refreshIfNeeded()
+                let _ = window.pump(0u32)
+                let _ = owner.finishScheduling()
+            } finally {
+                owner.end()
+            }
+        }
+        turns += 1
+    }
+    getStdOut().writeln("SETTLE_DIAG exhausted ${window.schedulingObservation()}")
+    getStdOut().flush()
+    return false
+}
+
 @Test
 func stalePlatformCancelDoesNotEndNewCoreCapture(): Unit {
-    let controller = GestureTerminalController()
-    let window = CjguiComposableUiWindow(controller)
-    @Assert(window.start(), true)
-    @Assert(window.refresh(), true)
-    let version = window.windowProgress().acceptedSceneVersion
-    let binding = window.acceptedBindingEpochForTest(801)
-    @Assert(binding != 0u64, true)
+    // 首帧投影的原生准备推进依赖 AppKit 主循环服务；标准运行器不泵送主循环，
+    // 直接调用的窗口测试必须经共享 owner fixture（同 translation 系测试），
+    // 并按既有协议接 owner turn budget：无 budget 的 pump 唤醒服务不确定
+    // （named-runs-4/round89-evidence5 各有一次同流程挂起实测）。
+    cjguiMacosOwnerTestOrDirect({ =>
+        let controller = GestureTerminalController()
+        let window = CjguiComposableUiWindow(controller)
+        let budget = CjguiOwnerTurnBudget()
+        try {
+            window.useOwnerTurnBudget(budget)
+            @Assert(window.start(), true)
+            @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
+            let version = window.windowProgress().acceptedSceneVersion
+            let binding = window.acceptedBindingEpochForTest(801)
+            @Assert(binding != 0u64, true)
 
-    let aBegin = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, 71u64, binding, version)
-    let bBegin = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, 72u64, binding, version)
-    let aCancel = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL, 71u64, binding, version)
-    let bEnd = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_END, 72u64, binding, version)
-    @Assert(window.dispatchPointerEventForTest(aBegin).didApply, true)
-    @Assert(window.dispatchPointerEventForTest(bBegin).didApply, true)
-    @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL), 1)
-    let _ = window.dispatchPointerEventForTest(aCancel)
-    @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL), 1)
-    @Assert(window.dispatchPointerEventForTest(bEnd).didApply, true)
-    @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_END), 1)
-    let _ = window.dispatchPointerEventForTest(aCancel)
-    @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL), 1)
-    window.close()
+            let aBegin = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, 71u64, binding, version)
+            let bBegin = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, 72u64, binding, version)
+            let aCancel = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL, 71u64, binding, version)
+            let bEnd = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_END, 72u64, binding, version)
+            @Assert(window.dispatchPointerEventForTest(aBegin).didApply, true)
+            @Assert(window.dispatchPointerEventForTest(bBegin).didApply, true)
+            @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL), 1)
+            let _ = window.dispatchPointerEventForTest(aCancel)
+            @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL), 1)
+            @Assert(window.dispatchPointerEventForTest(bEnd).didApply, true)
+            @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_END), 1)
+            let _ = window.dispatchPointerEventForTest(aCancel)
+            @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL), 1)
+            window.close()
+        } finally {
+            let _ = budget.finishScheduling()
+        }
+    })
 }
 
 @Test
 func acceptedBindingAbaRejectsOldPointerBeforeController(): Unit {
-    let controller = GestureTerminalController()
-    let window = CjguiComposableUiWindow(controller)
-    @Assert(window.start(), true)
-    @Assert(window.refresh(), true)
-    let firstVersion = window.windowProgress().acceptedSceneVersion
-    let firstEpoch = window.acceptedBindingEpochForTest(801)
-    @Assert(firstEpoch != 0u64, true)
-    controller.invalidDuplicate = true
-    controller.fieldId = "REJECTED"
-    controller.revision += 1
-    let _ = window.refresh()
-    @Assert(window.acceptedBindingEpochForTest(801), firstEpoch)
-    controller.invalidDuplicate = false
-    controller.fieldId = "B"
-    controller.revision += 1
-    @Assert(window.refresh(), true)
-    let secondEpoch = window.acceptedBindingEpochForTest(801)
-    @Assert(secondEpoch != firstEpoch, true)
-    controller.fieldId = "A"
-    controller.revision += 1
-    @Assert(window.refresh(), true)
-    let restoredEpoch = window.acceptedBindingEpochForTest(801)
-    @Assert(restoredEpoch != firstEpoch && restoredEpoch != secondEpoch, true)
+    // 同上：经共享 owner fixture 提供主循环服务；本测试含被拒候选后的再投影，
+    // 按 translation 系既有协议接 owner turn budget 显式推进保留候选。
+    cjguiMacosOwnerTestOrDirect({ =>
+        let controller = GestureTerminalController()
+        let window = CjguiComposableUiWindow(controller)
+        let budget = CjguiOwnerTurnBudget()
+        try {
+            window.useOwnerTurnBudget(budget)
+            @Assert(window.start(), true)
+            @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
+            let firstVersion = window.windowProgress().acceptedSceneVersion
+            let firstEpoch = window.acceptedBindingEpochForTest(801)
+            @Assert(firstEpoch != 0u64, true)
+            controller.invalidDuplicate = true
+            controller.fieldId = "REJECTED"
+            controller.revision += 1
+            let _ = window.refresh()
+            @Assert(window.acceptedBindingEpochForTest(801), firstEpoch)
+            controller.invalidDuplicate = false
+            controller.fieldId = "B"
+            controller.revision += 1
+            @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
+            let secondEpoch = window.acceptedBindingEpochForTest(801)
+            @Assert(secondEpoch != firstEpoch, true)
+            controller.fieldId = "A"
+            controller.revision += 1
+            @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
+            let restoredEpoch = window.acceptedBindingEpochForTest(801)
+            @Assert(restoredEpoch != firstEpoch && restoredEpoch != secondEpoch, true)
 
-    let stale = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, 73u64,
-        firstEpoch, firstVersion)
-    @Assert(window.dispatchPointerEventForTest(stale).didApply, false)
-    @Assert(controller.phases.size, 0)
-    window.close()
+            let stale = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, 73u64,
+                firstEpoch, firstVersion)
+            @Assert(window.dispatchPointerEventForTest(stale).didApply, false)
+            @Assert(controller.phases.size, 0)
+            window.close()
+        } finally {
+            let _ = budget.finishScheduling()
+        }
+    })
 }
 
 @Test
 func acceptedBindingEpochSurvivesSameBindingGeometryChange(): Unit {
-    let controller = GestureTerminalController()
-    let window = CjguiComposableUiWindow(controller)
-    @Assert(window.start(), true)
-    @Assert(window.refresh(), true)
-    let initialVersion = window.windowProgress().acceptedSceneVersion
-    let bindingEpoch = window.acceptedBindingEpochForTest(801)
-    @Assert(bindingEpoch != 0u64, true)
+    // 同上：经共享 owner fixture 提供主循环服务，接 owner turn budget。
+    cjguiMacosOwnerTestOrDirect({ =>
+        let controller = GestureTerminalController()
+        let window = CjguiComposableUiWindow(controller)
+        let budget = CjguiOwnerTurnBudget()
+        try {
+            window.useOwnerTurnBudget(budget)
+            @Assert(window.start(), true)
+            @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
+            let initialVersion = window.windowProgress().acceptedSceneVersion
+            let bindingEpoch = window.acceptedBindingEpochForTest(801)
+            @Assert(bindingEpoch != 0u64, true)
 
-    controller.targetOffsetY = 12
-    controller.revision += 1
-    @Assert(window.refresh(), true)
-    @Assert(window.windowProgress().acceptedSceneVersion > initialVersion, true)
-    @Assert(window.acceptedBindingEpochForTest(801), bindingEpoch)
-    window.close()
+            controller.targetOffsetY = 12
+            controller.revision += 1
+            @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
+            @Assert(window.windowProgress().acceptedSceneVersion > initialVersion, true)
+            @Assert(window.acceptedBindingEpochForTest(801), bindingEpoch)
+            window.close()
+        } finally {
+            let _ = budget.finishScheduling()
+        }
+    })
 }

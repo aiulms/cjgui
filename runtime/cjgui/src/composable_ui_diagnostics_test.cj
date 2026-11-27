@@ -37,6 +37,35 @@ func diagnosticsWorkloadAttemptCurrentCountsAndReopen(): Unit {
     window.close()
 }
 
+@Test
+func windowTitleRuntimeUpdateAndNamedFailures(): Unit {
+    let owner = DiagnosticAcceptedController()
+    let window = CjguiComposableUiWindow(owner)
+    let startup = window.windowTitle()
+    // Before the window is open the public update is a named failure and the
+    // framework keeps the title it already holds.
+    @Assert(window.isOpen(), false)
+    @Assert(window.setWindowTitle("before-start"), false)
+    @Assert(window.windowTitle(), startup)
+    @Assert(window.start(), true)
+    @Assert(window.isOpen(), true)
+    @Assert(window.windowTitle(), startup)
+    // An empty title is refused even while the window is open.
+    @Assert(window.setWindowTitle(""), false)
+    @Assert(window.windowTitle(), startup)
+    // A runtime update on the open window succeeds and becomes the held title.
+    @Assert(window.setWindowTitle("运行期标题"), true)
+    @Assert(window.windowTitle(), "运行期标题")
+    // A second runtime update replaces the held title without changing identity.
+    @Assert(window.setWindowTitle("运行期标题二"), true)
+    @Assert(window.windowTitle(), "运行期标题二")
+    // The after-close named failure (isWindowOpen=false / invalid session) is
+    // exercised by the real out-of-package consumer chain: the Mac testing stub
+    // cannot complete the native present/destroy settlement a real close needs
+    // (the cross-platform close test is gated to non-Mac for the same reason).
+    window.close()
+}
+
 private class DiagnosticAcceptedController <: CjguiComposableUiController {
     var revision: Int64 = 1
     var showSelected: Bool = true

@@ -15,6 +15,7 @@
 package cjgui
 
 import std.collection.*
+import std.overflow.*
 
 /// Shared geometry and content of one grid. Column widths are RESOLVED once by the
 /// caller; a cell never measures itself into the layout.
@@ -61,6 +62,30 @@ public class CjguiGridSpec {
 
     public func headerRuleNodeId(gridNodeId: Int64): Int64 {
         return gridNodeId + 1 + Int64(this.rows.size) * this.rowStride()
+    }
+
+    /// Inclusive manual-ID interval (first, last) covering the grid root,
+    /// rows, cells and rules. Keep other scene nodes outside it. Empty grids
+    /// reserve just the base. Recompute when the spec's shape changes.
+    /// None means the interval cannot fit below the scoped-ID boundary.
+    public func reservedNodeIdRange(gridNodeId: Int64): ?(Int64, Int64) {
+        let scopedStart = CJGUI_COMPOSABLE_UI_FIRST_SCOPED_NODE_ID
+        if (gridNodeId < 0 || gridNodeId >= scopedStart) { return None }
+        let rowCount = Int64(rows.size)
+        if (rowCount == 0) { return Some((gridNodeId, gridNodeId)) }
+        let columnsCount = Int64(columns.size)
+        if (columnsCount > (Int64.Max - 2) / 2) { return None }
+        let stride = rowStride()
+        // Without the header rule, the last emitted node is the last cell
+        // (or the last row container when there are no columns).
+        let rowOffset = if (headerRule) { rowCount } else { rowCount - 1 }
+        let cellOffset = if (!headerRule && columnsCount > 0) { 2 * columnsCount - 1 } else { 0 }
+        let offset = rowOffset.saturatingMul(stride).saturatingAdd(1 + cellOffset)
+        if (offset >= scopedStart - gridNodeId) { return None }
+        let last = if (headerRule) { headerRuleNodeId(gridNodeId) }
+            else if (columnsCount == 0) { rowNodeId(gridNodeId, rowCount - 1) }
+            else { cellNodeId(gridNodeId, rowCount - 1, columnsCount - 1) }
+        return Some((gridNodeId, last))
     }
 }
 

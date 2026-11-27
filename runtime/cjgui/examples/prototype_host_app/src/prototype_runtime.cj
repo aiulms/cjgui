@@ -6,6 +6,7 @@ import std.collection.*
 import std.convert.*
 import std.env.*
 import std.fs.*
+import std.unicode.*
 
 // ——— 路径与项目定位 ———
 
@@ -38,12 +39,13 @@ func prototypeProjectPathFromArguments(args: Array<String>): (String, String) {
             index += 1
         } else if (args[index] == "--self-check") {
             index += 1
-        } else if (args[index] == "--minimal" || args[index] == "--no-connection" ||
-            args[index] == "--diagnose-window" || args[index] == "--observe-layout" ||
-            args[index] == "--split-demo" || args[index] == "--measure") {
+        } else if (args[index] ==
+            "--multiwindow" || args[index] == "--minimal" || args[index] == "--no-connection" || args[index] ==
+            "--diagnose-window" || args[index] == "--observe-layout" || args[index] == "--split-demo" || args[index] ==
+            "--measure" || args[index] == "--tail-demo") {
             index += 1
         } else if ((args[index] == "--work-session" || args[index] == "--clip-probe" ||
-            args[index] == "--split-demo-axis") && index + 1 < args.size) {
+            args[index] == "--split-demo-axis" || args[index] == "--project-store") && index + 1 < args.size) {
             workSessionPath = args[index + 1]
             index += 2
         } else {
@@ -98,15 +100,18 @@ class PrototypeSessionPayload {
     let query: String
     let columns: Int64
     let dark: Bool
+    let createdKeys: ArrayList<String>
 
     init(objects: ArrayList<PrototypeObjectSnapshot>, declaration: ArrayList<PrototypeFieldIdentity>,
-        selectedKey: String, query: String, columns: Int64, dark: Bool) {
+        selectedKey: String, query: String, columns: Int64, dark: Bool,
+        createdKeys!: ArrayList<String> = ArrayList<String>()) {
         this.objects = objects
         this.declaration = declaration
         this.selectedKey = selectedKey
         this.query = query
         this.columns = columns
         this.dark = dark
+        this.createdKeys = createdKeys
     }
 }
 
@@ -158,6 +163,15 @@ func prototypeSessionPayload(session: PrototypeSession): String {
     builder.append("\"columns\":${session.domain.columnCount()},")
     builder.append("\"dark\":")
     builder.append(if (session.dark) { "true" } else { "false" })
+    let created = session.domain.createdRecordKeys()
+    if (!created.isEmpty()) {
+        builder.append(",\"createdKeys\":[")
+        for (index in 0..created.size) {
+            if (index > 0) { builder.append(",") }
+            builder.append("\"${prototypeJsonEscape(created[index])}\"")
+        }
+        builder.append("]")
+    }
     builder.append(",\"objects\":[")
     var firstObject = true
     var index: Int64 = 0
@@ -388,13 +402,42 @@ func prototypeParseSessionPayload(project: PrototypeProject, domain: PrototypePr
     if (objectsJson.kind != PrototypeJson.KIND_ARRAY) {
         return PrototypeSessionParse.refuse("session_objects_invalid")
     }
-    let expectedKeys = prototypeObjectKeys(domain)
+    let expectedKeys = if (project.recordSet.allowCreate) {
+        let keys = ArrayList<String>()
+        for (record in project.recordSet.records) { keys.add(record.key) }
+        keys
+    } else { prototypeObjectKeys(domain) }
+    let created = ArrayList<String>()
+    let keys = HashSet<String>()
+    for (key in expectedKeys) { let _ = keys.add(key) }
+    if (let Some(value) <- parsed.field("createdKeys")) {
+        if (!project.recordSet.allowCreate || value.kind != PrototypeJson.KIND_ARRAY ||
+            value.items.size + expectedKeys.size > PROTOTYPE_RECORD_LIMIT) {
+            return PrototypeSessionParse.refuse("session_created_keys_invalid")
+        }
+        for (item in value.items) {
+            let key = prototypeOptionText(Some(item))
+            if (key.trim().isEmpty() || !keys.add(key)) {
+                return PrototypeSessionParse.refuse("session_created_key_invalid:${key}")
+            }
+            created.add(key)
+            expectedKeys.add(key)
+        }
+    }
+    if (expectedKeys.isEmpty() && project.recordSet.allowCreate) {
+        expectedKeys.add("active")
+        let _ = keys.add("active")
+    }
     if (objectsJson.items.size != expectedKeys.size) {
         return PrototypeSessionParse.refuse("session_object_set_mismatch")
     }
     let payloads = ArrayList<PrototypeObjectSnapshot>()
+    let seen = HashSet<String>()
     for (entry in objectsJson.items) {
         let key = prototypeFieldText(entry, "key")
+        if (!keys.contains(key) || !seen.add(key)) {
+            return PrototypeSessionParse.refuse("session_object_key_mismatch:${key}")
+        }
         let drafts = match (prototypeStringMap(entry.field("draft"))) {
             case Some(value) => value
             case None => return PrototypeSessionParse.refuse("session_draft_invalid:${key}")
@@ -426,9 +469,17 @@ func prototypeParseSessionPayload(project: PrototypeProject, domain: PrototypePr
         }
         payloads.add(PrototypeObjectSnapshot(key, drafts, applied, versions, draftVersion, appliedVersion))
     }
+    let selected = prototypeFieldText(parsed, "selected")
+    let columns = prototypeFieldIntOr(parsed, "columns", 3)
+    if ((!selected.isEmpty() && !keys.contains(selected)) || (!created.isEmpty() && selected.isEmpty())) {
+        return PrototypeSessionParse.refuse("session_selected_key_invalid")
+    }
+    if (!created.isEmpty() && (columns < 2 || columns > 4)) {
+        return PrototypeSessionParse.refuse("session_columns_invalid")
+    }
     return PrototypeSessionParse.accept(PrototypeSessionPayload(payloads, declaration,
-        prototypeFieldText(parsed, "selected"), prototypeFieldText(parsed, "query"),
-        prototypeFieldIntOr(parsed, "columns", 3), prototypeFieldBoolOr(parsed, "dark", false)))
+        selected, prototypeFieldText(parsed, "query"), columns, prototypeFieldBoolOr(parsed, "dark", false),
+        createdKeys: created))
 }
 
 /// 恢复会话：载荷已由 `prototypeParseSessionPayload` 完整校验，这里只做整体发布。

@@ -487,24 +487,7 @@ public class CjguiRuleSetGeneratedRegion <: CjguiGeneratedUiRegionBinding &
     }
 
     public func actionAvailability(actionName: String): CjguiSharedAvailability {
-        if (actionName == "SET_DETAIL_LAYOUT_STANDARD" || actionName == "SET_DETAIL_LAYOUT_COMPACT") {
-            return CjguiSharedAvailability.allowed(CjguiRuleSetEditingDomain.ruleSetResourceId, domain.version())
-        }
-        if (actionName != "APPLY_DRAFT" && actionName != "CANCEL_DRAFT" &&
-            actionName != CjguiRetentionIntegerEditComposite.STEP_DOWN_ACTION &&
-            actionName != CjguiRetentionIntegerEditComposite.STEP_UP_ACTION) {
-            return CjguiSharedAvailability.unknown()
-        }
-        let recordId = domain.selectedRecordId()
-        if (recordId < 0) {
-            return CjguiSharedAvailability.blocked("rule_not_selected", recordId, domain.version())
-        }
-        if (actionName == "APPLY_DRAFT" && !domain.formSnapshot().canApply) {
-            let status = domain.formSnapshot().statusMessage
-            let reason = if (status.size > 0) { status } else { "rule_apply_blocked" }
-            return CjguiSharedAvailability.blocked(reason, recordId, domain.version())
-        }
-        return CjguiSharedAvailability.allowed(recordId, domain.version())
+        return actionAvailability(actionName, "")
     }
 
     public func executeAction(actionName: String, nodeKey: String): CjguiGeneratedUiActionResult {
@@ -607,105 +590,58 @@ public class CjguiRuleSetGeneratedRegion <: CjguiGeneratedUiRegionBinding &
         }
     }
 
-    public func actionAvailability(actionName: String, instanceKey: String): CjguiSharedAvailability {
-        if (actionName == "SET_DETAIL_LAYOUT_STANDARD" || actionName == "SET_DETAIL_LAYOUT_COMPACT") {
-            return CjguiSharedAvailability.allowed(CjguiRuleSetEditingDomain.ruleSetResourceId, domain.version())
-        }
-        if (actionName != "APPLY_DRAFT" && actionName != "CANCEL_DRAFT" &&
-            actionName != CjguiRetentionIntegerEditComposite.STEP_DOWN_ACTION &&
-            actionName != CjguiRetentionIntegerEditComposite.STEP_UP_ACTION) {
-            return CjguiSharedAvailability.unknown()
-        }
-        let snapshot = match (instanceSnapshot(instanceKey)) {
-            case Some(value) => value
-            case None => return CjguiSharedAvailability.blocked("owner_unknown", -1, domain.version())
-        }
-        let owner = ownerForInstanceKey(instanceKey)
-        if (actionName == "APPLY_DRAFT") {
-            // The SAME conditions the owner's apply transaction enforces,
-            // evaluated against the SAME declared descriptors the draft
-            // validator uses: an out-of-bounds or missing draft is refused
-            // with invalid_draft, and a clean draft has nothing to apply. The
-            // enabled state never promises a write the owner will refuse.
-            let draftIssue = draftValidationIssueForSnapshot(snapshot)
-            if (draftIssue.size > 0) {
-                return CjguiSharedAvailability.blocked(draftIssue, owner, snapshot.contextVersion)
-            }
-            if (!snapshot.canApply) {
-                let status = snapshot.statusMessage
-                let reason = if (status.size > 0) { status } else { "rule_apply_blocked" }
-                return CjguiSharedAvailability.blocked(reason, owner, snapshot.contextVersion)
-            }
-        }
-        return CjguiSharedAvailability.allowed(owner, snapshot.contextVersion)
+    private func isRecordAction(actionName: String): Bool {
+        return actionName == "APPLY_DRAFT" || actionName == "CANCEL_DRAFT" ||
+            actionName == CjguiRetentionIntegerEditComposite.STEP_DOWN_ACTION ||
+            actionName == CjguiRetentionIntegerEditComposite.STEP_UP_ACTION
     }
 
-    /// Evaluates the owner's declared draft rules (required text, INTEGER
-    /// bounds, declared length) against one owner's own snapshot. The
-    /// descriptors are the same `formBinding()` entries `validateDraftUnlocked`
-    /// enforces; this is a read, the owner still re-checks inside its
-    /// transaction.
-    private func draftValidationIssueForSnapshot(snapshot: CjguiSharedFormSnapshot): String {
-        let descriptors = domain.formBinding().allFields()
-        for (field in snapshot.allFields()) {
-            if (field.appliedValue.valueType == "BOOLEAN") {
-                continue
-            }
-            var declared: ?CjguiSharedFormFieldDescriptor = None
-            for (descriptor in descriptors) {
-                if (descriptor.fieldId == field.fieldId) {
-                    declared = Some(descriptor)
-                    break
-                }
-            }
-            let text = field.draftText
-            if (text.size == 0) {
-                if (declared.isSome() && declared.getOrThrow().required) {
-                    return "${field.fieldId}_required"
-                }
-                continue
-            }
-            if (declared.isNone()) {
-                continue
-            }
-            let descriptor = declared.getOrThrow()
-            if (descriptor.editorKind == "INTEGER") {
-                if (let Some(value) <- Int64.tryParse(text)) {
-                    if (descriptor.minimum != 0 || descriptor.maximum != 0) {
-                        if (value < descriptor.minimum || value > descriptor.maximum) {
-                            return "${field.fieldId}_out_of_range"
-                        }
-                    }
-                } else {
-                    return "${field.fieldId}_invalid"
-                }
-            }
-            if (descriptor.editorKind == "TEXT" && descriptor.maximumLength > 0) {
-                if (text.toRuneArray().size > descriptor.maximumLength) {
-                    return "${field.fieldId}_too_long"
-                }
-            }
+    private func isDetailLayoutAction(actionName: String): Bool {
+        return actionName == "SET_DETAIL_LAYOUT_STANDARD" || actionName == "SET_DETAIL_LAYOUT_COMPACT"
+    }
+
+    private func actionAvailabilityFromState(actionName: String, apply: CjguiSharedAvailability): CjguiSharedAvailability {
+        if (isDetailLayoutAction(actionName)) {
+            return CjguiSharedAvailability.allowed(CjguiRuleSetEditingDomain.ruleSetResourceId, apply.stateVersion)
         }
-        return ""
+        if (actionName == "APPLY_DRAFT") { return apply }
+        if (isRecordAction(actionName)) {
+            return CjguiSharedAvailability.allowed(apply.ownerResourceId, apply.stateVersion)
+        }
+        return CjguiSharedAvailability.unknown()
+    }
+
+    public func actionAvailability(actionName: String, instanceKey: String): CjguiSharedAvailability {
+        if (isDetailLayoutAction(actionName)) {
+            return CjguiSharedAvailability.allowed(CjguiRuleSetEditingDomain.ruleSetResourceId, domain.version())
+        }
+        if (!isRecordAction(actionName)) { return CjguiSharedAvailability.unknown() }
+        let owner = ownerForInstanceKey(instanceKey)
+        return match (domain.formStateForRecord(owner)) {
+            case Some((_, apply)) => actionAvailabilityFromState(actionName, apply)
+            case None => CjguiSharedAvailability.blocked(
+                if (instanceKey.size == 0) { "rule_not_selected" } else { "owner_unknown" }, -1, domain.version())
+        }
     }
 
     public func formFeedback(instanceKey: String): ?CjguiGeneratedUiFormFeedback {
-        let owner = ownerForInstanceKey(instanceKey)
-        let snapshot = match (instanceSnapshot(instanceKey)) {
-            case Some(value) => value
-            case None => return None
+        return recordFormFeedback(ownerForInstanceKey(instanceKey))
+    }
+
+    private func recordFormFeedback(owner: Int64): ?CjguiGeneratedUiFormFeedback {
+        if (let Some((snapshot, apply)) <- domain.formStateForRecord(owner)) {
+            let binding = domain.formBinding()
+            let fieldStates = HashMap<String, CjguiSharedAvailability>()
+            for (field in binding.allFields()) {
+                fieldStates.add(field.fieldId, CjguiSharedAvailability.allowed(owner, snapshot.contextVersion))
+            }
+            let actionStates = HashMap<String, CjguiSharedAvailability>()
+            for (action in domain.actionDescriptors()) {
+                actionStates.add(action.name, actionAvailabilityFromState(action.name, apply))
+            }
+            return Some(CjguiGeneratedUiFormFeedback(snapshot, binding, owner, fieldStates, actionStates))
         }
-        // ONE snapshot of THIS owner answers every fact the card shows.
-        let fieldStates = HashMap<String, CjguiSharedAvailability>()
-        for (field in domain.formBinding().allFields()) {
-            fieldStates.add(field.fieldId, fieldAvailability(field.fieldId, instanceKey))
-        }
-        let actionStates = HashMap<String, CjguiSharedAvailability>()
-        for (action in domain.actionDescriptors()) {
-            actionStates.add(action.name, actionAvailability(action.name, instanceKey))
-        }
-        return Some(CjguiGeneratedUiFormFeedback(snapshot, domain.formBinding(), owner,
-            fieldStates, actionStates))
+        return None
     }
 
     /// Instance action with the ORIGINAL accepted owner target and generation.
@@ -811,7 +747,8 @@ public class CjguiRuleSetGeneratedRegion <: CjguiGeneratedUiRegionBinding &
         }
     }
     public func capabilitiesPayload(): String {
-        return CjguiUiDocumentHistoryAccess.capabilitiesPayload(CjguiGeneratedUiEncoding.describe(catalog))
+        return CjguiUiDocumentHistoryAccess.capabilitiesPayload(
+            CjguiGeneratedUiEncoding.describe(catalog, runtimeCompositions: true))
     }
     public func acceptedUiDocumentVersion(): Int64 { return acceptedStructureVersion() }
     public func attachUiDocumentWorkspace(workspace: CjguiUiDocumentWorkspace): String {
@@ -847,90 +784,55 @@ public class CjguiRuleSetGeneratedRegion <: CjguiGeneratedUiRegionBinding &
         }
     }
 
-    /// Live field projections from the same shared form binding the
-    /// handwritten form uses: draft text, applied value, validation, focus and
-    /// selection. Hex encoding keeps arbitrary text on one protocol line.
-    /// ONE owner's field projection from that owner's OWN draft facts: the same
-    /// projection the selected record publishes, built without changing the
-    /// selection, the focused field or the business version. An unknown or
-    /// deleted owner stays empty (the transport turns that into a named refusal)
-    /// and is never answered with another record's fields.
-    private func fieldsPayloadForProjectedOwner(ownerResourceId: Int64): String {
+    /// Business facts come from one record snapshot. Focus belongs to the
+    /// matching accepted node, and layout actions belong to the rule set.
+    private func recordFieldsPayload(ownerResourceId: Int64, instanceKey!: String = "",
+        includeHandwritten!: Bool = false): String {
         if (ownerResourceId < 0) { return "" }
-        let form = match (domain.formSnapshotForRecord(ownerResourceId)) {
-            case Some(snapshot) => snapshot
+        let feedback = match (recordFormFeedback(ownerResourceId)) {
+            case Some(value) => value
             case None => return ""
         }
+        let focus = cjguiGeneratedUiFieldFocus(attachedWindow, holder,
+            instanceKey: instanceKey, ownerResourceId: ownerResourceId,
+            includeHandwritten: instanceKey.isEmpty() || includeHandwritten)
         fieldsSerializationsValue += 1
-        let builder = StringBuilder()
-        // The published field order is the catalog's own order, derived from the
-        // application form binding - not a second hand-written list.
-        for (fieldId in catalog.fieldIds()) {
-            let resourceId = resourceIdForField(fieldId)
-            if (resourceId < 0) { continue }
-            let field = form.fieldForResourceId(resourceId)
-            // One encoding for every value kind, from the shared definition:
-            // a boolean published through `stringValue` was empty to an
-            // external reader even when the business value was set.
-            builder.append("FIELD ${fieldId} ${resourceId} DRAFT_HEX ${hexEncode(field.draftText)} " +
-                "APPLIED_HEX ${hexEncode(field.appliedValue.displayText())} " +
-                "ERROR ${if (field.validationError.size > 0) { field.validationError } else { "none" }} " +
-                "FOCUS ${if (field.isFocused) { 1 } else { 0 }} " +
-                "SELECTION ${field.selectionStart} ${field.selectionEnd} " +
-                "VERSION ${field.draftFieldVersion}\n")
-        }
-        builder.append("END")
-        return builder.toString()
+        return cjguiGeneratedUiFormFeedbackPayload(catalog, feedback, focus,
+            includeAction: { name => isRecordAction(name) })
     }
 
-    /// The SAME projection for ONE accepted generated instance. The accepted
-    /// instance table (not a provider map) decides whether the key exists and
-    /// which owner it binds; an unknown, retired or differently-owned instance
-    /// is refused here rather than answered with the unscoped record.
     public func fieldsPayload(instanceKey: String): String {
-        if (instanceKey.isEmpty() || !holder.isAcceptedCompositeInstanceKey(instanceKey)) {
-            return ""
+        return synchronized(lock) {
+            recordFieldsPayload(holder.compositeOwnerTargetForInstance(instanceKey), instanceKey: instanceKey)
         }
-        return fieldsPayloadForProjectedOwner(holder.compositeOwnerTargetForInstance(instanceKey))
     }
 
-    /// The same projection addressed by the instance's accepted owner id. The
-    /// holder must bind exactly ONE accepted instance to this owner; ambiguous
-    /// or unbound owners stay empty.
+    public func fieldsPayload(instanceKey: String, authorizedOwner!: Int64): String {
+        return synchronized(lock) {
+            if (holder.compositeOwnerTargetForInstance(instanceKey) != authorizedOwner) { return "" }
+            recordFieldsPayload(authorizedOwner, instanceKey: instanceKey)
+        }
+    }
+
     public func fieldsPayloadForOwner(ownerResourceId: Int64): String {
-        if (ownerResourceId < 0) {
-            return ""
-        }
-        if (holder.compositeInstanceKeyForOwnerTarget(ownerResourceId).isEmpty()) {
-            return ""
-        }
-        return fieldsPayloadForProjectedOwner(ownerResourceId)
+        return readFieldsForOwner(ownerResourceId)[0]
     }
 
-    /// Accepted owner target bound to one instance key, or -1 when the key has
-    /// no accepted composite element. The transport uses it to authorize a
-    /// per-instance read; an unscoped answer never stands in for it.
-    public func instanceOwnerResourceId(instanceKey: String): Int64 {
-        if (instanceKey.isEmpty()) {
-            return -1
+    public func readFieldsForOwner(ownerResourceId: Int64): (String, Bool) {
+        return synchronized(lock) {
+            if (ownerResourceId < 0) { return ("", false) }
+            let (key, ambiguous) = holder.compositeInstanceMatchForOwnerTarget(ownerResourceId)
+            if (key.isEmpty()) { return ("", ambiguous) }
+            (recordFieldsPayload(ownerResourceId, instanceKey: key, includeHandwritten: true), false)
         }
-        return holder.compositeOwnerTargetForInstance(instanceKey)
+    }
+
+    public func instanceOwnerResourceId(instanceKey: String): Int64 {
+        return synchronized(lock) { holder.compositeOwnerTargetForInstance(instanceKey) }
     }
 
     public func fieldsPayload(): String {
-        return fieldsPayloadForProjectedOwner(domain.selectedRecordId())
-    }
-
-    private func hexEncode(text: String): String {
-        if (text.size == 0) { return "-" }
-        let digits = "0123456789ABCDEF"
-        let builder = StringBuilder()
-        for (byte in text.toArray()) {
-            let value = Int64(byte)
-            builder.append(digits[(value / 16)..(value / 16 + 1)])
-            builder.append(digits[(value % 16)..(value % 16 + 1)])
-        }
-        return builder.toString()
+        return synchronized(lock) { recordFieldsPayload(domain.selectedRecordId()) }
     }
 
     /// Registers the controller's public collection declaration in THIS
@@ -1110,7 +1012,7 @@ public class CjguiRuleSetGeneratedRegion <: CjguiGeneratedUiRegionBinding &
         return synchronized(lock) {
             let source = observationSource()
             let _ = tracker.observeSource(source)
-            return cjguiGeneratedUiSnapshotPayload(tracker, source, fieldsPayload(),
+            return cjguiGeneratedUiSnapshotPayload(tracker, source, recordFieldsPayload(domain.selectedRecordId()),
                 acceptedStructurePayload(), acceptedInstancesPayload(),
                 stylesPayload: CjguiGeneratedUiEncoding.stylesPayload(catalog))
         }
@@ -1156,7 +1058,7 @@ public class CjguiRuleSetGeneratedRegion <: CjguiGeneratedUiRegionBinding &
                 return cjguiGeneratedUiSectionPayload(tracker, section, expectedCursor, "")
             }
             let payload = if (section == "FIELDS") {
-                fieldsPayload()
+                recordFieldsPayload(domain.selectedRecordId())
             } else if (section == "STRUCTURE") {
                 acceptedStructurePayload()
             } else if (section == "INSTANCES") {

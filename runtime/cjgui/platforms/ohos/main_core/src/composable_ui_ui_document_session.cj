@@ -70,6 +70,13 @@ public class CjguiUiDocumentTicket {
 
 public interface CjguiUiDocumentSurface {
     func acceptedUiDocument(): CjguiGeneratedUiAcceptedDocument
+    /// Optional cheap revision check for an enabled history's ordinary turn.
+    /// Actions still compare a full accepted version/digest fact before submit.
+    func acceptedUiDocumentVersion(): Int64 { return acceptedUiDocument().version }
+    /// Empty means no mount conflict. Custom legacy surfaces can keep their
+    /// local workflow without publishing an external history provider.
+    func attachUiDocumentWorkspace(workspace: CjguiUiDocumentWorkspace): String { return "" }
+    func detachUiDocumentWorkspace(workspace: CjguiUiDocumentWorkspace): Unit {}
     func submitUiDocument(candidate: String, expectedVersion: Int64): CjguiUiDocumentSubmit
     /// A read-only ticket observation. The default reports UNKNOWN, which the
     /// session treats as still pending - never as success. Production regions
@@ -87,6 +94,7 @@ public interface CjguiUiDocumentSurface {
 }
 
 extend CjguiGeneratedUiWindowRegion <: CjguiUiDocumentSurface {
+    public func acceptedUiDocumentVersion(): Int64 { return acceptedStructureVersion() }
     public func submitUiDocument(candidate: String, expectedVersion: Int64): CjguiUiDocumentSubmit {
         let submitted = submitStructure(candidate, expectedVersion)
         return CjguiUiDocumentSubmit(submitted.candidateAccepted, submitted.reason, submitted.candidateToken)
@@ -177,10 +185,11 @@ public class CjguiUiDocumentSessionState {
     public let lastResult: String
     public let unsaved: Bool
     public let preview: ?CjguiUiDocumentPreview
+    public let history: ?CjguiUiDocumentHistoryState
 
     public init(path: String, savedDigest: String, savedBaseline: Int64, acceptedVersion: Int64, acceptedDigest: String,
         mode: String, token: Int64, ticketState: String, ticketReason: String, lastResult: String, unsaved: Bool,
-        preview: ?CjguiUiDocumentPreview) {
+        preview: ?CjguiUiDocumentPreview, history!: ?CjguiUiDocumentHistoryState = None) {
         this.path = path
         this.savedDigest = savedDigest
         this.savedBaseline = savedBaseline
@@ -193,6 +202,7 @@ public class CjguiUiDocumentSessionState {
         this.lastResult = lastResult
         this.unsaved = unsaved
         this.preview = preview
+        this.history = history
     }
 }
 
@@ -742,7 +752,7 @@ public func cjguiUiDocumentDiffLines(acceptedText: String, fileText: String): Ar
     return lines
 }
 
-private func uiDocDiffHasChanges(lines: ArrayList<String>): Bool {
+internal func uiDocDiffHasChanges(lines: ArrayList<String>): Bool {
     for (line in lines) {
         if (!line.startsWith("节点数 ") && !line.startsWith("保留定义 ")) {
             return true
@@ -899,14 +909,166 @@ public class CjguiGeneratedUiDocumentSession {
     // Provenance of the existing submitted operation, not another ticket or
     // lifecycle state machine. Close and ordinary turns publish the SAME fact.
     private var submittedFromStartup: Bool = false
+    private let historyValue: ?CjguiUiDocumentHistory
+    private var submittedHistoryActionValue: String = ""
+    private var submittedHistoryEpochValue: Int64 = 0
+    private var submittedHistoryTargetValue: Int64 = -1
     private var lastStartupResult = CjguiUiDocumentSessionResult(false, "ui_document_no_submission", startup: true)
     private var boundSurfaceIdValue: Int64 = 0
     private var lastResultValue: String = "尚未操作界面文件"
     private var lastFinish: CjguiUiDocumentSessionResult = CjguiUiDocumentSessionResult(false,
         "ui_document_no_submission", detail: "尚未提交界面载入")
 
-    public init(path!: String = "") {
+    public init(path!: String = "", historyPolicy!: ?CjguiUiDocumentHistoryPolicy = None) {
         this.pathValue = path
+        this.historyValue = match (historyPolicy) {
+            case Some(policy) => Some(CjguiUiDocumentHistory(policy))
+            case None => None
+        }
+    }
+
+    public func historyEnabled(): Bool { return historyValue.isSome() }
+
+    private func observeHistoryTurn(surface: CjguiUiDocumentSurface): Unit {
+        let check = synchronized(lock) {
+            match (historyValue) {
+                case Some(history) => !history.closed && modeValue != "submitted" &&
+                    history.headVersion != surface.acceptedUiDocumentVersion()
+                case None => false
+            }
+        }
+        if (!check) { return }
+        let accepted = surface.acceptedUiDocument()
+        synchronized(lock) {
+            if (modeValue != "submitted") {
+                if (let Some(history) <- historyValue) { history.observe(accepted) }
+            }
+        }
+    }
+
+    public func historyState(surface: CjguiUiDocumentSurface): CjguiUiDocumentHistoryState {
+        if (!bindSurface(surface)) {
+            return CjguiUiDocumentHistoryState(false, undoReason: "ui_document_surface_mismatch",
+                redoReason: "ui_document_surface_mismatch")
+        }
+        if (historyValue.isNone()) {
+            return CjguiUiDocumentHistoryState(false, surfaceIdentity: surface.uiDocumentSurfaceIdentity())
+        }
+        return stateFor(surface).history.getOrThrow()
+    }
+
+    /// An explicit session boundary. It does not save, apply or change the UI.
+    public func resetHistory(surface: CjguiUiDocumentSurface, expectedVersion: Int64,
+        expectedDigest: String): CjguiUiDocumentSessionResult {
+        if (!bindSurface(surface)) { return surfaceMismatch() }
+        let accepted = surface.acceptedUiDocument()
+        return synchronized(lock) {
+            if (modeValue != "idle") { return CjguiUiDocumentSessionResult(false, "ui_document_operation_pending") }
+            let history = match (historyValue) {
+                case Some(value) => value
+                case None => return CjguiUiDocumentSessionResult(false, "ui_document_history_disabled")
+            }
+            if (history.closed) { return CjguiUiDocumentSessionResult(false, "ui_document_history_closed") }
+            if (accepted.version != expectedVersion || accepted.digest != expectedDigest) {
+                return CjguiUiDocumentSessionResult(false, "ui_document_history_baseline_changed")
+            }
+            history.reset(accepted, "ui_document_history_rebased")
+            return CjguiUiDocumentSessionResult(true, "ui_document_history_rebased", version: accepted.version)
+        }
+    }
+
+    /// Called when the owning session is actually disposed, not merely when
+    /// a close guard asks whether closing would be legal. An in-flight region
+    /// ticket remains observable, but its late result cannot move this ledger.
+    public func closeHistory(surface: CjguiUiDocumentSurface): Unit {
+        if (!bindSurface(surface)) { return }
+        synchronized(lock) {
+            if (let Some(history) <- historyValue) {
+                if (!history.closed) {
+                    history.clear("ui_document_history_closed")
+                    history.closed = true
+                }
+            }
+        }
+    }
+
+    public func performHistoryAction(surface: CjguiUiDocumentSurface, action: String): CjguiUiDocumentSessionResult {
+        if (!bindSurface(surface)) { return surfaceMismatch() }
+        if (!historyEnabled()) { return CjguiUiDocumentSessionResult(false, "ui_document_history_disabled") }
+        let accepted = surface.acceptedUiDocument()
+        return historyAction(surface, action, accepted.version, accepted.digest)
+    }
+
+    private func prepareHistoryOperation(action: String, expectedVersion: Int64, expectedDigest: String,
+        expectedEpoch: Int64, accepted: CjguiGeneratedUiAcceptedDocument): ?CjguiUiDocumentSessionResult {
+        return synchronized(lock) {
+            if (modeValue != "idle") {
+                return Some(CjguiUiDocumentSessionResult(false, "ui_document_operation_pending"))
+            }
+            let history = historyValue.getOrThrow()
+            if (history.closed) { return Some(CjguiUiDocumentSessionResult(false, "ui_document_history_closed")) }
+            history.observe(accepted)
+            if (accepted.version != expectedVersion || accepted.digest != expectedDigest) {
+                return Some(CjguiUiDocumentSessionResult(false, "ui_document_history_baseline_changed"))
+            }
+            if (expectedEpoch >= 0 && expectedEpoch != history.epoch) {
+                return Some(CjguiUiDocumentSessionResult(false, "ui_document_history_epoch_changed"))
+            }
+            let target = history.target(action)
+            if (target < 0) {
+                let facts = history.state(boundSurfaceIdValue, accepted, modeValue, "", 0)
+                return Some(CjguiUiDocumentSessionResult(false,
+                    if (action == "UI_DOC_UNDO") { facts.undoReason } else { facts.redoReason }))
+            }
+            let plan = uiDocBuildPlan(accepted, history.snapshots[target].text, "",
+                CJGUI_UI_DOCUMENT_POLICY_REPLACE).preview
+            if (!plan.changed) { return Some(CjguiUiDocumentSessionResult(false, "ui_document_history_no_change")) }
+            modeValue = "submitted"
+            previewValue = Some(plan)
+            previewPathValue = ""
+            submittedTokenValue = 0
+            submittedFromStartup = false
+            submittedHistoryActionValue = action
+            submittedHistoryEpochValue = history.epoch
+            submittedHistoryTargetValue = target
+            None
+        }
+    }
+
+    /// Human and external CAS commands submit through this ONE operation
+    /// record and finishReload. Nothing is popped when submit returns pending.
+    public func historyAction(surface: CjguiUiDocumentSurface, action: String, expectedVersion: Int64,
+        expectedDigest: String, expectedEpoch!: Int64 = -1): CjguiUiDocumentSessionResult {
+        if (!bindSurface(surface)) { return surfaceMismatch() }
+        if (action != "UI_DOC_UNDO" && action != "UI_DOC_REDO") {
+            return CjguiUiDocumentSessionResult(false, "ui_document_history_unknown_action")
+        }
+        if (historyValue.isNone()) { return CjguiUiDocumentSessionResult(false, "ui_document_history_disabled") }
+        let accepted = surface.acceptedUiDocument()
+        let refused = prepareHistoryOperation(action, expectedVersion, expectedDigest, expectedEpoch, accepted)
+        if (let Some(result) <- refused) { return result }
+        let plan = synchronized(lock) { previewValue.getOrThrow() }
+        let submitted = surface.submitUiDocument(plan.candidateText, plan.acceptedVersion)
+        return synchronized(lock) {
+            if (modeValue != "submitted" || submittedTokenValue != 0 || submittedHistoryActionValue != action) {
+                return CjguiUiDocumentSessionResult(false, "ui_document_operation_replaced",
+                    submitted: submitted.accepted, token: submitted.token,
+                    version: if (submitted.accepted) { plan.expectedVersion } else { -1 })
+            }
+            if (!submitted.accepted) {
+                modeValue = "idle"
+                previewValue = None
+                submittedHistoryActionValue = ""
+                submittedHistoryTargetValue = -1
+                lastResultValue = "界面历史候选被拒：${submitted.reason}"
+                return CjguiUiDocumentSessionResult(false, "ui_document_rejected:${submitted.reason}",
+                    detail: lastResultValue, token: submitted.token)
+            }
+            submittedTokenValue = submitted.token
+            lastResultValue = "界面历史 ${action} 等待票据 ${submitted.token} 结算"
+            return CjguiUiDocumentSessionResult(true, "submitted", detail: lastResultValue,
+                submitted: true, token: submitted.token, version: plan.expectedVersion)
+        }
     }
 
     /// A session belongs to ONE document surface for its lifetime. The first
@@ -957,6 +1119,7 @@ public class CjguiGeneratedUiDocumentSession {
                 return
             }
             if (pathValue != path) {
+                if (let Some(history) <- historyValue) { history.clear("ui_document_history_path_changed") }
                 pathValue = path
                 previewValue = None
                 previewPathValue = ""
@@ -993,6 +1156,7 @@ public class CjguiGeneratedUiDocumentSession {
             }
             savedDigestValue = digest
             savedBaselineValue = version
+            if (let Some(history) <- historyValue) { history.clear("ui_document_history_rebased") }
             modeValue = "idle"
             previewValue = None
             previewPathValue = ""
@@ -1170,6 +1334,15 @@ public class CjguiGeneratedUiDocumentSession {
                 previewValue)
         }
         let accepted = surface.acceptedUiDocument()
+        let historyState: ?CjguiUiDocumentHistoryState = synchronized(lock) {
+            match (historyValue) {
+                case Some(history) =>
+                    if (modeValue != "submitted") { history.observe(accepted) }
+                    Some(history.state(boundSurfaceIdValue, accepted, modeValue,
+                        submittedHistoryActionValue, submittedTokenValue))
+                case None => None
+            }
+        }
         var ticketState = "none"
         var ticketReason = ""
         if (mode == "submitted") {
@@ -1191,7 +1364,7 @@ public class CjguiGeneratedUiDocumentSession {
             accepted.digest != savedDigest
         }
         return CjguiUiDocumentSessionState(path, savedDigest, savedBaseline, accepted.version, accepted.digest, mode,
-            token, ticketState, ticketReason, last, unsaved, preview)
+            token, ticketState, ticketReason, last, unsaved, preview, history: historyState)
     }
 
     /// Enabled/disabled facts for the five public document actions. A submitted
@@ -1249,6 +1422,11 @@ public class CjguiGeneratedUiDocumentSession {
                 } else {
                     ""
                 }))
+        let history = state.history.getOrDefault({ => CjguiUiDocumentHistoryState(false) })
+        result.add(CjguiUiDocumentActionState("UI_DOC_UNDO", "撤销界面改动", history.canUndo,
+            disabledReason: history.undoReason))
+        result.add(CjguiUiDocumentActionState("UI_DOC_REDO", "重做界面改动", history.canRedo,
+            disabledReason: history.redoReason))
         return result
     }
 
@@ -1396,6 +1574,11 @@ public class CjguiGeneratedUiDocumentSession {
             return finishRefusal(writeIssue, "另存被拒：${writeIssue}")
         }
         synchronized(lock) {
+            if (pathValue != path) {
+                if (let Some(history) <- historyValue) {
+                    history.reset(accepted, "ui_document_history_document_changed")
+                }
+            }
             pathValue = path
             savedDigestValue = exported.digest
             savedBaselineValue = accepted.version
@@ -1543,6 +1726,11 @@ public class CjguiGeneratedUiDocumentSession {
                     "${operationPath}\nstructure_sha256=${loaded.structureSha256}", path: operationPath,
                 version: accepted.version, fileDigest: loaded.structureSha256, startup: startup)
             synchronized(lock) {
+                if (let Some(history) <- historyValue) {
+                    if (startup || pathValue != operationPath) {
+                        history.reset(accepted, "ui_document_history_document_changed")
+                    }
+                }
                 pathValue = operationPath
                 savedDigestValue = loaded.structureSha256
                 savedBaselineValue = accepted.version
@@ -1574,6 +1762,9 @@ public class CjguiGeneratedUiDocumentSession {
             modeValue = "submitted"
             submittedTokenValue = submitted.token
             submittedFromStartup = startup
+            submittedHistoryActionValue = ""
+            submittedHistoryEpochValue = 0
+            submittedHistoryTargetValue = -1
             lastResultValue = "已提交载入 token=${submitted.token} " + "预期 v${pending.expectedVersion}"
             if (startup) {
                 lastStartupResult = result
@@ -1592,26 +1783,49 @@ public class CjguiGeneratedUiDocumentSession {
                     detail: "该票据不再属于当前操作；没有改动新操作或文件基线", token: token, path: operationPath,
                     startup: startup)
             }
+            var outcome = result
             if (terminal) {
                 modeValue = "idle"
                 previewValue = None
                 previewPathValue = ""
-                if (result.accepted) {
-                    pathValue = if (operationPath.size > 0) {
-                        operationPath
-                    } else {
-                        pathValue
+                if (submittedHistoryActionValue.size > 0) {
+                    if (let Some(history) <- historyValue) {
+                        if (result.accepted) {
+                            let current = CjguiGeneratedUiAcceptedDocument(pending.expectedText,
+                                result.version, pending.expectedDigest)
+                            if (!history.settle(submittedHistoryTargetValue, submittedHistoryEpochValue, current)) {
+                                outcome = CjguiUiDocumentSessionResult(result.applied,
+                                    "ui_document_history_invalidated", detail: "候选曾接受；历史会话已关闭或重置，未移动游标",
+                                    token: token, version: result.version)
+                            }
+                        } else if (result.reason == "accepted_then_changed") {
+                            history.clear("ui_document_history_unobserved_change")
+                        }
                     }
+                } else if (result.accepted) {
+                    if (let Some(history) <- historyValue) {
+                        let current = CjguiGeneratedUiAcceptedDocument(pending.expectedText,
+                            result.version, pending.expectedDigest)
+                        if (startup || (operationPath.size > 0 && operationPath != pathValue)) {
+                            history.reset(current, "ui_document_history_document_changed")
+                        } else { history.observe(current) }
+                    }
+                    if (operationPath.size > 0) { pathValue = operationPath }
                     savedDigestValue = pending.fileDigest
                     savedBaselineValue = result.version
+                } else if (result.reason == "accepted_then_changed") {
+                    if (let Some(history) <- historyValue) { history.clear("ui_document_history_unobserved_change") }
                 }
+                submittedHistoryActionValue = ""
+                submittedHistoryEpochValue = 0
+                submittedHistoryTargetValue = -1
                 lastResultValue = message
             }
-            lastFinish = result
+            lastFinish = outcome
             if (startup) {
-                lastStartupResult = result
+                lastStartupResult = outcome
             }
-            return result
+            return outcome
         }
     }
 
@@ -1626,6 +1840,7 @@ public class CjguiGeneratedUiDocumentSession {
             (modeValue, submittedTokenValue, previewValue, previewPathValue, submittedFromStartup)
         }
         if (mode != "submitted") {
+            observeHistoryTurn(region)
             let result = CjguiUiDocumentSessionResult(false, "ui_document_no_submission",
                 detail: "没有在途的界面载入票据")
             synchronized(lock) {

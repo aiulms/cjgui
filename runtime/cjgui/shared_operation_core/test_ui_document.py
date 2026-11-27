@@ -29,14 +29,26 @@ from test_generated_edit import (  # noqa: E402
     IDENTITY,
     PRESET_CARD_DOCUMENT,
     capability_catalog,
-    composition_snapshot,
+    composition_snapshot as snapshot_fixture,
     props,
 )
 
 
+def composition_snapshot(document, **options):
+    # The ordinary atomic snapshot publishes the target's complete style directory.
+    return replace(snapshot_fixture(document, **options), styles_text=(
+        "STYLE_REVISION 0\n"
+        "STYLE preset-card-title textColor=#000000ff\n"
+        "STYLE_STATE preset-card-title normal[textColor=-]\n"
+        "STYLE preset-card-field-label textColor=#000000ff\n"
+        "STYLE_STATE preset-card-field-label normal[textColor=-]"))
+
+
 def import_capabilities():
     base = capability_catalog()
-    components = base.components + (
+    style = generated.GeneratedPropertySpec("style", "STRING", False, 0, 0, 64)
+    components = tuple(replace(spec, properties=spec.properties + (style,))
+                       if spec.kind == "label" else spec for spec in base.components) + (
         generated.GeneratedComponentSpec("horizontal", True, 8, ()),)
     fields = (
         generated.GeneratedFieldSpec("jobName", "textInput", 81001, "EDIT_DRAFT_TEXT",
@@ -61,6 +73,41 @@ def simple_structure(version=3):
 
 
 class UIDocumentFileTests(unittest.TestCase):
+    def test_normal_and_template_style_requirements_have_a_precise_legacy_form(self):
+        source = PRESET_CARD_DOCUMENT.replace(
+            "NODE 0 board vertical\n",
+            "NODE 0 board vertical\n"
+            "NODE 1 note label\nPROPERTY 1 note style body-note\n"
+            "NODE 1 tabs tabs\nPROPERTY 1 tabs titleStyle tab-heading\n"
+            "PROPERTY 1 tabs style preset-card-title\n")
+        full = ("body-note", "preset-card-field-label", "preset-card-title", "tab-heading")
+        template_only = ["preset-card-field-label", "preset-card-title"]
+        document = ui.ui_document_from_snapshot(composition_snapshot(source))
+        self.assertEqual(document.requirements.styles, full)
+
+        legacy = document.to_dict()
+        legacy["requirements"]["styles"] = template_only
+        loaded = ui.parse_ui_document(json.dumps(legacy))
+        self.assertEqual(loaded, document)
+        self.assertEqual(loaded.structure_sha256, legacy["structure_sha256"])
+
+        for styles in ([], [*template_only, "body-note"], [*full, "ghost"]):
+            with self.subTest(styles=styles):
+                legacy["requirements"]["styles"] = styles
+                with self.assertRaises(editor.GeneratedEditError) as invalid:
+                    ui.parse_ui_document(json.dumps(legacy))
+                self.assertEqual(invalid.exception.code, "ui_document_requirements_mismatch")
+        legacy["requirements"]["styles"] = template_only
+        legacy["requirements"]["components"].append("ghost")
+        with self.assertRaises(editor.GeneratedEditError) as other_requirement:
+            ui.parse_ui_document(json.dumps(legacy))
+        self.assertEqual(other_requirement.exception.code, "ui_document_requirements_mismatch")
+        legacy["requirements"]["components"].remove("ghost")
+        legacy["structure_sha256"] = "0" * 64
+        with self.assertRaises(editor.GeneratedEditError) as digest:
+            ui.parse_ui_document(json.dumps(legacy))
+        self.assertEqual(digest.exception.code, "ui_document_digest_mismatch")
+
     def test_export_carries_only_interface_facts_and_roundtrips(self):
         snapshot = composition_snapshot(PRESET_CARD_DOCUMENT, version=3)
         document = ui.ui_document_from_snapshot(snapshot)
@@ -126,6 +173,35 @@ class UIDocumentFileTests(unittest.TestCase):
 
 
 class UIDocumentImportTests(unittest.TestCase):
+    def test_import_preflight_distinguishes_missing_style_from_an_unknown_directory(self):
+        source = simple_structure()
+        nodes = (source.nodes[0], replace(source.nodes[1], properties=props(text="Only", style="note-role")))
+        document = ui.ui_document_from_structure(replace(source, nodes=nodes))
+        legacy = document.to_dict()
+        legacy["requirements"]["styles"] = []
+        document = ui.parse_ui_document(json.dumps(legacy))
+        snapshot = composition_snapshot("", version=0)
+        for directory, code in (
+            ("STYLE_REVISION 0", "ui_document_missing_declaration"),
+            ("", "ui_document_style_catalog_unavailable"),
+            ("STYLE_REVISION 9", "ui_document_style_catalog_unavailable"),
+            ("STYLE_REVISION 0\nSTYLE note-role textColor=#000000ff",
+             "ui_document_style_catalog_unavailable"),
+        ):
+            with self.subTest(directory=directory):
+                with self.assertRaises(editor.GeneratedEditError) as refusal:
+                    ui.preview_ui_import(replace(snapshot, styles_text=directory),
+                                         document, import_capabilities())
+                self.assertEqual(refusal.exception.code, code)
+                if code == "ui_document_missing_declaration":
+                    self.assertIn("style:note-role", refusal.exception.detail)
+        published = replace(snapshot, styles_text=(
+            "STYLE_REVISION 0\nSTYLE note-role textColor=#000000ff\n"
+            "STYLE_STATE note-role normal[textColor=-]"))
+        preview = ui.preview_ui_import(published, document, import_capabilities())
+        self.assertIn("PROPERTY 1 title style note-role",
+                      generated.encode_generated_structure_document(preview.document))
+
     def _edited_document(self):
         document = ui.ui_document_from_snapshot(
             composition_snapshot(PRESET_CARD_DOCUMENT, version=3))

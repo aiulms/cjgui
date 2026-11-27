@@ -1,6 +1,6 @@
 # CJGUI 设计意图与资产导航
 
-更新：2026-10-13（补共同源码与平台消费入口；其他资产抽查沿原记录）。回答为什么做、已有东西在哪里、接续时要辨别什么。当前阶段和运行证据仍只在 [ACTIVE_DIRECTION.md](../../runtime/cjgui/ACTIVE_DIRECTION.md) 维护。
+更新：2026-11-13（补 Windows 多文档/多区域/多窗口接续入口；其他资产抽查沿原记录）。回答为什么做、已有东西在哪里、接续时要辨别什么。当前阶段和运行证据仍只在 [ACTIVE_DIRECTION.md](../../runtime/cjgui/ACTIVE_DIRECTION.md) 维护。
 
 ## 怎样使用
 
@@ -21,8 +21,8 @@
 | 组件、布局、场景提交、选择与输入交接 | [组件与布局](../../runtime/cjgui/src/composable_ui.cj)、[共同窗口](../../runtime/cjgui/src/composable_ui_window.cj)、[平台调用边界](../../runtime/cjgui/src/runtime_renderer_session.cj)及同目录相关模块/测试 | 先辨别共同机制缺陷还是平台漏接；不要在每个宿主或编辑器重建完整交接逻辑。 |
 | 人与 Agent 的共同操作、正文/版本、文档会话 | [shared_operation_core](../../runtime/cjgui/shared_operation_core/)、[有界文字普通消费者](../../runtime/cjgui/examples/range_text_window_app/) | 复用 owner 与公开操作入口。Pharos 自有文档/Markdown/文件业务接其应用模块，不在 Windows 或 OHOS 另造编辑器核心。 |
 | 系统窗口、输入与图形资源 | [macOS native](../../runtime/cjgui/native/)、[Windows native](../../runtime/cjgui/platforms/windows/native/)、[OHOS host](../../runtime/cjgui/platforms/ohos/host/)与[ArkTS 适配](../../runtime/cjgui/platforms/ohos/arkts/) | 系统调用、线程、字体与绘制资源由平台实现；对照相同公共协议的失效、失败和回收规则，不强迫不同 GPU/输入 API 合为一套。 |
-| OHOS 核心副本与消费者同步 | [平台说明](../../runtime/cjgui/platforms/ohos/README.md)、[snapshot](../../runtime/cjgui/platforms/ohos/snapshot/)、[sync_platform.sh](../../runtime/cjgui/platforms/ohos/scripts/sync_platform.sh) | 当前脚本从平台 snapshot 同步到 lab；它不证明 snapshot 已与主树合流。跨平台修复需核主树差异与实际构建源，lab 内生成副本不单独维护。 |
-| Windows 冻结、capture/relay 与验收入口 | [Windows 阶段与构建接续](2026-10-09-windows-bounded-preparation.md)、[当前交付构建说明](<../../artifacts/windows-pharos-20261005/delivery/Pharos Windows R7 current source/BUILD.md>) | 用该交付源码清单确认共同源码版本及适配差异；冻结包用于可复现构建，不成为持续分叉的核心。复制进来宾不等于移植完成。 |
+| OHOS 核心副本与消费者同步 | [平台说明](../../runtime/cjgui/platforms/ohos/README.md)、[main_core](../../runtime/cjgui/platforms/ohos/main_core/README.md)/[host_main](../../runtime/cjgui/platforms/ohos/host_main/)、[旧 snapshot](../../runtime/cjgui/platforms/ohos/snapshot/)、[sync_platform.sh](../../runtime/cjgui/platforms/ohos/scripts/sync_platform.sh) | 2026-11-09核：settings正常构建由消费方profile选main，其他旧工程/单独sync仍可能默认snapshot；冻结源不等于当前主树。按[鸿蒙移植施工文档](2026-11-09-harmonyos-framework-port.md)核profile、差分和真实构建输入，lab生成副本不单独维护。 |
+| Windows 冻结、真机构建与应用分发 | [真机构建入口](../../runtime/cjgui/platforms/windows/scripts/README.md)、[普通建项与SDK](../ai/2026-11-12-windows-application-sdk-prompt.md)、[单窗文档工作台](../ai/2026-11-13-windows-document-workbench-prompt.md)、[多文档/多区域/多窗口接续](../ai/2026-11-13-windows-workspace-collaboration-prompt.md)；旧capture/relay按需查[历史阶段](2026-10-09-windows-bounded-preparation.md) | 复用真机x64、分段codegen、共同文档与公开目标契约；Windows1.1.5/Mac1.1.3分别记录。preview7消费子集不含全部he3工作区模块，多窗接续先核依赖闭包、视图状态和平台宿主差异。冻结包用于可复现消费，不成为长期分叉核心；提示词就绪不等于已实施或全量同版。 |
 
 每个阶段只写本次用到的入口、复用/补接/替换关系和实际消费边界。后端尚未实现的能力应具名暴露，不让产品私有补丁悄悄成为第二套实现；没有新证据时复用既有反例与成果，避免重新从零造工具和重新验全包。
 
@@ -88,6 +88,7 @@
 
 ## 问题反馈如何接回主线
 
+- **2026-11-12 本机统一入口：** [cjgui-app-dev v8 修复闭环](../../runtime/cjgui/skills/cjgui-app-dev/references/feedback-workflow.md)以统一项目库维护认领、交接、修复轮次与独立复核状态；历史 issue/event 与证据保留，阶段页回链方案和实际交付，不另建竞争状态。应用观察与框架修复按 same_fix/related 关联，源码、SDK 和各消费者验证继续分别记录。当前用户的修复授权优先于旧的“新发现仅记录”惯例；暂停与跨任务边界仍遵守。
 - 工具链、SDK、链接、FFI 或长期 workaround：查并更新仓颉问题账本，保留现象、复现、受影响路径、当前归因和移除条件。有证据再判断上游缺陷。
 - 样例/应用暴露的框架缺陷：在当前阶段说明或测试记录里连到失败场景、负责模块和回归入口；跨阶段仍未解决的事项由当前状态带到下一任务。不另建一套下游账本。
 - 可独立贡献的样例、文档或工具：重要交付时按需登记到贡献候选。它不阻塞主线，不自动创建副任务或对外发 issue。

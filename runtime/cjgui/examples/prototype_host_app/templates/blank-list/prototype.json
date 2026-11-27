@@ -1,0 +1,40 @@
+{
+  "schema": "cjgui.prototype-project.v1",
+  "id": "blank-list",
+  "title": "新原型",
+  "view": "list",
+  "theme": "hig",
+  "window": { "width": 1280, "height": 820, "minimumWidth": 720 },
+  "records": {
+    "titleField": "title",
+    "filterField": "title"
+  },
+  "groups": [
+    { "id": "main", "title": "基本信息", "help": "记录集合与字段可在声明中扩展；界面由 AI 经公开连接生成。" }
+  ],
+  "fields": [
+    {
+      "id": "title",
+      "label": "名称",
+      "kind": "text",
+      "group": "main",
+      "required": true,
+      "maximumLength": 80,
+      "sourceField": "title",
+      "help": "记录标题（列表行与详情共用）。",
+      "error": "名称不能为空，最多 80 个字符"
+    },
+    {
+      "id": "note",
+      "label": "备注",
+      "kind": "text",
+      "group": "main",
+      "maximumLength": 200,
+      "sourceField": "note",
+      "help": "可选说明字段。"
+    }
+  ],
+  "actions": [
+    { "name": "RESTORE_DEFAULTS", "label": "恢复默认", "emphasis": "secondary" }
+  ]
+}

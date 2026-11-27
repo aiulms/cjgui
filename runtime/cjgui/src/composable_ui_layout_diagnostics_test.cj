@@ -29,7 +29,7 @@ func viewportBoundsAreUnavailableBeforeStart(): Unit {
 @When[os == "macOS"]
 @Test
 func inspectorCanSelectLayoutFactsWithoutInvalidatingItsOwnScene(): Unit {
-    cjguiMacosOwnerTest({ => inspectorLayoutFactsBody() })
+    cjguiMacosOwnerTestOrDirect({ => inspectorLayoutFactsBody() })
 }
 
 private func inspectorLayoutFactsBody(): Unit {

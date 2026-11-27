@@ -159,6 +159,13 @@ refuses a second live owner with `binding_in_use`. Retirement releases the
 claim and clears the binding's trusted baseline; the file on disk is untouched,
 and reusing that binding afterwards starts from the new target's file.
 
+Duplicate-key checks here are plan preflight facts. A submitted scene that
+still declares one numeric node id twice is refused separately by the window
+with the named `duplicate_node_id` fact (`windowProgress().lastNativeFailure`);
+the last accepted scene keeps publishing and the first corrected submission
+is accepted without manual cleanup. See GENERATED_EDITING.md, "Preflight
+versus authority", for the consumer-visible refusal and recovery contract.
+
 ## History and saves
 
 `invoke_history(target, "UNDO"|"REDO", expected_version=...)` sends only when
@@ -181,3 +188,31 @@ python3 "/path/to/caller/client.py" \
   --sdk-root "/path/with spaces/Public Document SDK" \
   --descriptor "$DESCRIPTOR" --resource-id "$RESOURCE_ID"
 ```
+
+## Windows window targets vs generated-region targets
+
+Windows multi-window hosts publish two different target grammars. They are
+intentionally not interchangeable; discover a target instead of constructing it.
+
+- **Window target** (`GET_WINDOW_TARGETS`, `GET_WINDOW_CONTEXT <target>`,
+  `GET_WINDOW_INTERACTION <target>`): the `isSafeIdentifier` grammar — 1–64
+  ASCII bytes, first character `A–Z`, `a–z` or `_`, remaining characters
+  `A–Z`, `a–z`, `0–9`, `_` or `-`. A colon is not allowed. The host normally
+  publishes e.g. `win-<id>-<generation>`. A target is valid for the lifetime of
+  that window generation; retired/unknown targets return
+  `unknown_window_target`, and a missing window-target provider returns
+  `window_target_unavailable`. A malformed request is `invalid_request`; a
+  provider that publishes an unsafe or duplicate target is
+  `invalid_window_target`.
+- **Generated-region target** (`GET_GENERATED_UI_TARGETS`, then the
+  `GET_GENERATED_UI_TARGET_*` and `SUBMIT_GENERATED_UI_TARGET` family): the
+  `isSafeTargetToken` grammar — 1–160 ASCII bytes of `A–Z`, `a–z`, `0–9`, `_`,
+  `-` or `:`. Generated targets are opaque discovery tokens; an unknown or
+  retired token returns `unknown_target`, a malformed token is
+  `invalid_request`, and a missing targeted provider returns
+  `targeted_generated_ui_unavailable`. Targetless legacy generated-UI calls
+  are not a fallback for a multi-target connection.
+
+Both grammars retain their existing accepted characters; this section names
+the difference and the named errors. Use the discovery response of the exact
+connection and keep the returned token unchanged for subsequent reads/writes.

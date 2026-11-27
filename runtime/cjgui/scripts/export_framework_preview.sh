@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  print -u2 'usage: export_framework_preview.sh DESTINATION [--profile full|macos-dev] [--source-lock JSON] [--write-source-lock JSON]'
+  print -u2 'usage: export_framework_preview.sh DESTINATION [--profile full|macos-dev|linux-dev] [--source-lock JSON] [--write-source-lock JSON]'
   exit 2
 }
 (( $# >= 1 )) || usage
@@ -21,11 +21,10 @@ while (( $# > 0 )); do
   esac
   shift 2
 done
-[[ "$PROFILE" == full || "$PROFILE" == macos-dev ]] || usage
+[[ "$PROFILE" == full || "$PROFILE" == macos-dev || "$PROFILE" == linux-dev ]] || usage
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RUNTIME_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPOSITORY_ROOT="$(cd "$RUNTIME_DIR/../.." && pwd)"
-source "$RUNTIME_DIR/native/scripts/lib_cjgui_source_set.sh"
 if [[ -e "$DESTINATION" || -L "$DESTINATION" ]]; then
   print -u2 -- "cjgui preview: destination already exists: $DESTINATION"
   exit 2
@@ -39,17 +38,22 @@ trap cleanup EXIT
 trap 'exit 130' HUP INT TERM
 
 typeset -a PACKAGE_INPUTS
-PACKAGE_INPUTS=(
-  "${(@f)$(cjgui_package_source_paths "$RUNTIME_DIR")}"
-  "${(@f)$(cjgui_package_source_paths "$RUNTIME_DIR/shared_operation_core")}"
-  "${(@f)$(cjgui_macos_native_source_paths "$RUNTIME_DIR/native")}"
-)
+PACKAGE_INPUTS=()
+if [[ "$PROFILE" != linux-dev ]]; then
+  source "$RUNTIME_DIR/native/scripts/lib_cjgui_source_set.sh"
+  PACKAGE_INPUTS=(
+    "${(@f)$(cjgui_package_source_paths "$RUNTIME_DIR")}"
+    "${(@f)$(cjgui_package_source_paths "$RUNTIME_DIR/shared_operation_core")}"
+    "${(@f)$(cjgui_macos_native_source_paths "$RUNTIME_DIR/native")}"
+  )
+fi
 python3 - "$RUNTIME_DIR" "$REPOSITORY_ROOT" "$STAGING_DIR" "$PROFILE" "$SOURCE_LOCK" "$WRITE_SOURCE_LOCK" "${PACKAGE_INPUTS[@]}" <<'PY'
 from pathlib import Path
 import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import sys
 
@@ -74,7 +78,25 @@ if locked is not None:
         locked_inputs = locked['inputs']
     else:
         lock_mode = 'legacy'
-package_inputs = {Path(value) for value in sys.argv[7:]}
+linux_profile = profile == 'linux-dev'
+if linux_profile and source_lock:
+    if lock_mode != 'closure' or locked.get('profile') != profile:
+        raise ValueError('linux-dev requires a format 2 linux-dev source lock')
+
+if linux_profile:
+    runner = runpy.run_path(str(runtime / 'platforms/linux/scripts/linux_application.py'))
+    linux_renderer_selection = runner['framework_production_sources'](runtime)
+
+    def linux_package_inputs():
+        shared = runtime / 'shared_operation_core/src'
+        return (set(runner['framework_production_sources'](runtime)[0]) |
+                {p for p in shared.glob('*.cj') if not p.name.startswith('.') and not p.name.endswith('_test.cj')} |
+                set(runner['linux_native_sources'](runtime)) |
+                {runtime / 'native/cjgui_internal_renderer.h'})
+
+    package_inputs = linux_package_inputs()
+else:
+    package_inputs = {Path(value) for value in sys.argv[7:]}
 if lock_mode == 'legacy':
     package_inputs = {p for p in package_inputs if p.suffix != '.cj' or p.relative_to(runtime).as_posix() in locked}
 framework = Path('framework/cjgui')
@@ -94,8 +116,8 @@ def source_category(source):
         return 'test-fixture'
     if relative == 'build.cj':
         return 'build'
-    if relative.startswith('native/'):
-        if relative.endswith(('.m', '.h')):
+    if relative.startswith(('native/', 'platforms/linux/native/')):
+        if relative.endswith(('.m', '.c', '.h')):
             return 'native'
         return 'script'
     if relative.startswith('templates/'):
@@ -142,7 +164,7 @@ def source_files(source):
             if path.is_symlink():
                 raise ValueError(f'export does not follow source symlinks: {path}')
         for name in sorted(filenames):
-            if name not in ignored and not name.endswith(('.cj.orig', '.cj.rej')):
+            if name not in ignored and not name.startswith('._') and not name.endswith(('.cj.orig', '.cj.rej')):
                 yield Path(directory) / name
 
 
@@ -169,8 +191,6 @@ if source_lock:
 for package in [Path('.'), Path('shared_operation_core')]:
     add(runtime / package / 'cjpm.toml', framework / package / 'cjpm.toml')
 add(runtime / 'build.cj', framework / 'build.cj')
-add(runtime / 'native/scripts/build_cjgui_internal_renderer_sidecar.sh',
-    framework / 'native/scripts/build_cjgui_internal_renderer_sidecar.sh')
 for name in ['LICENSE', 'NOTICE']:
     for relative in [Path(name), framework / name, framework / 'shared_operation_core' / name]:
         add(repository / name, relative)
@@ -185,57 +205,102 @@ add(runtime / 'shared_operation_core/DOCUMENT_CLIENT.md',
     framework / 'shared_operation_core/DOCUMENT_CLIENT.md')
 tree(runtime / 'resources', framework / 'resources')
 skill = runtime / 'skills/cjgui-app-dev'
-if not (skill / 'SKILL.md').is_file():
-    raise ValueError('required application development skill is missing: skills/cjgui-app-dev/SKILL.md')
-tree(skill, framework / 'skills/cjgui-app-dev')
-tree(runtime / 'templates/macos_application', framework / 'templates/macos_application', require_application_sources=True)
-# Mixed template tests call this framework-owned AppKit fixture. Ship a
-# package-renamed copy beside the tests so an extracted SDK is test-closed.
-owner_fixture = runtime / 'src/macos_owner_fixture_test.cj'
-if owner_fixture.is_file():
-    if lock_mode == 'legacy' and owner_fixture.relative_to(runtime).as_posix() not in locked:
-        raise ValueError('source lock omitted required mixed template test dependency: src/macos_owner_fixture_test.cj')
+if linux_profile:
+    guide = runtime / 'preview/LINUX_DEVELOPER_QUICKSTART.md'
+    add(guide, 'README.md')
+    add(runtime / 'platforms/linux/APPLICATION_TOOLS.md', framework / 'platforms/linux/APPLICATION_TOOLS.md')
+    for name in ['build_sidecar.sh', 'create_linux_application.sh', 'linux_application.py',
+                 'run_linux_application.sh', 'resolve_source_closure.py', 'legacy_macos_renderer_sources.txt']:
+        source = runtime / 'platforms/linux/scripts' / name
+        add(source, framework / source.relative_to(runtime))
+    for name in ['ui_only', 'edit_preview']:
+        source = runtime / 'templates/application' / name
+        tree(source, framework / source.relative_to(runtime), require_application_sources=True)
+    # The normal edit-preview starter uses the existing notification business package.
+    domain = runtime / 'examples/notification_threshold_application'
+    for source in [domain / 'cjpm.toml', *sorted((domain / 'src').glob('*.cj'))]:
+        if not source.name.startswith('.') and not source.name.endswith('_test.cj'):
+            add(source, framework / source.relative_to(runtime))
     mixed = runtime / 'templates/macos_application/mixed_form'
-    manifest = (mixed / 'cjpm.toml').read_text()
-    package_match = re.search(r'(?m)^\s*name\s*=\s*"([^"]+)"', manifest)
-    if not package_match:
-        raise ValueError('mixed_form package name is required for owner fixture test closure')
-    fixture_text = owner_fixture.read_text()
-    if fixture_text.count('package cjgui') != 1:
-        raise ValueError('owner fixture must declare the cjgui framework package exactly once')
-    fixture_text = re.sub(r'(?m)^package cjgui$', 'package ' + package_match[1], fixture_text, count=1)
-    add(owner_fixture, Path('framework/cjgui/templates/macos_application/mixed_form/src/cjgui_macos_owner_fixture_test.cj'),
-        fixture_text)
+    for name in ['main.cj', 'linux_main.cj', 'domain.cj', 'preset_cards.cj', 'styled_text.cj']:
+        source = mixed / 'src' / name
+        add(source, framework / source.relative_to(runtime))
+    for name in ['linux/cjpm.toml', 'linux/README.md', 'client.py']:
+        source = mixed / name
+        add(source, framework / source.relative_to(runtime))
+    prototype = runtime / 'examples/prototype_host_app'
+    for name in ('cjpm.toml', 'README.md'):
+        source = prototype / 'linux' / name
+        add(source, framework / source.relative_to(runtime))
+    tree(prototype / 'templates', framework / 'examples/prototype_host_app/templates')
+    prototype_sources = sorted((prototype / 'src').glob('*.cj'))
+    if not (prototype / 'src/main.cj').is_file():
+        raise ValueError('required prototype host entry is missing')
+    for source in prototype_sources:
+        if not source.name.startswith(('.', '_')) and not source.name.endswith('_test.cj'):
+            add(source, framework / source.relative_to(runtime))
+    for name in ('settings', 'assets', 'materials'):
+        project = prototype / 'projects' / name
+        source = project / 'prototype.json'
+        add(source, framework / source.relative_to(runtime))
+        for folder in ('data', 'ui', 'assets'):
+            source = project / folder
+            if source.is_dir():
+                tree(source, framework / source.relative_to(runtime))
 else:
-    raise ValueError('required mixed template test dependency is missing: src/macos_owner_fixture_test.cj')
-for name in ['run_macos_application.sh', 'create_macos_application.sh', 'macos_build_config.py']:
-    add(runtime / 'scripts' / name, framework / 'scripts' / name)
-add(runtime / 'native/scripts/lib_cjgui_source_set.sh', framework / 'native/scripts/lib_cjgui_source_set.sh')
-add(runtime / 'native/scripts/verify_cjpm_mac_testing_link.py',
-    framework / 'native/scripts/verify_cjpm_mac_testing_link.py')
-add(runtime / 'MACOS_APPLICATION_HOST.md', framework / 'MACOS_APPLICATION_HOST.md')
-for name in ['LAYOUT_PRIMITIVES.md', 'FIELD_CONTROLS.md', 'CARD_GRID.md', 'ACCESSIBILITY.md', 'FONT_RESOURCES.md', 'STYLED_TEXT.md', 'STYLE_ROLES.md']:
-    add(runtime / name, framework / name)
-add(runtime / 'preview/MACOS_CANDIDATE_SUBSET.md', 'MACOS-CANDIDATE-SUBSET.md')
-add(runtime / 'preview/MACOS_CANDIDATE_SUBSET.md', framework / 'preview/MACOS_CANDIDATE_SUBSET.md')
-add(runtime / 'preview/MACOS_CANDIDATE.md', 'MACOS-CANDIDATE.md',
-    (runtime / 'preview/MACOS_CANDIDATE.md').read_text())
-add(runtime / 'preview/FRAMEWORK_PREVIEW_MANIFEST.md', 'preview-manifest.md',
-    (runtime / 'preview/FRAMEWORK_PREVIEW_MANIFEST.md').read_text())
-add(runtime / 'preview/MACOS_DEVELOPER_QUICKSTART.md', 'README.md',
-    (runtime / 'preview/MACOS_DEVELOPER_QUICKSTART.md').read_text())
-add(runtime / 'preview/MACOS_DEVELOPER_QUICKSTART.md',
-    framework / 'preview/MACOS_DEVELOPER_QUICKSTART.md',
-    '# macOS开发预览\n\n[从包根快速开始](../../../README.md)。\n')
-if profile == 'macos-dev':
-    add(runtime / 'README.md', framework / 'README.md',
-        '# CJGUI macOS framework source\n\n[快速开始](../../README.md) · '
-        '[应用宿主](MACOS_APPLICATION_HOST.md) · '
-        '[混合表单接入](templates/macos_application/mixed_form/README.md) · '
-        '[生成界面编辑](shared_operation_core/GENERATED_EDITING.md)\n\n'
-        'Experimental，macOS Apple Silicon / Cangjie 1.1.3。原生缓存由正常 runner 从本包源码生成。\n')
-else:
-    add(runtime / 'README.md', framework / 'README.md')
+    if not (skill / 'SKILL.md').is_file():
+        raise ValueError('required application development skill is missing: skills/cjgui-app-dev/SKILL.md')
+    add(runtime / 'native/scripts/build_cjgui_internal_renderer_sidecar.sh',
+        framework / 'native/scripts/build_cjgui_internal_renderer_sidecar.sh')
+    tree(skill, framework / 'skills/cjgui-app-dev')
+    tree(runtime / 'templates/macos_application', framework / 'templates/macos_application', require_application_sources=True)
+    # Mixed template tests call this framework-owned AppKit fixture. Ship a
+    # package-renamed copy beside the tests so an extracted SDK is test-closed.
+    owner_fixture = runtime / 'src/macos_owner_fixture_test.cj'
+    if owner_fixture.is_file():
+        if lock_mode == 'legacy' and owner_fixture.relative_to(runtime).as_posix() not in locked:
+            raise ValueError('source lock omitted required mixed template test dependency: src/macos_owner_fixture_test.cj')
+        mixed = runtime / 'templates/macos_application/mixed_form'
+        manifest = (mixed / 'cjpm.toml').read_text()
+        package_match = re.search(r'(?m)^\s*name\s*=\s*"([^"]+)"', manifest)
+        if not package_match:
+            raise ValueError('mixed_form package name is required for owner fixture test closure')
+        fixture_text = owner_fixture.read_text()
+        if fixture_text.count('package cjgui') != 1:
+            raise ValueError('owner fixture must declare the cjgui framework package exactly once')
+        fixture_text = re.sub(r'(?m)^package cjgui$', 'package ' + package_match[1], fixture_text, count=1)
+        add(owner_fixture, Path('framework/cjgui/templates/macos_application/mixed_form/src/cjgui_macos_owner_fixture_test.cj'),
+            fixture_text)
+    else:
+        raise ValueError('required mixed template test dependency is missing: src/macos_owner_fixture_test.cj')
+    for name in ['run_macos_application.sh', 'create_macos_application.sh', 'macos_build_config.py']:
+        add(runtime / 'scripts' / name, framework / 'scripts' / name)
+    add(runtime / 'native/scripts/lib_cjgui_source_set.sh', framework / 'native/scripts/lib_cjgui_source_set.sh')
+    add(runtime / 'native/scripts/verify_cjpm_mac_testing_link.py',
+        framework / 'native/scripts/verify_cjpm_mac_testing_link.py')
+    add(runtime / 'MACOS_APPLICATION_HOST.md', framework / 'MACOS_APPLICATION_HOST.md')
+    for name in ['LAYOUT_PRIMITIVES.md', 'FIELD_CONTROLS.md', 'CARD_GRID.md', 'ACCESSIBILITY.md', 'FONT_RESOURCES.md', 'STYLED_TEXT.md', 'STYLE_ROLES.md']:
+        add(runtime / name, framework / name)
+    add(runtime / 'preview/MACOS_CANDIDATE_SUBSET.md', 'MACOS-CANDIDATE-SUBSET.md')
+    add(runtime / 'preview/MACOS_CANDIDATE_SUBSET.md', framework / 'preview/MACOS_CANDIDATE_SUBSET.md')
+    add(runtime / 'preview/MACOS_CANDIDATE.md', 'MACOS-CANDIDATE.md',
+        (runtime / 'preview/MACOS_CANDIDATE.md').read_text())
+    add(runtime / 'preview/FRAMEWORK_PREVIEW_MANIFEST.md', 'preview-manifest.md',
+        (runtime / 'preview/FRAMEWORK_PREVIEW_MANIFEST.md').read_text())
+    add(runtime / 'preview/MACOS_DEVELOPER_QUICKSTART.md', 'README.md',
+        (runtime / 'preview/MACOS_DEVELOPER_QUICKSTART.md').read_text())
+    add(runtime / 'preview/MACOS_DEVELOPER_QUICKSTART.md',
+        framework / 'preview/MACOS_DEVELOPER_QUICKSTART.md',
+        '# macOS开发预览\n\n[从包根快速开始](../../../README.md)。\n')
+    if profile == 'macos-dev':
+        add(runtime / 'README.md', framework / 'README.md',
+            '# CJGUI macOS framework source\n\n[快速开始](../../README.md) · '
+            '[应用宿主](MACOS_APPLICATION_HOST.md) · '
+            '[混合表单接入](templates/macos_application/mixed_form/README.md) · '
+            '[生成界面编辑](shared_operation_core/GENERATED_EDITING.md)\n\n'
+            'Experimental，macOS Apple Silicon / Cangjie 1.1.3。原生缓存由正常 runner 从本包源码生成。\n')
+    else:
+        add(runtime / 'README.md', framework / 'README.md')
 client_readme = runtime / 'shared_operation_core/README.md'
 add(client_readme if client_readme.exists() else runtime / 'README.md',
     framework / 'shared_operation_core/README.md',
@@ -323,7 +388,8 @@ for relative, (source, replacement) in list(plan.items()):
     # The application skill is an independent snapshot: its relative links
     # remain inside the same preserved directory. Keep every byte (and copy
     # identity) instead of running the general documentation relocator over it.
-    if source.suffix == '.md' and replacement is None and not source.is_relative_to(skill):
+    if (source.suffix == '.md' and replacement is None and not source.is_relative_to(skill)
+            and not (linux_profile and relative == 'README.md')):
         plan[relative] = (source, relocate_document(source, relative))
 
 original = {source: hashlib.sha256(source.read_bytes()).hexdigest() for source, _ in plan.values()}
@@ -339,6 +405,12 @@ essential_closure_docs = {
     runtime / 'shared_operation_core/GENERATED_EDITING.md',
     runtime / 'shared_operation_core/DOCUMENT_CLIENT.md',
 }
+if linux_profile:
+    essential_closure_docs.update({
+        runtime / 'preview/LINUX_DEVELOPER_QUICKSTART.md',
+        runtime / 'platforms/linux/APPLICATION_TOOLS.md',
+        runtime / 'examples/prototype_host_app/linux/README.md',
+    })
 closure = {}
 closure_categories = {}
 # A source is one input even when the package ships it at several destinations
@@ -386,12 +458,17 @@ for relative, (source, replacement) in sorted(plan.items()):
                   'origin': 'rewritten' if replacement is not None else 'identical'})
 changed = [str(source) for source, digest in original.items()
            if hashlib.sha256(source.read_bytes()).hexdigest() != digest]
-current_inputs = {p for package in [runtime, runtime / 'shared_operation_core']
-                  for p in (package / 'src').glob('*.cj') if not p.name.endswith('_test.cj')}
-current_inputs.update(p for p in (runtime / 'native').iterdir() if p.suffix in ['.m', '.h'])
-if lock_mode == 'legacy':
-    current_inputs = {p for p in current_inputs if p.suffix != '.cj' or p.relative_to(runtime).as_posix() in locked}
-if changed or (lock_mode == 'legacy' and current_inputs != package_inputs):
+current_inputs = package_inputs
+if linux_profile:
+    current_inputs = linux_package_inputs()
+    if runner['framework_production_sources'](runtime) != linux_renderer_selection:
+        raise RuntimeError('Linux framework source set changed during export')
+elif lock_mode == 'legacy':
+    current_inputs = {p for package in [runtime, runtime / 'shared_operation_core']
+                      for p in (package / 'src').glob('*.cj')
+                      if not p.name.endswith('_test.cj') and p.relative_to(runtime).as_posix() in locked}
+    current_inputs.update(p for p in (runtime / 'native').iterdir() if p.suffix in ['.m', '.h'])
+if changed or current_inputs != package_inputs:
     raise RuntimeError(f'export source changed during capture; retry after source settles: {changed}')
 closure_categories_counted = {}
 for category in closure_categories.values():
@@ -415,7 +492,18 @@ manifest = {'format': 2, 'profile': profile,
                             'sha256': hashlib.sha256(lock_bytes).hexdigest() if lock_mode == 'closure' else '',
                             'inputs': len(locked_inputs) if locked_inputs is not None else 0},
             'source_drift': [], 'files': files}
+if linux_profile:
+    selected, excluded = linux_renderer_selection
+    manifest['linux_framework_source_selection'] = {
+        'included': [p.relative_to(runtime).as_posix() for p in selected],
+        'excluded_legacy_renderer': [p.relative_to(runtime).as_posix() for p in excluded],
+    }
 (stage / 'source-manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+if linux_profile:
+    output_manifest = stage / 'source-manifest.json'
+    checksums = [(f['path'], f['sha256']) for f in files]
+    checksums.append((output_manifest.name, hashlib.sha256(output_manifest.read_bytes()).hexdigest()))
+    (stage / 'manifest.sha256').write_text(''.join(f'{sha}  {path}\n' for path, sha in sorted(checksums)))
 if write_source_lock is not None:
     if write_source_lock.is_relative_to(Path(stage)):
         raise ValueError(f'source lock must be written outside the exported tree: {write_source_lock}')

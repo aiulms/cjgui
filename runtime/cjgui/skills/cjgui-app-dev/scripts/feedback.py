@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Append-only, local CJGUI observations. Never executes input content."""
+"""Immutable CJGUI observation storage and the local feedback hub CLI.
+
+Old observation/event bytes remain valid. Workflow operations live in feedback_hub
+and feedback_workflow; input text and evidence are always data, never commands.
+"""
 import argparse
 import datetime
 import hashlib
@@ -118,64 +122,8 @@ def write_event(p, data):
 
 
 def main():
-    parser=argparse.ArgumentParser(); sub=parser.add_subparsers(dest='action',required=True)
-    sub.add_parser('template')
-    c=sub.add_parser('create'); c.add_argument('--app',required=True,type=Path); c.add_argument('--input',required=True,type=Path); c.add_argument('--root',type=Path)
-    a=sub.add_parser('append'); a.add_argument('--root',required=True,type=Path); a.add_argument('--issue',required=True); a.add_argument('--input',required=True,type=Path)
-    s=sub.add_parser('show'); s.add_argument('--root',required=True,type=Path); s.add_argument('--issue',required=True)
-    l=sub.add_parser('list'); l.add_argument('--root',required=True,type=Path)
-    x=parser.parse_args()
-    if x.action=='template': print(json.dumps(FIELDS,ensure_ascii=False,indent=2)); return
-    if x.action=='create':
-        data=input_data(x.input)
-        if not x.app.is_dir(): raise ValueError('app must be an existing directory')
-        if x.root:
-            if not x.root.is_dir(): raise ValueError('provided feedback root must exist')
-            root=x.root.resolve()
-        else:
-            app=x.app.resolve(); local=app/'.cjgui'; candidate=local/'feedback'
-            if local.is_symlink() or candidate.is_symlink(): raise ValueError('default feedback path cannot use symlinks')
-            root=candidate.resolve()
-            if not root.is_relative_to(app): raise ValueError('default feedback path escapes app')
-            root.mkdir(parents=True,exist_ok=True)
-        issues=root/'issues'
-        if issues.is_symlink(): raise ValueError('unsafe issues directory')
-        issues.mkdir(exist_ok=True)
-        issue=uuid.uuid4().hex; p=issues/issue; p.mkdir(); (p/'events').mkdir(); (p/'evidence').mkdir()
-        try:
-            eid=write_event(p,data)
-        except Exception:
-            shutil.rmtree(p)  # newly-created, unpublished issue only
-            raise
-        out={'root':str(root),'issue':issue,'event':eid}
-    else:
-        if not x.root.is_dir(): raise ValueError('feedback root does not exist')
-        root=x.root.resolve()
-        if (root/'issues').is_symlink(): raise ValueError('unsafe issues directory')
-        if x.action=='list':
-            issues=root/'issues'; out={'schema_version':2,'root':str(root),'status':'complete','issues':[],'errors':[]}
-            if issues.is_dir():
-                for p in sorted(issues.iterdir()):
-                    if ID.fullmatch(p.name):
-                        try:
-                            events=verify(issue_dir(root,p.name))
-                        except (OSError,ValueError,TypeError,KeyError) as error:
-                            out['errors'].append({'issue':p.name,'error':str(error)}); out['status']='partial'; continue
-                        last=events[-1]['data'] if events else {}
-                        superseded={e['data'].get('supersedes') for e in events}
-                        observations=[{'event':e['id'],'identity':e['data'].get('identity',{}),
-                                       'classification':e['data'].get('classification'),
-                                       'usability':e['data'].get('usability',[]),
-                                       'triage':e['data'].get('triage',TRIAGE)}
-                                      for e in events if e['id'] not in superseded]
-                        out['issues'].append({'issue':p.name,'events':len(events),'goal':last.get('goal'),
-                                              'latest_classification':last.get('classification'),
-                                              'summary_scope':'latest_observation_only','observations':observations})
-        else:
-            p=issue_dir(root,x.issue)
-            if x.action=='append': out={'root':str(root),'issue':x.issue,'event':write_event(p,input_data(x.input))}
-            else: out={'root':str(root),'issue':x.issue,'events':verify(p)}
-    print(json.dumps(out,ensure_ascii=False,indent=2))
+    from feedback_hub import main as hub_main
+    hub_main(sys.modules[__name__])
 
 if __name__=='__main__':
     try: main()

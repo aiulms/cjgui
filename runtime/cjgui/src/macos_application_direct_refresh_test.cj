@@ -35,7 +35,7 @@ private func directRefreshAcceptedValue(window: CjguiComposableUiWindow): String
 @When[os == "macOS"]
 @Test
 func directWindowRefreshOutsideApplicationTurnKeepsDrawableCandidate(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let owner = DirectRefreshOwner()
         let app = CjguiMacosApplication()
         let opened = app.openWindow(owner, configuration:

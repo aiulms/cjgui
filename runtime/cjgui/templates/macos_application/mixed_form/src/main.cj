@@ -78,7 +78,10 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
     CjguiComposableUiSliderCaptureProvider & CjguiComposableUiWindowCloseLifecycle &
     CjguiComposableUiCurrentCommandAvailabilityProvider & CjguiPrintPresetCollectionViewportActionHost {
     private let domain: PrintPresetDomain
+    private let recoveryWindowId: Int64
+    private var recoveryCloseGuard = false
     private let form: CjguiGeneratedUiFormBinding
+    private let defaultProvider: MixedPresetProvider
     /// Two live preset cards over the SAME field declarations; the generated
     /// area edits them through one composite kind and per-instance owners.
     public let cards: PresetCardCollection
@@ -106,6 +109,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
     private var collaborationEnabled = false
     private var connectionStatus = "仅本地编辑；协作默认关闭"
     private var inspectorRequested = false
+    private let inspectorAvailable: Bool
     private var helpVisible = false
     /// Test/verification injection for the business-area logical width: when
     /// set, the narrow/wide branch decision uses THIS value instead of the
@@ -228,8 +232,9 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
 
     init(domain: PrintPresetDomain, commandSurfaces!: Bool = false, fontResources!: Bool = false,
         styledText!: Bool = false, sharedFonts!: ?PrintPresetFontResources = None,
-        uiDocument!: String = "", workSessionPath!: String = "") {
+        uiDocument!: String = "", workSessionPath!: String = "", inspectorAvailable!: Bool = true) {
         this.domain = domain
+        this.recoveryWindowId = domain.compositionRecovery.newWindow()
         this.documentSession = CjguiGeneratedUiDocumentSession(path: uiDocument,
             historyPolicy: Some(CjguiUiDocumentHistoryPolicy()))
         this.uiDocumentPathInput = uiDocument
@@ -237,6 +242,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
         this.commandSurfaces = commandSurfaces
         this.fontMode = fontResources
         this.styledMode = styledText
+        this.inspectorAvailable = inspectorAvailable
         this.fontOwner = sharedFonts ?? PrintPresetFontResources(fontResources)
         // ONE duplex option declaration feeds the handwritten Select and the
         // generated field factory. Its commit closure is the same owner edit
@@ -252,6 +258,16 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
             selectBindings: declaredSelects)
         let formBinding = form
         let catalog = form.capabilityCatalog(maxNodes: 64)
+        // These two window chords are reserved by the application for the
+        // default form owner. A generated action can elect either option from
+        // the public catalog; the existing card menu commands stay separate.
+        if (!catalog.registerActionCommandOption(CjguiGeneratedUiActionCommandOption(
+            "apply-main-draft", "APPLY_DRAFT", "应用主表单草稿", CjguiComposableUiShortcut("j", usesShift: true))) ||
+            !catalog.registerActionCommandOption(CjguiGeneratedUiActionCommandOption(
+                "cancel-main-draft", "CANCEL_DRAFT", "还原主表单草稿", CjguiComposableUiShortcut("l", usesShift: true)))) {
+            let _ = fontOwner.close()
+            throw Exception("print_preset_action_command_registration:${catalog.registrationIssue()}")
+        }
         // Workspace containers come from the shared optional registration: the
         // form catalog stays small, and this application opts into the same
         // Tabs/ScrollArea/Split (and, when commands are enabled, Image)
@@ -350,11 +366,8 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
         // provider remains only the default-instance fallback (handwritten form
         // and the collection row's SELECT_CARD transaction).
         let fallback = MixedPresetProvider(formBinding, cardObjects, domain)
-        let multiObject = CjguiGeneratedUiMultiObjectBinding(
-            fallback,
-            { key => key.size > 0 && key.startsWith("card") },
-            { key => presetCardObjectBinding(cardObjects, key) },
-            ownerBlockedReason: { => domain.lockReason() })
+        this.defaultProvider = fallback
+        let multiObject = fallback.withCards()
         this.region = CjguiGeneratedUiWindowRegion(catalog, multiObject,
             "print-preset-runtime")
         this.documentWorkspace = CjguiUiDocumentWorkspace(
@@ -376,14 +389,26 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
         this.uiCloseGuard.add(this.summaryWorkspace)
         this.appearance = appearance
     }
-    /// Same public startup operation used by Rules and the close guard.
-    public func beginStartupUiDocument(path: String): CjguiUiDocumentSessionResult {
-        let done = documentWorkspace.beginStartup(path)
+    /// Both startup sources use the workspace's ordinary candidate lifecycle.
+    public func beginStartupUiDocument(path: String, readOnly!: Bool = false): CjguiUiDocumentSessionResult {
+        let done = if (readOnly) {
+            documentWorkspace.beginReadOnlyStartup(path)
+        } else {
+            documentWorkspace.beginStartup(path)
+        }
         let status = if (done.applied && done.reason == "ui_document_file_adopted") { "LOADED" } else { "START" }
         getStdOut().writeln("CJGUI_MIXED_FORM_UI_DOCUMENT_${status} reason=${done.reason} " +
             "token=${done.token} version=${done.version} path=${done.path} file_sha=${done.fileDigest}")
+        if (readOnly && status == "LOADED") { logStartupUiDocumentState(documentWorkspace) }
         getStdOut().flush()
         return done
+    }
+
+    private func logStartupUiDocumentState(workspace: CjguiUiDocumentWorkspace): Unit {
+        let state = workspace.session().stateFor(workspace.surface())
+        let accepted = workspace.surface().acceptedUiDocument()
+        getStdOut().writeln("CJGUI_MIXED_FORM_UI_DOCUMENT_STATE version=${accepted.version} " +
+            "digest=${accepted.digest} associated=${!state.path.isEmpty()} unsaved=${state.unsaved}")
     }
 
     public func finishStartupUiDocument(): CjguiUiDocumentSessionResult {
@@ -392,6 +417,25 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
 
     public func acceptedUiDocument(): CjguiGeneratedUiAcceptedDocument {
         return region.acceptedUiDocument()
+    }
+
+    func summarySurface(): CjguiGeneratedUiWindowRegion { return summaryRegion }
+
+    func openStartupUiDocument(path: String, value: CjguiComposableUiWindow, readOnly!: Bool = false): Unit {
+        if (!readOnly && !exists(Path(path))) {
+            // A new path is a save target; the workspace alone reads and validates existing files.
+            println("CJGUI_MIXED_FORM_UI_DOCUMENT_SAVE_TARGET path=" + path)
+            getStdOut().flush()
+            return
+        }
+        let submitted = beginStartupUiDocument(path, readOnly: readOnly)
+        if (!submitted.applied) {
+            let source = if (readOnly) { "bundle" } else { "file" }
+            getStdErr().writeln("CJGUI_MIXED_FORM_UI_DOCUMENT_REJECTED reason=${submitted.reason} source=${source}")
+            getStdErr().flush()
+        } else if (submitted.submitted) {
+            value.requestRefresh()
+        }
     }
 
     public func closeResources(): Unit {
@@ -420,8 +464,15 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
 
     public func attachWindow(value: CjguiComposableUiWindow): Unit {
         window = Some(value)
+        let receiver = { owner: Int64, field: String => domain.compositionRecoveryReceiver(recoveryWindowId, owner, field) }
+        region.setCompositionRecoveryReceiverFactory(receiver)
+        summaryRegion.setCompositionRecoveryReceiverFactory(receiver)
         region.attachWindow(value)
         summaryRegion.attachWindow(value)
+    }
+
+    func collectionIndex(value: CjguiComposableUiWindow): PresetCardIndex {
+        return PresetCardIndex(domain.cards, cardList.collection, value)
     }
     /// Resolves one key in the current manual collection projection, then asks
     /// that collection's existing single-mount reveal API to move only its
@@ -524,19 +575,11 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
         // The same theme republishes the generated workbench roles, so a
         // light/dark switch repaints accepted generated labels too.
         let _ = syncMixedWorkbenchNamedStyles(fontCatalog, theme)
-        let feedback = form.formFeedback().getOrThrow()
+        let feedback = defaultProvider.formFeedback().getOrThrow()
         let snapshot = feedback.snapshot
         let root = cjguiComposableVertical(1, "preset-root", theme.page)
         root.add(cjguiComposableText(2, "preset-title", "打印预设 · 混合表单", theme.heading))
-        // The close protection is ordinary scene content at the TOP of the
-        // scrolling page: a blocked close scrolls here, so the decision is
-        // visible without a second window or a hidden bottom section.
-        if (uiCloseGuardActive) {
-            root.add(buildUiCloseGuardPanel(theme))
-        }
-        if (workSessionCloseGuardActive) {
-            root.add(buildWorkSessionCloseGuardPanel(theme))
-        }
+        if (let Some(recovery) <- buildCompositionRecoveryPanel(theme)) { root.add(recovery) }
         if (commandSurfaces) {
             let presentation = commandPresentation()
             palette.updateItems(presentation.placement())
@@ -546,7 +589,8 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
                     let _ = contextMenu.reconcile(value, context.commands, context.metadata)
                 }
             }
-            root.add(cjguiComposableCommandToolbar(commandScope, "preset-command-toolbar", presentation.placement(),
+            // The toolbar appends each scoped command ID. Leave room for the summary workspace's IDs.
+            root.add(cjguiComposableCommandToolbar(commandScope, "preset-cmd", presentation.placement(),
                 style: CjguiCommandToolbarStyle.themed(theme), searchLabel: "操作面板 ⌘P",
                 searchActionName: "OPEN_COMMANDS", searchResourceId: PrintPresetDomain.ownerId))
             root.add(cjguiComposableText(78, "preset-composition-help",
@@ -695,6 +739,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
         for (index in 0..declarations.fieldCount()) {
             let field = declarations.fieldAtControlIndex(index)
             let value = snapshot.fieldForResourceId(field.resourceId)
+            let availability = feedback.fieldAvailability(field.fieldId)
             if (field.editorKind == "INTEGER") {
                 // All constraints, labels and owner writers still come from
                 // the one form declaration; the component owns no draft.
@@ -704,7 +749,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
                     101 + index * 10, "preset-${field.fieldId}", id + 3, "preset-${field.fieldId}-down",
                     id + 4, "preset-${field.fieldId}-up", field.label, value.draftText, field.minimum, field.maximum, 1,
                     field.fieldId, spec.writeActionName, field.resourceId, PrintPresetDomain.ownerId,
-                    "PRESET_STEP_DOWN", "PRESET_STEP_UP")
+                    "PRESET_STEP_DOWN", "PRESET_STEP_UP", enabled: availability.isAvailable)
                 let editor = CjguiNumericStepper.build(numeric,
                     style: CjguiNumericStepperStyle(input: theme.input,
                         button: CjguiComposableUiStyle(fixedWidth: 40, fixedHeight: 40,
@@ -717,7 +762,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
                 }
                 manual.add(editor)
                 if (commandSurfaces) {
-                    manual.add(cjguiComposableFieldSlider(140, "preset-copies-slider", spec, form,
+                    manual.add(cjguiComposableFieldSlider(140, "preset-copies-slider", spec, defaultProvider,
                         CjguiComposableUiStyle(growX: 1, fixedHeight: 30), step: 1,
                         appearance: CjguiComposableUiSliderAppearance.fromTheme(theme)))
                 }
@@ -725,8 +770,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
                 // The owner's lock is the same fact the provider publishes and
                 // the write transaction enforces; the select must not offer a
                 // confirm it is going to refuse.
-                let lockReason = domain.lockReason()
-                duplexSelectBinding.declare(value.draftText, enabled: lockReason.isEmpty(),
+                duplexSelectBinding.declare(value.draftText, enabled: availability.isAvailable,
                     error: value.validationError,
                     style: CjguiSelectStyle.fromTheme(theme), theme: theme)
                 if (duplexGeneratedOnly) {
@@ -764,7 +808,8 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
                 manual.add(
                 cjguiComposableBoundFormField(100 + index * 10, "preset-${field.fieldId}", 101 + index * 10,
                     102 + index * 10, field, value, PrintPresetDomain.ownerId, if (field.editorKind == "TEXT") { fontEditorStyle(theme) } else { theme.input }, cjguiComposableFormValidationStyle(),
-                    validationDisplayMessage: value.validationError,
+                    validationDisplayMessage: value.validationError, enabled: availability.isAvailable,
+                    unavailableReason: availability.reason,
                     helpText: if (commandSurfaces) { "修改先进入草稿，应用后更新打印预设" } else { "" }))
             }
         }
@@ -868,9 +913,11 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
         // The Inspector is a developer diagnostic: it moved here from the
         // first-screen tool row so the top area keeps only what a normal
         // print-preset edit session needs.
-        runtime.add(cjguiComposableButton(75, "preset-inspector", "开发：Inspector", "OPEN_INSPECTOR",
-            PrintPresetDomain.ownerId, theme.secondaryAction,
-            interactionStyle: theme.secondaryActionInteraction))
+        if (inspectorAvailable) {
+            runtime.add(cjguiComposableButton(75, "preset-inspector", "开发：Inspector", "OPEN_INSPECTOR",
+                PrintPresetDomain.ownerId, theme.secondaryAction,
+                interactionStyle: theme.secondaryActionInteraction))
+        }
         runtime.add(
             cjguiComposableButton(63, "preset-enable-collaboration", "开启本地协作", "ENABLE_COLLABORATION", 0,
                 theme.primaryAction, enabled: !collaborationEnabled, interactionStyle: theme.primaryActionInteraction))
@@ -935,7 +982,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
                     background: theme.input.background, textColor: theme.input.textColor,
                     border: theme.input.border, borderWidth: 1, cornerRadius: 6),
                 displayValueRole: "filter", interactionStyle: theme.inputInteraction))
-            listBox.add(cardList.collection.buildNode(3004, "preset-business-collection",
+            listBox.add(cardList.collection.buildNode(3004, PresetCardIndex.semanticId,
                 3005, "preset-business-collection-content", "list",
                 CjguiComposableUiStyle(fixedHeight: 300, growX: 1)))
             let businessRow = if (narrowBusiness) {
@@ -986,12 +1033,27 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
             CjguiComposableUiStyle(growX: 1, growY: 1, clipsContent: true,
                 alignY: CJGUI_COMPOSABLE_UI_ALIGN_STRETCH))
         scroll.add(root)
+        // The viewport and scrollbar gutter share the page surface. The page
+        // content keeps the height measured by the scroll area.
         let scrollRow = cjguiComposableHorizontal(1600, "preset-scroll-row",
-            CjguiComposableUiStyle(growX: 1, growY: 1, gap: 6))
+            CjguiComposableUiStyle(growX: 1, growY: 1, gap: 6, background: theme.page.background))
         scrollRow.add(scroll)
         scrollRow.add(cjguiComposableScrollBar(1602, "preset-scrollbar", viewport, 10,
             style: CjguiScrollbarStyle.fromTheme(theme)))
-        layers.add(scrollRow)
+        if (workSessionCloseGuardActive || uiCloseGuardActive) {
+            // Keep close decisions visible while editor focus reveal moves the viewport.
+            let page = cjguiComposableVertical(429, "preset-close-page",
+                CjguiComposableUiStyle(growX: 1, growY: 1, background: theme.page.background))
+            if (workSessionCloseGuardActive) {
+                page.add(buildWorkSessionCloseGuardPanel(theme))
+            } else {
+                page.add(buildUiCloseGuardPanel(theme))
+            }
+            page.add(scrollRow)
+            layers.add(page)
+        } else {
+            layers.add(scrollRow)
+        }
         if (helpVisible) {
             let dialog = cjguiComposableDialogLayerWithReference(81, "preset-help-dialog", "preset-help",
                 "preset-layers", helpReturn,
@@ -1091,6 +1153,11 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
     }
 
     public func applyUiEvent(event: CjguiComposableUiEvent): CjguiComposableUiDispatchResult {
+        if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE &&
+            (event.node.actionName == PresetCompositionRecovery.retrieve ||
+            event.node.actionName == PresetCompositionRecovery.discard)) {
+            return processCompositionRecoveryButton(event)
+        }
         // §13 B bounded probe: what shape does a focused collection key event
         // have? kind/node kind/semantic/viewport presence only, no values.
         if (event.eventKind == 35) {
@@ -1774,6 +1841,10 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
         discardWorkSessionForClose = None
         uiCloseGuard.cancelDiscard()
         applicationExitIntent = false
+        if (recoveryCloseGuard) {
+            recoveryCloseGuard = false
+            revision += 1
+        }
     }
 
     private func cancelCloseIntent(): Unit {
@@ -1825,6 +1896,23 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
     }
 
     private func requestWindowCloseDecision(applicationExit!: Bool): CjguiComposableUiDispatchResult {
+        let recoveryPending = !domain.compositionRecovery.forWindow(recoveryWindowId).isEmpty()
+        let interrupted = match (window) {
+            case Some(value) => match (value.textSession()) {
+                case Some(session) => session.compositionBaseStale()
+                case None => false
+            }
+            case None => false
+        }
+        if (recoveryPending || interrupted) {
+            recoveryCloseGuard = true
+            uiCloseGuardActive = false
+            workSessionCloseGuardActive = false
+            let _ = viewport.requestOffset(0)
+            revision += 1
+            if (let Some(value) <- window) { value.requestRefresh() }
+            return CjguiComposableUiDispatchResult(false, shouldClose: false)
+        }
         let payload = cards.workSessionPayload()
         let discardBusiness = if (let Some(discarded) <- discardWorkSessionForClose) {
             if (discarded == payload) { true } else {
@@ -1838,7 +1926,6 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
                     uiCloseGuardActive = false
                     workSessionCloseGuardActive = true
                     workSessionNotice = "卡片A/B工作会话有未保存改动；请选择保存、放弃或取消关闭"
-                    let _ = viewport.requestOffset(0)
                     revision += 1
                     if (let Some(value) <- window) { value.requestRefresh() }
                     getStdOut().writeln("PRESET_WORK_SESSION_CLOSE blocked=unsaved")
@@ -1847,21 +1934,16 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
                 }
             }
         }
-        // UI-document facts settle first and are visible in the ordinary
-        // refresh; the business close policy (this app has no extra business
-        // gate) follows only when every workspace is clean. The system close
-        // button, ⌘W and ⌘Q all arrive here.
+        // With the work-session decision resolved, settle the UI documents
+        // before leaving. The system close button, ⌘W and ⌘Q all arrive here.
         let _ = applicationExit
         let blocking = uiCloseGuard.inspectAndReport()
         if (blocking.size > 0) {
             workSessionCloseGuardActive = false
             uiCloseGuardActive = true
             uiCloseGuardNotice = blocking
-            // The panel is at the top of the scroll page; bring it into view
-            // in the same refresh that shows the blocked decision. A native
-            // close request carries no input event, so it also has to wake the
-            // ordinary scene loop explicitly.
-            let _ = viewport.requestOffset(0)
+            // A native close request carries no input event. Wake the scene
+            // loop to publish the decision above the editor viewport.
             revision += 1
             if (let Some(value) <- window) { value.requestRefresh() }
             getStdOut().writeln("PRESET_UI_CLOSE blocked reason=${blocking}")
@@ -2055,7 +2137,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
         let area = cjguiComposableVertical(idBase, "preset-doc-area-${workspace.semanticPrefix()}",
             CjguiComposableUiStyle(gap: 6, padding: 10, growX: 1, border: theme.card.border,
                 borderWidth: 1, cornerRadius: theme.card.cornerRadius))
-        area.add(cjguiComposableText(idBase + 1, "preset-doc-area-title-${workspace.semanticPrefix()}",
+        area.add(cjguiComposableText(idBase + 1, "preset-doc-title-${workspace.semanticPrefix()}",
             "${areaTitle} · ${workspace.title()}", theme.heading))
         area.add(areaRegion.attachTransientLayers(areaRegion.buildNode(
             feedback: feedback)))
@@ -2125,6 +2207,72 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
             getStdOut().writeln("PRESET_WORK_SESSION_SAVE ok=${result.ok} reason=${result.reason}")
             getStdOut().flush()
             return CjguiComposableUiDispatchResult(result.ok)
+        }
+        return CjguiComposableUiDispatchResult(false)
+    }
+
+    private func buildCompositionRecoveryPanel(theme: CjguiComposableUiTheme): ?CjguiComposableUiNode {
+        let pending = domain.compositionRecovery.forWindow(recoveryWindowId)
+        let notice = domain.compositionRecovery.noticeFor(recoveryWindowId)
+        if (pending.isEmpty()) {
+            if (!notice.isEmpty()) {
+                return Some(cjguiComposableText(1880, "preset-composition-recovery-status", notice, theme.body))
+            }
+            if (recoveryCloseGuard) {
+                return Some(cjguiComposableText(1880, "preset-composition-recovery-status",
+                    "输入法正在结算，请稍后再关闭", theme.body))
+            }
+            return None
+        }
+        let panel = cjguiComposableVertical(1880, "preset-composition-recovery",
+            CjguiComposableUiStyle(gap: 6, padding: 10, growX: 1, border: theme.card.border,
+                borderWidth: 1, cornerRadius: theme.card.cornerRadius))
+        panel.add(cjguiComposableText(1881, "preset-composition-recovery-status",
+            if (recoveryCloseGuard) { "请取回或放弃下列输入，再关闭窗口" } else { "输入法恢复草稿" }, theme.body))
+        for (index in 0..pending.size) {
+            let item = pending[index]
+            let base = 1882 + index * 5
+            let suffix = "${item.presentationId}"
+            let (_, _, reason) = domain.compositionRecoveryFacts(item)
+            let status = if (reason.isEmpty()) { "来源字段 v${item.source.sourceVersion}，输入被外部编辑中断" }
+                else if (reason == "recovery_owner_unavailable") { "原对象已换绑或移除，只能放弃" }
+                else { reason }
+            panel.add(cjguiComposableText(base, "preset-composition-recovery-draft-${suffix}",
+                "${item.ownerLabel} · ${item.field.label} · ${status} · 未提交「${item.source.content}」", theme.body))
+            let actions = cjguiComposableWrap(base + 1, "preset-composition-recovery-actions-${suffix}",
+                CjguiComposableUiStyle(gap: 6), rowGap: 4)
+            actions.add(cjguiComposableButton(base + 2, "preset-composition-retrieve-${suffix}", "取回到草稿末尾",
+                PresetCompositionRecovery.retrieve, item.ownerId, theme.primaryAction, enabled: reason.isEmpty(),
+                operationActionName: PresetCompositionRecovery.retrieve, operationResourceId: item.ownerId,
+                interactionStyle: theme.primaryActionInteraction))
+            actions.add(cjguiComposableButton(base + 3, "preset-composition-discard-${suffix}", "放弃这份组字",
+                PresetCompositionRecovery.discard, item.ownerId, theme.secondaryAction,
+                operationActionName: PresetCompositionRecovery.discard, operationResourceId: item.ownerId,
+                interactionStyle: theme.secondaryActionInteraction))
+            panel.add(actions)
+        }
+        return Some(panel)
+    }
+
+    private func processCompositionRecoveryButton(event: CjguiComposableUiEvent): CjguiComposableUiDispatchResult {
+        let action = event.node.actionName
+        let retrieve = action == PresetCompositionRecovery.retrieve
+        for (draft in domain.compositionRecovery.forWindow(recoveryWindowId)) {
+            let semantic = if (retrieve) { "preset-composition-retrieve-${draft.presentationId}" }
+                else { "preset-composition-discard-${draft.presentationId}" }
+            if (event.node.semanticId != semantic || event.node.resourceId != draft.ownerId) { continue }
+            let args = ArrayList<CjguiSharedOperationActionArgument>([
+                CjguiSharedOperationActionArgument("fieldId", CjguiSharedOperationValue.string(draft.field.fieldId)),
+                CjguiSharedOperationActionArgument("recoveryKey", CjguiSharedOperationValue.string(draft.key))
+            ])
+            if (retrieve) {
+                let (currentVersion, _, _) = domain.compositionRecoveryFacts(draft)
+                args.add(CjguiSharedOperationActionArgument("expectedDraftVersion",
+                    CjguiSharedOperationValue.integer(currentVersion)))
+            }
+            let result = domain.executeFromHuman(CjguiSharedOperationActionInvocation(action,
+                domain.formSnapshot().contextVersion, ArrayList<Int64>([draft.ownerId]), args))
+            return CjguiComposableUiDispatchResult(result.applied)
         }
         return CjguiComposableUiDispatchResult(false)
     }
@@ -2208,7 +2356,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
     private func commandPresentation(): CjguiCommandPresentation {
         let commands = ArrayList<CjguiComposableUiCommand>()
         let metadata = ArrayList<CjguiCommandToolbarMetadata>()
-        let feedback = form.formFeedback().getOrThrow()
+        let feedback = defaultProvider.formFeedback().getOrThrow()
         // Commands and their metadata belong to the CURRENT selected owner, not
         // the original 6200 demonstration form. The button already writes the
         // selected card's result; menu/shortcut availability must agree with it.
@@ -2327,13 +2475,15 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
                 getStdOut().writeln("CJGUI_MIXED_FORM_UI_DOCUMENT_BASELINE accepted=${done.accepted} " +
                     "reason=${done.reason} version=${done.version} token=${done.token} " +
                     "path=${done.path} file_sha=${done.fileDigest}")
+                if (done.accepted) { logStartupUiDocumentState(workspace) }
             }
             getStdOut().writeln("PRESET_UI_DOCUMENT_SETTLED state=${done.reason} " +
                 "accepted=${done.accepted} version=${workspace.surface().acceptedUiDocument().version} " +
                 "saved=${workspace.session().savedDigest()} scope=${workspace.semanticPrefix()}")
             if (done.accepted) {
-                getStdOut().writeln("PRESET_UI_DOCUMENT_ACCEPTED version=${workspace.surface().acceptedUiDocument().version} " +
-                    "digest=${workspace.session().savedDigest()} scope=${workspace.semanticPrefix()}")
+                let accepted = workspace.surface().acceptedUiDocument()
+                getStdOut().writeln("PRESET_UI_DOCUMENT_ACCEPTED version=${accepted.version} " +
+                    "digest=${accepted.digest} scope=${workspace.semanticPrefix()}")
             }
         }
         if (changed) {
@@ -2376,6 +2526,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
         }
     }
     public func candidateSceneCommands(): ArrayList<CjguiComposableUiCommand> {
+        let sceneRegion = if (uiWorkspaceVisible && uiWorkspaceSelection == "summary") { summaryRegion } else { region }
         if (commandSurfaces && !helpVisible) {
             let declarations = commandPresentation().commands
             declarations.add(CjguiComposableUiCommand("preset.commands", 77, CjguiComposableUiShortcut("p")))
@@ -2384,7 +2535,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
             // including the one the handwritten trigger presents. Adding the
             // controller's commands here as well duplicates ids and the window
             // rejects the whole candidate scene.
-            for (command in region.generatedSceneCommands()) { declarations.add(command) }
+            for (command in sceneRegion.generatedSceneCommands()) { declarations.add(command) }
             return declarations
         }
         return if (helpVisible) { ArrayList<CjguiComposableUiCommand>() } else {
@@ -2400,7 +2551,7 @@ class MixedFormController <: CjguiComposableUiController & CjguiComposableUiScen
                 declarations.add(CjguiComposableUiCommand("preset.apply", 905,
                     CjguiComposableUiShortcut("s")))
             }
-            for (command in region.generatedSceneCommands()) { declarations.add(command) }
+            for (command in sceneRegion.generatedSceneCommands()) { declarations.add(command) }
             declarations
         }
     }
@@ -2417,6 +2568,8 @@ func mixedFormLocalAuthorization(): CjguiSharedOperationExternalAuthorization {
     for (action in ["GET_WINDOW_TARGETS", "GET_WINDOW_PROGRESS", "GET_WINDOW_INTERACTION"]) {
         scopes.add(CjguiSharedOperationExternalActionScope(action, ArrayList<Int64>(), true))
     }
+    scopes.add(CjguiSharedOperationExternalActionScope("READ_RANGE",
+        ArrayList<Int64>([PresetCardIndex.resourceId]), false))
     // The SAME declared vocabulary is authorized for the handwritten preset and
     // for each card's own owner; an unknown target is still refused by the
     // domain, and each scope names the exact objects it may touch.
@@ -2435,6 +2588,9 @@ func mixedFormLocalAuthorization(): CjguiSharedOperationExternalAuthorization {
     for (target in PresetCardCollection.externalOwnerTargets()) { lockTargets.add(target) }
     scopes.add(CjguiSharedOperationExternalActionScope("SET_LOCK", lockTargets, false))
     for (action in ["EDIT_DRAFT_TEXT", "EDIT_DRAFT_BOOLEAN", "APPLY_DRAFT", "CANCEL_DRAFT"]) {
+        scopes.add(CjguiSharedOperationExternalActionScope(action, presetTargets, false))
+    }
+    for (action in [PresetCompositionRecovery.retrieve, PresetCompositionRecovery.discard]) {
         scopes.add(CjguiSharedOperationExternalActionScope(action, presetTargets, false))
     }
     // The object collection's own public operations live on the PRESET owner:
@@ -2535,6 +2691,20 @@ class MixedApplicationExitDecision <: CjguiMacosApplicationExitDecisionProvider 
     public func applicationExitDidCancel(): Unit { cancelIntent() }
 }
 
+/// An explicit document or work session takes precedence over the optional
+/// resource. Resources follow the executable's own bundle.
+func mixedFormStartupUiSource(explicitDocument: String, workSession: String, executable: String): (String, Bool) {
+    if (!explicitDocument.isEmpty()) { return (explicitDocument, false) }
+    if (!workSession.isEmpty() || executable.isEmpty()) { return ("", false) }
+    let command = Path(executable)
+    if (!command.isAbsolute() || !command.parent.toString().endsWith("/Contents/MacOS")) {
+        return ("", false)
+    }
+    let asset = command.parent.parent.join("Resources/assets/default.cjgui-ui")
+    return if (exists(asset)) { (asset.toString(), true) } else { ("", false) }
+}
+
+@When[os == "macOS"]
 main(args: Array<String>): Int64 {
     if (args.size == 1 && args[0] == "--check-composition") { return checkMixedComposition() }
     if (args.size == 1 && args[0] == "--check-font-resources") { return checkFontResources() }
@@ -2583,6 +2753,8 @@ main(args: Array<String>): Int64 {
     let businessId = opened.identifier.getOrThrow()
     let business = application.window(businessId).getOrThrow()
     controller.attachWindow(business)
+    let collectionIndex = controller.collectionIndex(business)
+    domain.attachCollectionIndex(collectionIndex)
     domain.attachCollectionViewportActionHost(controller)
     exitDecision.attach(controller)
     controller.bindApplicationExitRetry({ => application.requestApplicationExit() })
@@ -2608,12 +2780,13 @@ main(args: Array<String>): Int64 {
     }
     // Off until the explicit development button is used; no sampling loop.
     let inspector = CjguiMacosInspector(application, businessId)
-    // A saved interface document needs the public generated region; request the
-    // same collaboration connection the button would open.
+    // Explicit development and restore entry points retain their original
+    // connection policy. Bundled defaults use the local workspace directly.
     if (collaboration || uiDocumentPath.size > 0 || workSessionPath.size > 0) {
         controller.requestCollaboration()
     }
-    var pendingUiDocument = uiDocumentPath
+    let (startupPath, readOnlyStartup) = mixedFormStartupUiSource(uiDocumentPath, workSessionPath, getCommand())
+    var pendingUiDocument = startupPath
     var companionId: ?CjguiMacosApplicationWindowIdentifier = None
     var finishingFonts=false
     var companion: ?CjguiComposableUiWindow = None
@@ -2623,30 +2796,17 @@ main(args: Array<String>): Int64 {
     getStdOut().flush()
     try {
         while (if (styledText) { application.isOpen() } else { business.isOpen() }) {
-            let _ = application.pumpUntilWork()
             // A startup document is submitted only at an idle scene boundary
-            // (never inside an in-flight transaction), through the ordinary
-            // generated provider; a refusal leaves the default interface.
-            if (pendingUiDocument.size > 0 && connection.isSome() && business.isOpen() &&
-                business.windowProjection().acceptedSceneVersion > 0 &&
+            // before waiting for work. An app with no connection can otherwise
+            // be idle after its first frame, with no event to wake this turn.
+            if (!pendingUiDocument.isEmpty() && (readOnlyStartup || connection.isSome()) && business.isOpen() &&
+                business.windowProgress().acceptedSceneVersion > 0 &&
                 controller.region.sceneTransactionIdle()) {
                 let path = pendingUiDocument
                 pendingUiDocument = ""
-                if (!exists(Path(path))) {
-                    // A new path is a SAVE TARGET; reading/validation of an
-                    // existing document belongs only to the shared session.
-                    getStdOut().writeln("CJGUI_MIXED_FORM_UI_DOCUMENT_SAVE_TARGET path=" + path)
-                    getStdOut().flush()
-                } else {
-                    let submitted = controller.beginStartupUiDocument(path)
-                    if (!submitted.applied) {
-                        getStdErr().writeln("CJGUI_MIXED_FORM_UI_DOCUMENT_REJECTED reason=" + submitted.reason)
-                        getStdErr().flush()
-                    } else if (submitted.submitted) {
-                        business.requestRefresh()
-                    }
-                }
+                controller.openStartupUiDocument(path, business, readOnly: readOnlyStartup)
             }
+            let _ = application.pumpUntilWork()
             if (styledText && !finishingFonts && (controller.takeFontPreviewRequest() ||
                 (companionController.isSome() && companionController.getOrThrow().takeFontPreviewRequest()))) {
                 if (companion.isNone() || !companion.getOrThrow().isOpen()) {
@@ -2698,6 +2858,8 @@ main(args: Array<String>): Int64 {
             if (connection.isNone() && controller.takeCollaborationRequest()) {
                 let candidate = CjguiSharedOperationExternalConnection(domain, mixedFormLocalAuthorization(), business)
                 let enabled = candidate.enableGeneratedUiProvider(controller.region) &&
+                    candidate.enableTargetedContextReads(domain) &&
+                    candidate.enableRangeReads(collectionIndex) &&
                     candidate.enableWindowProjectionTargetReads(application) &&
                     candidate.enableWindowProgressTargetReads(application) &&
                     application.attachExternalConnection(candidate)

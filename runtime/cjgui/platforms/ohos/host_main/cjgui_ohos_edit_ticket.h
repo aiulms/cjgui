@@ -52,10 +52,17 @@ public:
         size_t units = origin.before.size() + origin.after.size() + origin.inserted.size()+
             (origin.sourceLeaf?origin.sourceLeaf->retainedUnits():0);
         size_t liveUnits = 0;
-        for (const auto &w : live_) if (auto p = w.lock()) liveUnits += p->before.size()+p->after.size()+p->inserted.size()+
-            (p->sourceLeaf?p->sourceLeaf->retainedUnits():0);
+        size_t unresolvedLive = 0;
+        for (const auto &w : live_) if (auto p = w.lock()) {
+            liveUnits += p->before.size()+p->after.size()+p->inserted.size()+
+                (p->sourceLeaf?p->sourceLeaf->retainedUnits():0);
+            // Terminals are confirmation history, not live responsibility.
+            // Counting them against kMaxTickets exhausts input after 32 edits
+            // and blocks all later keystrokes in the same session.
+            if (terminalResult(p->id) == 0) ++unresolvedLive;
+        }
         liveUnits+=dependencyUnits();
-        if (live_.size() >= kMaxTickets || units > kMaxUnits || liveUnits > kMaxUnits-units) return {};
+        if (unresolvedLive >= kMaxTickets || units > kMaxUnits || liveUnits > kMaxUnits-units) return {};
         origin.id = ++nextId_;
         auto t = std::make_shared<const CjguiOhosEditTicket>(std::move(origin));
         pending_.push_back(t); live_.push_back(t); return t;

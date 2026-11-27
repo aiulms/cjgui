@@ -1,0 +1,139 @@
+{
+  "schema": "cjgui.prototype-workspace.v2",
+  "id": "notes-windows",
+  "title": "笔记多窗口工作区",
+  "theme": "hig",
+  "window": {
+    "width": 760,
+    "height": 620,
+    "minimumWidth": 560
+  },
+  "session": "session.json",
+  "entities": [
+    {
+      "id": "notes",
+      "title": "笔记",
+      "fields": [
+        {
+          "id": "id",
+          "label": "编号",
+          "kind": "text",
+          "sourceField": "id"
+        },
+        {
+          "id": "title",
+          "label": "标题",
+          "kind": "text",
+          "sourceField": "title",
+          "required": true
+        },
+        {
+          "id": "body",
+          "label": "正文",
+          "kind": "text",
+          "sourceField": "body"
+        },
+        {
+          "id": "status",
+          "label": "状态",
+          "kind": "select",
+          "sourceField": "status",
+          "options": [
+            {
+              "value": "active",
+              "label": "进行中"
+            },
+            {
+              "value": "draft",
+              "label": "草稿"
+            }
+          ]
+        }
+      ],
+      "records": {
+        "file": "data/notes.json",
+        "titleField": "title",
+        "filterField": "title",
+        "statusProperty": "status"
+      }
+    }
+  ],
+  "regions": [
+    {
+      "id": "catalog",
+      "title": "笔记库",
+      "entity": "notes",
+      "view": "list",
+      "layout": "center",
+      "ui": "ui/catalog.json",
+      "session": "session-catalog.json"
+    },
+    {
+      "id": "editor-a",
+      "title": "编辑 A",
+      "entity": "notes",
+      "record": "note-a",
+      "view": "form",
+      "layout": "center",
+      "ui": "ui/editor-a.json",
+      "session": "session-editor-a.json"
+    },
+    {
+      "id": "preview-a",
+      "title": "预览 A",
+      "entity": "notes",
+      "record": "note-a",
+      "view": "form",
+      "readonly": true,
+      "layout": "center",
+      "ui": "ui/preview-a.json",
+      "session": "session-preview-a.json"
+    },
+    {
+      "id": "editor-b",
+      "title": "编辑 B",
+      "entity": "notes",
+      "record": "note-b",
+      "view": "form",
+      "layout": "center",
+      "ui": "ui/editor-b.json",
+      "session": "session-editor-b.json"
+    }
+  ],
+  "windows": [
+    {
+      "id": "library",
+      "title": "笔记库",
+      "role": "workspace",
+      "regions": [
+        "catalog"
+      ]
+    },
+    {
+      "id": "editor-a",
+      "title": "笔记 A · 编辑",
+      "role": "editor",
+      "regions": [
+        "editor-a"
+      ]
+    },
+    {
+      "id": "preview-a",
+      "title": "笔记 A · 预览",
+      "role": "preview",
+      "regions": [
+        "preview-a"
+      ]
+    },
+    {
+      "id": "editor-b",
+      "title": "笔记 B · 编辑",
+      "role": "editor",
+      "regions": [
+        "editor-b"
+      ]
+    }
+  ],
+  "relations": [],
+  "commands": []
+}

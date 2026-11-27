@@ -2025,6 +2025,15 @@ static SetDocumentIntentSinkFn setDocumentIntentSinkFn = nullptr;
 using SetAbilityTerminateSinkFn = void (*)(void (*)());
 static SetAbilityTerminateSinkFn setAbilityTerminateSinkFn = nullptr;
 static SetKeyboardOverlayFn setKeyboardOverlayFn = nullptr;
+// 系统外观声明（2026-11-10）：转发到应用库内的定义，本层不保存第二份状态。
+using SetSystemAppearanceFn = void (*)(int32_t, int32_t);
+static SetSystemAppearanceFn setSystemAppearanceFn = nullptr;
+// 页面在 aboutToAppear 里声明外观时，应用库可能还没加载完（实测：符号解析
+// 晚于页面首帧）。声明先留在这里，等库入口解析出来后补投一次——不丢声明，
+// 也不要求页面重试或轮询。
+static std::atomic<int32_t> g_declaredColorMode{-1};
+static std::atomic<int32_t> g_declaredFontScaleMilli{1000};
+static std::atomic<bool> g_systemAppearanceDeclared{false};
 static RequestAppStopFn requestAppStopFn = nullptr;
 static ShutdownRenderFn shutdownRenderFn = nullptr;
 static ShutdownDoneFn shutdownDoneFn = nullptr;
@@ -2061,6 +2070,10 @@ static ImeContextQueryFn imeContextQueryFn = nullptr;
 // 菜单有界元数据（B）：与整文查询同一符号族，但只含 O(1) 字段。
 using ImeMenuMetaFn = int32_t (*)(char *, int32_t);
 static ImeMenuMetaFn imeMenuMetaFn = nullptr;
+// Accessibility projection: the accepted scene's semantic nodes as JSON. The
+// renderer owns the projection; the host only forwards it to ArkTS.
+using AxSnapshotFn = const char *(*)(uint64_t);
+static AxSnapshotFn axSnapshotFn = nullptr;
 static ImeGraphemeQueryFn imeGraphemeQueryFn = nullptr;
 static ImePlainKeyFn imePlainKeyFn = nullptr;
 static ImeSetSelectionFn imeSetSelectionFn = nullptr;
@@ -2161,6 +2174,15 @@ static void resolvePlatformEntryPoints(void *handle)
         dlsym(handle, "ohos_renderer_set_ability_terminate_sink"));
     setKeyboardOverlayFn = reinterpret_cast<SetKeyboardOverlayFn>(
         dlsym(handle, "ohos_renderer_set_keyboard_overlay_px"));
+    setSystemAppearanceFn = reinterpret_cast<SetSystemAppearanceFn>(
+        dlsym(handle, "ohos_renderer_set_system_appearance"));
+    if (setSystemAppearanceFn == nullptr) HLOGW("symbol missing: ohos_renderer_set_system_appearance");
+    // 补投页面在库就绪前留下的外观声明（只投一次；未声明则什么都不做）。
+    if (setSystemAppearanceFn != nullptr && g_systemAppearanceDeclared.load()) {
+        setSystemAppearanceFn(g_declaredColorMode.load(), g_declaredFontScaleMilli.load());
+        HLOGI("system appearance declaration delivered after library load: colorMode=%{public}d "
+              "fontScaleMilli=%{public}d", g_declaredColorMode.load(), g_declaredFontScaleMilli.load());
+    }
     requestAppStopFn = reinterpret_cast<RequestAppStopFn>(
         dlsym(handle, "cjgui_ohos_request_application_stop"));
     if (requestAppStopFn == nullptr) {
@@ -2221,6 +2243,9 @@ static void resolvePlatformEntryPoints(void *handle)
         dlsym(handle, "ohos_renderer_ime_context_json"));
     imeMenuMetaFn = reinterpret_cast<ImeMenuMetaFn>(
         dlsym(handle, "ohos_renderer_ime_menu_meta_json"));
+    axSnapshotFn = reinterpret_cast<AxSnapshotFn>(
+        dlsym(handle, "ohos_renderer_ax_snapshot"));
+    if (axSnapshotFn == nullptr) HLOGW("symbol missing: ohos_renderer_ax_snapshot");
     if (imeMenuMetaFn == nullptr) HLOGW("symbol missing: ohos_renderer_ime_menu_meta_json");
     imePlainKeyFn = reinterpret_cast<ImePlainKeyFn>(
         dlsym(handle, "ohos_renderer_ime_plain_key_ctx"));
@@ -3341,6 +3366,60 @@ static napi_value ImeMenuMeta(napi_env env, napi_callback_info info)
     return result;
 }
 
+// Accessibility snapshot for the platform overlay. Returns null when no live
+// session exists so the page can distinguish "nothing to expose" from an empty
+// scene; the string is borrowed from the renderer's thread-local buffer and is
+// copied into a JS string before returning.
+static napi_value AxSnapshot(napi_env env, napi_callback_info info)
+{
+    (void)info;
+    resolveImeEntryPoints();
+    napi_value result = nullptr;
+    const char *json = axSnapshotFn != nullptr ? axSnapshotFn(0) : nullptr;
+    if (json == nullptr) {
+        napi_get_null(env, &result);
+        return result;
+    }
+    napi_create_string_utf8(env, json, NAPI_AUTO_LENGTH, &result);
+    return result;
+}
+
+// Accessibility activation: a screen reader (or the accessibility overlay) acted
+// on one node. The press enters the SAME touch queue a physical finger uses, at
+// the node's accepted centre in surface pixels, so owner admission, press
+// leases and rejection semantics are unchanged — accessibility never owns a
+// second write path.
+static napi_value AxActivate(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    napi_value result = nullptr;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 2) {
+        napi_create_int32(env, -1, &result);
+        return result;
+    }
+    double x = 0.0;
+    double y = 0.0;
+    if (napi_get_value_double(env, argv[0], &x) != napi_ok ||
+        napi_get_value_double(env, argv[1], &y) != napi_ok ||
+        !std::isfinite(x) || !std::isfinite(y)) {
+        napi_create_int32(env, -1, &result);
+        return result;
+    }
+    const float fx = static_cast<float>(x);
+    const float fy = static_cast<float>(y);
+    const int32_t down = bridgeInjectTouchImpl(kTouchBegin, fx, fy);
+    if (down != 0) {
+        napi_create_int32(env, down, &result);
+        return result;
+    }
+    const int32_t up = bridgeInjectTouchImpl(kTouchEnd, fx, fy);
+    HLOGI("accessibility activation x=%{public}f y=%{public}f down=%{public}d up=%{public}d",
+          fx, fy, down, up);
+    napi_create_int32(env, up, &result);
+    return result;
+}
+
 // System character-boundary query, scoped to the captured editing context.
 static napi_value ImeGraphemeRange(napi_env env, napi_callback_info info)
 {
@@ -3746,6 +3825,50 @@ static napi_value ImeFinishEditing(napi_env env, napi_callback_info info)
 }
 
 
+// ---------------------------------------------------------------------------
+// 系统外观通道（2026-11-10）：ArkUI 侧是唯一知道用户设置的地方，页面把
+// Configuration.colorMode 与 fontScale **一次性声明**给本层；本层原样转交给
+// 应用库内的定义（ohos_renderer_set_system_appearance），由仓颉 owner 在建立
+// 场景时读取。这里不保存第二份状态、不做权限、不调度帧：只是同一份声明的
+// 平台入口。符号缺失时能力不可用并如实记一条警告（旧应用库不提供该入口）。
+static napi_value SetSystemAppearance(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    int32_t mode = -1;
+    int32_t milli = 1000;
+    if (argc >= 1 && argv[0] != nullptr) {
+        const int64_t raw = readInt64Arg(env, argv[0]);
+        if (raw == 0 || raw == 1) mode = static_cast<int32_t>(raw);
+    }
+    if (argc >= 2 && argv[1] != nullptr) {
+        double scale = 0.0;
+        if (napi_get_value_double(env, argv[1], &scale) == napi_ok && std::isfinite(scale) && scale > 0.0) {
+            milli = static_cast<int32_t>(scale * 1000.0 + 0.5);
+        }
+    }
+    g_declaredColorMode.store(mode);
+    g_declaredFontScaleMilli.store(milli);
+    g_systemAppearanceDeclared.store(true);
+    if (setSystemAppearanceFn != nullptr) {
+        setSystemAppearanceFn(mode, milli);
+    } else {
+        // 库入口尚未解析：保留声明，解析成功后补投（见 resolveEntryPoints 调用点）。
+        HLOGI("system appearance declaration held until the application library is ready");
+    }
+    return nullptr;
+}
+
+// 诊断读数：只回显本次声明，不读应用库（读侧在仓颉 owner 里）。
+static napi_value SystemAppearance(napi_env env, napi_callback_info info)
+{
+    (void)info;
+    napi_value result = nullptr;
+    napi_create_string_utf8(env, "declared-by-page", NAPI_AUTO_LENGTH, &result);
+    return result;
+}
+
 // H 连续写作包 A：系统键盘遮挡上沿（surface 内 px；-1=无键盘）。ArkTS 侧由
 // keyboardHeightChange/initial avoid area 驱动；本层只做一次性转发。
 static napi_value SetKeyboardOverlay(napi_env env, napi_callback_info info)
@@ -3786,6 +3909,8 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"registerDocumentIntent", nullptr, RegisterDocumentIntent, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"registerAbilityTerminate", nullptr, RegisterAbilityTerminate, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setKeyboardOverlay", nullptr, SetKeyboardOverlay, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setSystemAppearance", nullptr, SetSystemAppearance, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"systemAppearance", nullptr, SystemAppearance, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"shutdownState", nullptr, ShutdownState, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"hostState", nullptr, HostState, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setTestGate", nullptr, SetTestGate, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -3795,6 +3920,8 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"testGateState", nullptr, TestGateState, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"imeEditingContext", nullptr, ImeEditingContext, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"imeMenuMeta", nullptr, ImeMenuMeta, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"axSnapshot", nullptr, AxSnapshot, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"axActivate", nullptr, AxActivate, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"imeCommitText", nullptr, ImeCommitText, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"imeGraphemeRange", nullptr, ImeGraphemeRange, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"imeOriginalInsert", nullptr, ImeOriginalInsert, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -30,7 +30,7 @@ OUT_LIB="$OUT_DIR/libcjgui_ohos_renderer.a"
 CORE_PROFILE="${CJGUI_CORE_PROFILE:-snapshot}"
 case "$CORE_PROFILE" in
   main|snapshot) ;;
-  *) echo "未知核心 profile: $CORE_PROFILE（只接受 main/snapshot）" >&2; exit 1 ;;
+  *) echo "未知核心 profile: ${CORE_PROFILE}（只接受 main/snapshot）" >&2; exit 1 ;;
 esac
 if [ "$CORE_PROFILE" = "main" ]; then
   SRC="$PLATFORM/host_main"

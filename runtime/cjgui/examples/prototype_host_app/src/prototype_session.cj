@@ -4,6 +4,7 @@ import cjgui.*
 import cjgui_shared_operation_core.*
 import std.collection.*
 import std.convert.*
+import std.env.*
 import std.fs.*
 
 // Button text uses a 6pt top/bottom inset. These heights keep a complete line
@@ -11,6 +12,11 @@ import std.fs.*
 let PROTOTYPE_RECORD_TITLE_HEIGHT: Int64 = 28
 let PROTOTYPE_RECORD_META_HEIGHT: Int64 = 26
 let PROTOTYPE_RECORD_ROW_HEIGHT: Int64 = PROTOTYPE_RECORD_TITLE_HEIGHT + PROTOTYPE_RECORD_META_HEIGHT + 4
+private let PROTOTYPE_SUMMARY_ROW_PADDING: Int64 = 8
+private let PROTOTYPE_SUMMARY_ROW_GAP: Int64 = 4
+// Title and key buttons supply a real lower bound even with an empty summary.
+private let PROTOTYPE_SUMMARY_ROW_MINIMUM: Int64 = PROTOTYPE_RECORD_TITLE_HEIGHT + PROTOTYPE_RECORD_META_HEIGHT +
+    2 * PROTOTYPE_SUMMARY_ROW_PADDING + 2 * PROTOTYPE_SUMMARY_ROW_GAP
 
 private func prototypeRowMix(a: CjguiComposableUiColor, b: CjguiComposableUiColor, amount: Float64): CjguiComposableUiColor {
     return CjguiComposableUiColor(a.red + (b.red - a.red) * amount, a.green + (b.green - a.green) * amount,
@@ -22,31 +28,90 @@ private func prototypeRowMix(a: CjguiComposableUiColor, b: CjguiComposableUiColo
 /// 这不是第二套表单实现：`CjguiGeneratedUiFormBinding` 仍是字段写入、范围文本
 /// 会话、草稿版本与反馈的唯一实现；本类只在**选择变化**时把同一实现重新接到
 /// 新的 owner 上，并拒绝把写请求派给已经退役的旧 owner。
-class PrototypeRegionBinding <: CjguiGeneratedUiRegionBinding {
+class PrototypeRegionBinding <: CjguiGeneratedUiRegionBinding & CjguiGeneratedUiObjectBinding {
     private let domain: PrototypeProjectDomain
+    private let pinnedKey: String
+    private let readOnlyRegion: Bool
     private var current: CjguiGeneratedUiFormBinding
     private var selectBindings: ArrayList<CjguiSelectFieldBinding>
     private var boundOwner: Int64
 
-    init(domain: PrototypeProjectDomain) {
+    /// `recordKey` 非空时区域固定投影该记录，同一键的多个区域共享这一 owner；
+    /// `readOnlyRegion` 只限制本区域的业务写入，不改变共享 owner 的可用性。
+    init(domain: PrototypeProjectDomain, recordKey!: String = "", readOnlyRegion!: Bool = false) {
         this.domain = domain
-        this.selectBindings = prototypeSelectBindings(domain)
-        this.current = CjguiGeneratedUiFormBinding(domain.activeObject(), domain.activeObject().ownerId,
+        this.pinnedKey = recordKey
+        this.readOnlyRegion = readOnlyRegion
+        let object = match (recordKey.size == 0) {
+            case true => domain.activeObject()
+            case false => match (domain.objectForKey(recordKey)) {
+                case Some(value) => value
+                case None => throw Exception("prototype_workspace:region_record_missing:${recordKey}")
+            }
+        }
+        this.selectBindings = if (recordKey.size == 0) {
+            prototypeSelectBindings(domain)
+        } else {
+            prototypeSelectBindingsForObject(domain.project, object)
+        }
+        this.current = CjguiGeneratedUiFormBinding(object, object.ownerId,
             selectBindings: this.selectBindings)
-        this.boundOwner = domain.activeObject().ownerId
+        this.boundOwner = object.ownerId
+    }
+
+    private func boundObject(): PrototypeObject {
+        if (pinnedKey.size == 0) {
+            return domain.activeObject()
+        }
+        return match (domain.objectForKey(pinnedKey)) {
+            case Some(value) => value
+            case None => throw Exception("prototype_workspace:region_record_missing:${pinnedKey}")
+        }
     }
 
     /// 选中对象变化或项目声明变化后重接。旧 owner 的写请求不再被解析到新对象：
     /// 框架在换绑时会看到不同的 ownerTarget 并重新绑定文本会话。
     func rebind(): Unit {
-        this.selectBindings = prototypeSelectBindings(domain)
-        this.current = CjguiGeneratedUiFormBinding(domain.activeObject(), domain.activeObject().ownerId,
+        let object = boundObject()
+        this.selectBindings = if (pinnedKey.size == 0) {
+            prototypeSelectBindings(domain)
+        } else {
+            prototypeSelectBindingsForObject(domain.project, object)
+        }
+        this.current = CjguiGeneratedUiFormBinding(object, object.ownerId,
             selectBindings: this.selectBindings)
-        this.boundOwner = domain.activeObject().ownerId
+        this.boundOwner = object.ownerId
+    }
+
+    /// 公开桥接到本区域绑定的同一表单实现：字段草稿写入与业务 Apply/Cancel。
+    public func applyExternalFieldIntent(intent: CjguiGeneratedUiIntent): Bool {
+        if (readOnlyRegion) { return false }
+        return current.applyFieldIntent(intent).didApply
+    }
+
+    public func executeExternalFormAction(actionName: String): CjguiGeneratedUiActionResult {
+        if (readOnlyRegion) {
+            return CjguiGeneratedUiActionResult(false, "readonly_region")
+        }
+        return current.executeAction(actionName, "")
     }
 
     func currentOwner(): Int64 {
-        return domain.activeObject().ownerId
+        return boundObject().ownerId
+    }
+
+    /// The accepted composite element target for this object. The multi-object
+    /// adapter compares this identity before dispatching a late event.
+    public func ownerTargetResourceId(): Int64 {
+        return boundOwner
+    }
+
+    /// The owner identity this binding was actually constructed with. Unlike
+    /// `currentOwner()` (which follows the active object), this stays at the
+    /// bound owner until `rebind()` moves it, so a caller can tell a real
+    /// owner switch from an unchanged selection.
+    func boundOwnerId(): Int64 {
+        return boundOwner
     }
 
     func referenceSelectBindings(): ArrayList<CjguiSelectFieldBinding> {
@@ -88,31 +153,100 @@ class PrototypeRegionBinding <: CjguiGeneratedUiRegionBinding {
     }
 
     public func fieldAvailability(fieldId: String): CjguiSharedAvailability {
-        return current.fieldAvailability(fieldId)
+        return fieldAvailabilityInView(current.fieldAvailability(fieldId), selectionHidden())
+    }
+
+    private func fieldAvailabilityInView(base: CjguiSharedAvailability, hidden: Bool): CjguiSharedAvailability {
+        if (!base.known || (!base.isAvailable && base.reason != "field_read_only")) {
+            return base
+        }
+        if (hidden) {
+            return CjguiSharedAvailability.blocked("record_not_in_filter", base.ownerResourceId, base.stateVersion)
+        }
+        if (readOnlyRegion && base.isAvailable) {
+            return CjguiSharedAvailability.blocked("readonly_region", base.ownerResourceId, base.stateVersion)
+        }
+        return base
     }
 
     public func actionAvailability(actionName: String): CjguiSharedAvailability {
-        return current.actionAvailability(actionName)
+        let base = current.actionAvailability(actionName)
+        if (readOnlyRegion) {
+            return CjguiSharedAvailability.blocked("readonly_region",
+                boundObject().ownerId, domain.revision())
+        }
+        if (base.isAvailable && (actionName == "APPLY_DRAFT" || actionName == "CANCEL_DRAFT") &&
+            selectionHidden()) {
+            return CjguiSharedAvailability.blocked("record_not_in_filter",
+                boundObject().ownerId, domain.revision())
+        }
+        return base
     }
 
     public func actionAvailable(actionName: String): Bool {
+        if (readOnlyRegion) { return false }
         return current.actionAvailable(actionName)
     }
 
+    /// 记录集项目中选中记录被筛掉（空筛选详情态）；固定记录绑定的区域
+    /// 不随实体级选择变化，恒 false。
+    private func selectionHidden(): Bool {
+        if (pinnedKey.size > 0) { return false }
+        return domain.recordCount() > 0 && !domain.selectionVisible()
+    }
+
     public func formFeedback(): ?CjguiGeneratedUiFormFeedback {
-        return current.formFeedback()
+        let hidden = selectionHidden()
+        let base = current.formFeedback()
+        if (base.isNone() || (!readOnlyRegion && !hidden)) {
+            return base
+        }
+        let frozen = base.getOrThrow()
+        let blockedReason = if (readOnlyRegion) {
+            "readonly_region"
+        } else {
+            "record_not_in_filter"
+        }
+        let owner = frozen.ownerResourceId
+        let version = frozen.snapshot.contextVersion
+        let fields = HashMap<String, CjguiSharedAvailability>()
+        let readOnlyTextFields = ArrayList<String>()
+        for (field in frozen.declarations.allFields()) {
+            let availability = fieldAvailabilityInView(frozen.fieldAvailability(field.fieldId), hidden)
+            fields.add(field.fieldId, availability)
+            if (field.editorKind == "TEXT" && availability.reason == "readonly_region") {
+                readOnlyTextFields.add(field.fieldId)
+            }
+        }
+        let actions = HashMap<String, CjguiSharedAvailability>()
+        for (actionName in ["APPLY_DRAFT", "CANCEL_DRAFT"]) {
+            actions.add(actionName, CjguiSharedAvailability.blocked(blockedReason, owner, version))
+        }
+        for (declared in domain.project.actions) {
+            actions.add(declared.name, CjguiSharedAvailability.blocked(blockedReason, owner, version))
+        }
+        return Some(CjguiGeneratedUiFormFeedback(frozen.snapshot, frozen.declarations, owner,
+            fields, actions, readOnlyTextFields: Some(readOnlyTextFields)))
     }
 
     public func executeAction(actionName: String, nodeKey: String): CjguiGeneratedUiActionResult {
+        if (readOnlyRegion) {
+            return CjguiGeneratedUiActionResult(false, "readonly_region")
+        }
         if (actionName == "APPLY_DRAFT" || actionName == "CANCEL_DRAFT") {
             return current.executeAction(actionName, nodeKey)
         }
-        // 项目声明的动作先到项目 owner，再按其类型派发。
-        let (ok, reason) = domain.performDeclaredAction(actionName)
+        // 项目声明的动作先到本区域绑定的 owner，再按其类型派发。
+        let (ok, reason) = domain.performDeclaredActionFor(boundObject(), actionName)
         return CjguiGeneratedUiActionResult(ok, reason)
     }
 
     public func applyFieldIntent(intent: CjguiGeneratedUiIntent): CjguiComposableUiDispatchResult {
+        // 选中记录被筛掉或本区域只读时拒写：可用性是投影，写入本身也必须在
+        // 应用层被拒绝，否则旧详情仍能改草稿（把筛选外记录当当前项编辑）。
+        if (readOnlyRegion || selectionHidden()) {
+            return CjguiComposableUiDispatchResult(true)
+        }
         return current.applyFieldIntent(intent)
     }
 
@@ -137,6 +271,12 @@ class PrototypeRegionBinding <: CjguiGeneratedUiRegionBinding {
     }
 
     public func applyTextEdit(fieldId: String, expectedVersion: Int64, newText: String): CjguiRangeTextEditOutcome {
+        if (readOnlyRegion) {
+            return CjguiRangeTextEditOutcome.rejected(expectedVersion, "readonly_region")
+        }
+        if (selectionHidden()) {
+            return CjguiRangeTextEditOutcome.rejected(expectedVersion, "record_not_in_filter")
+        }
         return current.applyTextEdit(fieldId, expectedVersion, newText)
     }
 
@@ -174,6 +314,26 @@ func prototypeSelectBindingsForProject(project: PrototypeProject,
     return bindings
 }
 
+/// 记录绑定区域的 select 绑定：提交只写这一个 owner，与区域选择无关。
+func prototypeSelectBindingsForObject(project: PrototypeProject,
+    object: PrototypeObject): ArrayList<CjguiSelectFieldBinding> {
+    let bindings = ArrayList<CjguiSelectFieldBinding>()
+    for (field in project.fields) {
+        if (!field.isSelect()) {
+            continue
+        }
+        let owner = object
+        let fieldId = field.id
+        let binding = CjguiSelectFieldBinding(fieldId, "prototype-select-${fieldId}", "prototype-${fieldId}",
+            ArrayList<CjguiSelectOption>(field.options),
+            commit: { option =>
+                owner.setSelectValue(fieldId, option.value)
+            }, searchable: false)
+        bindings.add(binding)
+    }
+    return bindings
+}
+
 /// 手写 chrome 的虚拟列表源：记录来自项目声明；行只为本轮可见窗口构建。
 class PrototypeListSource <: CjguiComposableUiVirtualListSource {
     private let domain: PrototypeProjectDomain
@@ -198,15 +358,15 @@ class PrototypeListSource <: CjguiComposableUiVirtualListSource {
             return CjguiComposableUiVirtualListItem.missing()
         }
         let recordIndex = visible[index]
-        let record = domain.project.recordSet.records[recordIndex]
-        return CjguiComposableUiVirtualListItem(record.key, recordIndex, record.title)
+        return CjguiComposableUiVirtualListItem(domain.recordKey(recordIndex), recordIndex,
+            domain.recordTitle(recordIndex))
     }
 
     public func indexForKey(key: String): Int64 {
         let visible = domain.visibleIndices()
         var position: Int64 = 0
         for (index in visible) {
-            if (domain.project.recordSet.records[index].key == key) {
+            if (domain.recordKey(index) == key) {
                 return position
             }
             position += 1
@@ -214,22 +374,33 @@ class PrototypeListSource <: CjguiComposableUiVirtualListSource {
         return -1
     }
 
-    /// 列表配方：主标题一行 + 次行信息（稳定 id · 数量 · 状态）都由声明数据派生。
+    /// 列表配方：主标题一行 + 次行信息（稳定 id · 数量 · 状态）都由 owner applied 值派生。
     /// 次行是普通 label，点击时控制器按 semanticId 前缀路由到同一次选择，整行都可用。
     public func buildRow(item: CjguiComposableUiVirtualListItem, isSelected: Bool,
         isFocused: Bool): CjguiComposableUiNode {
-        let record = domain.project.recordSet.records[item.resourceId]
-        let nodeId = epoch * 100000 + item.resourceId * 8 + 1
+        return buildRecordRow(item.key, item.resourceId, isSelected, None)
+    }
+
+    func buildRecordRow(key: String, resourceId: Int64, isSelected: Bool, summary: ?String): CjguiComposableUiNode {
+        let title = domain.recordTitle(resourceId)
+        let nodeId = epoch * 100000 + resourceId * 8 + 1
+        let variable = summary.isSome()
         let surface = theme.card.background
         let bodyText = theme.body.textColor
         let selectedText = theme.heading.textColor
         let selectedBackground = prototypeRowMix(surface, theme.primaryAction.background, 0.14)
         let metaText = prototypeRowMix(surface, bodyText, 0.75)
-        let row = cjguiComposableVertical(nodeId, "prototype-record-row-${item.key}",
-            CjguiComposableUiStyle(growX: 1, fixedHeight: PROTOTYPE_RECORD_ROW_HEIGHT, gap: 0, padding: 2,
+        let row = cjguiComposableVertical(nodeId, "prototype-record-row-${key}",
+            CjguiComposableUiStyle(growX: 1,
+                fixedHeight: if (variable) { 0 } else { PROTOTYPE_RECORD_ROW_HEIGHT },
+                minHeight: if (variable) { PROTOTYPE_SUMMARY_ROW_MINIMUM } else { 0 },
+                gap: if (variable) { PROTOTYPE_SUMMARY_ROW_GAP } else { 0 },
+                padding: if (variable) { PROTOTYPE_SUMMARY_ROW_PADDING } else { 2 },
                 cornerRadius: 5,
                 alignY: CJGUI_COMPOSABLE_UI_ALIGN_STRETCH, background: if (isSelected) {
                     selectedBackground
+                } else if (variable) {
+                    surface
                 } else {
                     CjguiComposableUiColor(0.0, 0.0, 0.0, 0.0)
                 }))
@@ -238,24 +409,66 @@ class PrototypeListSource <: CjguiComposableUiVirtualListSource {
             fontWeight: if (isSelected) { 500 } else { 400 },
             textColor: if (isSelected) { selectedText } else { bodyText },
             textMaxLines: 1, textOverflow: "ellipsis")
-        row.add(cjguiComposableButton(nodeId + 1, "prototype-record-${item.key}", item.title, "SELECT_RECORD",
-            item.resourceId, titleStyle, semanticHelp: "选择记录 ${item.title}",
+        row.add(cjguiComposableButton(nodeId + 1, "prototype-record-${key}", title, "SELECT_RECORD",
+            resourceId, titleStyle, semanticHelp: "选择记录 ${title}",
             ownerInteractionState: if (isSelected) {
                 CjguiComposableUiInteractionState.SELECTED
             } else {
                 CjguiComposableUiInteractionState.NONE
             }))
+        if (let Some(text) <- summary) {
+            row.add(cjguiComposableText(nodeId + 3, "prototype-record-summary-${key}", text,
+                CjguiComposableUiStyle(growX: 1, fontSize: 12.0, lineHeight: 17.0, textColor: bodyText,
+                    textMaxLines: 4, textOverflow: "ellipsis")))
+        }
         // R8: the secondary line is a BUTTON carrying the same SELECT_RECORD
         // action and record resource as the title, so both lines (the whole
         // visible row) enter the one existing selection handler. No new list
         // state machine and no global "labels are clickable" change.
-        row.add(cjguiComposableButton(nodeId + 2, "prototype-record-meta-${item.key}",
-            prototypeRecordRowMeta(domain.project, record), "SELECT_RECORD", item.resourceId,
+        let meta = if (variable) { "记录键 ${key}" } else { domain.recordMeta(resourceId) }
+        row.add(cjguiComposableButton(nodeId + 2, "prototype-record-meta-${key}",
+            meta, "SELECT_RECORD", resourceId,
             CjguiComposableUiStyle(growX: 1, fixedHeight: PROTOTYPE_RECORD_META_HEIGHT, padding: 2, fontSize: 11.0,
                 textColor: metaText, textMaxLines: 1,
                 textOverflow: "ellipsis"),
-            semanticHelp: "选择记录 ${item.title}"))
+            semanticHelp: "选择记录 ${title}"))
         return row
+    }
+}
+
+/// Reuse the fixed list's filtered order, keys, selection action and row styles.
+class PrototypeSummaryListSource <: CjguiComposableUiVariableHeightListSource {
+    private let source: PrototypeListSource
+    private let domain: PrototypeProjectDomain
+    private let traceRows: Bool
+
+    init(source: PrototypeListSource, domain: PrototypeProjectDomain, traceRows: Bool) {
+        this.source = source
+        this.domain = domain
+        this.traceRows = traceRows
+    }
+
+    public func itemCount(): Int64 { return source.itemCount() }
+    public func indexForKey(key: String): Int64 { return source.indexForKey(key) }
+
+    // Row typography is fixed here. The viewport supplies width and renderer metrics.
+    public func measurementGeneration(): Int64 { return 1 }
+
+    public func itemAt(index: Int64): CjguiComposableUiVariableHeightListItem {
+        let item = source.itemAt(index)
+        if (item.resourceId < 0) {
+            return CjguiComposableUiVariableHeightListItem.missing()
+        }
+        let version = domain.objectAt(item.resourceId).appliedVersionValue()
+        return CjguiComposableUiVariableHeightListItem(item.key, item.resourceId, item.title, version)
+    }
+
+    public func buildRow(item: CjguiComposableUiVariableHeightListItem, isSelected: Bool,
+        isFocused: Bool): CjguiComposableUiNode {
+        if (traceRows) {
+            getStdErr().writeln("CJGUI_PROTOTYPE_SUMMARY_ROW_BUILD resource=${item.resourceId}")
+        }
+        return source.buildRecordRow(item.key, item.resourceId, isSelected, Some(domain.recordSummary(item.resourceId)))
     }
 }
 
@@ -276,8 +489,19 @@ class PrototypeSession {
     var theme: CjguiComposableUiTheme
     var dark: Bool
     var revisionValue: Int64 = 1
-    var startupDocumentPending: Bool = false
+    /// 宿主界面文档阶段的对外投影：控制器在每次阶段变化时写入，桥原样发布到
+    /// 快照，客户端据此区分「空区域可提交」/「仍在启动载入」/「启动终态失败」。
+    /// loading|ready|failed|absent；区域自身是否在途由 REGION_SCENE_IDLE 单独回答。
+    var documentPhase: String = "loading"
+    var documentPhaseReason: String = "host_startup_pending"
     var notice: String = ""
+    /// reader 视图的唯一正文权威：每个声明对象一个独立文本文档，与表单 owner
+    /// 的草稿/版本分开归属。非 reader 视图为 None，不影响既有 form/list/cards。
+    let readerWorkspace: ?CjguiTextDocumentWorkspace
+    let readerDocumentIds: ArrayList<Int64>
+    var readerSelectedIndex: Int64 = 0
+    var readerStatus: String = ""
+    var readerRegionVisible: Bool = true
 
     init(project: PrototypeProject, dark: Bool) {
         this.project = project
@@ -302,6 +526,21 @@ class PrototypeSession {
         this.listViewport = CjguiComposableUiScrollViewport()
         this.listState = CjguiComposableUiVirtualListState()
         this.cardViewport = CjguiComposableUiScrollViewport()
+        if (project.hasView("reader")) {
+            let (readerWorkspace, readerIds) = prototypeReaderOpenWorkspace(project)
+            this.readerWorkspace = Some(readerWorkspace)
+            this.readerDocumentIds = readerIds
+        } else {
+            this.readerWorkspace = None
+            this.readerDocumentIds = ArrayList<Int64>()
+        }
+    }
+
+    func readerSelectedDocumentId(): Int64 {
+        if (readerSelectedIndex < 0 || readerSelectedIndex >= readerDocumentIds.size) {
+            return -1
+        }
+        return readerDocumentIds[readerSelectedIndex]
     }
 
     func close(): Unit {

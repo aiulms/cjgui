@@ -1,11 +1,11 @@
 // runtime/cjgui/platforms/linux/native/cjgui_linux_image.c
 //
-// Linux 本地 PNG 资源域。共同层只声明资源路径/身份/版本与状态语义；本文件
+// Linux 本地 PNG/JPEG 资源域。共同层只声明资源路径/身份/版本与状态语义；本文件
 // 负责真实解码、缓存、版本更新、失败结算和主线程纹理上传，不复制场景或
 // 应用状态机。
 //
 // 边界：
-//   * 只支持本地静态 PNG（libpng 简化 API 解码为 8-bit RGBA）；传输来源、
+//   * 文件支持静态 PNG/JPEG，解码为 8-bit RGBA；内存传输仍仅支持 PNG。
 //     动画和其他格式返回 failed，不静默降级。
 //   * 编码文件 <= 8 MiB，边长 <= 2048，解码 <= 16 MiB；缓存最多 8 个 ready
 //     资源、32 MiB 解码字节，另有 16 条记录上限。超过预算的候选进入 BUSY
@@ -21,10 +21,13 @@
 #include "cjgui_linux_image.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <png.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdio.h>
+#include <jpeglib.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -40,6 +43,9 @@
 #define CJGUI_LINUX_IMAGE_MAX_PIXELS (2048u * 2048u)
 #define CJGUI_LINUX_IMAGE_MAX_DECODED_BYTES (16u * 1024u * 1024u)
 #define CJGUI_LINUX_IMAGE_MAX_ENCODED_BYTES (8u * 1024u * 1024u)
+// libjpeg-turbo bounds virtual coefficient arrays; small library allocations
+// are outside this limit, as are the bounded encoded snapshot and RGBA output.
+#define CJGUI_LINUX_IMAGE_JPEG_VIRTUAL_BYTES (32L * 1024L * 1024L)
 #define CJGUI_LINUX_IMAGE_INFLIGHT_BYTES (64u * 1024u * 1024u)
 #define CJGUI_LINUX_IMAGE_REQUEST_BYTES CJGUI_LINUX_IMAGE_MAX_DECODED_BYTES
 #define CJGUI_LINUX_IMAGE_KEY_CAPACITY 8192u
@@ -277,6 +283,128 @@ static int cjgui_linux_image_decode_png(const char *path, uint8_t **outPixels,
     return 1;
 }
 
+// libjpeg's default fatal handler exits the process. The decoder owns all
+// state on the heap so the cleanup remains defined after a library longjmp.
+typedef struct CjguiLinuxJpegError {
+    struct jpeg_error_mgr base;
+    jmp_buf jump;
+} CjguiLinuxJpegError;
+typedef struct CjguiLinuxJpegDecode {
+    struct jpeg_decompress_struct jpeg;
+    CjguiLinuxJpegError error;
+    uint8_t *encoded;
+    uint8_t *pixels;
+} CjguiLinuxJpegDecode;
+
+static void cjgui_linux_jpeg_error_exit(j_common_ptr common)
+{
+    CjguiLinuxJpegError *error = (CjguiLinuxJpegError *)common->err;
+    longjmp(error->jump, 1);
+}
+
+static void cjgui_linux_jpeg_emit_message(j_common_ptr common, int level)
+{
+    // libjpeg may synthesize an EOI on truncated input and return pixels.
+    // Treat every corruption warning as failure instead of accepting that image.
+    if (level < 0) cjgui_linux_jpeg_error_exit(common);
+}
+
+static int cjgui_linux_image_decode_jpeg(const char *path, uint8_t **outPixels,
+                                         uint32_t *outWidth, uint32_t *outHeight,
+                                         uint64_t *outMicros)
+{
+    *outPixels = NULL; *outWidth = 0u; *outHeight = 0u; *outMicros = 0u;
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return 0;
+    struct stat info;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0 ||
+        (uint64_t)info.st_size > CJGUI_LINUX_IMAGE_MAX_ENCODED_BYTES) {
+        close(fd);
+        return 0;
+    }
+    FILE *file = fdopen(fd, "rb");
+    if (file == NULL) { close(fd); return 0; }
+    CjguiLinuxJpegDecode *ctx = (CjguiLinuxJpegDecode *)calloc(1, sizeof(*ctx));
+    if (ctx == NULL) { fclose(file); return 0; }
+    size_t encodedBytes = (size_t)info.st_size;
+    ctx->encoded = (uint8_t *)malloc(encodedBytes);
+    if (ctx->encoded == NULL || fread(ctx->encoded, 1, encodedBytes, file) != encodedBytes ||
+        fgetc(file) != EOF || ferror(file)) {
+        fclose(file); free(ctx->encoded); free(ctx); return 0;
+    }
+    fclose(file);
+    uint64_t started = cjgui_linux_image_now_micros();
+    ctx->jpeg.err = jpeg_std_error(&ctx->error.base);
+    ctx->error.base.error_exit = cjgui_linux_jpeg_error_exit;
+    ctx->error.base.emit_message = cjgui_linux_jpeg_emit_message;
+    if (setjmp(ctx->error.jump)) {
+        jpeg_destroy_decompress(&ctx->jpeg);
+        free(ctx->encoded); free(ctx->pixels); free(ctx);
+        return 0;
+    }
+    jpeg_create_decompress(&ctx->jpeg);
+    ctx->jpeg.mem->max_memory_to_use = CJGUI_LINUX_IMAGE_JPEG_VIRTUAL_BYTES;
+    jpeg_mem_src(&ctx->jpeg, ctx->encoded, (unsigned long)encodedBytes);
+    if (jpeg_read_header(&ctx->jpeg, TRUE) != JPEG_HEADER_OK ||
+        ctx->jpeg.image_width == 0u || ctx->jpeg.image_height == 0u ||
+        ctx->jpeg.image_width > CJGUI_LINUX_IMAGE_MAX_DIMENSION ||
+        ctx->jpeg.image_height > CJGUI_LINUX_IMAGE_MAX_DIMENSION ||
+        (uint64_t)ctx->jpeg.image_width * ctx->jpeg.image_height > CJGUI_LINUX_IMAGE_MAX_PIXELS) {
+        jpeg_destroy_decompress(&ctx->jpeg);
+        free(ctx->encoded); free(ctx); return 0;
+    }
+    ctx->jpeg.out_color_space = JCS_EXT_RGBA;
+    if (!jpeg_start_decompress(&ctx->jpeg) || ctx->jpeg.output_components != 4 ||
+        ctx->jpeg.output_width != ctx->jpeg.image_width ||
+        ctx->jpeg.output_height != ctx->jpeg.image_height) {
+        jpeg_destroy_decompress(&ctx->jpeg);
+        free(ctx->encoded); free(ctx); return 0;
+    }
+    size_t rowBytes = (size_t)ctx->jpeg.output_width * 4u;
+    size_t pixelBytes = rowBytes * (size_t)ctx->jpeg.output_height;
+    if (pixelBytes == 0u || pixelBytes > CJGUI_LINUX_IMAGE_MAX_DECODED_BYTES ||
+        (ctx->pixels = (uint8_t *)malloc(pixelBytes)) == NULL) {
+        jpeg_destroy_decompress(&ctx->jpeg);
+        free(ctx->encoded); free(ctx); return 0;
+    }
+    while (ctx->jpeg.output_scanline < ctx->jpeg.output_height) {
+        JSAMPROW row = ctx->pixels + (size_t)ctx->jpeg.output_scanline * rowBytes;
+        if (jpeg_read_scanlines(&ctx->jpeg, &row, 1u) != 1u) {
+            jpeg_destroy_decompress(&ctx->jpeg);
+            free(ctx->encoded); free(ctx->pixels); free(ctx); return 0;
+        }
+    }
+    if (!jpeg_finish_decompress(&ctx->jpeg)) {
+        jpeg_destroy_decompress(&ctx->jpeg);
+        free(ctx->encoded); free(ctx->pixels); free(ctx); return 0;
+    }
+    *outWidth = ctx->jpeg.output_width; *outHeight = ctx->jpeg.output_height;
+    *outMicros = cjgui_linux_image_now_micros() - started;
+    *outPixels = ctx->pixels;
+    jpeg_destroy_decompress(&ctx->jpeg);
+    free(ctx->encoded); free(ctx);
+    return 1;
+}
+
+static int cjgui_linux_image_decode_file(const char *path, uint8_t **outPixels,
+                                         uint32_t *outWidth, uint32_t *outHeight,
+                                         uint64_t *outMicros)
+{
+    *outPixels = NULL; *outWidth = 0u; *outHeight = 0u; *outMicros = 0u;
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return 0;
+    struct stat info;
+    uint8_t signature[2];
+    int isJpeg = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) &&
+                 read(fd, signature, sizeof(signature)) == (ssize_t)sizeof(signature) &&
+                 signature[0] == 0xffu && signature[1] == 0xd8u;
+    close(fd);
+    if (isJpeg) {
+        return cjgui_linux_image_decode_jpeg(path, outPixels, outWidth, outHeight, outMicros);
+    }
+    return cjgui_linux_image_decode_png(path, outPixels, outWidth, outHeight, outMicros);
+}
+
 static int cjgui_linux_image_decode_png_memory(const uint8_t *encoded, size_t encodedBytes,
                                                uint8_t **outPixels, uint32_t *outWidth,
                                                uint32_t *outHeight, uint64_t *outMicros)
@@ -470,7 +598,7 @@ static void *cjgui_linux_image_worker(void *argument)
         int decoded = request.encoded != NULL
                           ? cjgui_linux_image_decode_png_memory(request.encoded, request.encodedBytes,
                                                                 &pixels, &width, &height, &micros)
-                          : cjgui_linux_image_decode_png(request.path, &pixels, &width, &height, &micros);
+                          : cjgui_linux_image_decode_file(request.path, &pixels, &width, &height, &micros);
 #ifdef CJGUI_LINUX_IMAGE_TEST_HOOKS
         if (domain->testAfterDecode != NULL) domain->testAfterDecode(domain);
 #endif

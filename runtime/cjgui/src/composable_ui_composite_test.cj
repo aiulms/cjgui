@@ -823,6 +823,55 @@ func compositeTwoInstancesKeepTheirOwnOwnerAcrossReorderAndReplacement(): Unit {
 }
 
 @Test
+func compositeOrdinaryRefreshSettlesSameKeyOwnerRebindWithTheScene(): Unit {
+    let catalog = compositeCatalog()
+    @Assert(catalog.registerComposite(compositeSpec("integerEdit"), CompositeTestFactory()), true)
+    let holder = CjguiGeneratedUiStructureHolder(catalog)
+    let structure = CjguiGeneratedUiNodeSpec("panel", "vertical", children:
+        ArrayList<CjguiGeneratedUiNodeSpec>([CjguiGeneratedUiNodeSpec("cardA", "integerEdit")]))
+    let oldProvider = CompositeTargetProvider(1)
+    let newProvider = CompositeTargetProvider(2)
+    @Assert(holder.submit(structure, oldProvider).candidateAccepted, true)
+    @Assert(generatedCommit(holder, oldProvider), true)
+    let oldBinding = compositeFieldBinding(holder, "cardA")
+    let lateNode = compositeLayoutNode(oldBinding)
+
+    // An immediate read/build outside the window transaction keeps the last
+    // accepted owner's binding. A window preparation can stage a replacement.
+    let _ = holder.buildAccepted(newProvider)
+    @Assert(holder.compositeOwnerTargetForInstance("cardA"), 1)
+    @Assert(holder.beginCandidateRefresh(), true)
+    let _ = holder.buildRefreshNode(newProvider)
+    @Assert(holder.compositeInstanceIncarnationForPreparedNodeId(oldBinding.nodeId) !=
+        oldBinding.instanceIncarnation, true)
+    @Assert(holder.compositeOwnerTargetForInstance("cardA"), 1)
+    @Assert(holder.prepareCandidateRefresh(), true)
+    holder.rollbackCandidateRefresh("layout_rejected")
+    holder.discardSceneViewState()
+    @Assert(holder.compositeOwnerTargetForInstance("cardA"), 1)
+    @Assert(compositeFieldBinding(holder, "cardA").instanceIncarnation, oldBinding.instanceIncarnation)
+
+    @Assert(holder.beginCandidateRefresh(), true)
+    let _ = holder.buildRefreshNode(newProvider)
+    @Assert(holder.prepareCandidateRefresh(), true)
+    @Assert(holder.compositeOwnerTargetForInstance("cardA"), 1)
+    holder.settleAcceptedRenderViewState()
+    let nextBinding = compositeFieldBinding(holder, "cardA")
+    @Assert(nextBinding.nodeId, oldBinding.nodeId)
+    @Assert(nextBinding.instanceIncarnation != oldBinding.instanceIncarnation, true)
+    @Assert(nextBinding.ownerTargetResourceId, 2)
+    @Assert(holder.structureVersion(), 1)
+    @Assert(holder.pendingCandidateToken(), 0)
+    let late = holder.resolveIntent(lateNode, CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED, "45")
+    @Assert(late.kind, CJGUI_GENERATED_INTENT_NONE)
+    @Assert(late.reason, "element_binding_mismatch")
+    let current = holder.resolveIntent(compositeLayoutNode(nextBinding),
+        CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED, "45")
+    @Assert(current.kind, CJGUI_GENERATED_INTENT_FIELD_EDIT)
+    @Assert(current.ownerTargetResourceId, 2)
+}
+
+@Test
 func compositeSameKeyRebindRefusesTheOldObjectsLateEvent(): Unit {
     let catalog = compositeCatalog()
     let factory = CompositeTestFactory()

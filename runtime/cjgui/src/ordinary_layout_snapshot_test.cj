@@ -70,7 +70,7 @@ private class OrdinaryLayoutController <: CjguiComposableUiController & CjguiCom
 @When[os=="macOS"]
 @Test
 func ordinaryDynamicLayoutFreezesCallbacksAndCancelsStalePreparation(): Unit {
-    cjguiMacosOwnerTest({ => ordinaryDynamicLayoutFreezesCallbacksAndCancelsStalePreparationBody() })
+    cjguiMacosOwnerTestOrDirect({ => ordinaryDynamicLayoutFreezesCallbacksAndCancelsStalePreparationBody() })
 }
 
 private func ordinaryDynamicLayoutFreezesCallbacksAndCancelsStalePreparationBody(): Unit {
@@ -123,4 +123,31 @@ private func ordinaryDynamicLayoutFreezesCallbacksAndCancelsStalePreparationBody
         @Assert(window.testStaticLayoutWorkerStartCount()>0,true)
         @Assert(controller.builds,2)
     } finally { app.close() }
+}
+
+@Test
+func ordinaryPreparedMeasurementsKeepTheFullPreviousWorkingSet(): Unit {
+    let base = CjguiInternalRendererTextMeasurer(0u64)
+    let budget = CjguiOwnerTurnBudget()
+    let style = CjguiComposableUiStyle(fontSize: 14.0)
+    let environment = base.layoutMeasurementEnvironmentKey()
+    let first = CjguiPreparedStaticTextMeasurer(base, budget)
+    for (index in 0..136) {
+        let value = "Archive entry ${index}"
+        let result = CjguiComposableUiTextMeasurement(30 + index, 20, 20, 14)
+        @Assert(base.retainPreparedMeasurement(value, style, 400, 0, result, environment), true)
+        @Assert(first.measure(value, style, 400).width, 30 + index)
+    }
+    @Assert(base.measurementCacheEntryCount(), 128)
+    @Assert(base.cachedMeasurement("Archive entry 0", style, 400, 0).isNone(), true)
+    first.rememberCompletedLayoutMeasurements()
+    first.release()
+    let next = CjguiPreparedStaticTextMeasurer(base, budget)
+    @Assert(next.measure("Archive entry 0", style, 400).width, 30)
+    @Assert(next.workerStartCount(), 0)
+    @Assert(base.completedLayoutMeasurement("Archive entry 0", style, 320, 0).isNone(), true)
+    @Assert(base.completedLayoutMeasurement("Changed archive entry", style, 400, 0).isNone(), true)
+    @Assert(base.completedLayoutMeasurement("Archive entry 0", style, 400, 2, runsKey: "changed").isNone(), true)
+    base.useMeasurementEnvironment(7u64)
+    @Assert(base.completedLayoutMeasurement("Archive entry 0", style, 400, 0).isNone(), true)
 }

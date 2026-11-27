@@ -393,6 +393,12 @@ public class CjguiGeneratedUiPresentation {
         return ""
     }
 
+    /// Opt-in multiline presentation of a plain TEXT field on an ordinary generated node.
+    public static func multilineTextProperty(): CjguiGeneratedUiPropertySpec {
+        return CjguiGeneratedUiPropertySpec("multiline", "BOOLEAN", defaultValue: "false",
+            semantics: "true=multiline_plain_text;false=single_line", stability: "experimental")
+    }
+
     /// Content properties of the built-in `tabs` kind: the page a NEW instance
     /// starts on (never a business value, and never a way to move an existing
     /// instance) plus the title row height.
@@ -664,7 +670,9 @@ public class CjguiGeneratedUiPresentation {
         }
         if (presentation == CJGUI_GENERATED_PRESENTATION_VERTICAL || presentation ==
             CJGUI_GENERATED_PRESENTATION_HORIZONTAL) {
-            return (name == "gap" || name == "padding") && valueType == "INTEGER"
+            return (name == "gap" || name == "padding" ||
+                (presentation == CJGUI_GENERATED_PRESENTATION_HORIZONTAL && name == "stackBelow")) &&
+                valueType == "INTEGER"
         }
         if (presentation == CJGUI_GENERATED_PRESENTATION_LABEL) {
             return name == "text" && valueType == "STRING"
@@ -675,8 +683,8 @@ public class CjguiGeneratedUiPresentation {
             // generated action may also declare a transfer endpoint; the
             // application validates its role/format and stages a real window
             // provider binding with the scene before it becomes accepted.
-            return (name == "label" || name == "action" || name == "transferRole" || name == "transferFormat" || name ==
-                "transferFileSource") && valueType == "STRING"
+            return (name == "label" || name == "action" || name == "commandOption" || name == "transferRole" ||
+                name == "transferFormat" || name == "transferFileSource") && valueType == "STRING"
         }
         if (presentation == CJGUI_GENERATED_PRESENTATION_IMAGE) {
             // The logical resource key and its version are resolved against the
@@ -701,7 +709,9 @@ public class CjguiGeneratedUiPresentation {
             }
             // R9: stepper presentation reuses CjguiNumericStepper over the SAME
             // integer field; only integer leaves accept it.
-            return presentation == "FIELD_INTEGER" && name == "stepper" && valueType == "BOOLEAN"
+            return valueType == "BOOLEAN" &&
+                ((presentation == "FIELD_INTEGER" && name == "stepper") ||
+                    (presentation == "FIELD_TEXT" && name == "multiline"))
         }
         return false
     }
@@ -808,6 +818,16 @@ public class CjguiGeneratedUiPresentation {
         return properties
     }
 
+    /// The ordinary horizontal container can also stack at a declared inner width.
+    public static func horizontalContainerProperties(): ArrayList<CjguiGeneratedUiPropertySpec> {
+        let properties = containerStyleProperties()
+        properties.add(CjguiGeneratedUiPropertySpec("stackBelow", "INTEGER", minimum: 1,
+            maximum: CJGUI_COMPOSABLE_UI_MAX_STACK_BELOW, unit: "logical points",
+            semantics: "inner_width_below_threshold=vertical; otherwise=horizontal; absent=horizontal",
+            stability: "experimental"))
+        return properties
+    }
+
     /// The leaf style vocabulary: box properties plus font size/weight. Font
     /// size is published in whole points (the generated value model has no
     /// fractional type); the mapping passes it to the same Float64 Style field.
@@ -910,6 +930,26 @@ public class CjguiGeneratedUiActionSpec {
     }
 }
 
+/// Experimental (additive_only). An application-owned window command option
+/// for an ordinary generated action button. Generated documents store only
+/// the option id. The scope must match the actual mounted button.
+public class CjguiGeneratedUiActionCommandOption {
+    public let id: String
+    public let actionName: String
+    public let displayName: String
+    public let shortcut: CjguiComposableUiShortcut
+    public let focusScopeId: String
+
+    public init(id: String, actionName: String, displayName: String, shortcut: CjguiComposableUiShortcut,
+        focusScopeId!: String = "") {
+        this.id = id
+        this.actionName = actionName
+        this.displayName = displayName
+        this.shortcut = shortcut
+        this.focusScopeId = focusScopeId
+    }
+}
+
 /// One candidate-scoped snapshot of the runtime-definition overlay. A rejected
 /// replacement restores it, so an invalid B can never retire the definition of
 /// a still-pending A. It copies references only; definitions are immutable.
@@ -935,6 +975,7 @@ public class CjguiStagedCompositeSnapshot {
 public class CjguiGeneratedUiCapabilityCatalog {
     private let components: ArrayList<CjguiGeneratedUiComponentSpec>
     private let actions: ArrayList<CjguiGeneratedUiActionSpec>
+    private let actionCommands = ArrayList<CjguiGeneratedUiActionCommandOption>()
     private let fields: ArrayList<CjguiGeneratedUiFieldSpec>
     // Choice-option declarations, one list per choice field. The select, the
     // radio group and the segmented bar all consume this same list, and the
@@ -1115,6 +1156,44 @@ public class CjguiGeneratedUiCapabilityCatalog {
         actions.add(spec)
         lastRegistrationIssue = ""
         return true
+    }
+
+    /// Experimental (additive_only). Register once after the business action.
+    /// Chord conflicts between mounted declarations are decided by the window
+    /// in its candidate transaction, alongside the application's other commands.
+    public func registerActionCommandOption(option: CjguiGeneratedUiActionCommandOption): Bool {
+        if (!CjguiComposableUiNamedStyleCatalog.isValidName(option.id) || option.id.size > maxStringLength ||
+            !cjguiGeneratedUiDiscoveryTextIsValid(option.displayName, maxStringLength) ||
+            (!option.focusScopeId.isEmpty() && !cjguiGeneratedUiDiscoveryTextIsValid(option.focusScopeId, maxStringLength)) ||
+            !option.shortcut.isValid() ||
+            (!option.shortcut.usesCommand && option.focusScopeId.isEmpty())) {
+            lastRegistrationIssue = "invalid_action_command_option"
+            return false
+        }
+        if (actionFor(option.actionName).isNone()) {
+            lastRegistrationIssue = "action_command_action_not_registered"
+            return false
+        }
+        if (actionCommandOptionFor(option.id).isSome()) {
+            lastRegistrationIssue = "duplicate_action_command_option"
+            return false
+        }
+        actionCommands.add(option)
+        lastRegistrationIssue = ""
+        return true
+    }
+
+    func actionCommandOptions(): ArrayList<CjguiGeneratedUiActionCommandOption> {
+        return ArrayList<CjguiGeneratedUiActionCommandOption>(actionCommands)
+    }
+
+    func hasActionCommandOptions(): Bool { return actionCommands.size > 0 }
+
+    func actionCommandOptionFor(id: String): ?CjguiGeneratedUiActionCommandOption {
+        for (option in actionCommands) {
+            if (option.id == id) { return Some(option) }
+        }
+        return None
     }
 
     /// Registers one application field from its derived definition. Callers
@@ -2393,6 +2472,14 @@ public class CjguiGeneratedUiNodeSpec {
     }
 }
 
+private func generatedTextInputNodeKind(spec: CjguiGeneratedUiNodeSpec): Int64 {
+    return if (spec.property("multiline") == "true") {
+        CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT
+    } else {
+        CJGUI_COMPOSABLE_UI_TEXT_INPUT
+    }
+}
+
 /// Validation outcome with the specific position and reason.
 public class CjguiGeneratedUiValidation {
     public let accepted: Bool
@@ -2436,7 +2523,7 @@ public class CjguiGeneratedUiValidator {
         let seen = HashSet<String>()
         nodesSeen = 0
         lastAdvisory = ""
-        return validateNode(root, "root", 0, seen)
+        return validateNode(root, "root", 0, seen, HashSet<String>())
     }
 
     /// Readable note of the last non-fatal declaration problem seen by this
@@ -2447,7 +2534,8 @@ public class CjguiGeneratedUiValidator {
         return lastAdvisory
     }
 
-    private func validateNode(node: CjguiGeneratedUiNodeSpec, path: String, depth: Int64, seen: HashSet<String>): CjguiGeneratedUiValidation {
+    private func validateNode(node: CjguiGeneratedUiNodeSpec, path: String, depth: Int64, seen: HashSet<String>,
+        seenActionCommands: HashSet<String>): CjguiGeneratedUiValidation {
         if (depth > catalog.maxDepth) {
             return CjguiGeneratedUiValidation.reject("max_depth_exceeded", path)
         }
@@ -2533,6 +2621,24 @@ public class CjguiGeneratedUiValidator {
                     if (value.size == 0 || value.size > 256) {
                         return CjguiGeneratedUiValidation.reject("semantic_label_invalid", "${path}/${node.key}/${name}")
                     }
+                    continue
+                }
+                if (name == "commandOption") {
+                    let propertyPath = "${path}/${node.key}/${name}"
+                    if (spec.presentation != CJGUI_GENERATED_PRESENTATION_ACTION) {
+                        return CjguiGeneratedUiValidation.reject("command_option_requires_action", propertyPath)
+                    }
+                    let option = match (catalog.actionCommandOptionFor(value)) {
+                        case Some(entry) => entry
+                        case None => return CjguiGeneratedUiValidation.reject("unknown_action_command_option", propertyPath)
+                    }
+                    if (option.actionName != node.actionName) {
+                        return CjguiGeneratedUiValidation.reject("action_command_option_mismatch", propertyPath)
+                    }
+                    if (seenActionCommands.contains(value)) {
+                        return CjguiGeneratedUiValidation.reject("duplicate_action_command_option", propertyPath)
+                    }
+                    seenActionCommands.add(value)
                     continue
                 }
                 if (let Some(property) <- propertySpec(spec, name)) {
@@ -2689,7 +2795,7 @@ public class CjguiGeneratedUiValidator {
         }
         var index: Int64 = 0
         while (index < node.children.size) {
-            let result = validateNode(node.children[index], "${path}/${node.key}", depth + 1, seen)
+            let result = validateNode(node.children[index], "${path}/${node.key}", depth + 1, seen, seenActionCommands)
             if (!result.accepted) {
                 return result
             }
@@ -2964,6 +3070,10 @@ private func generatedSemanticActionIncarnation(actionName: String): Int64 {
     return result
 }
 
+private func generatedCommandActionIncarnation(spec: CjguiGeneratedUiNodeSpec, owner: Int64): Int64 {
+    return generatedSemanticActionIncarnation("${spec.actionName}/${spec.property("commandOption")}/${owner}")
+}
+
 /// Experimental, immutable projection of ONE existing form-owner read. It
 /// owns no editable draft, rule, queue or lifetime. Missing feedback is unknown.
 public class CjguiGeneratedUiFormFeedback {
@@ -2972,14 +3082,20 @@ public class CjguiGeneratedUiFormFeedback {
     public let ownerResourceId: Int64
     private let fieldStates: HashMap<String, CjguiSharedAvailability>
     private let actionStates: HashMap<String, CjguiSharedAvailability>
+    private let readOnlyTextFields: ?ArrayList<String>
 
+    /// A view may keep known, write-blocked text fields readable and selectable.
+    /// This presentation restriction leaves the owner declaration and write
+    /// availability (including the app's refusal reason) intact.
     public init(snapshot: CjguiSharedFormSnapshot, declarations: CjguiSharedFormBinding, ownerResourceId: Int64,
-        fieldStates: HashMap<String, CjguiSharedAvailability>, actionStates: HashMap<String, CjguiSharedAvailability>) {
+        fieldStates: HashMap<String, CjguiSharedAvailability>, actionStates: HashMap<String, CjguiSharedAvailability>,
+        readOnlyTextFields!: ?ArrayList<String> = None) {
         this.snapshot = snapshot
         this.declarations = declarations
         this.ownerResourceId = ownerResourceId
         this.fieldStates = HashMap<String, CjguiSharedAvailability>(fieldStates)
         this.actionStates = HashMap<String, CjguiSharedAvailability>(actionStates)
+        this.readOnlyTextFields = readOnlyTextFields.map({ fields => ArrayList<String>(fields) })
     }
 
     public func fieldFor(fieldId: String): ?CjguiSharedFormFieldProjection {
@@ -2999,6 +3115,9 @@ public class CjguiGeneratedUiFormFeedback {
     }
     public func actionAvailability(actionName: String): CjguiSharedAvailability {
         return actionStates.get(actionName) ?? CjguiSharedAvailability.unknown()
+    }
+    func isTextReadOnlyInView(fieldId: String): Bool {
+        return readOnlyTextFields.map({ fields => fields.contains(fieldId) }) ?? false
     }
 }
 
@@ -3089,7 +3208,8 @@ public interface CjguiGeneratedUiBindingProvider {
         return actionAvailability(actionName)
     }
     /// The owner target an instance's action operates on, or a negative value
-    /// when the provider has no per-instance target (legacy single owner).
+    /// when the provider has no targeted route. An ordinary action with a
+    /// command option uses the empty instance key and requires a live target.
     func actionOperationResourceId(actionName: String, instanceKey: String): Int64 {
         let _ = actionName
         let _ = instanceKey
@@ -3364,10 +3484,18 @@ public class CjguiGeneratedUiCandidateRecord {
 public class CjguiGeneratedUiRefreshIdentity {
     public let nodeId: Int64
     public let semanticId: String
+    let actionCommandOption: ?CjguiGeneratedUiActionCommandOption
 
     public init(nodeId: Int64, semanticId: String) {
         this.nodeId = nodeId
         this.semanticId = semanticId
+        this.actionCommandOption = None
+    }
+
+    init(nodeId: Int64, semanticId: String, actionCommandOption: CjguiGeneratedUiActionCommandOption) {
+        this.nodeId = nodeId
+        this.semanticId = semanticId
+        this.actionCommandOption = Some(actionCommandOption)
     }
 }
 
@@ -3404,6 +3532,19 @@ class CjguiGeneratedCompositeAllocator <: CjguiCompositeIdentityAllocator {
     }
 }
 
+private class CjguiGeneratedUiRebindTables {
+    let nodeKeys: HashMap<Int64, String>
+    let elements: HashMap<Int64, CjguiCompositeElementBinding>
+    let incarnations: HashMap<String, CjguiCompositeInstanceIdentity>
+
+    init(nodeKeys: HashMap<Int64, String>, elements: HashMap<Int64, CjguiCompositeElementBinding>,
+        incarnations: HashMap<String, CjguiCompositeInstanceIdentity>) {
+        this.nodeKeys = nodeKeys
+        this.elements = elements
+        this.incarnations = incarnations
+    }
+}
+
 public class CjguiGeneratedUiStructureHolder {
     private let catalog: CjguiGeneratedUiCapabilityCatalog
     private let validator: CjguiGeneratedUiValidator
@@ -3426,6 +3567,10 @@ public class CjguiGeneratedUiStructureHolder {
     private var nextViewHolderTransaction: Int64 = 0
     private var candidateViewHolderTransaction: Int64 = 0
     private var acceptedRenderViewHolderTransaction: Int64 = 0
+    // A business reassignment can change expanded element routes while the
+    // accepted declaration and its stable keys stay exactly the same.
+    private var acceptedRebindRequired: Bool = false
+    private var acceptedRebindTables: ?CjguiGeneratedUiRebindTables = None
     // Accepted (scene-committed) structure and identity table. Only the
     // commit hook below advances these.
     private var accepted: ?CjguiGeneratedUiNodeSpec
@@ -3873,10 +4018,15 @@ public class CjguiGeneratedUiStructureHolder {
         }
     }
 
-    /// Settles the ACCEPTED immediate render (buildAccepted) the window just
-    /// committed. A style-only refresh has no candidate: the accepted render is
-    /// the scene, so its staged mounts are published exactly here.
+    /// Settles the ordinary render the window just accepted. A business rebind
+    /// publishes the prepared routes with that scene, like its staged mounts.
     public func settleAcceptedRenderViewState(): Unit {
+        candidateRefreshOpen = false
+        if (let Some(tables) <- acceptedRebindTables) {
+            restoreAcceptedIdentityTables(tables.nodeKeys, tables.elements, tables.incarnations)
+        }
+        acceptedRebindTables = None
+        acceptedRebindRequired = false
         if (acceptedRenderViewHolderTransaction <= 0) { return }
         let transaction = acceptedRenderViewHolderTransaction
         acceptedRenderViewHolderTransaction = 0
@@ -3886,6 +4036,9 @@ public class CjguiGeneratedUiStructureHolder {
     /// Drops every open view-state transaction of THIS holder (a rejected or
     /// abandoned scene). Accepted mounts are never changed here.
     public func discardSceneViewState(): Unit {
+        candidateRefreshOpen = false
+        acceptedRebindTables = None
+        acceptedRebindRequired = false
         discardViewStates(candidateViewHolderTransaction)
         candidateViewHolderTransaction = 0
         discardViewStates(acceptedRenderViewHolderTransaction)
@@ -3997,6 +4150,8 @@ public class CjguiGeneratedUiStructureHolder {
     public func beginCandidateRefresh(): Bool {
         candidateRefreshToken = pendingCandidateTokenValue
         candidateRefreshOpen = true
+        acceptedRebindTables = None
+        acceptedRebindRequired = false
         refreshIdentities.clear()
         // A new refresh supersedes any open candidate staging.
         discardViewStates(candidateViewHolderTransaction)
@@ -4083,7 +4238,9 @@ public class CjguiGeneratedUiStructureHolder {
         if (candidateRefreshToken >= 0 && candidateRefreshToken != pendingCandidateTokenValue &&
             candidate.isSome()) { return false }
         if (candidate.isNone()) {
-            return true
+            // A failed expansion cannot accept a placeholder in place of the
+            // last good owner while claiming this scene settled the rebind.
+            return !acceptedRebindRequired || acceptedRebindTables.isSome()
         }
         if (!candidatePrepared) {
             // Keep the SPECIFIC rejection recorded by the failed candidate build
@@ -4214,16 +4371,13 @@ public class CjguiGeneratedUiStructureHolder {
         // staging of the transaction it built under is dropped.
         discardViewStates(candidateViewHolderTransaction)
         candidateViewHolderTransaction = 0
-        // §16.6: a transport supersession — native replaced the prepared
-        // private graph (for example the first-frame submission racing the
-        // startup document carrier) — never judged this candidate's content.
-        // Keep it pending: the window has already requested a new refresh and
-        // the next scene transaction re-carries the SAME candidate with a
-        // fresh identity composition. The staged definitions overlay belongs
-        // to the still-pending candidate; its owner rolls it back only when
-        // the candidate is terminally refused.
-        if (reason == "native_source_superseded" && candidateRefreshToken == pendingCandidateTokenValue &&
-            candidate.isSome()) {
+        // A new request or native source can replace the prepared scene before
+        // its content is judged. The window schedules the next scene, which can
+        // carry this exact pending ticket with fresh staged identities.
+        if ((reason == "native_source_superseded" || reason == "request_changed") &&
+            candidateRefreshToken == pendingCandidateTokenValue && candidate.isSome() &&
+            (candidateRecord(pendingCandidateTokenValue).map({ record => record.terminalState() == "PENDING" }) ??
+                false)) {
             registry.rollbackTransaction()
             refreshIdentities.clear()
             restoreStagedInstanceViewStates()
@@ -4319,6 +4473,8 @@ public class CjguiGeneratedUiStructureHolder {
     private func renderInto(structure: CjguiGeneratedUiNodeSpec, provider: CjguiGeneratedUiBindingProvider,
         intoAcceptedTable: Bool, feedback!: ?CjguiGeneratedUiFormFeedback = None): CjguiGeneratedUiRendered {
         buildIntoAcceptedTable = true
+        acceptedRebindTables = None
+        acceptedRebindRequired = false
         refreshIdentities.clear()
         // The accepted immediate render is a transaction too. Its factories may
         // prepare mounts, but the window may still reject the scene, so nothing
@@ -4374,6 +4530,11 @@ public class CjguiGeneratedUiStructureHolder {
         }
         preservedAcceptedCompositeElements = None
         publishCompositeInstanceIncarnations(acceptedCompositeElements, false)
+        if (acceptedRebindRequired) {
+            acceptedRebindTables = Some(CjguiGeneratedUiRebindTables(nodeIdToKey,
+                acceptedCompositeElements, compositeInstanceIncarnations))
+            restoreAcceptedIdentityTables(previousNodeIdToKey, previousCompositeElements, previousIncarnations)
+        }
         return CjguiGeneratedUiRendered(true, "", "", node)
     }
 
@@ -4444,6 +4605,36 @@ public class CjguiGeneratedUiStructureHolder {
     /// narrow lookup to stage its declaration with the candidate scene.
     public func refreshIdentityForKey(key: String): ?CjguiGeneratedUiRefreshIdentity {
         return refreshIdentities.get(key)
+    }
+
+    func actionCommandsForBuiltNode(root: CjguiComposableUiNode): ArrayList<CjguiComposableUiCommand> {
+        let result = ArrayList<CjguiComposableUiCommand>()
+        if (!catalog.hasActionCommandOptions()) { return result }
+        let optionsByNode = HashMap<Int64, CjguiGeneratedUiActionCommandOption>()
+        for ((_, identity) in refreshIdentities) {
+            if (let Some(option) <- identity.actionCommandOption) { optionsByNode.add(identity.nodeId, option) }
+        }
+        if (optionsByNode.size > 0) { collectSceneActionCommands(root, optionsByNode, result) }
+        return result
+    }
+
+    private func collectSceneActionCommands(node: CjguiComposableUiNode,
+        optionsByNode: HashMap<Int64, CjguiGeneratedUiActionCommandOption>,
+        result: ArrayList<CjguiComposableUiCommand>): Unit {
+        if (let Some(option) <- optionsByNode.get(node.nodeId)) {
+            result.add(CjguiComposableUiCommand("generated-action.${option.id}",
+                CjguiComposableUiNodeReference.manual(node.nodeId), option.displayName,
+                option.shortcut, "", 0, node.isEnabled, false, focusScopeId: option.focusScopeId))
+        }
+        let isTabs = node.nodeKind == CJGUI_COMPOSABLE_UI_TABS
+        let active = if (isTabs) { node.layoutTabsActiveKey() } else { "" }
+        for (child in node.children()) {
+            // The layout omits inactive pages even though the declarative tree
+            // retains them. Names for those buttons would be absent targets.
+            if (isTabs && !child.tabsPageKey.isEmpty() &&
+                !child.tabsPageActive && child.tabsPageKey != active) { continue }
+            collectSceneActionCommands(child, optionsByNode, result)
+        }
     }
 
     /// Accepted stable key for a generated node identity. Events resolve their
@@ -4550,22 +4741,27 @@ public class CjguiGeneratedUiStructureHolder {
         stagedHandwrittenInstanceAliases = None
     }
 
+    private func preparedCompositeBindings(): HashMap<Int64, CjguiCompositeElementBinding> {
+        if (candidateRefreshOpen && candidatePrepared && candidate.isSome() &&
+            candidateRefreshToken == pendingCandidateTokenValue) {
+            return candidateCompositeElements
+        }
+        if (let Some(tables) <- acceptedRebindTables) { return tables.elements }
+        return acceptedCompositeElements
+    }
+
     /// Prospective binding for the open scene, without publishing it to a
     /// range source. A candidate's removed element never falls back to its
     /// previous accepted composite binding.
     public func compositeInstanceKeyForPreparedNodeId(nodeId: Int64): String {
-        let elements = if (candidateRefreshOpen && candidatePrepared && candidate.isSome() &&
-            candidateRefreshToken == pendingCandidateTokenValue) { candidateCompositeElements }
-            else { acceptedCompositeElements }
+        let elements = preparedCompositeBindings()
         if (let Some(element) <- elements.get(nodeId)) { return element.instanceKey }
         let aliases = stagedHandwrittenInstanceAliases.getOrDefault({ => handwrittenInstanceAliases })
         return aliases.get(nodeId).getOrDefault({ => "" })
     }
 
     public func compositeInstanceIncarnationForPreparedNodeId(nodeId: Int64): Int64 {
-        let elements = if (candidateRefreshOpen && candidatePrepared && candidate.isSome() &&
-            candidateRefreshToken == pendingCandidateTokenValue) { candidateCompositeElements }
-            else { acceptedCompositeElements }
+        let elements = preparedCompositeBindings()
         if (let Some(element) <- elements.get(nodeId)) { return element.instanceIncarnation }
         let aliases = stagedHandwrittenInstanceAliases.getOrDefault({ => handwrittenInstanceAliases })
         if (aliases.get(nodeId) != handwrittenInstanceAliases.get(nodeId)) { return 0 }
@@ -4629,7 +4825,9 @@ public class CjguiGeneratedUiStructureHolder {
     /// instance-scoped intent must still match the accepted element (node,
     /// action, key, ORIGINAL owner target and generation) and then executes
     /// with exactly those identities; anything else is a retired binding and
-    /// writes nothing. A non-instance action keeps the single-owner overload.
+    /// writes nothing. An ordinary command-capable action passes its captured
+    /// owner through the same targeted overload. Legacy buttons keep the
+    /// single-owner overload.
     /// Callers resolve the intent on the same owner turn that services this
     /// dispatch; this method takes no lock of its own.
     public func dispatchActionIntent(intent: CjguiGeneratedUiIntent,
@@ -4640,6 +4838,21 @@ public class CjguiGeneratedUiStructureHolder {
                 return CjguiComposableUiDispatchResult(false)
             }
             let outcome = provider.executeAction(intent.actionName, intent.nodeKey, intent.instanceKey,
+                intent.ownerTargetResourceId, intent.instanceIncarnation)
+            return CjguiComposableUiDispatchResult(outcome.applied)
+        }
+        if (intent.ownerTargetResourceId >= 0) {
+            let spec = match (acceptedNodeForKey(intent.nodeKey)) {
+                case Some(value) => value
+                case None => return CjguiComposableUiDispatchResult(false)
+            }
+            if (spec.property("commandOption").isEmpty() || spec.actionName != intent.actionName ||
+                keyForNodeId(intent.nodeId) != intent.nodeKey ||
+                generatedCommandActionIncarnation(spec, intent.ownerTargetResourceId) != intent.instanceIncarnation ||
+                provider.actionOperationResourceId(intent.actionName, "") != intent.ownerTargetResourceId) {
+                return CjguiComposableUiDispatchResult(false)
+            }
+            let outcome = provider.executeAction(intent.actionName, intent.nodeKey, "",
                 intent.ownerTargetResourceId, intent.instanceIncarnation)
             return CjguiComposableUiDispatchResult(outcome.applied)
         }
@@ -4672,17 +4885,23 @@ public class CjguiGeneratedUiStructureHolder {
     /// when no accepted instance (or more than one) does. Owner-addressed
     /// feedback must never guess between siblings.
     public func compositeInstanceKeyForOwnerTarget(ownerResourceId: Int64): String {
+        return compositeInstanceMatchForOwnerTarget(ownerResourceId)[0]
+    }
+
+    /// Experimental. Returns the unique accepted key and whether the
+    /// requested owner has multiple distinct instance keys.
+    public func compositeInstanceMatchForOwnerTarget(ownerResourceId: Int64): (String, Bool) {
         var matched = ""
         for ((_, element) in acceptedCompositeElements) {
             if (element.instanceOwnerTargetResourceId != ownerResourceId || element.instanceKey.isEmpty()) {
                 continue
             }
             if (!matched.isEmpty() && matched != element.instanceKey) {
-                return ""
+                return ("", true)
             }
             matched = element.instanceKey
         }
-        return matched
+        return (matched, false)
     }
 
     /// Accepted owner target for one instance key, or -1 when the key has no
@@ -4852,6 +5071,10 @@ public class CjguiGeneratedUiStructureHolder {
     /// its late event through the new object's owner binding.
     private func compositeElementNodeMatches(element: CjguiCompositeElementBinding, node: CjguiComposableUiLayoutNode): Bool {
         if (element.role == CJGUI_COMPOSITE_ELEMENT_FIELD) {
+            if (element.runtimeTextNodeKind >= 0 &&
+                (node.nodeKind != element.runtimeTextNodeKind || node.semanticId != element.semanticId)) {
+                return false
+            }
             return node.fieldId == element.fieldId && node.operationActionName == element.writerOperation &&
                 node.operationResourceId == element.ownerTargetResourceId && (element.bindingResourceId <= 0 ||
                 node.resourceId == element.bindingResourceId)
@@ -4984,6 +5207,9 @@ public class CjguiGeneratedUiStructureHolder {
                 return CjguiGeneratedUiIntent.none("element_binding_mismatch")
             }
             if (element.role == CJGUI_COMPOSITE_ELEMENT_FIELD) {
+                if (element.editorKind == "TEXT" && (element.fieldReadOnly || !element.ownerAvailable)) {
+                    return CjguiGeneratedUiIntent.none("field_not_editable")
+                }
                 let field = match (catalog.fieldFor(element.fieldId)) {
                     case Some(value) => value
                     case None => return CjguiGeneratedUiIntent.none("unknown_field")
@@ -5047,6 +5273,13 @@ public class CjguiGeneratedUiStructureHolder {
                     node.fieldId != spec.fieldId || node.resourceId != field.resourceId) {
                     return CjguiGeneratedUiIntent.none("node_binding_mismatch")
                 }
+                if (let Some(component) <- catalog.componentFor(spec.kind)) {
+                    // A stable key keeps its slot across a presentation change.
+                    // Late text edits must still come from the accepted kind.
+                    if (component.presentation == "FIELD_TEXT" && node.nodeKind != generatedTextInputNodeKind(spec)) {
+                        return CjguiGeneratedUiIntent.none("node_binding_mismatch")
+                    }
+                }
                 if (node.operationResourceId < 0) {
                     return CjguiGeneratedUiIntent.none("owner_target_missing")
                 }
@@ -5081,6 +5314,15 @@ public class CjguiGeneratedUiStructureHolder {
             }
             if (eventKind != CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE) {
                 return CjguiGeneratedUiIntent.none("event_not_an_activation")
+            }
+            if (!spec.property("commandOption").isEmpty()) {
+                if (!node.isEnabled || node.operationResourceId < 0 ||
+                    node.semanticIncarnation != generatedCommandActionIncarnation(spec, node.operationResourceId)) {
+                    return CjguiGeneratedUiIntent.none("action_command_binding_mismatch")
+                }
+                return CjguiGeneratedUiIntent(CJGUI_GENERATED_INTENT_ACTION, key, "", actionName: actionName,
+                    ownerTargetResourceId: node.operationResourceId,
+                    nodeId: node.nodeId, instanceIncarnation: node.semanticIncarnation)
             }
             return CjguiGeneratedUiIntent(CJGUI_GENERATED_INTENT_ACTION, key, "", actionName: actionName)
         }
@@ -5193,6 +5435,7 @@ public class CjguiGeneratedUiStructureHolder {
         while (stack.size > 0) {
             let current = stack.remove(at: stack.size - 1)
             if (current.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT ||
+                current.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT ||
                 current.nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT ||
                 current.nodeKind == CJGUI_COMPOSABLE_UI_BOOLEAN_INPUT) {
                 current.semanticLabel = accessibleLabel
@@ -5293,6 +5536,8 @@ public class CjguiGeneratedUiStructureHolder {
             CJGUI_GENERATED_PRESENTATION_HORIZONTAL) {
             let group = if (presentation == CJGUI_GENERATED_PRESENTATION_VERTICAL) {
                 cjguiComposableVertical(nodeId, semanticId, style)
+            } else if (let Some(threshold) <- parseGeneratedInteger(spec.property("stackBelow"))) {
+                cjguiComposableAdaptiveRow(nodeId, semanticId, threshold, style)
             } else {
                 cjguiComposableHorizontal(nodeId, semanticId, style)
             }
@@ -5477,10 +5722,19 @@ public class CjguiGeneratedUiStructureHolder {
             } else {
                 spec.actionName
             }
+            let option = catalog.actionCommandOptionFor(spec.property("commandOption"))
+            let owner = if (option.isSome()) { provider.actionOperationResourceId(spec.actionName, "") } else { -1 }
             let action = cjguiComposableButton(nodeId, semanticId, label, "GENERATED_ACTION", nodeId, style,
-                enabled: actionEnabledFor(provider, spec.actionName, feedback: feedback) && spec.property("disabled") != "true",
-                operationActionName: spec.actionName, interactionStyle: interactionStyleFor(spec, intoAcceptedTable))
-            action.semanticIncarnation = generatedSemanticActionIncarnation(spec.actionName)
+                enabled: actionEnabledFor(provider, spec.actionName, feedback: feedback) &&
+                    spec.property("disabled") != "true" && (option.isNone() || owner >= 0),
+                operationActionName: spec.actionName, operationResourceId: owner,
+                interactionStyle: interactionStyleFor(spec, intoAcceptedTable))
+            if (let Some(command) <- option) {
+                action.semanticIncarnation = generatedCommandActionIncarnation(spec, owner)
+                refreshIdentities.add(spec.key, CjguiGeneratedUiRefreshIdentity(nodeId, semanticId, command))
+            } else {
+                action.semanticIncarnation = generatedSemanticActionIncarnation(spec.actionName)
+            }
             if (spec.property("semanticRole") == "row") {
                 action.semanticRole = CJGUI_COMPOSABLE_UI_SEMANTIC_TREE_ROW
                 action.semanticLabel = if (spec.property("semanticLabel").size > 0) {
@@ -5634,15 +5888,19 @@ public class CjguiGeneratedUiStructureHolder {
             }
             return node
         }
+        let multilineText = presentation == "FIELD_TEXT" &&
+            generatedTextInputNodeKind(spec) == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT
         if (let Some(state) <- feedback) {
             if (let Some(descriptor) <- state.descriptorFor(spec.fieldId)) {
                 if (let Some(value) <- state.fieldFor(spec.fieldId)) {
                     if (value.resourceId == bindingResourceId && state.ownerResourceId == ownerTarget) {
                         let availability = state.fieldAvailability(spec.fieldId)
-                        // Read-only denies writes, while text viewing/selection stays enabled.
-                        // Other unavailable reasons still disable the control.
+                        // View restrictions apply only to a matching field in this owner snapshot.
+                        let viewReadOnly = presentation == "FIELD_TEXT" && !availability.isAvailable &&
+                            state.isTextReadOnlyInView(spec.fieldId)
                         let enabled = availability.known && ownerTarget >= 0 &&
-                            (availability.isAvailable || (descriptor.readOnly && availability.reason == "field_read_only"))
+                            (availability.isAvailable || viewReadOnly ||
+                                (descriptor.readOnly && availability.reason == "field_read_only"))
                         // R7: same visible-label / accessible-name split as the
                         // unbound leaf path. The bound field keeps the owner's
                         // exact validation fact; only its editor label differs.
@@ -5680,9 +5938,10 @@ public class CjguiGeneratedUiStructureHolder {
                             // projections disagree about the same object.
                             validationDisplayMessage: value.validationError,
                             enabled: enabled,
-                            readOnly: descriptor.readOnly,
+                            readOnly: viewReadOnly,
                             editorLabel: resolvedLabel,
                             editorLabelVisible: !labelHidden,
+                            multilineText: multilineText,
                             textOperationActionName: field.writeActionName,
                             booleanOperationActionName: field.writeActionName,
                             interactionStyle: interactionStyleFor(spec, intoAcceptedTable))
@@ -5767,10 +6026,11 @@ public class CjguiGeneratedUiStructureHolder {
             built.semanticLabel = resolvedLabel
             return built
         }
-        let built = cjguiComposableTextInput(nodeId, semanticId, visibleLabel, value, bindingResourceId, style,
+        let built = cjguiComposableFieldTextInput(nodeId, semanticId, visibleLabel, value, bindingResourceId, style,
+            multilineText,
             enabled: fieldEnabledFor(provider, spec.fieldId, ownerTarget),
-            readOnly: generatedFieldReadOnly(spec.fieldId), fieldId: spec.fieldId,
-            operationActionName: field.writeActionName, operationResourceId: ownerTarget, displayValueRole: "draft",
+            readOnly: generatedFieldReadOnly(spec.fieldId), fieldId: spec.fieldId, operationActionName: field.writeActionName,
+            operationResourceId: ownerTarget,
             interactionStyle: interactionStyleFor(spec, intoAcceptedTable))
         built.semanticLabel = resolvedLabel
         return built
@@ -6041,7 +6301,8 @@ public class CjguiGeneratedUiStructureHolder {
                 instanceKey: preserved.instanceKey, feedback: feedback),
             blockedReason: fieldBlockedReasonFor(provider, preserved.fieldId,
                 instanceKey: preserved.instanceKey, feedback: feedback),
-            selectBinding: liveSelect, choiceOptions: liveChoiceOptions)
+            selectBinding: liveSelect, choiceOptions: liveChoiceOptions,
+            runtimeTextNodeKind: preserved.runtimeTextNodeKind, fieldReadOnly: preserved.fieldReadOnly)
     }
 
     /// Resolves one composite element from the registered field/action
@@ -6050,7 +6311,7 @@ public class CjguiGeneratedUiStructureHolder {
     private func resolveCompositeElement(element: CjguiCompositeElementSpec, instanceKey: String,
         instanceIncarnation: Int64, instanceOwnerTarget: Int64, nodeId: Int64,
         semanticId: String, provider: CjguiGeneratedUiBindingProvider,
-        feedback: ?CjguiGeneratedUiFormFeedback): CjguiCompositeElementBinding {
+        feedback: ?CjguiGeneratedUiFormFeedback, runtimePresentation: String): CjguiCompositeElementBinding {
         if (element.role == CJGUI_COMPOSITE_ELEMENT_CONTAINER) {
             return CjguiCompositeElementBinding(element.elementKey, element.role, nodeId, semanticId, element.label,
                 instanceKey: instanceKey, instanceIncarnation: instanceIncarnation,
@@ -6133,7 +6394,12 @@ public class CjguiGeneratedUiStructureHolder {
             ownerAvailable: fieldEnabledFor(provider, element.fieldId, ownerTarget, instanceKey: instanceKey,
                 feedback: feedback),
             blockedReason: fieldBlockedReasonFor(provider, element.fieldId, instanceKey: instanceKey,
-                feedback: feedback), selectBinding: selectBinding, choiceOptions: choiceOptions)
+                feedback: feedback), selectBinding: selectBinding, choiceOptions: choiceOptions,
+            runtimeTextNodeKind: if (field.editorKind == "TEXT" && element.role == CJGUI_COMPOSITE_ELEMENT_FIELD) {
+                cjguiCompositionTextNodeKind(runtimePresentation)
+            } else {
+                -1
+            }, fieldReadOnly: field.readOnly)
     }
 
     /// Renders one application composite. The framework allocates every
@@ -6160,6 +6426,9 @@ public class CjguiGeneratedUiStructureHolder {
             case Some(value) => value
             case None => CjguiCompositeMissingFactory()
         }
+        // In a compiled factory's expansion plan, presentation is a planning
+        // placeholder. Only a runtime template declares the actual text kind.
+        let declaresPresentation = (factory as CjguiRuntimeCompositionFactory).isSome()
         // A factory that keeps holder-scoped view state participates in THIS
         // holder's accept transaction. Registration is per holder and stable, so
         // a factory that is no longer declared still receives the commit that
@@ -6189,11 +6458,10 @@ public class CjguiGeneratedUiStructureHolder {
             noteRenderFailure(expansionPlan.issue, spec.key)
             return cjguiComposableText(-1, "generated-rejected", "", CjguiComposableUiStyle())
         }
-        // An immediate ACCEPTED render carries the bindings that were actually
-        // accepted. The live provider may already map this key to another owner
-        // (an external change no scene has accepted); that must not rebind an
-        // object the accepted interface is still operating.
-        let preserved: ?HashMap<Int64, CjguiCompositeElementBinding> = if (intoAcceptedTable) {
+        // Reuse an accepted binding for ordinary reprojection. A new owner can
+        // be prepared only by a window refresh with no declaration candidate;
+        // immediate builds and candidate fallback still use the accepted route.
+        var preserved: ?HashMap<Int64, CjguiCompositeElementBinding> = if (intoAcceptedTable) {
             preservedAcceptedCompositeElements
         } else {
             None
@@ -6205,6 +6473,16 @@ public class CjguiGeneratedUiStructureHolder {
                     preservedSource = Some(binding)
                     break
                 }
+            }
+        }
+        if (let Some(source) <- preservedSource) {
+            if (candidateRefreshOpen && candidateRefreshToken == 0 && candidate.isNone() &&
+                resolvedOwner >= 0 && resolvedOwner != source.instanceOwnerTargetResourceId) {
+                // Re-resolve the entire instance, including its actions, and
+                // give this owner its own generation in the pending scene.
+                preserved = None
+                preservedSource = None
+                acceptedRebindRequired = true
             }
         }
         var instanceOwnerTarget = resolvedOwner
@@ -6262,7 +6540,8 @@ public class CjguiGeneratedUiStructureHolder {
                 }
             } else {
                 resolveCompositeElement(element, spec.key, instanceIncarnation, instanceOwnerTarget,
-                    elementNodeId, instance.semanticId(slot), provider, instanceFeedback)
+                    elementNodeId, instance.semanticId(slot), provider, instanceFeedback,
+                    if (declaresPresentation) { occurrence.presentation } else { "" })
             }
             bindings.add(binding)
             let _ = scopedElements.add(slot, binding)
@@ -7291,6 +7570,9 @@ public func cjguiGeneratedUiKindToken(nodeKind: Int64): String {
     if (nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT) {
         return "textInput"
     }
+    if (nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) {
+        return "multilineTextInput"
+    }
     if (nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT) {
         return "integerInput"
     }
@@ -7428,8 +7710,9 @@ public class CjguiGeneratedUiEncoding {
         return "STYLE_REVISION ${catalog.namedStyles().revision()}\n" + catalog.namedStyles().describe()
     }
 
-    public static func describe(catalog: CjguiGeneratedUiCapabilityCatalog): String {
+    public static func describe(catalog: CjguiGeneratedUiCapabilityCatalog, runtimeCompositions!: Bool = false): String {
         let builder = StringBuilder()
+        let actionCommandOptions = catalog.actionCommandOptions()
         builder.append("GENERATED_UI 1\n")
         // The first public surface declaration. Old readers ignore this line;
         // new readers get the version/stability/compatibility facts from the
@@ -7452,6 +7735,10 @@ public class CjguiGeneratedUiEncoding {
                 "elements=${CJGUI_COMPOSITION_CANDIDATE_MAX_ELEMENTS} " +
                 "template_nodes=${CJGUI_COMPOSITION_CANDIDATE_MAX_TEMPLATE_NODES} " +
                 "bytes=${CJGUI_COMPOSITION_CANDIDATE_MAX_BYTES}\n")
+        if (runtimeCompositions) {
+            builder.append("SUPPORT composition_presentation ${CJGUI_COMPOSITION_PRESENTATION_MULTILINE} " +
+                "state=available reason=text_field_only source=catalog_admission\n")
+        }
         builder.append(
             "SEMANTIC_PROPERTY semanticRole outline:scrollArea,row:action " +
                 "semanticLabel semanticSelected semanticExpandable semanticExpanded semanticLevel " +
@@ -7480,7 +7767,9 @@ public class CjguiGeneratedUiEncoding {
             if (let Some(spec) <- catalog.acceptedRegisteredComponentFor(kind)) {
                 builder.append(
                     "COMPONENT ${spec.kind} ${if (spec.allowsChildren) { 1 } else { 0 }} " + "${spec.childLimit}\n")
+                var hasCommandProperty = false
                 for (property in spec.properties) {
+                    if (property.name == "commandOption") { hasCommandProperty = true }
                     // The optional trailing tokens publish an enumerated value
                     // list and the effective default, so an external reader never
                     // has to guess either.
@@ -7526,6 +7815,10 @@ public class CjguiGeneratedUiEncoding {
                         "PROPERTY ${spec.kind} ${property.name} ${property.valueType} " +
                             "${if (property.required) { 1 } else { 0 }} ${property.minimum} ${property.maximum} " +
                             "${property.maxLength}${extras.toString()}\n")
+                }
+                if (actionCommandOptions.size > 0 && !hasCommandProperty &&
+                    spec.presentation == CJGUI_GENERATED_PRESENTATION_ACTION) {
+                    builder.append("PROPERTY ${spec.kind} commandOption STRING 0 0 0 64 stability=experimental\n")
                 }
             }
         }
@@ -7575,6 +7868,15 @@ public class CjguiGeneratedUiEncoding {
                     "ACTION ${spec.name} " + "argument=${if (argumentNames.size > 0) { argumentNames } else { "none" }} " +
                         "${spec.label}\n")
             }
+        }
+        for (option in actionCommandOptions) {
+            let scope = if (option.focusScopeId.isEmpty()) { "window" } else {
+                "focus:${cjguiGeneratedUiEncodeTextToken(option.focusScopeId)}"
+            }
+            builder.append("ACTION_COMMAND_OPTION ${option.id} " +
+                "action=${cjguiGeneratedUiEncodeTextToken(option.actionName)} " +
+                "shortcut=${cjguiGeneratedUiEncodeTextToken(option.shortcut.encoded())} scope=${scope} " +
+                "label=${cjguiGeneratedUiEncodeTextToken(option.displayName)}\n")
         }
         // One line per declared field, carrying everything an external caller
         // needs to use it: the business type (editor kind), the generated input
@@ -8521,7 +8823,8 @@ public func cjguiGeneratedUiBindingRevision(instances: ArrayList<CjguiGeneratedU
         }
         bound += 1
         hash = hash ^ fingerprintText(
-            "${instance.key}|${instance.elementKey}|${instance.role}|" + "${instance.fieldId}|${instance.actionName}")
+            "${instance.key}|${instance.elementKey}|${instance.role}|" +
+                "${instance.fieldId}|${instance.actionName}|${instance.ownerTargetResourceId}")
     }
     return hash ^ fingerprintMix(bound)
 }

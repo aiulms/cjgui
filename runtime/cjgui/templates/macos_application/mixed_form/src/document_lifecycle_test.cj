@@ -18,6 +18,33 @@ private func mixedLifecycleCommit(region: CjguiGeneratedUiWindowRegion): Unit {
 }
 
 @Test
+func mixedStartupUiSourceUsesBundleOnlyWithoutExplicitRestore(): Unit {
+    let directory = Directory.createTemp("/tmp")
+    let contents = directory.join("Moved Mixed Form.app/Contents")
+    let installed = contents.join("MacOS/CJGUIMixedFormStarter").toString()
+    let assets = contents.join("Resources/assets")
+    let outside = directory.join("bin/CJGUIMixedFormStarter").toString()
+    try {
+        Directory.create(assets, recursive: true)
+        @Assert(mixedFormStartupUiSource("", "", installed)[0], "")
+        let asset = assets.join("default.cjgui-ui")
+        File.writeTo(asset, [65u8])
+        // Discovery selects the source. The ordinary session owns decoding
+        // and reports a named refusal rather than treating bad bytes as absent.
+        let (found, readOnly) = mixedFormStartupUiSource("", "", installed)
+        @Assert(found, asset.toString())
+        @Assert(readOnly, true)
+        let (explicit, explicitReadonly) = mixedFormStartupUiSource("chosen.cjgui-ui", "session.json", installed)
+        @Assert(explicit, "chosen.cjgui-ui")
+        @Assert(explicitReadonly, false)
+        @Assert(mixedFormStartupUiSource("", "session.json", installed)[0], "")
+        @Assert(mixedFormStartupUiSource("", "", outside)[0], "")
+    } finally {
+        let _ = removeIfExists(directory, recursive: true)
+    }
+}
+
+@Test
 func mixedStartupSupersededTicketCannotAdoptOtherDocument(): Unit {
     let directory = Directory.createTemp("/tmp")
     let path = directory.join("startup.cjgui")

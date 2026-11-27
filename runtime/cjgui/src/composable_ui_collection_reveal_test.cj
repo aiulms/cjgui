@@ -63,7 +63,7 @@ private class RevealWindowController <: CjguiComposableUiController & CjguiCompo
 @When[os == "macOS"]
 @Test
 func collectionRejectedRevealPreservesPreparedCandidate(): Unit {
-    cjguiMacosOwnerTest({ => collectionRejectedRevealPreservesPreparedCandidateBody() })
+    cjguiMacosOwnerTestOrDirect({ => collectionRejectedRevealPreservesPreparedCandidateBody() })
 }
 
 private func collectionAdvanceOwnerTurn(window: CjguiComposableUiWindow, budget: CjguiOwnerTurnBudget): Unit {
@@ -147,7 +147,7 @@ private func collectionRejectedRevealPreservesPreparedCandidateBody(): Unit {
 @When[os == "macOS"]
 @Test
 func collectionFixedRootFreezesWindowAllocatedExtent(): Unit {
-    cjguiMacosOwnerTest({ => collectionFixedRootFreezesWindowAllocatedExtentBody() })
+    cjguiMacosOwnerTestOrDirect({ => collectionFixedRootFreezesWindowAllocatedExtentBody() })
 }
 
 private func collectionFixedRootFreezesWindowAllocatedExtentBody(): Unit {
@@ -169,7 +169,7 @@ private func collectionFixedRootFreezesWindowAllocatedExtentBody(): Unit {
 @When[os == "macOS"]
 @Test
 func collectionWindowVariableRevealCommitsLateHeightAnchor(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let controller = RevealWindowController()
         controller.useVariable = true
         let window = CjguiComposableUiWindow(controller)

@@ -25,6 +25,8 @@ import std.env.*
 
 // 渲染器提供的 ingress 观察（实现在 ohos_renderer.cpp，静态链入本模块）。
 foreign func cjgui_ohos_surface_ready(): UInt8
+// 系统外观声明（定义在应用库内；宿主每轮发布给平台包，业务侧只读平台包）。
+foreign func cjgui_ohos_system_appearance_packed(): Int64
 foreign func ohos_renderer_shutdown_render_thread(): Int32
 foreign func cjgui_ohos_application_stop_requested(): Int32
 foreign func cjgui_ohos_request_application_stop(): Int32
@@ -440,7 +442,11 @@ func ohosApplicationLoop(): Unit {
     // 通道一并不可达（ConnectionReset 实证）。
     let bridgeGeneration = APP_LOOP_TICKS.load() + 1
     unsafe { cjgui_ohos_trace_mark(201) }
-    let _ = OhosTransportBridge.start(bridgeGeneration, 7856)
+    let transportStarted = OhosTransportBridge.start(bridgeGeneration, 7856)
+    if (!transportStarted) {
+        cjguiOhosWarn("CjguiApp",
+            "transport bridge not started (existing instance or previous owner not closed); external client unavailable")
+    }
     unsafe { cjgui_ohos_trace_mark(202) }
     let _ = spawn {
         OhosTransportBridge.listen(7856)
@@ -533,6 +539,11 @@ func ohosApplicationLoop(): Unit {
         configuration: CjguiMacosApplicationWindowConfiguration("设置与计数", 720u32, 1400u32))
     let window = host.window()
     controller.generatedUiRegion().attachWindow(window)
+    // 只读界面发现：手写应用也能被授权客户端"看见"（窗口已提交场景逐节点）。
+    let structureReady = connection.enableUiStructureRead(window)
+    if (!structureReady) {
+        cjguiOhosWarn("CjguiApp", "ui structure discovery unavailable")
+    }
     let progressReady = connection.enableWindowProgressReads(window)
     if (!progressReady) {
         cjguiOhosWarn("CjguiApp", "window progress reads unavailable")
@@ -627,6 +638,9 @@ func ohosApplicationLoop(): Unit {
         if (connection.consumeWindowRefreshRequest()) {
             window.requestRefresh()
         }
+        // 系统外观：把平台声明发布给业务侧（幂等 O(1)），业务在 uiSceneVersion()
+        // 里比较打包值，值变才推进版本——运行中跟随，不另开重建通道。
+        cjguiOhosPublishSystemAppearance(unsafe { cjgui_ohos_system_appearance_packed() })
         let _ = host.pumpOneTurn()
         // 公共 UI document 会话的提交票据在同一正常轮次内结算；终态变化才
         // 重绘状态/预览投影，不另设后台泵。保存由工作区按钮显式触发。

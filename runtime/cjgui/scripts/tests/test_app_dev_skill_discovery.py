@@ -13,6 +13,10 @@ class Discovery(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='cjgui discovery ')
         self.root = Path(self.temp.name).resolve()
+        import os
+        from unittest.mock import patch
+        env=patch.dict(os.environ,{'CJGUI_FEEDBACK_HOME':str(self.root/'feedback-hub')})
+        env.start(); self.addCleanup(env.stop)
         self.fw = self.root / 'framework'; self.fw.mkdir()
         (self.fw / 'cjpm.toml').write_text('[package]\nname="cjgui"\n')
         (self.fw / 'src').mkdir()
@@ -28,6 +32,28 @@ class Discovery(unittest.TestCase):
 
     def query(self, query, count=3):
         return self.data(self.call('lookup.py', '--framework', self.fw, '--query', query, '--max-results', count))
+
+    def test_visual_intents_locate_existing_mechanisms_without_claiming_support(self):
+        (self.fw/'README.md').write_text('# Public API\n')
+        (self.fw/'src/visual.cj').write_text(
+            'public struct CjguiComposableUiShadowStyle {}\n'
+            'public class CjguiComposableUiVectorGeometry {}\n'
+            'public func cjguiComposableVectorGraphic() {}\n'
+            'public class CjguiComposableUiAnimationDriver {}\n')
+        (self.fw/'FIELD_CONTROLS.md').write_text(
+            '# Status\n\n进度控件没有循环动画；这里仅说明静态忙碌状态。\n')
+        for query, symbol in [('辉光', 'CjguiComposableUiShadowStyle'),
+                              ('粒子', 'CjguiComposableUiVectorGeometry'),
+                              ('矢量绘制', 'cjguiComposableVectorGraphic'),
+                              ('循环动画', 'CjguiComposableUiAnimationDriver')]:
+            with self.subTest(query=query):
+                report = self.query(query)
+                self.assertTrue(any(symbol in m['snippet'] for m in report['queries'][0]['matches']))
+                self.assertEqual(report['evidence_kind'], 'source_lookup_only')
+        (self.fw/'src/visual.cj').unlink()
+        old = self.query('辉光')
+        self.assertFalse(any('CjguiComposableUiShadowStyle' in m['snippet']
+                             for m in old['queries'][0]['matches']))
 
     def test_workspace_members_are_discovered_without_claiming_build_selection(self):
         (self.root / 'cjpm.toml').write_text('[workspace]\nmembers=["desktop", "missing", "."]\nbuild-members=[]\n')

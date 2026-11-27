@@ -11,7 +11,6 @@ PY
 )"
 FRAMEWORK="$(cd "$APP_DIR/$FRAMEWORK_REL" && pwd)"
 RUNNER="$FRAMEWORK/platforms/linux/scripts/run_linux_application.sh"
-SOURCES="$FRAMEWORK/platforms/linux/framework-sources.txt"
 TOOLCHAIN="${CJGUI_CANGJIE_TOOLCHAIN:-}"
 OUTPUT="${CJGUI_LINUX_OUTPUT:-$APP_DIR/.cjgui/linux}"
 
@@ -30,10 +29,9 @@ EOF
 }
 
 [ -x "$RUNNER" ] || { echo "run: Linux application runner missing: $RUNNER" >&2; exit 2; }
-[ -f "$SOURCES" ] || { echo "run: framework source list missing: $SOURCES" >&2; exit 2; }
 [ -n "$TOOLCHAIN" ] || { echo "run: set CJGUI_CANGJIE_TOOLCHAIN to envsetup.sh or a toolchain directory" >&2; exit 2; }
 BUILD_ARGS=(--app "$APP_DIR" --framework "$FRAMEWORK" --toolchain "$TOOLCHAIN"
-            --output "$OUTPUT" --framework-sources "$SOURCES")
+            --output "$OUTPUT")
 MODE="${1:-all}"
 [ "$#" -gt 0 ] && shift
 
@@ -43,7 +41,10 @@ case "$MODE" in
     exec "$RUNNER" run --output "$OUTPUT" -- "$@"
     ;;
   build) exec "$RUNNER" build "${BUILD_ARGS[@]}" "$@" ;;
-  run) exec "$RUNNER" run --output "$OUTPUT" -- "$@" ;;
+  run)
+    if [ "${1:-}" = -- ]; then shift; fi
+    exec "$RUNNER" run --output "$OUTPUT" -- "$@"
+    ;;
   package)
     [ "$#" -ge 1 ] || usage
     exec "$RUNNER" package --output "$OUTPUT" --destination "$1"

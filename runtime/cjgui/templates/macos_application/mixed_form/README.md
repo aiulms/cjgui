@@ -102,6 +102,17 @@ export CANGJIE_HOME="/你的 Cangjie 1.1.3 目录"
 
 `ui-only` 与 `collaboration` 原入口继续可用。`run.sh` 通过 `cjpm.toml` 声明的框架及 `shared_operation_core` 源构建，原生编译和 App 打包由既有 macOS runner 完成。可执行 App 在 `target/release/CJGUIMixedFormStarter.app`，也可直接打开；构建中间产物不是源码依赖。
 
+## 打包默认界面
+
+用混合表单的主详情布局工作区保存已接受的 UI 文档，把它放在应用源码下的
+`assets/default.cjgui-ui`，再运行 `./run.sh --build-only`。构建会把该文件放入
+`.app/Contents/Resources/assets/` 并和应用一起签名。无参打开搬迁后的应用时，从实际 bundle
+读取并校验该布局。正常界面仍可在资源缺失或被拒绝时使用。
+
+包内文档经实验性 `CjguiUiDocumentWorkspace.beginReadOnlyStartup` 载入。接受后是干净的初始界面，
+首次编辑后的保存走主详情布局的「另存」，选择包外文件。原打印预设控件和业务操作直接使用。
+点击「开启本地协作」可显式授权客户端。显式 `--ui-document` 及 `--work-session` 优先沿各自的原启动入口。
+
 默认直接编辑左侧手写区域，无需任何服务。点击“开启本地协作”才启动现有本地连接；终端 `DESCRIPTOR_PATH` 是当前进程的私有连接文件，关闭后失效。也可用 `./run.sh --collaboration` 明确开启。示例授权只允许已声明的本领域操作，请勿发布连接凭据。
 
 把 `DESCRIPTOR` 换为日志中的实际路径，在另一终端运行：
@@ -137,7 +148,15 @@ session；应用无需复制启动观察者。同步启动预算结束后仍由�
 - `src/main.cj`：用 `cjguiComposableBoundFormField` 画手写字段、公共 `CjguiNumericStepper` 画整数编辑与步进，均消费相同声明和 owner；调整容器/样式即可换布局。`CjguiGeneratedUiFormBinding` 读写原领域；其 `capabilityCatalog()` 提供可选标准表单词汇。若需要其他组件，用已有 catalog 注册接口，自行选择允许的范围。
 - 动态区继续用 `CjguiGeneratedUiWindowRegion`；将 scene refresh 和事件委派给 region，再将手写事件交给 form binding。TEXT 绑定范围会话，宿主须启用模板已有的 `rangeTextEditDeltaDelivery: true`，避免将整值预览误作另一笔写入。窗口焦点/选择、输入队列、候选接受和完成协议都由已有框架负责。业务变化不需要修改 native。
 
-选中对象的手写字段在 `buildSelectedDetail` 清理、重声明 instance alias；这些声明随原 scene 一起准备、接受或回滚，准备时不会使旧 accepted TEXT 源失效。接受换属或移除时，region 复用窗口的输入结算和解绑协议，并退休旧范围适配器；未完成输入仍由原会话保留，不重放到新 owner。窗口若保留旧输入载体，region 不把新绑定写成已安装；实际新聚焦仍须通过完整节点、owner 和版本检查。相同 node id 的其他 region 会话也不归本 region 释放。
+选中对象的手写字段在 `buildSelectedDetail` 清理、重声明 instance alias；这些声明随原 scene 一起准备、接受或回滚，准备时不会使旧 accepted TEXT 源失效。接受换属或移除时，region 复用窗口的输入结算和解绑协议，并退休旧范围适配器。窗口若保留旧输入载体，region 不把新绑定写成已安装；实际新聚焦仍须通过完整节点、owner 和版本检查。相同 node id 的其他 region 会话也不归本 region 释放。
+
+### 处理被外部编辑中断的组字
+
+窗口会显示原对象、字段、来源版本和未提交字串。选择「取回到草稿末尾」会用该字段当前版本做一次普通草稿编辑，继续用原来的「应用」提交。「放弃这份组字」只处理对应草稿。每窗口由活动组字预留和待处理草稿共享两个槽，切换对象后仍可在原窗口处理。关闭会要求先取回或明确放弃待处理项。
+
+已授权客户端从 `GET_CONTEXT` 发现「输入法恢复草稿」及两项动作。资源中的 `pendingCount` 和 `recovery_N_*` 字段给出内容、来源、原 owner/字段、完整 `key`、资格及拒绝原因。用常规 `INVOKE` CAS、原 owner target、`fieldId` 和 `recoveryKey` 调用 `RETRIEVE_COMPOSITION_DRAFT` 或 `DISCARD_COMPOSITION_DRAFT`。取回还需要当前 `expectedDraftVersion`，提交位置是该版草稿的末尾。旧字节范围用于说明组字的来源。版本冲突、身份不符或原 owner 不可编辑时，草稿留在同一资源中。
+
+接线使用 `CjguiGeneratedUiWindowRegion.setCompositionRecoveryReceiverFactory`。工厂由已接受字段的 owner 和 field 创建接收器，接收器用 `reserveCompositionRecovery()` 从同一有界池预留槽并交出凭据。框架在组字终结时回调一次。正常终态归还预留，受扰时在同一池中转成待处理草稿。Mixed Form 在串行业务回合持有内容和原 owner 实例。取回或放弃释放待处理槽，窗口与客户端共享这套动作。
 
 字段 TEXT / INTEGER / BOOLEAN、标签、必填、长度、数字范围和动作签名供手写、生成和外部发现共同消费。只读文本可用 `textMaxLines` / `textOverflow`，完整业务值不截断。此模板不承诺其他平台宿主、任意并行业务数据库、真实模型生成或完整 IME 验收。
 
@@ -192,9 +211,24 @@ UTF-16 选区、候选与组合态归窗口和系统输入代理；外部 `set`/
 可编辑性只有一个答案：当 owner 报告字段不可用时，文本、整数、布尔三种编辑器的场景状态和
 AX 状态都为不可编辑，工厂若把被 block 的字段仍挂成可编辑控件，扩展会以
 `composite_element_availability_mismatch` 拒绝；只读副本（普通文本）不受影响。
-每张卡的业务 owner（6301/6302，换绑后 6303）与手写区共用同一字段/动作声明和同一 owner 事实。
+每张卡的业务 owner（例如初始卡片 A/B 的 6301/6302）与手写区共用同一字段/动作声明和 owner 事实。
+换绑使用已授权且空闲的 owner ID，例如初始集合中的 6400。已占用的 ID 返回 `owner_in_use`。
+自动新增沿现有编号顺序跳过本次运行已使用过的 owner，包括换绑后退休的编号。
+显式换绑可以回到当前空闲的旧编号，供工作会话恢复原归属。
+
+### 整页滚动的主题背景
+
+页面根按内容自然测量。容纳滚动视口、滚动条和两者间隙的 `preset-scroll-row` 占满客户区，
+使用当前主题的 `page.background`。短内容结束后仍是同一主题表面，长内容的滚动范围来自
+真实测量。亮暗切换从同一个主题读取页面和工作区背景。
 
 ### 虚拟集合的共享视口与稳定 key
+
+应用明确启用普通结构读取后，可以从 `context-summary` 的授权和 `ui-structure` 的行控件定位卡片。
+选择控件的 `resource_id` 标识卡片，`operation_resource_id` 标识执行 `SELECT_CARD` 的集合。
+对卡片资源执行 `get --target RESOURCE` 可读到该卡的 `cardKey`、已应用字段、`draft_*` 字段和
+`draftVersion`、`appliedVersion`。用真实 `cardKey` 作为选择动作参数。普通 `get` 继续返回默认打印预设和允许的窗口投影。
+调用写操作时使用上下文的 `VERSION`，并按动作声明提供该卡的 `expectedDraftVersion`。
 
 本模板的 `presetCards` 集合仍由一份业务集合、过滤器和选择对象提供数据。已接受的
 `CjguiGeneratedCollectionView` mount 持有同一 `CjguiComposableUiScrollViewport`；列表行、
@@ -246,6 +280,13 @@ Inspector 默认关闭，开发按钮显式打开；普通运行无需该副窗�
 ## 公共多样式文本
 
 `./run.sh --styled-text` 启动自动高度的多字体/字号说明；`client.py DESCRIPTOR styled-generate` 读取同一 `assets/styled-description.tsv`。`styled-color` / `styled-size` / `styled-font-current` 修改原声明并保留完整正文和 owner。窄窗生成操作按钮按列排列。双窗口与结束核对入口见 [STYLED_TEXT.md](<../../../STYLED_TEXT.md>)。
+
+## 主表单生成动作快捷键（experimental）
+
+公开生成目录提供 `apply-main-draft` 和 `cancel-main-draft`。普通生成动作通过
+`commandOption` 引用其中一项，并分别绑定 `APPLY_DRAFT` 或 `CANCEL_DRAFT`。
+选项按已接受场景安装，窗口键位为 ⌘⇧J 和 ⌘⇧L，走顶层表单的 owner 6200。
+卡片各自的原有动作继续走卡片 owner。布局另存会保留选项引用，导入时使用当前应用目录验证。
 
 ## 会话内界面撤销与重做（experimental）
 

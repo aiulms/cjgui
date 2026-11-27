@@ -1,5 +1,6 @@
 package cjgui_shared_operation_core
 
+import std.collection.ArrayList
 import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -110,6 +111,47 @@ func textDocumentFileBindingBoundsWritesAndReadsBeforeAdopting(): Unit {
         case None => @Assert(true, false)
     }
     let _ = removeIfExists(directory, recursive: true)
+}
+
+@Test
+func boundedOrdinaryOpenKeepsWorkspaceAndDiskOnRejectedPaths(): Unit {
+    let directory = Directory.createTemp("/tmp")
+    let chosen = directory.join("私有 文件.txt").toString()
+    let original = "原文"
+    let workspace = CjguiTextDocumentWorkspace(ArrayList<CjguiTextDocument>([
+        CjguiTextDocument(7305, "原文档", original)
+    ]))
+    let before = workspace.contextSnapshot().version
+    let binding = CjguiTextDocumentFileBinding(maximumBytes: original.size)
+    try {
+        let missing = workspace.openDocumentFromFileFromHuman("缺失", binding, chosen, createIfMissing: false)
+        @Assert(missing.applied, false)
+        @Assert(exists(chosen), false)
+        let nonFile = workspace.openDocumentFromFileFromHuman("目录", binding, directory.toString())
+        @Assert(nonFile.reason, "not_regular_file")
+        File.writeTo(chosen, [0xffu8])
+        let malformed = workspace.openDocumentFromFileFromHuman("坏编码", binding, chosen)
+        @Assert(malformed.applied, false)
+        @Assert(malformed.reason, "file_read_failed")
+        File.writeTo(chosen, (original + "x").toArray())
+        let large = workspace.openDocumentFromFileFromHuman("超界", binding, chosen)
+        @Assert(large.reason, "payload_too_large")
+        @Assert(workspace.contextSnapshot().version, before)
+        @Assert(workspace.openDocumentCount(), 1)
+        @Assert(workspace.selection().documentId, 7305)
+        @Assert(binding.currentPath(), "")
+        File.writeTo(chosen, original.toArray())
+        let opened = workspace.openDocumentFromFileFromHuman("现有", binding, chosen)
+        @Assert(opened.applied, true)
+        @Assert(workspace.selection().documentId, opened.resourceId)
+        @Assert(workspace.documentSnapshot(opened.resourceId).getOrThrow().content, original)
+        let overSave = binding.saveFromHuman(
+            CjguiTextDocument(opened.resourceId, "现有", original + "x").snapshot(), chosen)
+        @Assert(overSave.reason, "payload_too_large")
+        @Assert(String.fromUtf8(File.readFrom(chosen)), original)
+    } finally {
+        let _ = removeIfExists(directory, recursive: true)
+    }
 }
 
 @Test

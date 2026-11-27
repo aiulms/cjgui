@@ -9,6 +9,44 @@ import std.time.*
 import std.env.*
 import std.io.*
 
+/// A copied process-level request from Launch Services. The application owner
+/// decides whether and how to open the file.
+public enum CjguiMacosDocumentOpenRequest {
+    | File(String)
+    | Rejected(String)
+}
+
+@When[os == "macOS"]
+foreign {
+    func cjgui_internal_renderer_has_document_open_requests(): UInt8
+    func cjgui_internal_renderer_take_document_open_request(path: CPointer<UInt8>, capacity: UInt32): Int32
+}
+
+/// Experimental macOS API. Take the next system document request on the
+/// designated application owner turn after its document workspace is ready.
+/// Returns None when the queue is empty. Each request is consumed once.
+@When[os == "macOS"]
+public func cjguiMacosTakeDocumentOpenRequest(): ?CjguiMacosDocumentOpenRequest {
+    if (unsafe { cjgui_internal_renderer_has_document_open_requests() } == 0u8) { return None }
+    let buffer = Array<UInt8>(CJGUI_FILE_CHOICE_PATH_CAPACITY, repeat: 0u8)
+    let count = unsafe {
+        let data = acquireArrayRawData(buffer)
+        let result = cjgui_internal_renderer_take_document_open_request(data.pointer, UInt32(buffer.size))
+        releaseArrayRawData(data)
+        result
+    }
+    if (count == 0i32) { return None }
+    if (count > 0i32 && Int64(count) <= buffer.size) {
+        return Some(CjguiMacosDocumentOpenRequest.File(String.fromUtf8(buffer.slice(0, Int64(count)))))
+    }
+    let reason = match (count) {
+        case -2 => "document_open_queue_full"
+        case -3 => "document_open_path_too_long"
+        case _ => "invalid_document_open_url"
+    }
+    return Some(CjguiMacosDocumentOpenRequest.Rejected(reason))
+}
+
 /// Experimental macOS window declaration owned by the framework. It contains
 /// copied scalar values only; no AppKit object or native handle crosses this
 /// public boundary.
@@ -121,9 +159,9 @@ private class CjguiMacosApplicationIdentityAllocator {
 /// AppKit owns one process-global event loop even when this framework exposes
 /// several independent `CjguiMacosApplication` owners. A closing owner must
 /// therefore release its reference, not stop the shared loop while a sibling
-/// application still has a native projection. The registry contains scalar
-/// application identities only; it never stores a renderer session or an
-/// AppKit object.
+/// application still has a native projection. Every loop reference also owns
+/// the native Quit guard until that Cangjie owner finishes its cleanup. The
+/// registry stores scalar identities, without renderer sessions or AppKit objects.
 private class CjguiMacosApplicationLoopReferenceRegistry {
     private static let referenceLock = Mutex()
     private static var activeApplicationIdentifiers = ArrayList<String>()
@@ -139,6 +177,7 @@ private class CjguiMacosApplicationLoopReferenceRegistry {
                 }
             }
             CjguiMacosApplicationLoopReferenceRegistry.activeApplicationIdentifiers.add(applicationIdentifier)
+            internalRendererRetainApplicationExitLifecycleOwner()
             return true
         }
     }
@@ -148,12 +187,22 @@ private class CjguiMacosApplicationLoopReferenceRegistry {
     public static func release(applicationIdentifier: String): Bool {
         return synchronized(CjguiMacosApplicationLoopReferenceRegistry.referenceLock) {
             let remaining = ArrayList<String>()
+            var removed = false
             for (activeIdentifier in CjguiMacosApplicationLoopReferenceRegistry.activeApplicationIdentifiers) {
                 if (activeIdentifier != applicationIdentifier) {
                     remaining.add(activeIdentifier)
+                } else {
+                    removed = true
                 }
             }
             CjguiMacosApplicationLoopReferenceRegistry.activeApplicationIdentifiers = remaining
+            if (removed) {
+                internalRendererReleaseApplicationExitLifecycleOwner()
+                if (remaining.size == 0) {
+                    // A final retirement also acknowledges an undispatched Quit.
+                    internalRendererCompleteApplicationExitRequest()
+                }
+            }
             return remaining.size == 0
         }
     }
@@ -164,17 +213,17 @@ private class CjguiMacosApplicationLoopReferenceRegistry {
         }
     }
 
-    /// A process-level standard Quit without a key window has no focus
-    /// routing information. Only the sole live application lifecycle owner
-    /// may consume that intent; more than one owner deliberately remains
-    /// fail-closed rather than borrowing a sibling window.
-    public static func isExclusiveOwner(applicationIdentifier: String): Bool {
-        if (applicationIdentifier.size == 0) {
+    /// An unkeyed Quit has no focus routing information. Only the sole live
+    /// owner may claim its delivery. AppKit keeps coalescing Quit until the
+    /// existing consumer acknowledges the intent.
+    public static func takeUnkeyedExitRequest(applicationIdentifier: String): Bool {
+        if (!internalRendererHasUnkeyedApplicationExitRequest()) {
             return false
         }
         return synchronized(CjguiMacosApplicationLoopReferenceRegistry.referenceLock) {
             return CjguiMacosApplicationLoopReferenceRegistry.activeApplicationIdentifiers.size == 1 &&
-                CjguiMacosApplicationLoopReferenceRegistry.activeApplicationIdentifiers[0] == applicationIdentifier
+                CjguiMacosApplicationLoopReferenceRegistry.activeApplicationIdentifiers[0] == applicationIdentifier &&
+                internalRendererTakeUnkeyedApplicationExitRequest()
         }
     }
 }
@@ -330,7 +379,6 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
     private var applicationExitLifecycleFinalized: Bool
     private let applicationExitBasis: ArrayList<CjguiMacosApplicationExitBasis>
     private var ownsProcessLoopReference: Bool
-    private var ownsApplicationExitLifecycleReference: Bool
     private var testPostRefreshObserver: ?CjguiMacosApplicationPostRefreshObserver
     /// C：应用级主题策略。固定值优先于系统跟随；默认跟随系统。
     private var selectedThemePreference: CjguiComposableUiThemePreference
@@ -365,7 +413,6 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
         this.applicationExitLifecycleFinalized = false
         this.applicationExitBasis = ArrayList<CjguiMacosApplicationExitBasis>()
         this.ownsProcessLoopReference = false
-        this.ownsApplicationExitLifecycleReference = false
         this.testPostRefreshObserver = None
         this.selectedThemePreference = CjguiComposableUiThemePreference.SystemFollow
     }
@@ -468,8 +515,6 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
                 return CjguiMacosApplicationWindowOpenResult(false, None, "application_loop_reference_failed")
             }
             ownsProcessLoopReference = true
-            internalRendererRetainApplicationExitLifecycleOwner()
-            ownsApplicationExitLifecycleReference = true
         }
         windows.add(CjguiMacosApplicationWindowEntry(identifier, window))
         return CjguiMacosApplicationWindowOpenResult(true, Some(identifier), "opened")
@@ -488,8 +533,6 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
             "${applicationIdentity}_window_1", 1)
         if (!CjguiMacosApplicationLoopReferenceRegistry.retain(applicationIdentity)) { return false }
         ownsProcessLoopReference = true
-        internalRendererRetainApplicationExitLifecycleOwner()
-        ownsApplicationExitLifecycleReference = true
         hostExitManaged = true
         windows.add(CjguiMacosApplicationWindowEntry(identifier, window))
         nextGeneration = 2
@@ -964,6 +1007,14 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
                 waitBudget = min(waitBudget, liveWindow.ownerIdleWaitAllowance(waitBudget, frameworkOwnsTurn: frameworkOwnsTurn))
             }
         }
+        for (entry in windows) {
+            if (!entry.composableWindow.isOpen()) { continue }
+            if (let Some(snapshot) <- entry.platformStateTracker.accepted()) {
+                if (snapshot.reduceMotion && snapshot.windowVisible && !snapshot.windowMinimized && waitBudget > 1000u32) {
+                    waitBudget = 1000u32
+                }
+            }
+        }
         // P2：有活动动效时申请下一帧而不是长睡。无活动动效时保留原休眠预算，
         // 因此静止窗口不会持续唤醒，帧请求与提交收敛。
         if (anyActiveAnimation && waitBudget > CJGUI_COMPOSABLE_UI_ANIMATION_FRAME_WAIT_MS) {
@@ -1065,8 +1116,8 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
         // when the reference registry proves that this is the one live
         // application owner; otherwise leave the native intent pending and
         // fail closed instead of selecting an arbitrary sibling window.
-        if (ownsApplicationExitLifecycleReference && CjguiMacosApplicationLoopReferenceRegistry.isExclusiveOwner(
-            applicationIdentity) && internalRendererHasUnkeyedApplicationExitRequest()) {
+        if (ownsProcessLoopReference &&
+            CjguiMacosApplicationLoopReferenceRegistry.takeUnkeyedExitRequest(applicationIdentity)) {
             if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=consume_unkeyed") }
             internalRendererCompleteApplicationExitRequest()
             testExitIntentTraceValue = "unkeyed_exit_intent_consumed"
@@ -1126,10 +1177,6 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
             connection.close()
         }
         externalConnection = None
-        if (ownsApplicationExitLifecycleReference) {
-            ownsApplicationExitLifecycleReference = false
-            internalRendererReleaseApplicationExitLifecycleOwner()
-        }
         if (ownsProcessLoopReference) {
             ownsProcessLoopReference = false
             if (CjguiMacosApplicationLoopReferenceRegistry.release(applicationIdentity)) {
@@ -1425,7 +1472,7 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
         let accentChanged = entry.composableWindow.observeSystemAccent()
         entry.composableWindow.endOwnerTracePhase(74u32, accentSpan)
         let motionSpan = entry.composableWindow.beginOwnerTracePhase(71u32)
-        let reduceMotion = CjguiComposableUiPlatformFacts.reduceMotionEnabled()
+        let reduceMotion = entry.composableWindow.authoritativeReduceMotion()
         entry.composableWindow.endOwnerTracePhase(71u32, motionSpan)
         let appearanceSpan = entry.composableWindow.beginOwnerTracePhase(72u32)
         let colorScheme = CjguiComposableUiPlatformFacts.systemColorScheme()
@@ -1446,6 +1493,7 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
             if (let Some(snapshot) <- entry.platformStateTracker.accepted()) {
                 let _ = entry.composableWindow.setReduceMotionEnabled(snapshot.motionConverges())
                 let _ = entry.composableWindow.offerPlatformColorScheme(snapshot.effectiveColorScheme())
+                let _ = entry.composableWindow.refresh()
             }
         }
         return changed || accentChanged
@@ -1658,7 +1706,7 @@ public class CjguiMacosApplicationHost {
         let accentChanged = composableWindow.observeSystemAccent()
         composableWindow.endOwnerTracePhase(74u32, accentSpan)
         let motionSpan = composableWindow.beginOwnerTracePhase(71u32)
-        let reduceMotion = CjguiComposableUiPlatformFacts.reduceMotionEnabled()
+        let reduceMotion = composableWindow.authoritativeReduceMotion()
         composableWindow.endOwnerTracePhase(71u32, motionSpan)
         let appearanceSpan = composableWindow.beginOwnerTracePhase(72u32)
         let colorScheme = CjguiComposableUiPlatformFacts.systemColorScheme()
@@ -1730,6 +1778,9 @@ public class CjguiMacosApplicationHost {
         if (let Some(application) <- exitApplication) {
             application.serviceHostExitAfterTurn(turn.windowPumpResult.didApplyHumanAction, turn.externalActionCount)
             let _ = composableWindow.serviceDeferredHostCloseDecision()
+        } else if (ownsLegacyLoopReference &&
+            CjguiMacosApplicationLoopReferenceRegistry.takeUnkeyedExitRequest(legacyLoopIdentity)) {
+            composableWindow.retainApplicationExitRequest()
         }
         cjguiOwnerTraceBoundary(0u64, 0u64, 314u32, 0u32, 0u32, 0u64, UInt64.Max)
         cjguiOwnerTraceBoundary(0u64, 0u64, 315u32, 0u32, 0u32, 0u64, UInt64.Max)
@@ -1833,6 +1884,8 @@ public class CjguiMacosApplicationHost {
         let partialStart = !started
         started = false
         if (ownsLegacyLoopReference) {
+            // An intent delivered to this window ends when that owner retires.
+            let _ = composableWindow.consumeApplicationExitRequest()
             ownsLegacyLoopReference = false
             if (CjguiMacosApplicationLoopReferenceRegistry.release(legacyLoopIdentity)) {
                 CjguiMacosApplicationHost.stopApplicationLoop()

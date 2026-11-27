@@ -29,6 +29,58 @@ private func cardTextAction(domain: PrintPresetDomain, action: String, fieldId: 
 }
 
 @Test
+func mixedCardBindingUsesItsOwnerLockBeforeTheDefaultLock(): Unit {
+    let domain = PrintPresetDomain()
+    let card = domain.cards.card("cardB").getOrThrow()
+    let form = CjguiGeneratedUiFormBinding(domain, PrintPresetDomain.ownerId)
+    let fallback = MixedPresetProvider(form, domain.cards, domain)
+    let adapter = fallback.withCards()
+    let catalog = form.capabilityCatalog(maxNodes: 64)
+    let theme = mixedFormTheme(true)
+    @Assert(registerPresetCardComposite(catalog, { => theme }), true)
+    @Assert(syncPresetCardNamedStyles(catalog, theme), true)
+    let holder = CjguiGeneratedUiStructureHolder(catalog)
+    let submitted = holder.submit(CjguiGeneratedUiNodeSpec("cardB", "presetCard"), adapter)
+    @Assert(submitted.candidateAccepted, true)
+    @Assert(cardTestCommit(holder, adapter), true)
+    let press = cardTestBinding(holder, "cardB", "apply")
+    @Assert(press.ownerTargetResourceId, card.ownerId)
+
+    domain.setLocked(true)
+    card.setLocked(true)
+    let published = adapter.formFeedback("cardB").getOrThrow()
+    let expected = published.actionAvailability("APPLY_DRAFT").reason
+    @Assert(expected, "卡片已锁定，暂不可编辑")
+    let field = adapter.fieldAvailability("jobName", "cardB")
+    let action = adapter.actionAvailability("APPLY_DRAFT", "cardB")
+    let invoked = adapter.executeAction("APPLY_DRAFT", "cardB-apply", "cardB",
+        press.ownerTargetResourceId, press.instanceIncarnation)
+    let external = domain.executeFromExternal(cardCall(domain, "APPLY_DRAFT", card.ownerId,
+        ArrayList<CjguiSharedOperationActionArgument>([
+            CjguiSharedOperationActionArgument("expectedDraftVersion",
+                CjguiSharedOperationValue.integer(card.draftVersionValue()))
+        ])))
+    println("feedback=${expected}; field=${field.reason}; action=${action.reason}; generated=${invoked.reason}; external=${external.reason}")
+    @Assert(invoked.applied, false)
+    @Assert(external.applied, false)
+    @Assert(external.reason, expected)
+    @Assert(field.reason, expected)
+    @Assert(action.reason, expected)
+    @Assert(invoked.reason, expected)
+    @Assert(adapter.actionAvailability("APPLY_DRAFT").reason, domain.lockReason())
+    @Assert(adapter.executeAction("APPLY_DRAFT", "default", "").reason, domain.lockReason())
+    @Assert(adapter.executeAction("SELECT_CARD", "default", "", card.ownerId, 0).reason, domain.lockReason())
+    @Assert(adapter.applyTextEdit("jobName", 0, "locked default").reason, domain.lockReason())
+    @Assert(adapter.applyTextEdit("jobName", card.textVersion("jobName"), "locked card", "cardB").reason, expected)
+    @Assert(adapter.executeAction("APPLY_DRAFT", "other", "other").reason, "unknown_instance")
+    @Assert(adapter.executeAction("APPLY_DRAFT", "absent", "cardMissing").reason, "对象已删除")
+    @Assert(adapter.executeAction("APPLY_DRAFT", "stale", "cardB", card.ownerId + 200,
+        press.instanceIncarnation).reason, "owner_target_retired")
+    @Assert(adapter.confirmFieldTextVersion("jobName", card.textVersion("jobName"),
+        { => throw IllegalStateException("locked callback executed") }, "cardB"), false)
+}
+
+@Test
 func presetCardUsesTheSharedDeclarationsWithItsOwnOwner(): Unit {
     let domain = PrintPresetDomain()
     let cardA = domain.cards.card("cardA").getOrThrow()
@@ -132,16 +184,63 @@ func presetCardRebindRetiresTheOldOwner(): Unit {
     let rebind = domain.executeFromHuman(cardCall(domain, "REBIND_CARD", 6302,
         ArrayList<CjguiSharedOperationActionArgument>([
             CjguiSharedOperationActionArgument("cardKey", CjguiSharedOperationValue.string("cardB")),
-            CjguiSharedOperationActionArgument("newOwner", CjguiSharedOperationValue.integer(6303))
+            CjguiSharedOperationActionArgument("newOwner", CjguiSharedOperationValue.integer(6400))
         ])))
     @Assert(rebind.applied, true)
-    @Assert(domain.cards.ownerFor("cardB"), 6303)
+    @Assert(domain.cards.ownerFor("cardB"), 6400)
     // A write addressed to the RETIRED owner is refused, not re-routed to the
     // new object the key maps to now.
     let stale = cardTextAction(domain, "EDIT_DRAFT_TEXT", "jobName", "旧对象", 6302, 0)
     @Assert(stale.applied, false)
     @Assert(stale.reason, "unknown_target")
     @Assert(domain.cards.card("cardB").getOrThrow().draftText("jobName"), "新对象")
+}
+
+@Test
+func presetCardRebindRejectsAnOccupiedResourceId(): Unit {
+    let domain = PrintPresetDomain()
+    let before = domain.formSnapshot().contextVersion
+    let occupied = domain.cards.ownerFor("card03")
+    let rebind = domain.executeFromExternal(cardCall(domain, "REBIND_CARD", 6302,
+        ArrayList<CjguiSharedOperationActionArgument>([
+            CjguiSharedOperationActionArgument("cardKey", CjguiSharedOperationValue.string("cardB")),
+            CjguiSharedOperationActionArgument("newOwner", CjguiSharedOperationValue.integer(occupied))
+        ])))
+    @Assert(rebind.applied, false)
+    @Assert(rebind.reason, "owner_in_use")
+    @Assert(domain.formSnapshot().contextVersion, before)
+    @Assert(domain.cards.ownerFor("cardB"), 6302)
+    @Assert(domain.cards.keyForOwner(occupied), "card03")
+}
+
+@Test
+func presetCardRebindKeepsTheNextAddOwnerDistinct(): Unit {
+    let domain = PrintPresetDomain()
+    let defaults = ArrayList<CjguiSharedOperationValue>([
+        CjguiSharedOperationValue.string("新对象"),
+        CjguiSharedOperationValue.integer(1),
+        CjguiSharedOperationValue.boolean(false)
+    ])
+    @Assert(domain.cards.rebind("cardB", 6331, "rebound", defaults), true)
+    let added = domain.cards.addCard("added", defaults).getOrThrow()
+    @Assert(domain.cards.ownerFor(added), 6332)
+    @Assert(domain.cards.keyForOwner(6331), "cardB")
+}
+
+@Test
+func presetCardRebindKeepsRetiredOwnerOutOfAutomaticAdds(): Unit {
+    let cards = PrintPresetDomain().cards
+    let defaults = ArrayList<CjguiSharedOperationValue>([
+        CjguiSharedOperationValue.string("新对象"),
+        CjguiSharedOperationValue.integer(1),
+        CjguiSharedOperationValue.boolean(false)
+    ])
+    @Assert(cards.rebind("cardB", 6331, "first", defaults), true)
+    @Assert(cards.rebind("cardB", 6500, "second", defaults), true)
+    let added = cards.addCard("added", defaults).getOrThrow()
+    @Assert(cards.ownerFor(added), 6332)
+    @Assert(cards.keyForOwner(6331), "")
+    @Assert(cards.ownerFor("cardB"), 6500)
 }
 
 @Test
@@ -171,6 +270,9 @@ func presetCardLockBlocksWritesAndProjection(): Unit {
     @Assert(availability.isAvailable, false)
     @Assert(availability.reason, "卡片已锁定，暂不可编辑")
     @Assert(card.actionAvailability("APPLY_DRAFT").isAvailable, false)
+    let lockedSnapshot = card.snapshot(domain.formSnapshot().contextVersion)
+    @Assert(lockedSnapshot.canApply, false)
+    @Assert(lockedSnapshot.statusMessage, availability.reason)
     let refused = cardTextAction(domain, "EDIT_DRAFT_TEXT", "jobName", "锁定写入", 6301, 0)
     @Assert(refused.applied, false)
     @Assert(refused.reason, "卡片已锁定，暂不可编辑")
@@ -182,11 +284,45 @@ func presetCardLockBlocksWritesAndProjection(): Unit {
         ])))
     @Assert(unlock.applied, true)
     @Assert(card.fieldAvailability("jobName").isAvailable, true)
+    @Assert(card.snapshot(domain.formSnapshot().contextVersion).canApply, true)
     let accepted = cardTextAction(domain, "EDIT_DRAFT_TEXT", "jobName", "解锁写入", 6301,
         card.draftVersionValue())
     @Assert(accepted.applied, true)
     @Assert(accepted.reason, "none")
     @Assert(card.draftText("jobName"), "解锁写入")
+}
+
+@Test
+func defaultLockReachesCardFeedbackAndPreservesTheCardLock(): Unit {
+    let domain = PrintPresetDomain()
+    let cardA = domain.cards.card("cardA").getOrThrow()
+    let cardB = domain.cards.card("cardB").getOrThrow()
+    @Assert(cardTextAction(domain, "EDIT_DRAFT_TEXT", "jobName", "保留 A", cardA.ownerId, 0).applied, true)
+    @Assert(cardTextAction(domain, "EDIT_DRAFT_TEXT", "jobName", "保留 B", cardB.ownerId, 0).applied, true)
+
+    domain.setLocked(true)
+    let inheritedReason = domain.lockReason()
+    let defaultSnapshot = domain.formSnapshot()
+    @Assert(defaultSnapshot.canApply, false)
+    @Assert(defaultSnapshot.statusMessage, inheritedReason)
+    let inherited = domain.cards.feedback("cardA").getOrThrow()
+    @Assert(inherited.snapshot.canApply, false)
+    @Assert(inherited.fieldAvailability("jobName").reason, inheritedReason)
+    @Assert(inherited.actionAvailability("APPLY_DRAFT").reason, inheritedReason)
+    @Assert(inherited.actionAvailability("CANCEL_DRAFT").reason, inheritedReason)
+    @Assert(cardA.setText("jobName", "不能写入"), false)
+
+    cardB.setLocked(true)
+    let ownLock = domain.cards.feedback("cardB").getOrThrow()
+    @Assert(ownLock.actionAvailability("APPLY_DRAFT").reason, "卡片已锁定，暂不可编辑")
+    domain.setLocked(false)
+    @Assert(domain.formSnapshot().canApply, true)
+    @Assert(domain.cards.feedback("cardA").getOrThrow().snapshot.canApply, true)
+    @Assert(domain.cards.feedback("cardB").getOrThrow().snapshot.canApply, false)
+    @Assert(cardA.draftText("jobName"), "保留 A")
+    @Assert(cardB.draftText("jobName"), "保留 B")
+    @Assert(cardA.draftVersionValue(), 1)
+    @Assert(cardB.draftVersionValue(), 1)
 }
 
 @Test
@@ -656,4 +792,57 @@ func presetCardsRejectOwnerMismatchAndVersionExhaustionBeforeAnyMutation(): Unit
     @Assert(domain.cards.restoreWorkSessionPayload(exhaustedVersion), false)
     @Assert(domain.cards.card("cardA").getOrThrow().draftText("jobName"), beforeA)
     @Assert(domain.cards.card("cardB").getOrThrow().draftText("jobName"), beforeB)
+}
+
+@Test
+func generatedCardWritesAdvanceTheSharedContextVersion(): Unit {
+    let domain = PrintPresetDomain()
+    let card = domain.cards.card("cardA").getOrThrow()
+    let form = CjguiGeneratedUiFormBinding(domain, PrintPresetDomain.ownerId)
+    let adapter = MixedPresetProvider(form, domain.cards, domain).withCards()
+    let catalog = form.capabilityCatalog(maxNodes: 64)
+    let theme = mixedFormTheme(true)
+    @Assert(registerPresetCardComposite(catalog, { => theme }), true)
+    @Assert(syncPresetCardNamedStyles(catalog, theme), true)
+    let holder = CjguiGeneratedUiStructureHolder(catalog)
+    let submitted = holder.submit(CjguiGeneratedUiNodeSpec("cardA", "presetCard"), adapter)
+    @Assert(submitted.candidateAccepted, true)
+    @Assert(cardTestCommit(holder, adapter), true)
+    let press = cardTestBinding(holder, "cardA", "apply")
+
+    let edit = cardTextAction(domain, "EDIT_DRAFT_TEXT", "jobName", "从生成场景应用", card.ownerId, 0)
+    @Assert(edit.applied, true)
+    @Assert(edit.versionAfter, edit.versionBefore + 1)
+    let before = domain.formSnapshot().contextVersion
+    let applied = adapter.executeAction("APPLY_DRAFT", "cardA-apply", "cardA",
+        press.ownerTargetResourceId, press.instanceIncarnation)
+    let after = domain.formSnapshot().contextVersion
+    let locked = domain.executeFromExternal(CjguiSharedOperationActionInvocation("SET_LOCK", before,
+        ArrayList<Int64>([card.ownerId]),
+        ArrayList<CjguiSharedOperationActionArgument>([
+            CjguiSharedOperationActionArgument("locked", CjguiSharedOperationValue.boolean(true))
+        ])))
+    println("generated Apply business revision ${card.appliedVersionValue()}; context ${before} -> ${after}; " +
+        "old-version SET_LOCK applied=${locked.applied} reason=${locked.reason}")
+    @Assert(applied.applied, true)
+    @Assert(card.appliedVersionValue(), 1)
+    @Assert(after, before + 1)
+    @Assert(locked.applied, false)
+    @Assert(locked.isVersionConflict, true)
+    @Assert(locked.reason, "stale_version")
+    @Assert(card.isLocked(), false)
+
+    let range = adapter.applyTextEdit("jobName", card.textVersion("jobName"), "继续生成编辑", "cardA")
+    @Assert(range.applied, true)
+    @Assert(domain.formSnapshot().contextVersion, after + 1)
+    let noOp = cardTextAction(domain, "EDIT_DRAFT_TEXT", "jobName", "继续生成编辑", card.ownerId,
+        card.draftVersionValue())
+    @Assert(noOp.applied, true)
+    @Assert(noOp.versionAfter, noOp.versionBefore + 1)
+    @Assert(card.textVersion("jobName"), range.versionAfter)
+
+    let restored = PrintPresetDomain()
+    @Assert(restored.cards.restoreWorkSessionPayload(domain.cards.workSessionPayload()), true)
+    @Assert(restored.formSnapshot().contextVersion, 0)
+    @Assert(restored.cards.card("cardA").getOrThrow().textVersion("jobName"), range.versionAfter)
 }

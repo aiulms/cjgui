@@ -1,0 +1,22 @@
+{
+  "records": [
+    {
+      "id": "note-a",
+      "title": "发布清单",
+      "body": "确认构建、签名与回退包。",
+      "status": "active"
+    },
+    {
+      "id": "note-b",
+      "title": "独立草稿",
+      "body": "B 窗口自己的内容。",
+      "status": "draft"
+    },
+    {
+      "id": "note-c",
+      "title": "归档记录",
+      "body": "只用于目录展示。",
+      "status": "active"
+    }
+  ]
+}

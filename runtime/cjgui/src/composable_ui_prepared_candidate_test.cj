@@ -556,7 +556,7 @@ func testPacedCandidateOwnerAdvanceRejectsOldPreparationAndCloseReleasesOnce(): 
 
 @When[os == "macOS"]
 private func runPacedSelectionOwnerTest(body: () -> Unit): Unit {
-    cjguiMacosOwnerTest(body)
+    cjguiMacosOwnerTestOrDirect(body)
 }
 @When[os != "macOS"]
 private func runPacedSelectionOwnerTest(body: () -> Unit): Unit { body() }

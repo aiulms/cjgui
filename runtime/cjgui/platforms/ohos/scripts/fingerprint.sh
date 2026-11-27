@@ -8,11 +8,16 @@
 #   host/                       宿主 + 桥 + 渲染器 + 链接桩 + CMakeLists
 #
 # 用法： bash scripts/fingerprint.sh
+#        CJGUI_FINGERPRINT_OUT=<file> bash scripts/fingerprint.sh   # 消费方构建时
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PLATFORM="$(cd "$HERE/.." && pwd)"
 
-OUT="$PLATFORM/FINGERPRINT.txt"
+# 输出位置：源码树默认写平台目录；消费方构建（SDK 分发）必须用
+# CJGUI_FINGERPRINT_OUT 指到**消费者/构建证据**目录，绝不写进冻结的 SDK 包
+# （2026-11-10 实测：标准构建入口曾把 SDK 的 FINGERPRINT.txt 改写，导致
+#  分发清单校验失败，issue f75e39bdec1b479c9d8feed127485ac9）。
+OUT="${CJGUI_FINGERPRINT_OUT:-$PLATFORM/FINGERPRINT.txt}"
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
 
@@ -28,5 +33,7 @@ cd "$PLATFORM"
 done > "$TMP"
 
 FINGERPRINT="$(shasum -a 256 "$TMP" | awk '{print $1}')"
+OUT_DIR="$(dirname "$OUT")"
+[ -d "$OUT_DIR" ] || mkdir -p "$OUT_DIR"
 echo "$FINGERPRINT" > "$OUT"
 echo "$FINGERPRINT"

@@ -1016,7 +1016,7 @@ private class CollectionKeyboardSiblingWindow <: CjguiComposableUiController {
 @When[os == "macOS"]
 @Test
 func generatedKeyboardFocusesExactAcceptedSiblingNode(): Unit {
-    cjguiMacosOwnerTest({ =>
+    cjguiMacosOwnerTestOrDirect({ =>
         let collection = mountableCollection()
         let scopeA = CjguiComposableUiIdentityScope("keyboard-focus-a")
         let scopeB = CjguiComposableUiIdentityScope("keyboard-focus-b")

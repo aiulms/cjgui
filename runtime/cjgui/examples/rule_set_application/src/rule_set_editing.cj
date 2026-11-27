@@ -72,6 +72,27 @@ public class CjguiRuleSetSnapshot {
 
 }
 
+private struct CjguiRuleSetDraftIssues {
+    let label: String
+    let retention: String
+    let excludedType: String
+    let notes: String
+
+    init(label: String, retention: String, excludedType: String, notes: String) {
+        this.label = label
+        this.retention = retention
+        this.excludedType = excludedType
+        this.notes = notes
+    }
+
+    func first(): String {
+        if (label.size > 0) { return label }
+        if (retention.size > 0) { return retention }
+        if (excludedType.size > 0) { return excludedType }
+        return notes
+    }
+}
+
 private class CjguiMutableRuleSetRecord {
     let id: Int64
     var label: String
@@ -254,11 +275,13 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         this.retentionMaximumValue = retentionMaximum
         this.lock = Mutex()
         this.binding = CjguiSharedFormBinding(ArrayList<CjguiSharedFormFieldDescriptor>([
-            CjguiSharedFormFieldDescriptor(CjguiRuleSetEditingDomain.formLabelResourceId, "label", "规则名称", "TEXT"),
+            CjguiSharedFormFieldDescriptor(CjguiRuleSetEditingDomain.formLabelResourceId, "label", "规则名称", "TEXT",
+                required: true),
             CjguiSharedFormFieldDescriptor(CjguiRuleSetEditingDomain.formEnabledResourceId, "enabled", "启用规则", "BOOLEAN"),
             CjguiSharedFormFieldDescriptor(CjguiRuleSetEditingDomain.formRetentionResourceId, "retentionCount", "保留天数", "INTEGER",
-                minimum: retentionMinimum, maximum: retentionMaximum),
-            CjguiSharedFormFieldDescriptor(CjguiRuleSetEditingDomain.formExcludedTypeResourceId, "excludedType", "排除类型", "TEXT"),
+                required: true, minimum: retentionMinimum, maximum: retentionMaximum),
+            CjguiSharedFormFieldDescriptor(CjguiRuleSetEditingDomain.formExcludedTypeResourceId, "excludedType", "排除类型", "TEXT",
+                required: true),
             CjguiSharedFormFieldDescriptor(CjguiRuleSetEditingDomain.formNotesResourceId, "notes", "备注说明", "TEXT",
                 maximumLength: CjguiRuleSetEditingDomain.defaultNotesMaximumLength)
         ]))
@@ -625,18 +648,19 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     /// land on an object newly created after a discard/new cycle.
     public func discardUnsavedContentFromHuman(): CjguiSharedOperationActionResult {
         return synchronized(lock) {
-            if (!hasUnsavedContentUnlocked()) { return accepted("nothing_to_discard") }
+            let versionBefore = versionValue
+            if (!hasUnsavedContentUnlocked()) { return accepted(versionBefore, "nothing_to_discard") }
             if (currentFilePath.size == 0) {
                 clearDocumentUnlocked()
                 documentGeneration += 1; versionValue += 1; status = "未保存内容已放弃；已回到新建规则集"
                 appendChangeUnlocked(CjguiRuleSetEditingDomain.ruleSetResourceId, "document_discarded")
-                return accepted("discarded")
+                return accepted(versionBefore, "discarded")
             }
             if (let Some(loaded) <- parseRuleSet(lastPersistedPayload)) {
                 replaceLoadedDocumentUnlocked(loaded, currentFilePath, lastPersistedPayload)
                 versionValue += 1; status = "未保存内容已放弃；已回到上次成功保存状态"
                 appendChangeUnlocked(CjguiRuleSetEditingDomain.ruleSetResourceId, "document_discarded")
-                return accepted("discarded")
+                return accepted(versionBefore, "discarded")
             }
             return rejected(false, "persisted_snapshot_invalid")
         }
@@ -645,10 +669,11 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     public func newUntitledFromHuman(): CjguiSharedOperationActionResult {
         return synchronized(lock) {
             if (hasUnsavedContentUnlocked()) { return rejected(false, "unsaved_content_requires_save_or_discard") }
+            let versionBefore = versionValue
             clearDocumentUnlocked()
             documentGeneration += 1; versionValue += 1; status = "新建规则集；请新增一条规则"
             appendChangeUnlocked(CjguiRuleSetEditingDomain.ruleSetResourceId, "document_created")
-            return accepted("new_document")
+            return accepted(versionBefore, "new_document")
         }
     }
     public func requestCloseFromHuman(): CjguiSharedOperationActionResult {
@@ -658,7 +683,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
                 return rejected(false, "unsaved_content_requires_save_or_discard")
             }
             status = "可以关闭；没有未保存内容"
-            return accepted("close_permitted")
+            return accepted(versionValue, "close_permitted")
         }
     }
 
@@ -738,7 +763,19 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     /// versions. Reading another record never changes the selection, the focused
     /// field or the business version; a non-selected record is simply not focused.
     /// Shared by the selected-record snapshot and the owner-scoped reads.
-    private func formSnapshotForRecordUnlocked(record: CjguiMutableRuleSetRecord): CjguiSharedFormSnapshot {
+    private func formStateForRecordUnlocked(record: CjguiMutableRuleSetRecord):
+        (CjguiSharedFormSnapshot, CjguiSharedAvailability) {
+        let issues = draftIssuesUnlocked(record)
+        let reason = if (record.baseAppliedRevision != record.appliedRevision) {
+            "stale_draft"
+        } else {
+            issues.first()
+        }
+        let apply = if (reason.size == 0) {
+            CjguiSharedAvailability.allowed(record.id, versionValue)
+        } else {
+            CjguiSharedAvailability.blocked(reason, record.id, versionValue)
+        }
         let isSelected = record.id == selectedId
         let labelFocused = isSelected && record.activeFieldId == "label"
         let enabledFocused = isSelected && record.activeFieldId == "enabled"
@@ -752,7 +789,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         // were edited in one flow.
         // The record stores one caret pair. Publish it only on the matching
         // focused text field; it is not shared selection state for every field.
-        return CjguiSharedFormSnapshot(
+        let snapshot = CjguiSharedFormSnapshot(
             versionValue,
             record.appliedRevision,
             record.draftVersion,
@@ -760,7 +797,8 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
             ArrayList<CjguiSharedFormFieldProjection>(
                 [
                     formProjection(CjguiRuleSetEditingDomain.formLabelResourceId, "label",
-                        CjguiSharedOperationValue.string(record.label), record.draftLabel, record.labelError,
+                        CjguiSharedOperationValue.string(record.label), record.draftLabel,
+                        publishedIssue(record.labelError, issues.label),
                         record.draftVersion, labelFocused, if (labelFocused) {
                             record.selectionStart
                         } else {
@@ -769,16 +807,17 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
                             record.selectionEnd
                         } else {
                             0
-                        }),
+                        }, evaluatedValidationError: Some(issues.label)),
                     formProjection(CjguiRuleSetEditingDomain.formEnabledResourceId, "enabled",
                         CjguiSharedOperationValue.boolean(record.enabled), if (record.draftEnabled) {
                             "true"
                         } else {
                             "false"
-                        }, "", record.draftVersion, enabledFocused, 0, 0),
+                        }, "", record.draftVersion, enabledFocused, 0, 0, evaluatedValidationError: Some("")),
                     formProjection(CjguiRuleSetEditingDomain.formRetentionResourceId, "retentionCount",
                         CjguiSharedOperationValue.integer(record.retentionCount), record.draftRetentionCount,
-                        record.retentionError, record.draftVersion, retentionFocused, if (retentionFocused) {
+                        publishedIssue(record.retentionError, issues.retention),
+                        record.draftVersion, retentionFocused, if (retentionFocused) {
                             record.selectionStart
                         } else {
                             0
@@ -786,10 +825,10 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
                             record.selectionEnd
                         } else {
                             0
-                        }),
+                        }, evaluatedValidationError: Some(issues.retention)),
                     formProjection(CjguiRuleSetEditingDomain.formExcludedTypeResourceId, "excludedType",
                         CjguiSharedOperationValue.string(record.excludedType), record.draftExcludedType,
-                        record.excludedError, record.draftVersion, excludedTypeFocused,
+                        publishedIssue(record.excludedError, issues.excludedType), record.draftVersion, excludedTypeFocused,
                         if (excludedTypeFocused) {
                             record.selectionStart
                         } else {
@@ -798,9 +837,10 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
                             record.selectionEnd
                         } else {
                             0
-                        }),
+                        }, evaluatedValidationError: Some(issues.excludedType)),
                     formProjection(CjguiRuleSetEditingDomain.formNotesResourceId, "notes",
-                        CjguiSharedOperationValue.string(record.notes), record.draftNotes, record.notesError,
+                        CjguiSharedOperationValue.string(record.notes), record.draftNotes,
+                        publishedIssue(record.notesError, issues.notes),
                         record.draftVersion, notesFocused, if (notesFocused) {
                             record.selectionStart
                         } else {
@@ -809,21 +849,30 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
                             record.selectionEnd
                         } else {
                             0
-                        })
+                        }, evaluatedValidationError: Some(issues.notes))
                 ]
             ),
-            record.baseAppliedRevision == record.appliedRevision,
+            apply.isAvailable,
             status
         )
+        return (snapshot, apply)
     }
 
     /// Public owner snapshot for the scoped reads: the SAME projection the
     /// selected record publishes, for any live record, built without touching
     /// selection, focus or version. An unknown/deleted record returns None.
     public func formSnapshotForRecord(resourceId: Int64): ?CjguiSharedFormSnapshot {
+        return match (formStateForRecord(resourceId)) {
+            case Some((snapshot, _)) => Some(snapshot)
+            case None => None
+        }
+    }
+
+    /// Reads Apply qualification and its form at one owner version.
+    public func formStateForRecord(resourceId: Int64): ?(CjguiSharedFormSnapshot, CjguiSharedAvailability) {
         return synchronized(lock) {
             match (recordForIdUnlocked(resourceId)) {
-                case Some(record) => Some(formSnapshotForRecordUnlocked(record))
+                case Some(record) => Some(formStateForRecordUnlocked(record))
                 case None => None
             }
         }
@@ -831,7 +880,8 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
 
     private func formSnapshotUnlocked(): CjguiSharedFormSnapshot {
         if (let Some(record) <- selectedUnlocked()) {
-            return formSnapshotForRecordUnlocked(record)
+            let (snapshot, _) = formStateForRecordUnlocked(record)
+            return snapshot
         }
         return CjguiSharedFormSnapshot(
             versionValue, 0, 0, -1,
@@ -845,8 +895,11 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         )
     }
 
-    private func formProjection(resourceId: Int64, fieldId: String, applied: CjguiSharedOperationValue, draft: String, error: String, fieldVersion: Int64, focused: Bool, selectionStart: Int64, selectionEnd: Int64): CjguiSharedFormFieldProjection {
-        return CjguiSharedFormFieldProjection(resourceId, fieldId, applied, draft, error, fieldVersion, focused, selectionStart, selectionEnd)
+    private func formProjection(resourceId: Int64, fieldId: String, applied: CjguiSharedOperationValue, draft: String,
+        error: String, fieldVersion: Int64, focused: Bool, selectionStart: Int64, selectionEnd: Int64,
+        evaluatedValidationError!: ?String = None): CjguiSharedFormFieldProjection {
+        return CjguiSharedFormFieldProjection(resourceId, fieldId, applied, draft, error, fieldVersion, focused,
+            selectionStart, selectionEnd, evaluatedValidationError: evaluatedValidationError)
     }
 
     private func viewStateFieldUnlocked(name: String): String {
@@ -1074,7 +1127,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         if (!isRuleSetTarget(invocation)) { return rejected(false, "invalid_target") }
         if (let Some(value) <- integerArgument(invocation, "value")) {
             if (value < 160 || value > 720) { return rejected(false, "invalid_split_size") }
-            if (value == splitFirstSizeValue) { return accepted("already_at_target") }
+            if (value == splitFirstSizeValue) { return accepted(versionValue, "already_at_target") }
             let versionBefore = versionValue
             splitFirstSizeValue = value
             splitFirstSizeVersionValue += 1
@@ -1083,7 +1136,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
             // saved rule content. Keep it visible to change cursors without
             // turning it into an unsaved business document mutation.
             appendChangeUnlocked(CjguiRuleSetEditingDomain.ruleSetResourceId, "split_size_changed")
-            return CjguiSharedOperationActionResult(true, false, versionBefore, versionValue, "split_size_set")
+            return accepted(versionBefore, "split_size_set")
         }
         return rejected(false, "invalid_parameters")
     }
@@ -1095,11 +1148,12 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
                 if (let Some(retention) <- integerArgument(invocation, "retentionCount")) {
                     if (let Some(excluded) <- stringArgument(invocation, "excludedType")) {
                         if (!validRule(label, retention, excluded)) { return rejected(false, "invalid_rule") }
+                        let versionBefore = versionValue
                         recordUndoUnlocked()
                         let record = CjguiMutableRuleSetRecord(nextId, label, enabled, retention, excluded)
                         nextId += 1; records.add(record); let _ = recordsById.add(record.id, record); selectedId = record.id
                         commitContentUnlocked(ArrayList<Int64>([record.id]), "record_created")
-                        return accepted("created")
+                        return accepted(versionBefore, "created")
                     }
                 }
             }
@@ -1111,9 +1165,10 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         if (invocation.targetResourceIds.size != 1 || invocation.arguments.size != 0) { return rejected(false, "invalid_parameters") }
         let target = invocation.targetResourceIds[0]
         if (let Some(_) <- recordForIdUnlocked(target)) {
-            if (selectedId == target) { return accepted("already_selected") }
+            let versionBefore = versionValue
+            if (selectedId == target) { return accepted(versionBefore, "already_selected") }
             selectedId = target; versionValue += 1; status = "已切换规则；该规则的草稿被保留"
-            return accepted("selected")
+            return accepted(versionBefore, "selected")
         }
         return rejected(false, "unknown_record")
     }
@@ -1204,22 +1259,23 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     private func editRecordTextUnlocked(recordId: Int64, fieldId: String, text: String, selectionStart: Int64, selectionEnd: Int64, expectedDraftVersion: Int64): CjguiSharedOperationActionResult {
         if (let Some(record) <- recordForIdUnlocked(recordId)) {
             if (expectedDraftVersion != record.draftVersion) { return rejected(true, "draft_version_conflict") }
+            let versionBefore = versionValue
             if (fieldId == "label") {
-                if (record.draftLabel == text) { record.selectionStart = selectionStart; record.selectionEnd = selectionEnd; return accepted("already_at_target") }
+                if (record.draftLabel == text) { record.selectionStart = selectionStart; record.selectionEnd = selectionEnd; return accepted(versionBefore, "already_at_target") }
                 record.draftLabel = text; record.labelFieldVersion += 1
             } else if (fieldId == "retentionCount") {
-                if (record.draftRetentionCount == text) { record.selectionStart = selectionStart; record.selectionEnd = selectionEnd; return accepted("already_at_target") }
+                if (record.draftRetentionCount == text) { record.selectionStart = selectionStart; record.selectionEnd = selectionEnd; return accepted(versionBefore, "already_at_target") }
                 record.draftRetentionCount = text; record.retentionFieldVersion += 1
             } else if (fieldId == "excludedType") {
-                if (record.draftExcludedType == text) { record.selectionStart = selectionStart; record.selectionEnd = selectionEnd; return accepted("already_at_target") }
+                if (record.draftExcludedType == text) { record.selectionStart = selectionStart; record.selectionEnd = selectionEnd; return accepted(versionBefore, "already_at_target") }
                 record.draftExcludedType = text; record.excludedFieldVersion += 1
             } else if (fieldId == "notes") {
-                if (record.draftNotes == text) { record.selectionStart = selectionStart; record.selectionEnd = selectionEnd; return accepted("already_at_target") }
+                if (record.draftNotes == text) { record.selectionStart = selectionStart; record.selectionEnd = selectionEnd; return accepted(versionBefore, "already_at_target") }
                 record.draftNotes = text; record.notesFieldVersion += 1
             } else { return rejected(false, "field_requires_boolean") }
             record.selectionStart = selectionStart; record.selectionEnd = selectionEnd
             record.draftVersion += 1; versionValue += 1; status = "草稿已修改，尚未应用"
-            return accepted("draft_updated")
+            return accepted(versionBefore, "draft_updated")
         }
         return rejected(false, "unknown_record")
     }
@@ -1227,9 +1283,10 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         if (let Some(record) <- recordForIdUnlocked(recordId)) {
             if (expectedDraftVersion != record.draftVersion) { return rejected(true, "draft_version_conflict") }
             if (fieldId != "enabled") { return rejected(false, "field_requires_text") }
-            if (record.draftEnabled == value) { return accepted("already_at_target") }
+            let versionBefore = versionValue
+            if (record.draftEnabled == value) { return accepted(versionBefore, "already_at_target") }
             record.draftEnabled = value; record.enabledFieldVersion += 1; record.draftVersion += 1; versionValue += 1
-            status = "草稿已修改，尚未应用"; return accepted("draft_updated")
+            status = "草稿已修改，尚未应用"; return accepted(versionBefore, "draft_updated")
         }
         return rejected(false, "unknown_record")
     }
@@ -1237,8 +1294,19 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     private func applyDraftUnlocked(recordId: Int64, expectedDraftVersion: Int64): CjguiSharedOperationActionResult {
         if (let Some(record) <- recordForIdUnlocked(recordId)) {
             if (expectedDraftVersion != record.draftVersion || record.baseAppliedRevision != record.appliedRevision) { return rejected(true, "stale_draft") }
-            if (!validateDraftUnlocked(record)) { record.draftVersion += 1; versionValue += 1; status = "草稿校验失败，已保留原输入"; return rejected(false, "invalid_draft") }
-            if (record.draftLabel == record.label && record.draftEnabled == record.enabled && record.draftRetentionCount == record.retentionCount.toString() && record.draftExcludedType == record.excludedType && record.draftNotes == record.notes) { return accepted("already_applied") }
+            let versionBefore = versionValue
+            let issues = draftIssuesUnlocked(record)
+            record.labelError = issues.label
+            record.retentionError = issues.retention
+            record.excludedError = issues.excludedType
+            record.notesError = issues.notes
+            if (issues.first().size > 0) {
+                record.draftVersion += 1
+                versionValue += 1
+                status = "草稿校验失败，已保留原输入"
+                return CjguiSharedOperationActionResult(false, false, versionBefore, versionValue, "invalid_draft")
+            }
+            if (record.draftLabel == record.label && record.draftEnabled == record.enabled && record.draftRetentionCount == record.retentionCount.toString() && record.draftExcludedType == record.excludedType && record.draftNotes == record.notes) { return accepted(versionBefore, "already_applied") }
             if (let Some(retention) <- Int64.tryParse(record.draftRetentionCount)) {
                 // A label-only apply cannot move the row between groups or change
                 // its order, so the tree projection may patch it by key. Any
@@ -1255,7 +1323,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
                 clearValidationUnlocked(record); record.draftVersion += 1
                 commitContentUnlocked(ArrayList<Int64>([record.id]),
                     if (labelOnly) { "draft_applied_label_only" } else { "draft_applied" })
-                return accepted("draft_applied")
+                return accepted(versionBefore, "draft_applied")
             }
             return rejected(false, "invalid_draft")
         }
@@ -1264,8 +1332,9 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     private func cancelDraftUnlocked(recordId: Int64, expectedDraftVersion: Int64): CjguiSharedOperationActionResult {
         if (let Some(record) <- recordForIdUnlocked(recordId)) {
             if (expectedDraftVersion != record.draftVersion || record.baseAppliedRevision != record.appliedRevision) { return rejected(true, "stale_draft") }
+            let versionBefore = versionValue
             resetDraftUnlocked(record); record.draftVersion += 1; versionValue += 1; status = "草稿已取消并重载已应用规则"
-            return accepted("draft_cancelled")
+            return accepted(versionBefore, "draft_cancelled")
         }
         return rejected(false, "unknown_record")
     }
@@ -1275,11 +1344,12 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         if (let Some(label) <- stringArgument(invocation, "label")) {
             if (label.size == 0 || label.size > 128) { return rejected(false, "invalid_rule_label") }
             if (let Some(record) <- recordForIdUnlocked(invocation.targetResourceIds[0])) {
-                if (record.label == label) { return accepted("already_at_target") }
+                if (record.label == label) { return accepted(versionValue, "already_at_target") }
                 if (record.draftLabel != record.label) { return rejected(true, "rename_conflicts_with_label_draft") }
+                let versionBefore = versionValue
                 recordUndoUnlocked(); record.label = label; record.draftLabel = label
                 record.labelFieldVersion += 1; record.appliedRevision += 1; record.baseAppliedRevision = record.appliedRevision
-                commitContentUnlocked(ArrayList<Int64>([record.id]), "record_renamed"); return accepted("renamed")
+                commitContentUnlocked(ArrayList<Int64>([record.id]), "record_renamed"); return accepted(versionBefore, "renamed")
             }
             return rejected(false, "unknown_record")
         }
@@ -1290,8 +1360,9 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         if (let Some(source) <- recordForIdUnlocked(invocation.targetResourceIds[0])) {
             if (let Some(label) <- stringArgument(invocation, "label")) {
                 if (label.size == 0 || label.size > 128) { return rejected(false, "invalid_rule_label") }
+                let versionBefore = versionValue
                 recordUndoUnlocked(); let copy = CjguiMutableRuleSetRecord(nextId, label, source.enabled, source.retentionCount, source.excludedType, notes: source.notes)
-                nextId += 1; records.add(copy); let _ = recordsById.add(copy.id, copy); selectedId = copy.id; commitContentUnlocked(ArrayList<Int64>([copy.id]), "record_copied"); return accepted("copied")
+                nextId += 1; records.add(copy); let _ = recordsById.add(copy.id, copy); selectedId = copy.id; commitContentUnlocked(ArrayList<Int64>([copy.id]), "record_copied"); return accepted(versionBefore, "copied")
             }
             return rejected(false, "invalid_parameters")
         }
@@ -1303,9 +1374,10 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         while (index < records.size) {
             if (records[index].id == invocation.targetResourceIds[0]) {
                 if (hasUnappliedDraftUnlocked(records[index])) { return rejected(true, "delete_conflicts_with_draft") }
+                let versionBefore = versionValue
                 recordUndoUnlocked(); let deletedId = records[index].id; let _ = records.remove(at: index); let _ = recordsById.remove(deletedId)
                 if (selectedId == deletedId) { selectedId = if (records.size > 0) { records[0].id } else { -1 } }
-                commitContentUnlocked(ArrayList<Int64>([deletedId]), "record_deleted"); return accepted("deleted")
+                commitContentUnlocked(ArrayList<Int64>([deletedId]), "record_deleted"); return accepted(versionBefore, "deleted")
             }
             index += 1
         }
@@ -1318,12 +1390,13 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
             for (id in invocation.targetResourceIds) { if (let None <- recordForIdUnlocked(id)) { return rejected(false, "unknown_record") } }
             var changed = false
             for (id in invocation.targetResourceIds) { if (let Some(record) <- recordForIdUnlocked(id)) { if (record.enabled != enabled) { changed = true } } }
-            if (!changed) { return accepted("already_at_target") }
+            if (!changed) { return accepted(versionValue, "already_at_target") }
             for (id in invocation.targetResourceIds) {
                 if (let Some(record) <- recordForIdUnlocked(id)) {
                     if (record.enabled != enabled && record.draftEnabled != record.enabled) { return rejected(true, "batch_conflicts_with_enabled_draft") }
                 }
             }
+            let versionBefore = versionValue
             recordUndoUnlocked()
             for (id in invocation.targetResourceIds) {
                 if (let Some(record) <- recordForIdUnlocked(id)) {
@@ -1334,32 +1407,34 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
                 }
             }
             commitContentUnlocked(uniqueIds(invocation.targetResourceIds), "batch_enabled")
-            return accepted("batch_applied")
+            return accepted(versionBefore, "batch_applied")
         }
         return rejected(false, "invalid_parameters")
     }
 
     private func undoUnlocked(invocation: CjguiSharedOperationActionInvocation): CjguiSharedOperationActionResult {
         if (!isRuleSetTarget(invocation) || invocation.arguments.size != 0) { return rejected(false, "invalid_target") }
+        let versionBefore = versionValue
         if (let Some(previous) <- undoHistory.remove()) {
             let beforeIds = changedIdsForHistory(previous)
             let current = historyEntryUnlocked()
             if (!canRestoreHistoryUnlocked(previous)) { undoHistory.add(previous); return rejected(true, "undo_conflicts_with_draft") }
             redoHistory.add(current)
             restoreHistoryUnlocked(previous); commitContentUnlocked(beforeIds, "undo")
-            return accepted("undone")
+            return accepted(versionBefore, "undone")
         }
         return rejected(false, "nothing_to_undo")
     }
     private func redoUnlocked(invocation: CjguiSharedOperationActionInvocation): CjguiSharedOperationActionResult {
         if (!isRuleSetTarget(invocation) || invocation.arguments.size != 0) { return rejected(false, "invalid_target") }
+        let versionBefore = versionValue
         if (let Some(next) <- redoHistory.remove()) {
             let beforeIds = changedIdsForHistory(next)
             let current = historyEntryUnlocked()
             if (!canRestoreHistoryUnlocked(next)) { redoHistory.add(next); return rejected(true, "redo_conflicts_with_draft") }
             undoHistory.add(current)
             restoreHistoryUnlocked(next); commitContentUnlocked(beforeIds, "redo")
-            return accepted("redone")
+            return accepted(versionBefore, "redone")
         }
         return rejected(false, "nothing_to_redo")
     }
@@ -1463,19 +1538,46 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         return CjguiSharedOperationChanges(sinceVersion, versionValue, streamIdentity, false, result)
     }
 
-    private func validateDraftUnlocked(record: CjguiMutableRuleSetRecord): Bool {
-        clearValidationUnlocked(record)
-        if (record.draftLabel.size == 0) { record.labelError = "rule_label_required" }
-        else if (record.draftLabel.size > 128) { record.labelError = "rule_label_too_long" }
-        if (record.draftRetentionCount.size == 0) { record.retentionError = "retention_count_required" }
-        else if (let Some(value) <- Int64.tryParse(record.draftRetentionCount)) { if (value < retentionMinimumValue || value > retentionMaximumValue) { record.retentionError = "retention_count_out_of_range" } }
-        else { record.retentionError = "retention_count_invalid" }
-        if (record.draftExcludedType.size == 0) { record.excludedError = "excluded_type_required" }
-        else if (record.draftExcludedType.size > 128) { record.excludedError = "excluded_type_too_long" }
-        if (record.draftNotes.toRuneArray().size > CjguiRuleSetEditingDomain.defaultNotesMaximumLength) {
-            record.notesError = "rule_notes_too_long"
+    /// Qualifies the exact draft without changing it or publishing an error.
+    private func draftIssuesUnlocked(record: CjguiMutableRuleSetRecord): CjguiRuleSetDraftIssues {
+        let label = if (record.draftLabel.size == 0) {
+            "rule_label_required"
+        } else if (record.draftLabel.size > 128) {
+            "rule_label_too_long"
+        } else {
+            ""
         }
-        return record.labelError.size == 0 && record.retentionError.size == 0 && record.excludedError.size == 0 && record.notesError.size == 0
+        let retention = if (record.draftRetentionCount.size == 0) {
+            "retention_count_required"
+        } else if (let Some(value) <- Int64.tryParse(record.draftRetentionCount)) {
+            if (value < retentionMinimumValue || value > retentionMaximumValue) {
+                "retention_count_out_of_range"
+            } else {
+                ""
+            }
+        } else {
+            "retention_count_invalid"
+        }
+        let excluded = if (record.draftExcludedType.size == 0) {
+            "excluded_type_required"
+        } else if (record.draftExcludedType.size > 128) {
+            "excluded_type_too_long"
+        } else {
+            ""
+        }
+        let notesLimit = CjguiRuleSetEditingDomain.defaultNotesMaximumLength
+        let notes = if (record.draftNotes.size > notesLimit && record.draftNotes.toRuneArray().size > notesLimit) {
+            "rule_notes_too_long"
+        } else {
+            ""
+        }
+        return CjguiRuleSetDraftIssues(label, retention, excluded, notes)
+    }
+
+    // Apply publishes a field issue. Show it while it describes the current
+    // draft, so correcting the input resolves stale feedback.
+    private func publishedIssue(recorded: String, current: String): String {
+        return if (recorded == current) { recorded } else { "" }
     }
     private func clearValidationUnlocked(record: CjguiMutableRuleSetRecord) { record.labelError = ""; record.retentionError = ""; record.excludedError = ""; record.notesError = "" }
     private func hasUnappliedDraftUnlocked(record: CjguiMutableRuleSetRecord): Bool {
@@ -1502,7 +1604,9 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     private func isRuleSetTarget(invocation: CjguiSharedOperationActionInvocation): Bool {
         return CjguiRuleSetEditingDomain.isRuleSetActionTarget(invocation.targetResourceIds)
     }
-    private func accepted(reason: String): CjguiSharedOperationActionResult { return CjguiSharedOperationActionResult(true, false, versionValue, versionValue, reason) }
+    private func accepted(versionBefore: Int64, reason: String): CjguiSharedOperationActionResult {
+        return CjguiSharedOperationActionResult(true, false, versionBefore, versionValue, reason)
+    }
     private func rejected(conflict: Bool, reason: String): CjguiSharedOperationActionResult { return CjguiSharedOperationActionResult(false, conflict, versionValue, versionValue, reason) }
 
     /// A file target is stored absolute so every later save, lease, temp
@@ -1527,10 +1631,11 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
             try {
             let payload = String.fromUtf8(File.readFrom(targetPath))
             if (let Some(loaded) <- parseRuleSet(payload)) {
+                let versionBefore = versionValue
                 replaceLoadedDocumentUnlocked(loaded, targetPath, payload)
                 versionValue += 1; status = "已打开规则集文件"
                 appendChangeUnlocked(CjguiRuleSetEditingDomain.ruleSetResourceId, "file_opened")
-                return accepted("opened")
+                return accepted(versionBefore, "opened")
             }
             return rejected(false, "invalid_or_unsupported_file")
             } catch (_) {
@@ -1585,11 +1690,12 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
                     let _ = removeIfExists(temporaryDirectory, recursive: true)
                     return rejected(false, "external_file_conflict")
                 }
+                let versionBefore = versionValue
                 rename(temporaryPath, to: targetPath, overwrite: true)
                 let _ = removeIfExists(temporaryDirectory, recursive: true)
                 currentFilePath = path; lastPersistedPayload = payload; versionValue += 1; status = "规则集已原子保存"
                 appendChangeUnlocked(CjguiRuleSetEditingDomain.ruleSetResourceId, "file_saved")
-                return accepted("saved")
+                return accepted(versionBefore, "saved")
             } catch (_) {
                 try { let _ = removeIfExists(temporaryDirectory, recursive: true) } catch (_) {}
                 return rejected(false, "file_write_failed")

@@ -24,7 +24,7 @@ exec 9>"$output_dir/.sidecar.lock"
 flock -n 9 || { echo 'cjgui linux sidecar: output_busy' >&2; exit 2; }
 archive="$output_dir/libcjgui_internal_renderer.a"
 fingerprint_file="$output_dir/cjgui_linux_sidecar.fingerprint"
-stack_cflags="$(pkg-config --cflags freetype2 harfbuzz fontconfig libpng)"
+stack_cflags="$(pkg-config --cflags freetype2 harfbuzz fontconfig libpng libjpeg dbus-1)"
 flags=(-O2 -g -std=c11 -Wall -Wextra -Wno-unused-parameter -fstack-protector-strong -fPIC)
 while IFS= read -r -d '' flag; do flags+=("$flag"); done < <(
   python3 - "$stack_cflags" "${CJGUI_LINUX_CFLAGS:-}" <<'PY'

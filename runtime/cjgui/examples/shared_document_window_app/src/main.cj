@@ -14,6 +14,26 @@ import std.unittest.testmacro.*
 private let DESCRIPTION_DOCUMENT_ID: Int64 = 7101
 private let NOTES_DOCUMENT_ID: Int64 = 7102
 private let READ_ONLY_ARCHIVE_ID: Int64 = 7199
+private let DOCUMENT_EDITOR_ID: Int64 = 20
+private let INTERACTIVE_DOCUMENT_FILE_LIMIT: Int64 = 8 * 1024 * 1024
+private let EDITABLE_DOCUMENT_CONNECTION_ACTIONS = [
+    "READ_RANGE", "INSERT_TEXT", "DELETE_RANGE", "REPLACE_RANGE", "REPLACE_RANGES",
+    "SET_PREVIEW_LIMIT", "LOCATE_TEXT_RANGE"
+]
+
+// View bookmark. The workspace still owns the live selection and all text.
+private class SharedDocumentRangeBookmark {
+    let documentId: Int64
+    let version: Int64
+    let range: CjguiTextDocumentRange
+
+    init(documentId: Int64, version: Int64, range: CjguiTextDocumentRange) {
+        this.documentId = documentId
+        this.version = version
+        this.range = range
+    }
+}
+
 /// A second, ordinary composable-window consumer of the variable-height
 /// virtual-list API. The document workspace remains the source of title,
 /// content and selection truth; this adapter has no native state. Each row's
@@ -146,7 +166,7 @@ private class CjguiSharedDocumentVirtualListSource <: CjguiComposableUiVariableH
 /// This consumer repeats the same scoped document card for every visible
 /// document. Keyboard/menu declarations still participate in the same scene
 /// acceptance transaction as its editor and virtual list.
-private class CjguiSharedDocumentController <: CjguiComposableUiController & CjguiComposableUiSceneRefreshParticipant & CjguiComposableUiPointerCaptureVersionProvider & CjguiComposableUiDataTransferProvider & CjguiMacosApplicationExitDecisionProvider & CjguiMacosApplicationExitDecisionLifecycle & CjguiTextDocumentLifecycleDomain {
+private class CjguiSharedDocumentController <: CjguiComposableUiController & CjguiComposableUiSceneRefreshParticipant & CjguiComposableUiPointerCaptureVersionProvider & CjguiComposableUiDataTransferProvider & CjguiMacosApplicationExitDecisionProvider & CjguiMacosApplicationExitDecisionLifecycle & CjguiComposableUiWindowCloseLifecycle & CjguiTextDocumentLifecycleDomain {
     private let workspace: CjguiTextDocumentWorkspace
     private let fileBinding: CjguiTextDocumentFileBinding
     private let savePath: String
@@ -182,11 +202,14 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
     private let discardedVersionsByDocumentId: HashMap<Int64, Int64>
     private let queuedOpenPaths: ArrayList<String>
     private var lastClosedPath: String
-    private var documentOpenedObserver: ?((Int64) -> Unit)
-    private var documentClosedObserver: ?((Int64) -> Unit)
+    private var externalConnection: ?CjguiSharedOperationExternalConnection = None
+    private var liveAuthorization: ?CjguiSharedOperationExternalAuthorization = None
     private var retryApplicationExit: ?(() -> Bool)
     private var cancelApplicationExit: ?(() -> Unit)
     private var retryWindowClose: ?(() -> Bool)
+    private var locateWindow: ?CjguiComposableUiWindow = None
+    private var rangeBookmark: ?SharedDocumentRangeBookmark = None
+    private var pendingBookmark: ?SharedDocumentRangeBookmark = None
 
     init(
         workspace: CjguiTextDocumentWorkspace,
@@ -231,25 +254,86 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
         this.discardedVersionsByDocumentId = HashMap<Int64, Int64>()
         this.queuedOpenPaths = ArrayList<String>(openPaths)
         this.lastClosedPath = ""
-        this.documentOpenedObserver = None
-        this.documentClosedObserver = None
         this.retryApplicationExit = None
         this.cancelApplicationExit = None
         this.retryWindowClose = None
     }
 
-    func bindDocumentOpenedObserver(observer: (Int64) -> Unit): Unit {
-        documentOpenedObserver = Some(observer)
-    }
-
-    func bindDocumentClosedObserver(observer: (Int64) -> Unit): Unit {
-        documentClosedObserver = Some(observer)
+    func bindExternalCollaboration(connection: CjguiSharedOperationExternalConnection,
+        grant: CjguiSharedOperationExternalAuthorization): Unit {
+        externalConnection = Some(connection)
+        liveAuthorization = Some(grant)
     }
 
     func bindHostContinuations(applicationExit: () -> Bool, cancelExit: () -> Unit, windowClose: () -> Bool): Unit {
         retryApplicationExit = Some(applicationExit)
         cancelApplicationExit = Some(cancelExit)
         retryWindowClose = Some(windowClose)
+    }
+
+    func bindLocateWindow(window: CjguiComposableUiWindow): Unit {
+        locateWindow = Some(window)
+    }
+
+    func locateDocumentRange(documentId: Int64, version: Int64,
+        range: CjguiTextDocumentRange): CjguiSharedOperationActionResult {
+        let snapshot = match (workspace.documentSnapshot(documentId)) {
+            case Some(value) => value
+            case None => return CjguiSharedOperationActionResult(false, false, -1, -1,
+                workspace.documentLiveness(documentId))
+        }
+        let current = snapshot.version
+        if (version != current) {
+            return CjguiSharedOperationActionResult(false, true, current, current, "version_conflict")
+        }
+        let rangeCheck = workspace.readRangeFromExternal(documentId, range.start, range.end, current)
+        if (!rangeCheck.isAvailable) {
+            return CjguiSharedOperationActionResult(false, rangeCheck.isVersionConflict,
+                current, rangeCheck.version, rangeCheck.reason)
+        }
+        if (workspace.selection().documentId != documentId) {
+            return CjguiSharedOperationActionResult(false, false, current, current, "document_not_selected")
+        }
+        if (closeGuardActive || layerMode.size > 0 || documentId == READ_ONLY_ARCHIVE_ID) {
+            return CjguiSharedOperationActionResult(false, false, current, current, "text_target_unavailable")
+        }
+        if (pendingBookmark.isSome()) {
+            return CjguiSharedOperationActionResult(false, false, current, current, "selection_busy")
+        }
+        let window = match (locateWindow) {
+            case Some(value) => value
+            case None => return CjguiSharedOperationActionResult(false, false, current, current, "window_unavailable")
+        }
+        let reason = window.locateAcceptedMultilineRange(DOCUMENT_EDITOR_ID, documentId, window.inputSceneVersion(),
+            snapshot.content, range.start, range.end)
+        if (reason != "installed") {
+            return CjguiSharedOperationActionResult(false, false, current, current, reason)
+        }
+        let installed = workspace.setSelectionFromHuman(documentId, range)
+        if (!installed.isAvailable) {
+            return CjguiSharedOperationActionResult(false, false, current, current, installed.reason)
+        }
+        status = "已定位选区"
+        statusDocumentVersion = current
+        return CjguiSharedOperationActionResult(true, false, current, current, "installed")
+    }
+
+    func finishPendingBookmark(): Unit {
+        if (let Some(bookmark) <- pendingBookmark) {
+            if (let Some(window) <- locateWindow) {
+                // A request from the host's last input drain may not have
+                // started building yet. Consume this intent once, after the
+                // pending projection has settled.
+                if (window.hasPendingSceneRefresh() && window.settlementFault().isEmpty()) { return }
+            }
+            pendingBookmark = None
+            let result = locateDocumentRange(bookmark.documentId, bookmark.version, bookmark.range)
+            if (!result.applied) {
+                status = "未定位：" + result.reason
+                statusDocumentVersion = result.versionAfter
+                localRevision += 1
+            }
+        }
     }
 
     func takePendingLocalCloseRequest(): Bool {
@@ -386,7 +470,10 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
             minWidth: 300,
             idealWidth: 640,
             growX: 2,
-            minHeight: 240,
+            // The vertical allocator shrinks the growY panel to the window's
+            // remaining height without propagating descendant minimums, so a
+            // large editor minHeight overflows onto the action rows below.
+            minHeight: 96,
             idealHeight: 326,
             alignY: CJGUI_COMPOSABLE_UI_ALIGN_STRETCH,
             background: CjguiComposableUiColor(0.035, 0.06, 0.11, 1.0),
@@ -398,7 +485,7 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
         )
         workspacePanel.add(
             cjguiComposableMultilineTextInput(
-                20,
+                DOCUMENT_EDITOR_ID,
                 "shared-document-editor",
                 snapshot.title,
                 snapshot.content,
@@ -446,18 +533,29 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
             CjguiComposableUiStyle(fixedHeight: 36, gap: 10)
         )
         root.add(actions)
+        let openLabel = if (queuedOpenPaths.size == 0 && lastClosedPath.size == 0) { "新建" } else { "打开" }
+        let lifecycleActions = ArrayList<CjguiComposableUiActionItem>([
+            CjguiComposableUiActionItem("browse", "浏览并打开", "BROWSE_OPEN_DOCUMENT", -1, secondary,
+                semanticId: "shared-document-browse-open"),
+            CjguiComposableUiActionItem("open", openLabel, "OPEN_QUEUED_DOCUMENT", -1, secondary,
+                semanticId: "shared-document-open"),
+            CjguiComposableUiActionItem("close-document", "关闭文档", "CLOSE_DOCUMENT",
+                selectedDocumentId, secondary, semanticId: "shared-document-close-document"),
+            CjguiComposableUiActionItem("remember-range", "记住选区", "REMEMBER_RANGE",
+                selectedDocumentId, secondary, semanticId: "shared-document-remember-range"),
+            CjguiComposableUiActionItem("locate-range", "定位选区", "LOCATE_BOOKMARK",
+                selectedDocumentId, secondary, semanticId: "shared-document-locate-range")
+        ])
+        if (externalConnection.isSome()) {
+            let (key, label) = collaborationCommand()
+            lifecycleActions.add(CjguiComposableUiActionItem(key, label, key, -1, theme.secondaryAction,
+                semanticId: "shared-document-${key}"))
+        }
         root.add(
             cjguiComposableScopedActionRow(
                 actionScope.child("lifecycle"),
                 "shared-document-lifecycle-actions",
-                ArrayList<CjguiComposableUiActionItem>(
-                    [
-                        CjguiComposableUiActionItem("open", "打开", "OPEN_QUEUED_DOCUMENT", -1, secondary,
-                            semanticId: "shared-document-open"),
-                        CjguiComposableUiActionItem("close-document", "关闭文档", "CLOSE_DOCUMENT",
-                            selectedDocumentId, secondary, semanticId: "shared-document-close-document")
-                    ]
-                ),
+                lifecycleActions,
                 CjguiComposableUiStyle(fixedHeight: 36, gap: 10)
             )
         )
@@ -778,6 +876,9 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
             }
             return CjguiComposableUiDispatchResult(true)
         }
+        if (event.node.actionName == "end-collaboration" || event.node.actionName == "allow-collaboration") {
+            return CjguiComposableUiDispatchResult(handleCollaborationCommand(event.node.actionName))
+        }
         if (event.node.actionName == "OPEN_DOCUMENT_MENU") {
             layerMode = "menu"
             localRevision += 1
@@ -804,8 +905,45 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
         if (event.node.actionName == "OPEN_QUEUED_DOCUMENT") {
             return CjguiComposableUiDispatchResult(openNextDocument())
         }
+        if (event.node.actionName == "BROWSE_OPEN_DOCUMENT") {
+            return CjguiComposableUiDispatchResult(beginBrowseOpen())
+        }
         if (event.node.actionName == "CLOSE_DOCUMENT") {
             return CjguiComposableUiDispatchResult(closeDocumentById(event.node.resourceId))
+        }
+        if (event.node.actionName == "REMEMBER_RANGE") {
+            let selection = workspace.selection()
+            if (!selection.isAvailable || selection.documentId != event.node.resourceId) {
+                return CjguiComposableUiDispatchResult(false)
+            }
+            rangeBookmark = Some(SharedDocumentRangeBookmark(selection.documentId, selection.documentVersion,
+                CjguiTextDocumentRange(selection.start, selection.end)))
+            status = "已记住该版本的选区"
+            localRevision += 1
+            return CjguiComposableUiDispatchResult(true)
+        }
+        if (event.node.actionName == "LOCATE_BOOKMARK") {
+            let bookmark = match (rangeBookmark) {
+                case Some(value) => value
+                case None =>
+                    status = "请先记住选区"
+                    localRevision += 1
+                    return CjguiComposableUiDispatchResult(true)
+            }
+            if (pendingBookmark.isSome()) { return CjguiComposableUiDispatchResult(false) }
+            let snapshot = workspace.documentSnapshot(bookmark.documentId)
+            if (snapshot.isNone() || snapshot.getOrThrow().version != bookmark.version) {
+                status = "未定位：文档已关闭或版本已变化"
+                localRevision += 1
+                return CjguiComposableUiDispatchResult(true)
+            }
+            if (workspace.selection().documentId != bookmark.documentId &&
+                !workspace.selectDocumentFromHuman(bookmark.documentId).applied) {
+                return CjguiComposableUiDispatchResult(false)
+            }
+            pendingBookmark = Some(bookmark)
+            localRevision += 1
+            return CjguiComposableUiDispatchResult(true)
         }
         if (event.node.actionName == "SELECT_DOCUMENT") {
             let result = workspace.selectDocumentFromHuman(event.node.resourceId)
@@ -854,7 +992,7 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
             return CjguiComposableUiDispatchResult(result.applied)
         }
         if (event.node.actionName == "SAVE") {
-            return CjguiComposableUiDispatchResult(saveDocumentFromHuman(event.node.resourceId))
+            return CjguiComposableUiDispatchResult(requestDocumentSaveFromHuman(event.node.resourceId))
         }
         if (event.node.actionName == "CLOSE") {
             if (exitGuardEnabled) {
@@ -867,10 +1005,7 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
         return CjguiComposableUiDispatchResult(false)
     }
 
-    /// The one explicit save route for both the ordinary Save action and the
-    /// application-exit decision. This file binding belongs only to the
-    /// description document; selecting the unbound notes document must never
-    /// redirect its contents into the description file.
+    /// The legacy binding and path belong only to the description document.
     private func controllerBindingFor(documentId: Int64): ?CjguiTextDocumentFileBinding {
         if (let Some(binding) <- workspace.fileBindingForDocument(documentId)) { return Some(binding) }
         if (documentId == DESCRIPTION_DOCUMENT_ID) { return Some(fileBinding) }
@@ -884,6 +1019,46 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
         return ""
     }
 
+    private func requestDocumentSaveFromHuman(documentId: Int64): Bool {
+        if (documentId == READ_ONLY_ARCHIVE_ID) { return false }
+        if (controllerBindingFor(documentId).isSome()) { return saveDocumentFromHuman(documentId) }
+        if (let Some(window) <- locateWindow) {
+            if (let Some(document) <- workspace.documentSnapshot(documentId)) {
+                status = match (window.beginSaveFileChoice("${document.title}.txt",
+                    { outcome => finishFirstDocumentSave(documentId, outcome) })) {
+                    case CjguiFileChoiceStart.Pending => "请选择新文件位置（UTF-8 最多 8 MiB）"
+                    case CjguiFileChoiceStart.Failed(reason) => "未能打开保存面板：${reason}"
+                }
+                statusDocumentVersion = workspace.selection().documentVersion
+                localRevision += 1
+                return true
+            }
+        }
+        return saveDocumentFromHuman(documentId)
+    }
+
+    private func finishFirstDocumentSave(documentId: Int64, outcome: CjguiFileChoiceResult): Unit {
+        match (outcome) {
+            case CjguiFileChoiceResult.Selected(path) =>
+                let saved = workspace.saveFirstDocumentFromHuman(documentId, path,
+                    maximumBytes: INTERACTIVE_DOCUMENT_FILE_LIMIT)
+                if (saved.applied) {
+                    status = "已原子保存到 ${path}"
+                    getStdOut().writeln(
+                        "CJGUI_DOCUMENT_LIFECYCLE action=first_saved resource_id=${documentId} path=${path}")
+                    getStdOut().flush()
+                } else {
+                    status = "未保存：${saved.reason}"
+                }
+            case CjguiFileChoiceResult.Cancelled => status = "已取消选择保存位置"
+            case CjguiFileChoiceResult.Failed(reason) => status = "未能选择保存位置：${reason}"
+        }
+        statusDocumentVersion = workspace.selection().documentVersion
+        localRevision += 1
+    }
+
+    // Saving from a close decision has an existing target and completes
+    // synchronously. A file panel is only admitted by the ordinary Save action.
     private func saveDocumentFromHuman(documentId: Int64): Bool {
         let binding = match (controllerBindingFor(documentId)) {
             case Some(value) => value
@@ -1030,7 +1205,7 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
                 "${snapshot.title} v${snapshot.version} 尚未保存。可保存到原文件、明确放弃或取消${intentLabel}。"
             }
         } else if (blocker == NOTES_DOCUMENT_ID && workspace.fileBindingForDocument(blocker).isNone()) {
-            closeGuardNotice = "${snapshot.title} v${snapshot.version} 是未绑定文件的笔记；不能写入说明文档文件。只能明确放弃或取消${intentLabel}。"
+            closeGuardNotice = "${snapshot.title} v${snapshot.version} 尚未保存。取消${intentLabel}后可用“保存”创建文件，也可现在明确放弃。"
         } else {
             let path = controllerPathFor(blocker)
             let state = if (let Some(binding) <- controllerBindingFor(blocker)) {
@@ -1038,7 +1213,9 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
             } else {
                 "unbound"
             }
-            closeGuardNotice = if (path.size == 0) {
+            closeGuardNotice = if (path.size == 0 && state == "unbound") {
+                "${snapshot.title} v${snapshot.version} 尚未保存。取消${intentLabel}后可用“保存”创建文件，也可现在明确放弃。"
+            } else if (path.size == 0) {
                 "${snapshot.title} v${snapshot.version} 有未保存内容，但没有可写路径。只能明确放弃或取消${intentLabel}。"
             } else if (state == "different_document" || state == "different_path") {
                 "${snapshot.title} 的文件绑定身份不匹配（${state}）；不能安全保存，只能明确放弃或取消${intentLabel}。"
@@ -1052,16 +1229,99 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
         return false
     }
 
-    private func performOpen(path: String): CjguiTextDocumentOpenResult {
+    private func beginBrowseOpen(): Bool {
+        if (let Some(window) <- locateWindow) {
+            status = match (window.beginFileChoice({ outcome => finishBrowseOpen(outcome) })) {
+                case CjguiFileChoiceStart.Pending => "请选择 UTF-8 文本文件（最多 8 MiB）"
+                case CjguiFileChoiceStart.Failed(reason) => "未能打开选择面板：${reason}"
+            }
+        } else {
+            status = "未能打开选择面板：窗口未就绪"
+        }
+        statusDocumentVersion = workspace.selection().documentVersion
+        localRevision += 1
+        return true
+    }
+
+    private func finishBrowseOpen(outcome: CjguiFileChoiceResult): Unit {
+        match (outcome) {
+            case CjguiFileChoiceResult.Selected(path) =>
+                let _ = performOpen(path, createIfMissing: false, maximumBytes: INTERACTIVE_DOCUMENT_FILE_LIMIT)
+                return
+            case CjguiFileChoiceResult.Cancelled => status = "已取消选择文件"
+            case CjguiFileChoiceResult.Failed(reason) => status = "未能选择文件：${reason}"
+        }
+        statusDocumentVersion = workspace.selection().documentVersion
+        localRevision += 1
+    }
+
+    func handleSystemDocumentOpen(request: CjguiMacosDocumentOpenRequest): Unit {
+        if (closeGuardActive) {
+            reportSystemDocumentOpenRefusal("close_pending", "请先处理关闭确认")
+            return
+        }
+        match (request) {
+            case CjguiMacosDocumentOpenRequest.File(path) =>
+                let result = performOpen(path, createIfMissing: false, maximumBytes: INTERACTIVE_DOCUMENT_FILE_LIMIT)
+                if (result.applied) {
+                    layerMode = ""
+                    activeDocumentId = -1
+                    pendingBookmark = None
+                }
+            case CjguiMacosDocumentOpenRequest.Rejected(reason) =>
+                let explanation = match (reason) {
+                    case "document_open_queue_full" => "待打开文件过多，请分批重试"
+                    case "document_open_path_too_long" => "文件路径过长"
+                    case _ => "系统没有提供有效的本地文件路径"
+                }
+                reportSystemDocumentOpenRefusal(reason, explanation)
+        }
+    }
+
+    private func reportSystemDocumentOpenRefusal(reason: String, explanation: String): Unit {
+        status = "未打开：${explanation}"
+        statusDocumentVersion = workspace.selection().documentVersion
+        localRevision += 1
+        getStdOut().writeln("CJGUI_DOCUMENT_LIFECYCLE action=open_refused reason=${reason}")
+        getStdOut().flush()
+    }
+
+    private func performOpen(path: String, createIfMissing!: Bool = true,
+        maximumBytes!: Int64 = -1): CjguiTextDocumentOpenResult {
+        if (!createIfMissing && path.size > 0) {
+            // An already displayed file still belongs to its original owner.
+            // Selecting it again preserves unsaved text and the save binding.
+            for (document in workspace.openDocumentSummaries()) {
+                if (workspace.filePathForDocument(document.documentId) != path) { continue }
+                let documentId = document.documentId
+                if (workspace.selection().documentId != documentId) {
+                    let selected = workspace.selectDocumentFromHuman(documentId)
+                    if (!selected.applied) {
+                        reportSystemDocumentOpenRefusal(selected.reason, selected.reason)
+                        return CjguiTextDocumentOpenResult(false, documentId, selected.reason, selected.versionAfter)
+                    }
+                }
+                documentListState.setSelectedKey("document_${documentId}")
+                documentListState.setFocusedKey("document_${documentId}")
+                status = "已切换到已打开文档 v${document.version}（${documentId}）"
+                statusDocumentVersion = document.version
+                localRevision += 1
+                getStdOut().writeln("CJGUI_DOCUMENT_LIFECYCLE action=reselected resource_id=${documentId} path=${path}")
+                getStdOut().flush()
+                return CjguiTextDocumentOpenResult(true, documentId, "already_open", workspace.contextSnapshot().version)
+            }
+        }
         let result = if (path.size > 0) {
             workspace.openDocumentFromFileFromHuman(sharedDocumentTitleForPath(path),
-                CjguiTextDocumentFileBinding(), path, createIfMissing: true)
-        } else {
+                CjguiTextDocumentFileBinding(maximumBytes: maximumBytes), path, createIfMissing: createIfMissing)
+        } else if (createIfMissing) {
             workspace.openDocumentFromHuman("新文档 ${workspace.openDocumentCount() + 1}", "")
+        } else {
+            CjguiTextDocumentOpenResult(false, -1, "no_file_path", workspace.contextSnapshot().version)
         }
         if (result.applied) {
-            if (let Some(observer) <- documentOpenedObserver) {
-                observer(result.resourceId)
+            if (let Some(grant) <- liveAuthorization) {
+                grantSharedDocumentResource(grant, result.resourceId)
             }
             documentListState.setSelectedKey("document_${result.resourceId}")
             documentListState.setFocusedKey("document_${result.resourceId}")
@@ -1070,8 +1330,21 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
                 "CJGUI_DOCUMENT_LIFECYCLE action=opened resource_id=${result.resourceId} path=${path}")
             getStdOut().flush()
         } else {
-            status = "未打开：${result.reason}"
+            status = if (!createIfMissing && result.reason == "payload_too_large") {
+                "未打开：文件超过 8 MiB"
+            } else if (!createIfMissing && result.reason == "file_read_failed") {
+                "未打开：无法读取该文件或编码不是 UTF-8"
+            } else if (!createIfMissing && result.reason == "not_regular_file") {
+                "未打开：请选择普通文件"
+            } else {
+                "未打开：${result.reason}"
+            }
+            if (!createIfMissing) {
+                getStdOut().writeln("CJGUI_DOCUMENT_LIFECYCLE action=open_refused reason=${result.reason} path=${path}")
+                getStdOut().flush()
+            }
         }
+        if (!createIfMissing) { statusDocumentVersion = workspace.selection().documentVersion }
         localRevision += 1
         return result
     }
@@ -1188,8 +1461,11 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
         let result = workspace.closeDocumentFromHuman(documentId)
         if (result.applied) {
             if (path.size > 0) { lastClosedPath = path }
-            if (let Some(observer) <- documentClosedObserver) {
-                observer(documentId)
+            if (let Some(grant) <- liveAuthorization) {
+                for (action in EDITABLE_DOCUMENT_CONNECTION_ACTIONS) {
+                    let _ = grant.revokeResource(action, documentId)
+                }
+                let _ = grant.revokeResource("CLOSE_DOCUMENT", documentId)
             }
             resetCloseIntent()
             status = "已关闭文档（${documentId}）"
@@ -1265,11 +1541,13 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
             return CjguiComposableUiDispatchResult(true, shouldClose: true)
         }
         closeIntentKind = "window"
-        if (requestCloseDecision()) {
-            resetCloseIntent()
-            return CjguiComposableUiDispatchResult(true, shouldClose: true)
-        }
-        return CjguiComposableUiDispatchResult(true, shouldClose: false)
+        return CjguiComposableUiDispatchResult(true, shouldClose: requestCloseDecision())
+    }
+
+    public func windowCloseDidCommit(): Unit {
+        // Removing the guard changes the scene revision. Keep the versioned
+        // discard decision available for the Host's subsequent safe recheck.
+        resetCloseIntent()
     }
 
     public func beginSceneRefresh(): Bool {
@@ -1278,6 +1556,55 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
     public func prepareSceneRefresh(): Bool {
         return true
     }
+
+    private func collaborationCommand(): (String, String) {
+        if (liveAuthorization.isSome()) {
+            return ("end-collaboration", "结束外部协作")
+        }
+        return ("allow-collaboration", "重新允许外部协作")
+    }
+
+    private func handleCollaborationCommand(command: String): Bool {
+        let (current, _) = collaborationCommand()
+        if (command != current || layerMode != "" || closeGuardActive) { return false }
+        if (let Some(connection) <- externalConnection) {
+            status = if (liveAuthorization.isSome()) {
+                let _ = connection.revokeAuthorization()
+                liveAuthorization = None
+                connection.close()
+                if (connection.connectionInfo().isNone()) {
+                    "外部协作已结束"
+                } else {
+                    "外部访问已撤回，连接尚未关闭"
+                }
+            } else {
+                restartExternalCollaboration(connection)
+            }
+            statusDocumentVersion = workspace.selection().documentVersion
+            localRevision += 1
+            return true
+        }
+        return false
+    }
+
+    private func restartExternalCollaboration(connection: CjguiSharedOperationExternalConnection): String {
+        connection.close()
+        let grant = liveDocumentAuthorization(workspace)
+        if (!connection.grantAuthorization(grant)) {
+            return "未能重新授权外部协作，请重试"
+        }
+        if (connection.start()) {
+            if (let Some(info) <- connection.connectionInfo()) {
+                liveAuthorization = Some(grant)
+                publishSharedDocumentConnection(info)
+                return "已重新允许外部协作"
+            }
+        }
+        let _ = connection.revokeAuthorization()
+        connection.close()
+        return "未能启动外部协作，请重试"
+    }
+
     public func candidateSceneCommands(): ArrayList<CjguiComposableUiCommand> {
         // A visible self-drawn menu owns the Cangjie focus scope. Rebind its
         // shared command vocabulary to the actions inside that layer, so the
@@ -1294,7 +1621,7 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
         } else {
             ""
         }
-        return ArrayList<CjguiComposableUiCommand>(
+        let commands = ArrayList<CjguiComposableUiCommand>(
             [
                 CjguiComposableUiCommand(
                     "shared-document.undo",
@@ -1340,6 +1667,19 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
                 )
             ]
         )
+        if (externalConnection.isSome()) {
+            let (key, label) = collaborationCommand()
+            commands.add(CjguiComposableUiCommand(
+                "shared-document.${key}",
+                CjguiComposableUiNodeReference.scoped(actionScope.child("lifecycle").child("item"), key),
+                label,
+                "Document",
+                3,
+                layerMode == "" && !closeGuardActive,
+                false
+            ))
+        }
+        return commands
     }
     public func commitSceneRefresh(): Unit {}
     public func rollbackSceneRefresh(): Unit {}
@@ -1361,6 +1701,55 @@ private class CjguiSharedDocumentController <: CjguiComposableUiController & Cjg
     private func currentDocumentListSource(): CjguiSharedDocumentVirtualListSource {
         return CjguiSharedDocumentVirtualListSource(workspace, CjguiComposableUiTheme.beaconDark(),
             reversed: documentOrderReversed, cardScope: cardScope)
+    }
+}
+
+// Advertise the view action only on the reader connection. Headless document
+// workspaces and the existing multi-window consumer retain their action sets.
+private class SharedDocumentReaderDomain <: CjguiSharedOperationDomain {
+    private let workspace: CjguiTextDocumentWorkspace
+    private let controller: CjguiSharedDocumentController
+
+    init(workspace: CjguiTextDocumentWorkspace, controller: CjguiSharedDocumentController) {
+        this.workspace = workspace
+        this.controller = controller
+    }
+
+    public func resourceType(): String { return workspace.resourceType() }
+    public func contextSnapshot(): CjguiSharedOperationContextSnapshot { return workspace.contextSnapshot() }
+    public func actionDescriptors(): ArrayList<CjguiSharedOperationActionDescriptor> {
+        let actions = workspace.actionDescriptors()
+        actions.add(CjguiSharedOperationActionDescriptor("LOCATE_TEXT_RANGE", "定位已打开文档的 UTF-8 范围",
+            ArrayList<CjguiSharedOperationParameterDescriptor>([
+                CjguiSharedOperationParameterDescriptor("stream", "STRING", true),
+                CjguiSharedOperationParameterDescriptor("start", "INTEGER", true),
+                CjguiSharedOperationParameterDescriptor("end", "INTEGER", true)
+            ]), 1, 1))
+        return actions
+    }
+
+    public func executeFromHuman(invocation: CjguiSharedOperationActionInvocation): CjguiSharedOperationActionResult {
+        return workspace.executeFromHuman(invocation)
+    }
+
+    public func executeFromExternal(invocation: CjguiSharedOperationActionInvocation): CjguiSharedOperationActionResult {
+        if (invocation.actionName != "LOCATE_TEXT_RANGE") { return workspace.executeFromExternal(invocation) }
+        if (invocation.targetResourceIds.size != 1 || invocation.arguments.size != 3) {
+            return CjguiSharedOperationActionResult(false, false, -1, -1, "invalid_parameters")
+        }
+        var stream = ""
+        var start: Int64 = -1
+        var end: Int64 = -1
+        for (argument in invocation.arguments) {
+            if (argument.name == "stream") { stream = argument.value.stringValue }
+            else if (argument.name == "start") { start = argument.value.integerValue }
+            else if (argument.name == "end") { end = argument.value.integerValue }
+        }
+        if (stream.isEmpty() || stream != workspace.contextSnapshot().streamIdentity) {
+            return CjguiSharedOperationActionResult(false, true, -1, -1, "stale_document_stream")
+        }
+        return controller.locateDocumentRange(invocation.targetResourceIds[0], invocation.expectedVersion,
+            CjguiTextDocumentRange(start, end))
     }
 }
 
@@ -1487,12 +1876,32 @@ func composableDocumentTransferCostIsBoundedAcrossPayloadSizesAndIdleRepeats(): 
     getStdOut().flush()
 }
 
-// Command-menu regression: external owner content is projected, then the
-// self-drawn document menu uses the same command IDs as the window command
-// declarations. Undo remains a workspace operation, and closing the window
-// removes the command target rather than retaining a stale callback.
-@Test
-func commandMenuRouteKeepsDocumentOwnerAndLayerInSync(): Unit {
+private func awaitSharedDocumentCommandScene(host: CjguiMacosApplicationHost,
+    controller: CjguiSharedDocumentController, matches: (CjguiSharedOperationWindowProjection) -> Bool): Bool {
+    let window = host.window()
+    let started = MonoTime.now()
+    while (host.isOpen() && (MonoTime.now() - started).toMilliseconds() < 5000) {
+        let projection = window.windowProjection()
+        if (!window.isStartingPending() && projection.isActive && projection.submittedFrameIndex > 0 &&
+            projection.acceptedSceneVersion == projection.sceneVersion && projection.pendingRefreshReason == "none" &&
+            matches(projection)) {
+            return true
+        }
+        pumpSharedDocumentTurn(host, controller)
+    }
+    return false
+}
+
+private func sharedDocumentEditorDisplays(window: CjguiComposableUiWindow, text: String): Bool {
+    for (node in window.acceptedSceneNodes()) {
+        if (node.semanticId == "shared-document-editor") { return node.value == text }
+    }
+    return false
+}
+
+// The accepted document scene, scoped menu commands, Undo, and retirement
+// all run on the existing AppKit owner fixture and Host pump.
+func commandMenuRouteKeepsDocumentOwnerAndLayerInSyncBody(): Unit {
     let workspace = CjguiTextDocumentWorkspace(
         ArrayList<CjguiTextDocument>([
             CjguiTextDocument(DESCRIPTION_DOCUMENT_ID, "说明文档", "说明内容"),
@@ -1500,22 +1909,39 @@ func commandMenuRouteKeepsDocumentOwnerAndLayerInSync(): Unit {
         ])
     )
     let controller = CjguiSharedDocumentController(workspace, CjguiTextDocumentFileBinding(), "", "测试")
-    let window = CjguiComposableUiWindow(controller)
-    @Assert(window.start(), true)
-    let edited = workspace.replaceProjectionTextFromHuman(DESCRIPTION_DOCUMENT_ID, "外部修改后的说明")
-    @Assert(edited.applied, true)
-    @Assert(window.refresh(), true)
-    @Assert(window.windowProjection().pendingRefreshReason, "none")
-    @Assert(window.invokeCommand("shared-document.open-menu"), true)
-    @Assert(sharedDocumentProjectionNode(window.windowProjection(), "shared-document-menu").nodeId > 0, true)
-    @Assert(window.invokeCommand("shared-document.undo"), true)
-    if (let Some(snapshot) <- workspace.documentSnapshot(DESCRIPTION_DOCUMENT_ID)) {
-        @Assert(snapshot.content, "说明内容")
-    } else {
-        @Assert(false, true)
+    let host = CjguiMacosApplicationHost(controller)
+    let window = host.window()
+    try {
+        @Assert(host.start(), true)
+        @Assert(awaitSharedDocumentCommandScene(host, controller,
+            { _ => sharedDocumentEditorDisplays(window, "说明内容") }), true)
+        let firstScene = window.windowProjection().acceptedSceneVersion
+        let edited = workspace.replaceProjectionTextFromHuman(DESCRIPTION_DOCUMENT_ID, "外部修改后的说明")
+        @Assert(edited.applied, true)
+        // Request once. A refresh can yield while the owner settles its scene.
+        let _ = window.refresh()
+        @Assert(awaitSharedDocumentCommandScene(host, controller,
+            { projection => projection.acceptedSceneVersion > firstScene &&
+                sharedDocumentEditorDisplays(window, "外部修改后的说明") }), true)
+        @Assert(window.refreshIfNeeded(), true)
+        @Assert(window.windowProjection().pendingRefreshReason, "none")
+        @Assert(window.invokeCommand("shared-document.open-menu"), true)
+        @Assert(awaitSharedDocumentCommandScene(host, controller,
+            { projection => sharedDocumentProjectionNode(projection, "shared-document-menu").nodeId > 0 }), true)
+        @Assert(window.invokeCommand("shared-document.undo"), true)
+        if (let Some(snapshot) <- workspace.documentSnapshot(DESCRIPTION_DOCUMENT_ID)) {
+            @Assert(snapshot.content, "说明内容")
+        } else {
+            @Assert(false, true)
+        }
+        @Assert(awaitSharedDocumentCommandScene(host, controller,
+            { _ => sharedDocumentEditorDisplays(window, "说明内容") }), true)
+        window.close()
+        @Assert(!window.isOpen(), true)
+        @Assert(!window.invokeCommand("shared-document.undo"), true)
+    } finally {
+        host.close()
     }
-    window.close()
-    @Assert(!window.invokeCommand("shared-document.undo"), true)
 }
 
 @Test
@@ -1571,6 +1997,46 @@ func documentSaveActionCannotWriteUnboundNotesToDescriptionFile(): Unit {
 }
 
 @Test
+func systemDocumentOpenRetainsDirtyOriginalAndRefusesInvalidUtf8(): Unit {
+    let directory = Directory.createTemp("/tmp")
+    let first = directory.join("校阅一 alpha.txt").toString()
+    let second = directory.join("校阅二 beta.txt").toString()
+    let invalid = directory.join("拒绝样本.txt").toString()
+    try {
+        File.writeTo(Path(first), "第一份原文".toArray())
+        File.writeTo(Path(second), "第二份原文".toArray())
+        let invalidBytes: Array<UInt8> = [255u8, 254u8]
+        File.writeTo(Path(invalid), invalidBytes)
+        let workspace = CjguiTextDocumentWorkspace(
+            ArrayList<CjguiTextDocument>([CjguiTextDocument(DESCRIPTION_DOCUMENT_ID, "说明文档", "")]))
+        let controller = CjguiSharedDocumentController(workspace, CjguiTextDocumentFileBinding(), "", "测试")
+
+        controller.handleSystemDocumentOpen(CjguiMacosDocumentOpenRequest.File(first))
+        let firstId = workspace.selection().documentId
+        @Assert(workspace.filePathForDocument(firstId), first)
+        @Assert(workspace.replaceProjectionTextFromHuman(firstId, "第一份未存续写").applied, true)
+        controller.handleSystemDocumentOpen(CjguiMacosDocumentOpenRequest.File(second))
+        let secondId = workspace.selection().documentId
+        @Assert(secondId != firstId, true)
+        @Assert(workspace.filePathForDocument(secondId), second)
+        controller.handleSystemDocumentOpen(CjguiMacosDocumentOpenRequest.File(first))
+        @Assert(workspace.selection().documentId, firstId)
+        @Assert(workspace.documentSnapshot(firstId).getOrThrow().content, "第一份未存续写")
+
+        let beforeRefusal = workspace.contextSnapshot().version
+        controller.handleSystemDocumentOpen(CjguiMacosDocumentOpenRequest.File(invalid))
+        @Assert(workspace.contextSnapshot().version, beforeRefusal)
+        @Assert(workspace.selection().documentId, firstId)
+        @Assert(workspace.openDocumentCount(), 3)
+        @Assert(String.fromUtf8(File.readFrom(first)), "第一份原文")
+        @Assert(String.fromUtf8(File.readFrom(second)), "第二份原文")
+        @Assert(File.readFrom(invalid)[0], 255u8)
+    } finally {
+        let _ = removeIfExists(directory, recursive: true)
+    }
+}
+
+@Test
 func dirtyDocumentCloseIsCanceledWithoutLosingTheOriginalOwner(): Unit {
     let directory = Directory.createTemp("/tmp")
     let path = directory.join("description.txt").toString()
@@ -1618,6 +2084,93 @@ func dirtyDocumentCloseIsCanceledWithoutLosingTheOriginalOwner(): Unit {
         } else {
             @Assert(false, true)
         }
+    } finally {
+        let _ = removeIfExists(directory, recursive: true)
+    }
+}
+
+private func applySharedDocumentCloseGuardForTest(controller: CjguiSharedDocumentController,
+    action: String): Bool {
+    let button = cjguiComposableButton(117180, "close-guard-test-button", action, action, -1,
+        CjguiComposableUiStyle(fixedHeight: 30))
+    let bounds = CjguiComposableUiRect(0, 0, 180, 30)
+    return controller.applyUiEvent(
+        CjguiComposableUiEvent(CjguiComposableUiLayoutNode(button, bounds, bounds), 27, "", 0, 0, 1)).didApply
+}
+
+@Test
+func windowCloseRetainsDiscardAcrossSameVersionRecheck(): Unit {
+    let directory = Directory.createTemp("/tmp")
+    let path = directory.join("description.txt").toString()
+    let baseline = "已保存的文档 café 🙂\n第二行。\n"
+    try {
+        File.writeTo(Path(path), baseline.toArray())
+        let binding = CjguiTextDocumentFileBinding()
+        let primary = initialPrimaryDocument(binding, path)
+        let workspace = CjguiTextDocumentWorkspace(ArrayList<CjguiTextDocument>([primary]))
+        let attached = workspace.attachFileBindingFromHuman(DESCRIPTION_DOCUMENT_ID, binding, path)
+        @Assert(attached.applied, true)
+        let controller = CjguiSharedDocumentController(workspace, binding, path, "测试", exitGuardEnabled: true)
+        let edit = workspace.replaceProjectionTextFromHuman(DESCRIPTION_DOCUMENT_ID, "尚未保存的正文")
+        @Assert(edit.applied, true)
+        @Assert(controller.requestWindowClose().shouldClose, false)
+        @Assert(applySharedDocumentCloseGuardForTest(controller, "EXIT_GUARD_DISCARD"), true)
+
+        let initial = controller.requestWindowClose()
+        @Assert(initial.shouldClose, true)
+        let snapshot = workspace.documentSnapshot(DESCRIPTION_DOCUMENT_ID).getOrThrow()
+        @Assert(snapshot.version, edit.versionAfter)
+        @Assert(String.fromUtf8(File.readFrom(path)), baseline)
+        let rechecked = controller.requestWindowClose()
+        @Assert(rechecked.shouldClose, true)
+
+        let newer = workspace.replaceProjectionTextFromHuman(DESCRIPTION_DOCUMENT_ID, "之后的新修改")
+        @Assert(newer.applied, true)
+        @Assert(newer.versionAfter, edit.versionAfter + 1)
+        @Assert(controller.requestWindowClose().shouldClose, false)
+        @Assert(applySharedDocumentCloseGuardForTest(controller, "EXIT_GUARD_DISCARD"), true)
+        @Assert(controller.requestWindowClose().shouldClose, true)
+        controller.windowCloseDidCommit()
+        @Assert(controller.requestWindowClose().shouldClose, false)
+        let retained = workspace.documentSnapshot(DESCRIPTION_DOCUMENT_ID).getOrThrow()
+        @Assert(retained.version, newer.versionAfter)
+        @Assert(retained.content, "之后的新修改")
+        @Assert(binding.persistedState(retained, path), "dirty")
+        @Assert(String.fromUtf8(File.readFrom(path)), baseline)
+    } finally {
+        let _ = removeIfExists(directory, recursive: true)
+    }
+}
+
+@Test
+func cancelWindowCloseClearsEarlierDocumentDiscard(): Unit {
+    let directory = Directory.createTemp("/tmp")
+    let path = directory.join("description.txt").toString()
+    let baseline = "saved description"
+    try {
+        File.writeTo(Path(path), baseline.toArray())
+        let binding = CjguiTextDocumentFileBinding()
+        let primary = initialPrimaryDocument(binding, path)
+        let notes = CjguiTextDocument(NOTES_DOCUMENT_ID, "笔记文档", "notes")
+        let workspace = CjguiTextDocumentWorkspace(ArrayList<CjguiTextDocument>([primary, notes]))
+        let attached = workspace.attachFileBindingFromHuman(DESCRIPTION_DOCUMENT_ID, binding, path)
+        @Assert(attached.applied, true)
+        let controller = CjguiSharedDocumentController(workspace, binding, path, "测试", exitGuardEnabled: true)
+        @Assert(workspace.replaceProjectionTextFromHuman(DESCRIPTION_DOCUMENT_ID, "dirty description").applied, true)
+        @Assert(workspace.replaceProjectionTextFromHuman(NOTES_DOCUMENT_ID, "dirty notes").applied, true)
+
+        @Assert(controller.requestWindowClose().shouldClose, false)
+        @Assert(applySharedDocumentCloseGuardForTest(controller, "EXIT_GUARD_DISCARD"), true)
+        @Assert(controller.requestWindowClose().shouldClose, false)
+        @Assert(applySharedDocumentCloseGuardForTest(controller, "EXIT_GUARD_CANCEL"), true)
+
+        // Both dirty documents must ask again after canceling the close.
+        @Assert(controller.requestWindowClose().shouldClose, false)
+        @Assert(applySharedDocumentCloseGuardForTest(controller, "EXIT_GUARD_DISCARD"), true)
+        @Assert(controller.requestWindowClose().shouldClose, false)
+        @Assert(applySharedDocumentCloseGuardForTest(controller, "EXIT_GUARD_DISCARD"), true)
+        @Assert(controller.requestWindowClose().shouldClose, true)
+        @Assert(String.fromUtf8(File.readFrom(path)), baseline)
     } finally {
         let _ = removeIfExists(directory, recursive: true)
     }
@@ -2255,7 +2808,7 @@ private class CjguiSharedDocumentMultiWindowController <: CjguiComposableUiContr
         root.add(
             cjguiComposableMultilineTextInput(3, "shared-document-multi-editor-${viewSemanticId}", snapshot.title,
                 snapshot.content, documentId,
-                CjguiComposableUiStyle(growY: 1, minHeight: 220, background: CjguiComposableUiColor(0.035, 0.06, 0.11,
+                CjguiComposableUiStyle(growY: 1, minHeight: 96, background: CjguiComposableUiColor(0.035, 0.06, 0.11,
                     1.0), border: CjguiComposableUiColor(0.30, 0.47, 0.72, 1.0), textColor: theme.body.textColor,
                     padding: 10, fontSize: 15.0, borderWidth: 1), fieldId: "documentContent",
                 operationActionName: "REPLACE_RANGE", operationResourceId: documentId, displayValueRole: "document"))
@@ -2396,10 +2949,31 @@ private class CjguiSharedDocumentMultiWindowController <: CjguiComposableUiContr
     }
 }
 
+private func newCollaborationCapability(): String {
+    // The same-user socket still needs an unguessable credential. Read fresh
+    // OS entropy for every grant and let transport reject an empty result.
+    let bytes = Array<UInt8>(32, repeat: 0)
+    try (entropy = File("/dev/urandom", OpenMode.Read)) {
+        if (entropy.read(bytes) != bytes.size) { return "" }
+    } catch (_) {
+        return ""
+    }
+    let hex = "0123456789abcdef"
+    let capability = StringBuilder()
+    for (byte in bytes) {
+        let high = Int64(byte >> 4)
+        let low = Int64(byte & 0xF)
+        capability.append(hex[high..(high + 1)])
+        capability.append(hex[low..(low + 1)])
+    }
+    return capability.toString()
+}
+
 private func authorization(
     includeSingleWindowReads!: Bool = true,
     includeTargetedWindowReads!: Bool = false,
-    staticallyEditable!: Bool = true
+    staticallyEditable!: Bool = true,
+    includeTextLocate!: Bool = false
 ): CjguiSharedOperationExternalAuthorization {
     let editableTargets = if (staticallyEditable) {
         ArrayList<Int64>([DESCRIPTION_DOCUMENT_ID, NOTES_DOCUMENT_ID])
@@ -2439,11 +3013,40 @@ private func authorization(
     scopes.add(CjguiSharedOperationExternalActionScope("REPLACE_RANGE", editableTargets, false))
     scopes.add(CjguiSharedOperationExternalActionScope("REPLACE_RANGES", editableTargets, false))
     scopes.add(CjguiSharedOperationExternalActionScope("SET_PREVIEW_LIMIT", editableTargets, false))
+    if (includeTextLocate) {
+        scopes.add(CjguiSharedOperationExternalActionScope("LOCATE_TEXT_RANGE", editableTargets, false))
+    }
     return CjguiSharedOperationExternalAuthorization(
         "共享文档窗口 Agent",
-        "cjgui-shared-document-window-agent-20260912",
+        newCollaborationCapability(),
         scopes
     )
+}
+
+private func grantSharedDocumentResource(grant: CjguiSharedOperationExternalAuthorization,
+    documentId: Int64): Unit {
+    if (documentId != READ_ONLY_ARCHIVE_ID) {
+        for (action in EDITABLE_DOCUMENT_CONNECTION_ACTIONS) {
+            let _ = grant.grantResource(action, documentId)
+        }
+    }
+    let _ = grant.grantResource("CLOSE_DOCUMENT", documentId)
+}
+
+private func liveDocumentAuthorization(workspace: CjguiTextDocumentWorkspace): CjguiSharedOperationExternalAuthorization {
+    let grant = authorization(staticallyEditable: false, includeTextLocate: true)
+    for (summary in workspace.openDocumentSummaries()) {
+        grantSharedDocumentResource(grant, summary.documentId)
+    }
+    return grant
+}
+
+private func publishSharedDocumentConnection(info: CjguiSharedOperationConnectionInfo): Unit {
+    let output = getStdOut()
+    output.writeln("CJGUI_SHARED_DOCUMENT_READY DESCRIPTOR_PATH ${info.descriptorPath}")
+    output.writeln("CJGUI_SHARED_DOCUMENT_READY PROTOCOL ${info.protocol}")
+    output.writeln("CJGUI_SHARED_DOCUMENT_READY ACTION_COUNT ${info.actions.size}")
+    output.flush()
 }
 
 private func sharedDocumentTitleForPath(path: String): String {
@@ -3022,10 +3625,19 @@ private func runMultiWindow(path: String, enablesExternalConnection: Bool, expec
 
 // Host start accepts Preparing as well as Ready. Progress through its normal
 // pump instead of treating an unsubmitted first frame as a closed window.
-private func pumpSharedDocumentTurn(host: CjguiMacosApplicationHost, controller: CjguiSharedDocumentController): Unit {
+private func pumpSharedDocumentTurn(host: CjguiMacosApplicationHost, controller: CjguiSharedDocumentController,
+    acceptsSystemDocuments!: Bool = false): Unit {
     let _ = host.pumpOneTurn()
+    controller.finishPendingBookmark()
     if (controller.takePendingLocalCloseRequest() && !host.requestClose()) {
         controller.reportLocalCloseRequestRejected()
+    }
+    // First let the current window turn apply its input, including unsaved
+    // edits. After startup, each owner turn may take the next queued file.
+    if (acceptsSystemDocuments && host.isOpen() && !host.isWindowStartingPending()) {
+        if (let Some(request) <- cjguiMacosTakeDocumentOpenRequest()) {
+            controller.handleSystemDocumentOpen(request)
+        }
     }
 }
 
@@ -3053,7 +3665,7 @@ private func runWindow(path: String, enablesExternalConnection: Bool, expectsCon
     let workspace = CjguiTextDocumentWorkspace(ArrayList<CjguiTextDocument>([primary, notes, archive]))
     let _ = workspace.attachFileBindingFromHuman(DESCRIPTION_DOCUMENT_ID, fileBinding, path)
     let startupStatus = if (path.size == 0) {
-        "编辑后可用 --file PATH 启动受控保存"
+        "可从 Finder 或“浏览并打开”打开 UTF-8 文件"
     } else if (exists(path)) {
         "已打开受控文件 ${path}"
     } else {
@@ -3064,7 +3676,7 @@ private func runWindow(path: String, enablesExternalConnection: Bool, expectsCon
     let _ = workspace.attachLifecycleDomainFromHuman(controller)
     let host = CjguiMacosApplicationHost(
         controller,
-        configuration: CjguiMacosApplicationWindowConfiguration("CJGUI Shared Document", 980u32, 620u32),
+        configuration: CjguiMacosApplicationWindowConfiguration("CJGUI UTF-8 Document", 980u32, 620u32),
         exitDecisionProvider: Some(controller)
     )
     controller.bindHostContinuations(
@@ -3076,34 +3688,15 @@ private func runWindow(path: String, enablesExternalConnection: Bool, expectsCon
     // The controller's participant supplies these semantic commands with the
     // scene candidate.  Host startup therefore cannot publish shortcuts that
     // point at a scene native has not accepted.
+    controller.bindLocateWindow(window)
     if (enablesExternalConnection) {
         let connectionAuthorization = if (expectsConnectionStartFailure) {
             CjguiSharedOperationExternalAuthorization("", "", ArrayList<CjguiSharedOperationExternalActionScope>())
         } else {
-            authorization(staticallyEditable: false)
+            liveDocumentAuthorization(workspace)
         }
-        controller.bindDocumentOpenedObserver { documentId =>
-            for (action in ["READ_RANGE", "INSERT_TEXT", "DELETE_RANGE", "REPLACE_RANGE",
-                "REPLACE_RANGES", "SET_PREVIEW_LIMIT", "CLOSE_DOCUMENT"]) {
-                let _ = connectionAuthorization.grantResource(action, documentId)
-            }
-        }
-        controller.bindDocumentClosedObserver { documentId =>
-            for (action in ["READ_RANGE", "INSERT_TEXT", "DELETE_RANGE", "REPLACE_RANGE",
-                "REPLACE_RANGES", "SET_PREVIEW_LIMIT", "CLOSE_DOCUMENT"]) {
-                let _ = connectionAuthorization.revokeResource(action, documentId)
-            }
-        }
-        for (summary in workspace.openDocumentSummaries()) {
-            if (summary.documentId != READ_ONLY_ARCHIVE_ID) {
-                for (action in ["READ_RANGE", "INSERT_TEXT", "DELETE_RANGE", "REPLACE_RANGE",
-                    "REPLACE_RANGES", "SET_PREVIEW_LIMIT"]) {
-                    let _ = connectionAuthorization.grantResource(action, summary.documentId)
-                }
-            }
-            let _ = connectionAuthorization.grantResource("CLOSE_DOCUMENT", summary.documentId)
-        }
-        let connection = CjguiSharedOperationExternalConnection(workspace, connectionAuthorization, workspace, window)
+        let connection = CjguiSharedOperationExternalConnection(SharedDocumentReaderDomain(workspace, controller),
+            connectionAuthorization, workspace, window)
         if (!connection.enableTargetedContextReads(workspace) || !connection.enableWindowProgressReads(window) ||
             !connection.enableRangeReads(workspace) || !host.attachExternalConnection(connection)) {
             host.close();
@@ -3125,15 +3718,14 @@ private func runWindow(path: String, enablesExternalConnection: Bool, expectsCon
             getStdOut().writeln("CJGUI_SHARED_DOCUMENT_HOST_PROBE connection_start_failure_cleaned")
             return 0
         }
+        controller.bindExternalCollaboration(connection, connectionAuthorization)
         if (!host.start()) {
             host.close();
             return 1
         }
         if (let Some(info) <- connection.connectionInfo()) {
             let output = getStdOut()
-            output.writeln("CJGUI_SHARED_DOCUMENT_READY DESCRIPTOR_PATH ${info.descriptorPath}")
-            output.writeln("CJGUI_SHARED_DOCUMENT_READY PROTOCOL ${info.protocol}")
-            output.writeln("CJGUI_SHARED_DOCUMENT_READY ACTION_COUNT ${info.actions.size}")
+            publishSharedDocumentConnection(info)
             if (!awaitInitialFrame(host, window, controller)) {
                 output.flush();
                 host.close();
@@ -3146,7 +3738,7 @@ private func runWindow(path: String, enablesExternalConnection: Bool, expectsCon
         }
         let warmupStarted = MonoTime.now()
         while (host.isOpen() && (MonoTime.now() - warmupStarted).toMilliseconds() < measurementWarmupMs) {
-            pumpSharedDocumentTurn(host, controller)
+            pumpSharedDocumentTurn(host, controller, acceptsSystemDocuments: true)
         }
         if (host.isOpen()) {
             let output = getStdOut();
@@ -3157,7 +3749,7 @@ private func runWindow(path: String, enablesExternalConnection: Bool, expectsCon
         let measurementStarted = MonoTime.now()
         while (host.isOpen() && (measurementDurationMs <= 0 || (MonoTime.now() - measurementStarted).toMilliseconds() <
                 measurementDurationMs)) {
-            pumpSharedDocumentTurn(host, controller)
+            pumpSharedDocumentTurn(host, controller, acceptsSystemDocuments: true)
         }
     } else {
         if (!host.start()) {
@@ -3176,7 +3768,7 @@ private func runWindow(path: String, enablesExternalConnection: Bool, expectsCon
         output.flush()
         let warmupStarted = MonoTime.now()
         while (host.isOpen() && (MonoTime.now() - warmupStarted).toMilliseconds() < measurementWarmupMs) {
-            pumpSharedDocumentTurn(host, controller)
+            pumpSharedDocumentTurn(host, controller, acceptsSystemDocuments: true)
         }
         if (host.isOpen()) {
             let projection = window.windowProjection()
@@ -3186,7 +3778,7 @@ private func runWindow(path: String, enablesExternalConnection: Bool, expectsCon
         let measurementStarted = MonoTime.now()
         while (host.isOpen() && (measurementDurationMs <= 0 || (MonoTime.now() - measurementStarted).toMilliseconds() <
                 measurementDurationMs)) {
-            pumpSharedDocumentTurn(host, controller)
+            pumpSharedDocumentTurn(host, controller, acceptsSystemDocuments: true)
         }
     }
     getStdOut().writeln("CJGUI_DOCUMENT_TRANSFER_METRICS ${controller.transferMetricsSummary()}")

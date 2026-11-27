@@ -29,7 +29,7 @@ import os
 import re
 import stat
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -218,11 +218,14 @@ def _template_styles(node: Any, names: set[str]) -> None:
         _template_styles(child, names)
 
 
-def requirements_from_structure(structure: GeneratedStructure) -> UIDocumentRequirements:
+def _derive_requirements(
+    structure: GeneratedStructure,
+) -> tuple[UIDocumentRequirements, tuple[str, ...]]:
     components: set[str] = set()
     fields: set[str] = set()
     actions: set[str] = set()
     styles: set[str] = set()
+    template_styles: set[str] = set()
     images: set[tuple[str, int]] = set()
     fonts: set[tuple[str, int]] = set()
     for node in structure.nodes:
@@ -236,7 +239,9 @@ def requirements_from_structure(structure: GeneratedStructure) -> UIDocumentRequ
         font_resource = ""
         font_version = 1
         for prop in node.properties:
-            if prop.name == "resource":
+            if prop.name in ("style", "titleStyle") and prop.value:
+                styles.add(prop.value)
+            elif prop.name == "resource":
                 resource = prop.value
             elif prop.name == "resourceVersion":
                 try:
@@ -263,15 +268,20 @@ def requirements_from_structure(structure: GeneratedStructure) -> UIDocumentRequ
                 fields.add(element.field_id)
             if element.action:
                 actions.add(element.action)
-        _template_styles(composition.template, styles)
-    return UIDocumentRequirements(
+        _template_styles(composition.template, template_styles)
+    full = UIDocumentRequirements(
         components=tuple(sorted(components)),
         fields=tuple(sorted(fields)),
         actions=tuple(sorted(actions)),
-        styles=tuple(sorted(styles)),
+        styles=tuple(sorted(styles | template_styles)),
         image_resources=tuple(sorted(images)),
         fonts=tuple(sorted(fonts)),
         runtime_compositions=tuple(sorted(item.name for item in structure.compositions)))
+    return full, tuple(sorted(template_styles))
+
+
+def requirements_from_structure(structure: GeneratedStructure) -> UIDocumentRequirements:
+    return _derive_requirements(structure)[0]
 
 
 def _canonical_structure_text(structure: GeneratedStructure) -> tuple[int, str]:
@@ -405,13 +415,18 @@ def parse_ui_document(text: str, *, allow_lossy: bool = False) -> UIDocument:
                 "the document contains content this client does not understand; it is "
                 "readable for display but cannot be imported or re-written")
     else:
-        derived = requirements_from_structure(
+        derived, template_styles = _derive_requirements(
             structure_from_document(structure_document))
-        if requirements.canonical() != derived.canonical():
+        declared = requirements.canonical()
+        # Released files summarized composition-template styles only. Match
+        # that whole summary exactly before accepting it as a legacy file.
+        legacy = replace(derived, styles=template_styles)
+        if declared != derived.canonical() and declared != legacy.canonical():
             raise GeneratedEditError(
                 "ui_document_requirements_mismatch",
                 "requirements disagree with the structure references; expected "
                 f"{derived.to_dict()}, declared {requirements.to_dict()}")
+        requirements = derived
     return UIDocument(structure_document.format_version, value["structure"],
                       digest, requirements)
 
@@ -519,6 +534,29 @@ def _missing_declarations(document: GeneratedStructureDocument,
     return sorted(set(issues))
 
 
+def _published_style_names(snapshot: GeneratedSnapshot) -> set[str]:
+    rows = [line.split(maxsplit=2) for line in snapshot.styles_text.splitlines()]
+    names: set[str] = set()
+    states: set[str] = set()
+    if rows and rows[0] == ["STYLE_REVISION", str(snapshot.style_revision)]:
+        for row in rows[1:]:
+            if len(row) != 3 or row[0] not in ("STYLE", "STYLE_STATE"):
+                break
+            kind, name, _ = row
+            entries = names if kind == "STYLE" else states
+            if name in entries:
+                break
+            entries.add(name)
+        else:
+            # The target publishes one STYLE and one STYLE_STATE per name.
+            # A revision alone is its explicit representation of an empty directory.
+            if names == states:
+                return names
+    raise GeneratedEditError(
+        "ui_document_style_catalog_unavailable",
+        f"the target did not publish a complete style directory at revision {snapshot.style_revision}")
+
+
 def preview_ui_import(snapshot: GeneratedSnapshot, document: UIDocument,
                       capabilities: Any, *,
                       replace_definitions: bool = False) -> GeneratedEditPreview:
@@ -537,10 +575,14 @@ def preview_ui_import(snapshot: GeneratedSnapshot, document: UIDocument,
             "the current accepted structure contains unknown content; importing "
             "would replace it with a pruned tree")
     declaration_issues = _missing_declarations(parsed.structure_document(), capabilities)
+    if parsed.requirements.styles:
+        names = _published_style_names(snapshot)
+        declaration_issues.extend(
+            f"style:{name}" for name in parsed.requirements.styles if name not in names)
     if declaration_issues:
         raise GeneratedEditError(
             "ui_document_missing_declaration",
-            "the current endpoint does not declare: " + ",".join(declaration_issues))
+            "the current endpoint does not declare: " + ",".join(sorted(declaration_issues)))
     return preview_document(
         structure, parsed.structure_document(), capabilities,
         endpoint=snapshot.endpoint, replace_definitions=replace_definitions,

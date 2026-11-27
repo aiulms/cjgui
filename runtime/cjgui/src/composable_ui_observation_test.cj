@@ -30,6 +30,35 @@ private func observationSource(endpoint: String, owner: Int64, draft: Int64, bin
         styleRevision: styleRevision, effectFacts: effectFacts)
 }
 
+private func observationCardBindings(owner: Int64, top: Int64): ArrayList<CjguiGeneratedUiAcceptedInstance> {
+    return ArrayList<CjguiGeneratedUiAcceptedInstance>([
+        CjguiGeneratedUiAcceptedInstance("cardA", "name", "field", 12, "card-name", "textInput",
+            "jobName", "", "打印任务", true, CjguiComposableUiRect(16, top, 160, 28),
+            ownerTargetResourceId: owner),
+        CjguiGeneratedUiAcceptedInstance("cardA", "apply", "action", 13, "card-apply", "action",
+            "", "GENERATED_ACTION", "应用", true, CjguiComposableUiRect(16, top + 32, 64, 28),
+            ownerTargetResourceId: owner)
+    ])
+}
+
+@Test
+func generatedObservationBindingRevisionTracksTheAcceptedOwner(): Unit {
+    let original = observationCardBindings(6301, 16)
+    let rebound = observationCardBindings(6331, 16)
+    let moved = observationCardBindings(6301, 80)
+    let relayout = ArrayList<CjguiGeneratedUiAcceptedInstance>([
+        CjguiGeneratedUiAcceptedInstance("note", "", "", 14, "note", "label", "", "", "说明",
+            true, CjguiComposableUiRect(16, 16, 160, 28), ownerTargetResourceId: 6331),
+        moved[1],
+        moved[0]
+    ])
+
+    let binding = cjguiGeneratedUiBindingRevision(original)
+    @Assert(cjguiGeneratedUiBindingRevision(relayout), binding)
+    @Assert(cjguiGeneratedUiBindingRevision(rebound) != binding, true)
+    @Assert(cjguiGeneratedUiInstanceRevision(rebound), cjguiGeneratedUiInstanceRevision(original))
+}
+
 @Test
 func generatedObservationTracksEachSourceIndependently(): Unit {
     let tracker = CjguiGeneratedUiObservationTracker(historyLimit: 8)

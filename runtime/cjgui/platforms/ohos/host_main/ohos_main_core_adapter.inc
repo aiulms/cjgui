@@ -192,6 +192,46 @@ CjguiInternalRendererStatus cjgui_internal_renderer_pump_event_measured(uint64_t
             s->consumedPointerGeneration = s->surfaceGeneration;
             s->consumedPointerEpoch = s->surfaceResizeVersion + 1;
             s->consumedPointerValid = true;
+            // 已消费指针 FIFO：只认真的被交付、且事件节点仍在 accepted 场景里的指针事件。
+            // sequence 是**交付顺序**（同一 binding 内 BEGIN 从 1 起），previous=sequence-1；
+            // 几何不精确、generation 变化或 binding 为零时清空，让核心具名拒绝。
+            const uint32_t fifoKind = outEvent->kind;
+            const bool fifoPointerKind = (fifoKind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN ||
+                fifoKind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_UPDATE ||
+                fifoKind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_END ||
+                fifoKind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_CANCEL);
+            bool fifoGeometry = false;
+            if (fifoPointerKind) {
+                for (const SceneNode &n : s->accepted) {
+                    if (n.pod.nodeId == outEvent->nodeId &&
+                        (outEvent->resourceId < 0 || n.pod.resourceId == outEvent->resourceId) &&
+                        (outEvent->nodeKind == 0 || n.pod.nodeKind == outEvent->nodeKind)) {
+                        fifoGeometry = true;
+                        break;
+                    }
+                }
+            }
+            if (fifoPointerKind && fifoGeometry && s->surfaceGeneration != 0 &&
+                outEvent->bindingEpoch != 0 && (s->surfaceResizeVersion + 1) != 0) {
+                uint64_t sequence = 1u;
+                if (fifoKind != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN &&
+                    s->consumedPointerSeqBinding == outEvent->bindingEpoch && s->consumedPointerSeq > 0) {
+                    sequence = s->consumedPointerSeq + 1u;
+                }
+                s->consumedPointerSeqBinding = outEvent->bindingEpoch;
+                s->consumedPointerSeq = sequence;
+                s->pointerFifoGeneration = s->surfaceGeneration;
+                s->pointerFifoCoordinate = s->surfaceResizeVersion + 1;
+                s->pointerFifoBinding = outEvent->bindingEpoch;
+                s->pointerFifoSequence = sequence;
+                s->pointerFifoPhase = fifoKind;
+            } else {
+                s->pointerFifoGeneration = 0;
+                s->pointerFifoCoordinate = 0;
+                s->pointerFifoBinding = 0;
+                s->pointerFifoSequence = 0;
+                s->pointerFifoPhase = 0;
+            }
         }
     }
     return status;
@@ -209,8 +249,11 @@ CjguiInternalRendererStatus cjgui_internal_renderer_pumped_pointer_geometry(uint
     const QueuedEvent &q = s->lastPumpedEvent;
     const SceneNode *node = nullptr;
     for (const SceneNode &n : s->accepted) {
-        if (n.pod.nodeId == q.nodeId && n.pod.resourceId == q.resourceId &&
-            n.pod.nodeKind == q.nodeKind) {
+        // 指针事件的 resourceId 在鸿蒙链路上可能为 -1；身份以 nodeId 为准，
+        // kind 仅在事件携带非零值时参与比较。
+        if (n.pod.nodeId == q.nodeId &&
+            (q.resourceId < 0 || n.pod.resourceId == q.resourceId) &&
+            (q.nodeKind == 0 || n.pod.nodeKind == q.nodeKind)) {
             node = &n;
             break;
         }
@@ -231,6 +274,52 @@ CjguiInternalRendererStatus cjgui_internal_renderer_pumped_pointer_geometry(uint
     outGeometry->translateX = translateX;
     outGeometry->translateY = translateY;
     return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+// 滑块捕获准入的具名诊断出口：核心把拒绝原因交给宿主，统一进 hilog，
+// 避免依赖 stdout / 沙箱文件（两者在设备上不可回读，2026-11-11 实测）。
+extern "C" void cjgui_internal_renderer_slider_capture_trace(int64_t nodeId, const char *reason, const char *facts)
+{
+    static int emitted = 0;
+    if (emitted >= 64) return;
+    emitted += 1;
+    RLOGW("slider capture trace node=%{public}lld reason=%{public}s facts=%{public}s",
+        static_cast<long long>(nodeId), reason ? reason : "", facts ? facts : "");
+}
+
+// 与 cjgui_internal_renderer.h 的私有 ABI 同型：int 返回，1 = 有有效事实。
+int cjgui_internal_renderer_owner_consumed_pointer_fifo(uint64_t session,
+    uint64_t *outGeneration, uint64_t *outBinding, uint64_t *outFirst, uint64_t *outLast,
+    uint64_t *outPrevious, uint32_t *outPhase)
+{
+    if (!outGeneration || !outBinding || !outFirst || !outLast || !outPrevious || !outPhase) {
+        return 0;
+    }
+    *outGeneration = 0; *outBinding = 0; *outFirst = 0; *outLast = 0; *outPrevious = 0; *outPhase = 0;
+    std::lock_guard<std::mutex> g(g_sessions.lock);
+    Session *s = lookupSessionLocked(session);
+    if (!s) return 0;
+    cjguiOhosRefreshSurfaceLocked(s);
+    // 与 Windows 同型校验：只有落在当前 surface generation / 坐标生命周期、且相位是
+    // 指针相位、binding 与 sequence 非零的已消费事实才有效；否则回 0（具名拒绝）。
+    if (s->pointerFifoGeneration == 0 || s->pointerFifoBinding == 0 || s->pointerFifoSequence == 0) return 0;
+    if (s->pointerFifoGeneration != s->surfaceGeneration ||
+        s->pointerFifoCoordinate != (s->surfaceResizeVersion + 1)) {
+        return 0;
+    }
+    if (s->pointerFifoPhase != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN &&
+        s->pointerFifoPhase != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_UPDATE &&
+        s->pointerFifoPhase != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_END &&
+        s->pointerFifoPhase != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_CANCEL) {
+        return 0;
+    }
+    *outGeneration = s->pointerFifoGeneration;
+    *outBinding = s->pointerFifoBinding;
+    *outFirst = s->pointerFifoSequence;
+    *outLast = s->pointerFifoSequence;
+    *outPrevious = s->pointerFifoSequence - 1u;
+    *outPhase = s->pointerFifoPhase;
+    return 1;
 }
 
 // ---------------------------------------------------------------------------

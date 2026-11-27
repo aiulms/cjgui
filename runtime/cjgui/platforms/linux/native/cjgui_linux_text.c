@@ -296,7 +296,7 @@ static uint64_t lt_hash_mix(uint64_t h, const void *data, size_t n) {
 // request that happens to carry the same bytes and geometry.
 static uint64_t lt_plain_memo_key(const char *utf8, size_t len, double fontSize,
                                   uint32_t fontWeight, uint32_t fontFamily, double maxWidth,
-                                  uint64_t revision) {
+                                  uint64_t revision, int singleLine) {
     uint64_t h = 1469598103934665603ull;
     uint64_t tag = 0x504c41494e4d454full;  // "PLAINMEMO"
     h = lt_hash_mix(h, &tag, sizeof tag);
@@ -305,6 +305,7 @@ static uint64_t lt_plain_memo_key(const char *utf8, size_t len, double fontSize,
     h = lt_hash_mix(h, &fontWeight, sizeof fontWeight);
     h = lt_hash_mix(h, &fontFamily, sizeof fontFamily);
     h = lt_hash_mix(h, &maxWidth, sizeof maxWidth);
+    h = lt_hash_mix(h, &singleLine, sizeof singleLine);
     h = lt_hash_mix(h, &len, sizeof len);
     if (utf8 && len) h = lt_hash_mix(h, utf8, len);
     return h;
@@ -1422,6 +1423,7 @@ static uint32_t lt_count_quads(CjguiLinuxText *t) {
 // Each glyph carries its own pixel size; each line carries its own box, so a
 // mixed-size run keeps one baseline per line instead of borrowing the base.
 static void lt_emit_quads(CjguiLinuxText *t, double originX, double originY,
+                          const double *visibleX,
                           CjguiLinuxTextQuad *out, uint32_t capacity, uint32_t *out_needed,
                           int *out_atlas_full) {
     const double side = (double)LT_ATLAS_SIDE;
@@ -1438,6 +1440,7 @@ static void lt_emit_quads(CjguiLinuxText *t, double originX, double originY,
             if (cl->hard_break) continue;
             for (uint32_t k = 0; k < cl->glyph_count; k++) {
                 const LtGlyph *g = &t->glyphs[cl->glyph_start + k];
+                double gx = floor(originX + pen + g->x_offset + 0.5);
                 LtSlot s;
                 int rc = lt_slot_get(t, g->face, g->gid, g->size26_6, &s);
                 if (rc == 0) {
@@ -1449,12 +1452,13 @@ static void lt_emit_quads(CjguiLinuxText *t, double originX, double originY,
                     pen += g->advance;
                     continue;
                 }
-                if (s.w > 0 && s.h > 0) {
+                double left = gx + (double)s.bx;
+                if (s.w > 0 && s.h > 0 &&
+                    (!visibleX || (left + (double)s.w > visibleX[0] && left < visibleX[1]))) {
                     if (q < capacity) {
                         CjguiLinuxTextQuad *qd = &out[q];
-                        double gx = floor(originX + pen + g->x_offset + 0.5);
                         double gy = floor(baseline - g->y_offset + 0.5);
-                        qd->x = (float)(gx + (double)s.bx);
+                        qd->x = (float)left;
                         qd->y = (float)(gy - (double)s.by);
                         qd->width = (float)s.w;
                         qd->height = (float)s.h;
@@ -1518,12 +1522,13 @@ static void lt_commit_fallback_log(CjguiLinuxText *t, uint64_t fb_hash, uint32_t
 }
 
 static int lt_prepare(CjguiLinuxText *t, const char *utf8, size_t len, double fontSize,
-                      uint32_t fontWeight, uint32_t fontFamily, double maxWidth, int32_t *out_ps) {
+                      uint32_t fontWeight, uint32_t fontFamily, double maxWidth, int singleLine,
+                      int32_t *out_ps) {
     if (!t) return CJGUI_LINUX_TEXT_INVALID;
     if (!utf8 && len) return CJGUI_LINUX_TEXT_INVALID;
     uint64_t revision = cjgui_linux_font_resource_revision();
     uint64_t key = lt_plain_memo_key(utf8, len, fontSize, fontWeight, fontFamily, maxWidth,
-                                     revision);
+                                     revision, singleLine);
     t->prepare_calls += 1u;
     if (!lt_no_reuse() && t->memo_valid && t->memo_key == key && t->memo_revision == revision) {
         // Same declaration as the previous prepare: a measure→caret→quads run
@@ -1544,10 +1549,23 @@ static int lt_prepare(CjguiLinuxText *t, const char *utf8, size_t len, double fo
 
     uint64_t fb_hash = 0;
     uint32_t fb_count = 0;
-    t->shape_calls += 1u;
-    if (!lt_build(t, t->styles[0].set, t->styles[0].primary, utf8, len, ps, &fb_hash, &fb_count)) {
-        return CJGUI_LINUX_TEXT_SHAPE_FAILED;
+    // Keep source byte offsets for single-line controls that receive line
+    // separators externally. Display these ASCII separators as spaces.
+    char *flat = NULL;
+    if (singleLine && len > 0u &&
+        (memchr(utf8, '\n', len) || memchr(utf8, '\r', len) || memchr(utf8, '\t', len))) {
+        flat = (char *)malloc(len);
+        if (!flat) return CJGUI_LINUX_TEXT_INVALID;
+        memcpy(flat, utf8, len);
+        for (size_t i = 0; i < len; i++) {
+            if (flat[i] == '\n' || flat[i] == '\r' || flat[i] == '\t') flat[i] = ' ';
+        }
     }
+    t->shape_calls += 1u;
+    int built = lt_build(t, t->styles[0].set, t->styles[0].primary, flat ? flat : utf8, len,
+                         ps, &fb_hash, &fb_count);
+    free(flat);
+    if (!built) return CJGUI_LINUX_TEXT_SHAPE_FAILED;
     t->wrap_calls += 1u;
     lt_wrap(t, maxWidth);
     lt_commit_fallback_log(t, fb_hash, fb_count);
@@ -2030,7 +2048,7 @@ int cjgui_linux_text_layout(CjguiLinuxText *text, const char *utf8, size_t len, 
     if (wantQuads && !outQuads) return CJGUI_LINUX_TEXT_INVALID;
 
     int32_t ps = 0;
-    int status = lt_prepare(text, utf8, len, fontSize, fontWeight, fontFamily, maxWidth, &ps);
+    int status = lt_prepare(text, utf8, len, fontSize, fontWeight, fontFamily, maxWidth, 0, &ps);
     if (status != CJGUI_LINUX_TEXT_OK) return status;
 
     double width = 0.0;
@@ -2042,7 +2060,7 @@ int cjgui_linux_text_layout(CjguiLinuxText *text, const char *utf8, size_t len, 
     uint32_t needed = 0;
     int atlas_full = 0;
     if (wantQuads) {
-        lt_emit_quads(text, originX, originY, outQuads, quadCapacity, &needed, &atlas_full);
+        lt_emit_quads(text, originX, originY, NULL, outQuads, quadCapacity, &needed, &atlas_full);
     } else {
         needed = lt_count_quads(text);  // 只测量：不渲染、不写图集
     }
@@ -2057,6 +2075,57 @@ int cjgui_linux_text_layout(CjguiLinuxText *text, const char *utf8, size_t len, 
     if (atlas_full) return CJGUI_LINUX_TEXT_ATLAS_FULL;
     if (wantQuads && needed > quadCapacity) return CJGUI_LINUX_TEXT_BUDGET_EXCEEDED;
     return CJGUI_LINUX_TEXT_OK;
+}
+
+int cjgui_linux_text_single_line_metrics(CjguiLinuxText *text, const char *utf8, size_t len,
+                                         double fontSize, uint32_t weight, uint32_t family,
+                                         size_t caretByte, double *outX, double *outWidth,
+                                         double *outHeight) {
+    int status = lt_prepare(text, utf8, len, fontSize, weight, family, 0.0, 1, NULL);
+    if (status != CJGUI_LINUX_TEXT_OK) return status;
+    double x = 0.0, width = 0.0;
+    for (uint32_t i = 0u; i < text->cluster_count; i++) {
+        const LtCluster *cluster = &text->clusters[i];
+        width += cluster->advance;
+        if ((size_t)cluster->byte_start + cluster->byte_len <= caretByte) x = width;
+    }
+    if (outX) *outX = x;
+    if (outWidth) *outWidth = width;
+    if (outHeight) *outHeight = text->line_count > 0u ? text->lines[0].height
+                                                   : text->layout_line_height;
+    return CJGUI_LINUX_TEXT_OK;
+}
+
+int cjgui_linux_text_single_line_hit(CjguiLinuxText *text, const char *utf8, size_t len,
+                                     double fontSize, uint32_t weight, uint32_t family,
+                                     double x, size_t *outByte) {
+    int status = lt_prepare(text, utf8, len, fontSize, weight, family, 0.0, 1, NULL);
+    if (status != CJGUI_LINUX_TEXT_OK) return status;
+    double left = 0.0;
+    for (uint32_t i = 0u; i < text->cluster_count; i++) {
+        const LtCluster *cluster = &text->clusters[i];
+        if (x < left + cluster->advance * 0.5) {
+            if (outByte) *outByte = cluster->byte_start;
+            return CJGUI_LINUX_TEXT_OK;
+        }
+        left += cluster->advance;
+    }
+    if (outByte) *outByte = len;
+    return CJGUI_LINUX_TEXT_OK;
+}
+
+int cjgui_linux_text_single_line_quads(CjguiLinuxText *text, const char *utf8, size_t len,
+                                       double fontSize, uint32_t weight, uint32_t family,
+                                       double originX, double originY, double visibleLeft,
+                                       double visibleRight, CjguiLinuxTextQuad *quads,
+                                       uint32_t capacity, uint32_t *outCount) {
+    int status = lt_prepare(text, utf8, len, fontSize, weight, family, 0.0, 1, NULL);
+    if (status != CJGUI_LINUX_TEXT_OK) return status;
+    int atlasFull = 0;
+    double visible[2] = { visibleLeft, visibleRight };
+    lt_emit_quads(text, originX, originY, visible, quads, capacity, outCount, &atlasFull);
+    if (atlasFull) return CJGUI_LINUX_TEXT_ATLAS_FULL;
+    return *outCount > capacity ? CJGUI_LINUX_TEXT_BUDGET_EXCEEDED : CJGUI_LINUX_TEXT_OK;
 }
 
 // Line-limited layout: reuse the same shaping/wrapping pass, then lay out only
@@ -2078,7 +2147,7 @@ int cjgui_linux_text_layout_limited(CjguiLinuxText *text, const char *utf8, size
                                        outQuadCount, outWidth, outHeight, outAscent);
     }
     int32_t ps = 0;
-    int status = lt_prepare(text, utf8, len, fontSize, fontWeight, fontFamily, maxWidth, &ps);
+    int status = lt_prepare(text, utf8, len, fontSize, fontWeight, fontFamily, maxWidth, 0, &ps);
     if (status != CJGUI_LINUX_TEXT_OK) return status;
     if (text->line_count <= maxLines) {
         return cjgui_linux_text_layout(text, utf8, len, fontSize, fontWeight, fontFamily, maxWidth,
@@ -2104,7 +2173,7 @@ int cjgui_linux_text_layout_limited(CjguiLinuxText *text, const char *utf8, size
     memcpy(buffer, utf8, prefixLength);
     if (!ellipsis) {
         buffer[prefixLength] = '\0';
-        status = lt_prepare(text, buffer, prefixLength, fontSize, fontWeight, fontFamily, maxWidth, &ps);
+        status = lt_prepare(text, buffer, prefixLength, fontSize, fontWeight, fontFamily, maxWidth, 0, &ps);
         if (status != CJGUI_LINUX_TEXT_OK) {
             free(buffer);
             return status;
@@ -2115,7 +2184,7 @@ int cjgui_linux_text_layout_limited(CjguiLinuxText *text, const char *utf8, size
         for (uint32_t attempt = 0u; attempt < 64u; attempt += 1u) {
             memcpy(buffer + prefixLength, "\xE2\x80\xA6", 3u);
             status = lt_prepare(text, buffer, prefixLength + 3u, fontSize, fontWeight, fontFamily,
-                                maxWidth, &ps);
+                                maxWidth, 0, &ps);
             if (status != CJGUI_LINUX_TEXT_OK) {
                 free(buffer);
                 return status;
@@ -2135,7 +2204,7 @@ int cjgui_linux_text_layout_limited(CjguiLinuxText *text, const char *utf8, size
     uint32_t needed = 0u;
     int atlasFull = 0;
     if (wantQuads) {
-        lt_emit_quads(text, originX, originY, outQuads, quadCapacity, &needed, &atlasFull);
+        lt_emit_quads(text, originX, originY, NULL, outQuads, quadCapacity, &needed, &atlasFull);
     } else {
         needed = lt_count_quads(text);
     }
@@ -2461,7 +2530,7 @@ int cjgui_linux_text_caret_position(CjguiLinuxText *text, const char *utf8, size
                                     double *outLineHeight, uint32_t *outLineIndex,
                                     size_t *outLineStartByte, size_t *outLineEndByte) {
     int32_t ps = 0;
-    int status = lt_prepare(text, utf8, len, fontSize, fontWeight, fontFamily, maxWidth, &ps);
+    int status = lt_prepare(text, utf8, len, fontSize, fontWeight, fontFamily, maxWidth, 0, &ps);
     if (status != CJGUI_LINUX_TEXT_OK) return status;
     (void)ps;
 
@@ -2507,7 +2576,7 @@ int cjgui_linux_text_line_rect(CjguiLinuxText *text, const char *utf8, size_t le
                                uint32_t lineIndex, double *outX, double *outY, double *outWidth,
                                double *outHeight, size_t *outStartByte, size_t *outEndByte) {
     int32_t ps = 0;
-    int status = lt_prepare(text, utf8, len, fontSize, fontWeight, fontFamily, maxWidth, &ps);
+    int status = lt_prepare(text, utf8, len, fontSize, fontWeight, fontFamily, maxWidth, 0, &ps);
     if (status != CJGUI_LINUX_TEXT_OK) return status;
     (void)ps;
 
@@ -2537,7 +2606,7 @@ int cjgui_linux_text_line_count(CjguiLinuxText *text, const char *utf8, size_t l
                                 uint32_t *outLines) {
     if (!outLines) return CJGUI_LINUX_TEXT_INVALID;
     int32_t ps = 0;
-    int status = lt_prepare(text, utf8, len, fontSize, fontWeight, fontFamily, maxWidth, &ps);
+    int status = lt_prepare(text, utf8, len, fontSize, fontWeight, fontFamily, maxWidth, 0, &ps);
     if (status != CJGUI_LINUX_TEXT_OK) return status;
     (void)ps;
     *outLines = text->line_count;

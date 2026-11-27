@@ -48,6 +48,8 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from cjgui_generated_client import (
+    _COMPOSITION_PRESENTATIONS,
+    _composition_multiline_field,
     GeneratedCapabilities,
     GeneratedCandidateState,
     GeneratedCandidateTicket,
@@ -68,6 +70,7 @@ from cjgui_generated_client import (
     GeneratedUiHistoryRefusal,
     GeneratedUiRemoteError,
     GeneratedUiSession,
+    GeneratedUiTargetSession,
     history_state_from_dict,
     IDENTIFIER,
     SharedOperationResponse,
@@ -709,7 +712,6 @@ _COMPOSITION_ROLES = frozenset({"field", "action", "preset", "projection"})
 _COMPOSITION_KINDS = frozenset({
     "vertical", "horizontal", "wrap", "label", "spacer", "split", "element", "children",
 })
-_COMPOSITION_PRESENTATIONS = frozenset({"text", "select", "radio", "segmented"})
 _COMPOSITION_MAX_PARAMETERS = 8
 _COMPOSITION_MAX_ELEMENTS = 24
 _COMPOSITION_MAX_TEMPLATE_NODES = 64
@@ -1191,6 +1193,11 @@ def _validate_composition_model(composition: GeneratedRuntimeComposition, index:
                                          operation_index=index)
             if node.element_key not in element_keys:
                 raise GeneratedEditError("composition_unknown_element", node.element_key,
+                                         operation_index=index)
+            if not node.presentation:
+                raise GeneratedEditError("composition_unknown_presentation",
+                                         f"{node.key}: set presentation=text for the ordinary control, "
+                                         "multiline for a TEXT field, or a declared choice presentation",
                                          operation_index=index)
             if node.presentation == "select" and \
                     next(item.role for item in composition.elements
@@ -2067,6 +2074,33 @@ def _check_candidate_budget(capabilities: GeneratedCapabilities | None,
             f"the candidate is {payload_bytes} bytes; the endpoint allows {budget.bytes}")
 
 
+def _check_multiline_slot_capabilities(compositions: Sequence[GeneratedRuntimeComposition],
+                                       capabilities: GeneratedCapabilities | None) -> None:
+    if capabilities is None:
+        return
+    support = capabilities.support_for("composition_presentation", "multiline")
+    for composition in compositions:
+        elements = {element.key: element for element in composition.elements}
+        unvisited = [composition.template]
+        while unvisited:
+            node = unvisited.pop()
+            unvisited.extend(reversed(node.children))
+            try:
+                field_id = _composition_multiline_field(node, elements)
+            except GeneratedUiError as error:
+                raise GeneratedEditError("composition_multiline_requires_text_field",
+                                         str(error), key=node.key) from None
+            if field_id is None:
+                continue
+            if support is None or support.state != "available":
+                raise GeneratedEditError("composition_multiline_not_advertised",
+                                         "the catalog does not advertise multiline slots", key=node.key)
+            field = capabilities.field(field_id)
+            if field is None or field.editor_kind != "TEXT":
+                raise GeneratedEditError("composition_multiline_requires_text_field",
+                                         f"{field_id} is not a declared TEXT field", key=node.key)
+
+
 def preview_plan(structure: GeneratedStructure, plan: GeneratedEditPlan,
                  capabilities: GeneratedCapabilities | None = None, *,
                  endpoint: GeneratedEndpointIdentity | None = None) -> GeneratedEditPreview:
@@ -2114,6 +2148,7 @@ def preview_plan(structure: GeneratedStructure, plan: GeneratedEditPlan,
     after = _immutable(working)
     expected_compositions, removals, candidate_compositions = _expected_compositions(
         structure.compositions, plan.operations)
+    _check_multiline_slot_capabilities(candidate_compositions, capabilities)
     _check_candidate_budget(capabilities, candidate_compositions)
     runtime_kinds = frozenset({composition.name for composition in structure.compositions} |
                               {composition.name for composition in expected_compositions})
@@ -2389,6 +2424,7 @@ class GeneratedEditOutcome:
                 "endpoint": _endpoint_dict(self.ticket.endpoint),
                 "base_version": self.ticket.base_version,
                 "candidate_version": self.ticket.candidate_version,
+                "target": self.ticket.target,
             },
             "submitted_sha256": self.submitted_sha256,
             "expected_structure_sha256": self.expected_structure_sha256,
@@ -2449,6 +2485,15 @@ def _snapshot_failure(base_version: int, error: BaseException) -> GeneratedEditO
         return GeneratedEditOutcome(
             "endpoint_replaced" if error.code == "endpoint_replaced"
             else "endpoint_unavailable", str(error), base_version, None, phase="snapshot")
+    if isinstance(error, GeneratedUiRemoteError):
+        # A retired target (closed/reopened or rebound owner) is a named
+        # refusal, not a protocol failure: nothing was submitted and the
+        # caller must re-discover the target instead of retrying this plan.
+        if error.code == "unknown_target":
+            return GeneratedEditOutcome("refused", str(error), base_version, None,
+                                        reason=error.code, phase="snapshot")
+        return GeneratedEditOutcome("protocol_error", str(error), base_version, None,
+                                    phase="snapshot")
     if isinstance(error, (ConnectionError, OSError)):
         return GeneratedEditOutcome("endpoint_unavailable", str(error), base_version, None,
                                     phase="snapshot")
@@ -2809,10 +2854,12 @@ SAVED_FORMAT_VERSION = 1
 
 @dataclass(frozen=True)
 class SavedEditPlan:
-    """A versioned, file-safe plan bound to one endpoint and baseline.
+    """A versioned, file-safe plan bound to one endpoint + target + baseline.
 
     The digest is a consistency check, not authorization.  No credential or
-    token is stored: the descriptor remains the caller's endpoint input.
+    token is stored: the descriptor remains the caller's endpoint input. An
+    empty target is the explicit single-target compatibility form; it is
+    refused by a target-bound session.
     """
 
     endpoint: GeneratedEndpointIdentity
@@ -2822,12 +2869,14 @@ class SavedEditPlan:
     preview: Mapping[str, Any]
     expected_structure_sha256: str = ""
     submitted_sha256: str = ""
+    target: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "format": SAVED_PLAN_FORMAT,
             "format_version": SAVED_FORMAT_VERSION,
             "endpoint": _endpoint_dict(self.endpoint),
+            "target": self.target,
             "base_version": self.base_version,
             "base_structure_sha256": self.base_structure_sha256,
             "expected_structure_sha256": self.expected_structure_sha256,
@@ -2848,20 +2897,21 @@ def _json_object(text: str, what: str) -> Mapping[str, Any]:
 
 
 def saved_plan_from_preview(plan: GeneratedEditPlan,
-                            preview: GeneratedEditPreview) -> SavedEditPlan:
+                            preview: GeneratedEditPreview, *,
+                            target: str = "") -> SavedEditPlan:
     if preview.endpoint is None:
         raise GeneratedEditError(
             "missing_endpoint", "a saved plan requires an atomic snapshot endpoint identity")
     return SavedEditPlan(preview.endpoint, preview.base_version,
                          preview.base_structure_sha256, plan, preview.to_dict(),
                          expected_structure_sha256=preview.expected_structure_sha256,
-                         submitted_sha256=preview.submitted_sha256)
+                         submitted_sha256=preview.submitted_sha256, target=target)
 
 
 def _parse_saved_plan(value: Mapping[str, Any]) -> SavedEditPlan:
     required = {"format", "format_version", "endpoint", "base_version",
                 "base_structure_sha256", "plan", "preview"}
-    allowed = required | {"expected_structure_sha256", "submitted_sha256"}
+    allowed = required | {"expected_structure_sha256", "submitted_sha256", "target"}
     _strict_keys(value, allowed, "saved plan")
     _require_keys(value, required, "saved plan")
     if value["format"] != SAVED_PLAN_FORMAT:
@@ -2871,6 +2921,10 @@ def _parse_saved_plan(value: Mapping[str, Any]) -> SavedEditPlan:
         raise GeneratedEditError("invalid_saved_plan",
                                  f"unsupported saved plan version {value['format_version']!r}")
     endpoint = _endpoint_from_json(value["endpoint"], "saved plan")
+    target = value.get("target", "")
+    if not isinstance(target, str) or (target and (len(target) > 160 or any(
+            not (char.isascii() and (char.isalnum() or char in "-_:")) for char in target))):
+        raise GeneratedEditError("invalid_saved_plan", "saved plan.target is not a target token")
     base_version = _strict_int(value["base_version"], "saved plan.base_version")
     if base_version < 0:
         raise GeneratedEditError("invalid_saved_plan", "saved plan.base_version is negative")
@@ -2921,7 +2975,7 @@ def _parse_saved_plan(value: Mapping[str, Any]) -> SavedEditPlan:
                                  "saved plan candidate digest disagrees with preview")
     return SavedEditPlan(endpoint, base_version, digest, plan, preview,
                          expected_structure_sha256=expected_digest,
-                         submitted_sha256=submitted_digest)
+                         submitted_sha256=submitted_digest, target=target)
 
 
 def load_plan_document(text: str) -> tuple[GeneratedEditPlan, SavedEditPlan | None]:
@@ -3015,6 +3069,33 @@ def _verify_saved_plan(saved: SavedEditPlan, snapshot: GeneratedSnapshot,
     return preview
 
 
+def _session_target(session) -> str:
+    return getattr(session, "target", "")
+
+
+def _require_saved_target(session, saved: SavedEditPlan) -> None:
+    """A saved plan never executes against another (or an unnamed) target.
+
+    The legacy single-target form (no target in the plan, plain session) stays
+    valid. A target-bound session requires the plan's target to match exactly;
+    a target plan is refused by a plain multi-target session.
+    """
+    current = _session_target(session)
+    if saved.target:
+        if not current:
+            raise GeneratedEditError(
+                "target_required",
+                f"saved plan is bound to target {saved.target!r}; use a target-bound session")
+        if saved.target != current:
+            raise GeneratedEditError(
+                "target_mismatch",
+                f"saved plan target {saved.target!r}, session target {current!r}")
+    elif current:
+        raise GeneratedEditError(
+            "target_missing",
+            f"session is bound to target {current!r}; the saved plan has no target")
+
+
 def preview_saved_plan(session: GeneratedUiSession, saved: SavedEditPlan,
                        capabilities: GeneratedCapabilities | None = None, *,
                        total_timeout_ms: int | None = None) -> GeneratedEditPreview:
@@ -3026,10 +3107,13 @@ def preview_saved_plan(session: GeneratedUiSession, saved: SavedEditPlan,
     """
     if total_timeout_ms is not None and total_timeout_ms < 0:
         raise ValueError("total_timeout_ms must be >= 0")
+    _require_saved_target(session, saved)
     deadline = None if total_timeout_ms is None \
         else time.monotonic() + total_timeout_ms / 1000.0
     snapshot, failure = _read_snapshot(session, saved.base_version, deadline)
     if failure is not None:
+        if failure.outcome == "refused" and failure.reason != "none":
+            raise GeneratedEditError(failure.reason, failure.detail)
         raise GeneratedEditError(failure.outcome, failure.detail)
     return _verify_saved_plan(saved, snapshot, capabilities)
 
@@ -3046,6 +3130,11 @@ def apply_saved_plan(session: GeneratedUiSession, saved: SavedEditPlan,
     """
     if timeout_ms < 0 or poll_ms <= 0 or (total_timeout_ms is not None and total_timeout_ms < 0):
         raise ValueError("wait bounds are invalid")
+    try:
+        _require_saved_target(session, saved)
+    except GeneratedEditError as error:
+        return GeneratedEditOutcome("refused", error.code, saved.base_version, None,
+                                    reason=error.code, phase="target")
     started = time.monotonic()
     deadline = None if total_timeout_ms is None else started + total_timeout_ms / 1000.0
     snapshot, failure = _read_snapshot(session, saved.base_version, deadline)
@@ -3108,28 +3197,43 @@ class SavedEditReceipt:
     submitted_sha256: str
     base_version: int
     expected_structure_sha256: str = ""
+    target: str = ""
 
 
-def receipt_from_outcome(outcome: GeneratedEditOutcome) -> dict[str, Any] | None:
+def receipt_from_outcome(outcome: GeneratedEditOutcome, *, target: str = "") -> dict[str, Any] | None:
     """A complete ticket plus the exact submitted payload, or None before a ticket.
 
+    The receipt's target comes from the OUTCOME's own ticket identity, so the
+    caller never has to re-guess it after the submit. An explicit `target`
+    argument must agree with that identity: it may only confirm it, never
+    re-label a ticket onto another target. Legacy outcomes whose ticket has no
+    target (endpoint-level submit) keep the caller-supplied label unchanged.
     The endpoint identity is an opaque instance label, not an auth credential;
     no key, bearer token or bearer secret is written.
     """
     if outcome.ticket is None or outcome.preview is None or outcome.preview.document is None:
         return None
+    ticket_target = outcome.ticket.target
+    if target and ticket_target and target != ticket_target:
+        raise GeneratedEditError(
+            "receipt_target_mismatch",
+            f"outcome ticket is bound to target {ticket_target!r}; "
+            f"explicit receipt target {target!r} disagrees")
+    receipt_target = target or ticket_target
     payload = encode_generated_structure_document(outcome.preview.document)
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     return {
         "format": SAVED_RECEIPT_FORMAT,
         "format_version": SAVED_FORMAT_VERSION,
         "endpoint": _endpoint_dict(outcome.ticket.endpoint),
+        "target": receipt_target,
         "ticket": {
             "token": outcome.ticket.token,
             "receipt": outcome.ticket.receipt,
             "endpoint": _endpoint_dict(outcome.ticket.endpoint),
             "base_version": outcome.ticket.base_version,
             "candidate_version": outcome.ticket.candidate_version,
+            "target": ticket_target,
         },
         "base_version": outcome.base_version,
         "submitted_structure": payload,
@@ -3152,7 +3256,7 @@ def receipt_from_outcome(outcome: GeneratedEditOutcome) -> dict[str, Any] | None
 def _parse_receipt(value: Mapping[str, Any]) -> SavedEditReceipt:
     allowed = {"format", "format_version", "endpoint", "ticket", "base_version",
                "submitted_structure", "submitted_sha256", "expected_structure_sha256",
-               "last", "created_at"}
+               "last", "created_at", "target"}
     _strict_keys(value, allowed, "receipt")
     _require_keys(value, {"format", "format_version", "endpoint", "ticket", "base_version",
                           "submitted_structure", "submitted_sha256"}, "receipt")
@@ -3161,10 +3265,14 @@ def _parse_receipt(value: Mapping[str, Any]) -> SavedEditReceipt:
             isinstance(value["format_version"], bool):
         raise GeneratedEditError("invalid_receipt", "receipt format/version is not supported")
     endpoint = _endpoint_from_json(value["endpoint"], "receipt")
+    receipt_target = value.get("target", "")
+    if not isinstance(receipt_target, str):
+        raise GeneratedEditError("invalid_receipt", "receipt.target must be a string")
     ticket = value["ticket"]
     if not isinstance(ticket, Mapping):
         raise GeneratedEditError("invalid_receipt", "receipt.ticket must be an object")
-    _strict_keys(ticket, {"token", "receipt", "endpoint", "base_version", "candidate_version"},
+    _strict_keys(ticket, {"token", "receipt", "endpoint", "base_version", "candidate_version",
+                          "target"},
                  "receipt.ticket")
     _require_keys(ticket, {"token", "receipt", "endpoint", "base_version",
                            "candidate_version"}, "receipt.ticket")
@@ -3177,6 +3285,18 @@ def _parse_receipt(value: Mapping[str, Any]) -> SavedEditReceipt:
     ticket_endpoint = _endpoint_from_json(ticket["endpoint"], "receipt.ticket")
     if ticket_endpoint != endpoint:
         raise GeneratedEditError("invalid_receipt", "receipt ticket endpoint disagrees")
+    # The ticket's own target is part of its identity. Legacy receipts written
+    # before target-bound tickets omit it (absent reads as ""). When present it
+    # must agree with the outer target: a receipt whose inner and outer targets
+    # disagree is corrupt or mislabeled, not a valid attribution.
+    ticket_target = ticket.get("target", "")
+    if not isinstance(ticket_target, str):
+        raise GeneratedEditError("invalid_receipt", "receipt.ticket.target must be a string")
+    if ticket_target and ticket_target != receipt_target:
+        raise GeneratedEditError(
+            "invalid_receipt",
+            f"receipt ticket target {ticket_target!r} disagrees with receipt target "
+            f"{receipt_target!r}")
     base_version = _strict_int(ticket["base_version"], "receipt.ticket.base_version")
     candidate_version = _strict_int(ticket["candidate_version"],
                                     "receipt.ticket.candidate_version")
@@ -3196,8 +3316,9 @@ def _parse_receipt(value: Mapping[str, Any]) -> SavedEditReceipt:
         raise GeneratedEditError("invalid_receipt",
                                  "receipt expected_structure_sha256 is not a sha256 digest")
     return SavedEditReceipt(endpoint, GeneratedCandidateTicket(
-        token, receipt_text, ticket_endpoint, base_version, candidate_version),
-        payload, digest, base_version, expected_structure_sha256=expected)
+        token, receipt_text, ticket_endpoint, base_version, candidate_version,
+        ticket_target),
+        payload, digest, base_version, expected_structure_sha256=expected, target=receipt_target)
 
 
 def load_receipt_document(text: str) -> SavedEditReceipt:
@@ -3405,6 +3526,17 @@ def query_receipt(session: GeneratedUiSession, saved: SavedEditReceipt, *,
         return GeneratedEditQuery(mode, "timeout", "total budget expired before the query",
                                   "UNKNOWN", endpoint=saved.endpoint,
                                   submitted_sha256=saved.submitted_sha256, elapsed_ms=elapsed())
+    current_target = _session_target(session)
+    if saved.target and not current_target:
+        return GeneratedEditQuery(mode, "target_required",
+                                  f"receipt is bound to target {saved.target!r}; use a target-bound session",
+                                  "UNKNOWN", endpoint=saved.endpoint,
+                                  submitted_sha256=saved.submitted_sha256, elapsed_ms=elapsed())
+    if saved.target != current_target:
+        return GeneratedEditQuery(mode, "target_mismatch",
+                                  f"receipt target {saved.target!r}, session target {current_target!r}",
+                                  "UNKNOWN", endpoint=saved.endpoint,
+                                  submitted_sha256=saved.submitted_sha256, elapsed_ms=elapsed())
     if mode == "status":
         try:
             state = session.candidate_state(saved.ticket.token, endpoint=saved.ticket.endpoint,
@@ -3490,12 +3622,18 @@ def initialize_preview(snapshot: GeneratedSnapshot,
                        capabilities: GeneratedCapabilities | None = None) -> GeneratedEditPreview:
     """Preview the FIRST structure of an empty generated region.
 
-    Only a genuinely empty accepted region (v0, no nodes) is initialized; an
-    existing structure is never overwritten implicitly and must be edited by
-    key through a normal plan.
+    A region with no nodes is genuinely empty: initializing it replaces no
+    node. Version alone must NOT be read as content: a host may publish an
+    empty region at a nonzero version (for example the session band base of a
+    freshly adopted empty session), so emptiness is the node payload, never
+    the number. Accepted runtime definitions on an empty snapshot are RETAINED
+    by the initialization preview, and the lossless gate below still refuses
+    content this client did not understand. An existing node structure is
+    never overwritten implicitly and must be edited by key through a normal
+    plan.
     """
     structure = structure_from_snapshot(snapshot)
-    if structure.nodes or structure.version != 0:
+    if structure.nodes:
         raise GeneratedEditError(
             "structure_not_empty",
             f"generated region is not empty (v{structure.version}, "
@@ -3727,6 +3865,7 @@ def _capabilities_dict(capabilities: GeneratedCapabilities) -> dict[str, Any]:
              "arguments": list(action.arguments)}
             for action in capabilities.actions
         ],
+        "action_command_options": [asdict(option) for option in capabilities.action_command_options],
         "fields": [
             {"field_id": field.field_id, "editor_kind": field.editor_kind,
              "resource_id": field.resource_id, "writer": field.writer,
@@ -3840,6 +3979,9 @@ def _capabilities_text(capabilities: GeneratedCapabilities) -> str:
     for action in data["actions"]:
         lines.append("ACTION " + json.dumps(action, ensure_ascii=False, sort_keys=True,
                                             separators=(",", ":")))
+    for option in data["action_command_options"]:
+        lines.append("ACTION_COMMAND_OPTION " + json.dumps(
+            option, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     for resource in data["image_resources"]:
         lines.append("IMAGE " + json.dumps(resource, ensure_ascii=False, sort_keys=True,
                                            separators=(",", ":")))
@@ -3884,6 +4026,9 @@ def run_cli(argv: Sequence[str], *, session_factory=GeneratedUiSession.connect) 
                                             "ui-import", "ui-apply", "ui-history", "ui-undo", "ui-redo"))
     parser.add_argument("input", nargs="?",
                         help="plan/init JSON (or - for stdin) or a saved receipt")
+    parser.add_argument("--target", default="",
+                        help="bind this whole session (snapshot, submit, candidate, cache) "
+                             "to ONE multi-window target token")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--timeout-ms", type=int, default=5_000,
                         help="candidate settlement/query budget (default 5000; total is separate)")
@@ -3933,7 +4078,9 @@ def run_cli(argv: Sequence[str], *, session_factory=GeneratedUiSession.connect) 
 
     try:
         session = session_factory(args.descriptor)
-    except (GeneratedUiError, OSError) as error:
+        if args.target:
+            session = GeneratedUiTargetSession(session, args.target)
+    except (GeneratedUiError, OSError, ValueError) as error:
         print(f"ERROR connect: {error}", file=sys.stderr)
         return EXIT_ENDPOINT
 
@@ -4085,7 +4232,7 @@ def run_cli(argv: Sequence[str], *, session_factory=GeneratedUiSession.connect) 
                                      total_timeout_ms=args.total_timeout_ms)
             _print_outcome(outcome, args.json)
             if args.save_receipt:
-                receipt = receipt_from_outcome(outcome)
+                receipt = receipt_from_outcome(outcome, target=_session_target(session))
                 if receipt is None:
                     print("RECEIPT unavailable: no candidate ticket was allocated",
                           file=sys.stderr)
@@ -4132,7 +4279,7 @@ def run_cli(argv: Sequence[str], *, session_factory=GeneratedUiSession.connect) 
                                      sort_keys=True))
                 if args.save_plan:
                     write_json_file(args.save_plan,
-                                    saved_plan_from_preview(plan, preview).to_dict())
+                                    saved_plan_from_preview(plan, preview, target=_session_target(session)).to_dict())
                     if not args.json:
                         print(f"SAVED_PLAN {args.save_plan}")
                 return EXIT_ACCEPTED
@@ -4147,7 +4294,7 @@ def run_cli(argv: Sequence[str], *, session_factory=GeneratedUiSession.connect) 
             preview = outcome.preview
             if preview is not None and args.save_plan:
                 write_json_file(args.save_plan,
-                                saved_plan_from_preview(plan, preview).to_dict())
+                                saved_plan_from_preview(plan, preview, target=_session_target(session)).to_dict())
                 if not args.json:
                     print(f"SAVED_PLAN {args.save_plan}")
 
@@ -4157,7 +4304,7 @@ def run_cli(argv: Sequence[str], *, session_factory=GeneratedUiSession.connect) 
         if outcome.outcome == "stale":
             print(f"ERROR stale_base_version: {outcome.detail}", file=sys.stderr)
         if args.save_receipt:
-            receipt = receipt_from_outcome(outcome)
+            receipt = receipt_from_outcome(outcome, target=_session_target(session))
             if receipt is None:
                 print("RECEIPT unavailable: no candidate ticket was allocated",
                       file=sys.stderr)

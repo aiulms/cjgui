@@ -310,6 +310,12 @@ public class CjguiOwnerTurnBudget {
 
     public init() {}
 
+    /// Wake the existing owner scheduling wait after a worker has published
+    /// its result. The owning thread still harvests and validates the result.
+    public static func notifyWorkerCompletion(): Unit {
+        cjguiNotifySchedulingWork()
+    }
+
     /// Experimental observation. CPU is separate from the wall/idle budget.
     public func observationThreadCpuNanoseconds(): Int64 {
         return Int64(unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() })
@@ -406,7 +412,8 @@ public class CjguiOwnerTurnBudget {
     public func finishScheduling(): Int64 {
         if (!active || schedulingWaitFinished) { return 0 }
         schedulingWaitFinished = true
-        if (readyContinuation || remainingSchedulingMicroseconds() <= 0) { return 0 }
+        if (readyContinuation || remainingSchedulingMicroseconds() <= 0 ||
+            hasRunnableScenePreparation()) { return 0 }
         let wake = min(schedulingDeadlineNs(), UInt64(max(0, nextSchedulingWakeNs)))
         let idle = schedulingWait(schedulingRevision, wake)
         creditPumpIdle(idle)
@@ -419,20 +426,26 @@ public class CjguiOwnerTurnBudget {
     func finishFrameworkScheduling(maximumIdleWaitMs: UInt32): Int64 {
         if (!active || schedulingWaitFinished) { return 0 }
         schedulingWaitFinished = true
-        // The frozen scheduling revision can already include a completion
-        // delivered during this turn. Consume its retained result next turn;
-        // pending native work remains asleep until its real notification.
-        if (maximumIdleWaitMs == 0u32 || readyContinuation || remainingMicroseconds() <= 0) { return 0 }
-        for (owner in preparedOwners) {
-            // The high-bit source-install holder keeps its existing policy.
-            if (owner < 0x8000000000000000u64 && !internalRendererPreparationOperationWaiting(owner)) { return 0 }
-        }
+        if (maximumIdleWaitMs == 0u32 || readyContinuation || remainingMicroseconds() <= 0 ||
+            hasRunnableScenePreparation()) { return 0 }
         let deadline = if (maximumIdleWaitMs == UInt32.Max) { UInt64.Max }
             else { UInt64(max(0, now())).saturatingAdd(UInt64(maximumIdleWaitMs) * 1000000u64) }
         let wake = min(deadline, UInt64(max(0, nextSchedulingWakeNs)))
         let idle = cjguiWaitIdleSchedulingWork(schedulingRevision, wake)
         creditPumpIdle(idle)
         return max(0, idle) / 1000
+    }
+
+    private func hasRunnableScenePreparation(): Bool {
+        // A completion may precede the frozen scheduling revision. The
+        // retained scene can continue in the next turn without another wake.
+        // High-bit source-install holders keep their separate wait policy.
+        for (owner in preparedOwners) {
+            if (owner < 0x8000000000000000u64 && !internalRendererPreparationOperationWaiting(owner)) {
+                return true
+            }
+        }
+        return false
     }
 
     func hasReadyContinuation(): Bool { return readyContinuation }

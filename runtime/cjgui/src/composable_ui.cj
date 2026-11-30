@@ -4710,12 +4710,15 @@ public class CjguiComposableUiTextStyleRun {
     public let backgroundGreen: Float64
     public let backgroundBlue: Float64
     public let backgroundAlpha: Float64
+    /// Paint a line through these glyphs on renderers that support text decoration.
+    public let strikethrough: Bool
     private let selectionBackgroundOnly: Bool
     private let selectionBackgroundPlatformColor: Bool
 
     public init(start: Int64, end: Int64, fontSize: Float64, fontWeight: Int64, fontFamily: String, red: Float64,
         green: Float64, blue: Float64, alpha: Float64, hasBackground!: Bool = false, backgroundRed!: Float64 = 0.0,
-        backgroundGreen!: Float64 = 0.0, backgroundBlue!: Float64 = 0.0, backgroundAlpha!: Float64 = 1.0) {
+        backgroundGreen!: Float64 = 0.0, backgroundBlue!: Float64 = 0.0, backgroundAlpha!: Float64 = 1.0,
+        strikethrough!: Bool = false) {
         this.start = start
         this.end = end
         this.fontSize = fontSize
@@ -4730,6 +4733,7 @@ public class CjguiComposableUiTextStyleRun {
         this.backgroundGreen = backgroundGreen
         this.backgroundBlue = backgroundBlue
         this.backgroundAlpha = backgroundAlpha
+        this.strikethrough = strikethrough
         this.selectionBackgroundOnly = false
         this.selectionBackgroundPlatformColor = false
     }
@@ -4750,6 +4754,7 @@ public class CjguiComposableUiTextStyleRun {
         this.backgroundGreen = color.green
         this.backgroundBlue = color.blue
         this.backgroundAlpha = color.alpha
+        this.strikethrough = false
         this.selectionBackgroundOnly = true
         this.selectionBackgroundPlatformColor = platformColor
     }
@@ -4789,7 +4794,7 @@ public class CjguiComposableUiTextStyleRun {
             "${this.backgroundRed}:${this.backgroundGreen}:${this.backgroundBlue}:${this.backgroundAlpha}"
         return if (selectionBackgroundOnly) {
             ordinary + if (selectionBackgroundPlatformColor) { ":2" } else { ":1" }
-        } else { ordinary }
+        } else if (this.strikethrough) { ordinary + ":3" } else { ordinary }
     }
 }
 
@@ -5138,7 +5143,10 @@ public class CjguiComposableUiNode {
             0
         }
         this.layerIdValue = layerId
-        this.layerKindValue = if (layerKind == "menu" || layerKind == "popup" || layerKind == "dialog") {
+        // An inline layer takes focus with its accepted tree. Its parent still
+        // lays it out as ordinary content and the surrounding window stays usable.
+        this.layerKindValue = if (layerKind == "menu" || layerKind == "popup" || layerKind == "dialog" ||
+            layerKind == "inline") {
             layerKind
         } else {
             ""
@@ -5201,9 +5209,13 @@ public class CjguiComposableUiNode {
     func layoutViewportOffset(fallback: Int64): Int64 {
         return if (let Some(inputs) <- preparedLayoutInputs) { inputs.viewportOffset } else { fallback }
     }
-    func preparedLayoutInputsMatch(): Bool {
-        if (let Some(inputs) <- preparedLayoutInputs) { if (!inputs.matches()) { return false } }
-        for (child in childNodes) { if (!child.preparedLayoutInputsMatch()) { return false } }
+    func preparedLayoutInputsMatch(admittedViewportOrigins!: ArrayList<CjguiStaticLayoutViewportBasis> = ArrayList()): Bool {
+        if (let Some(inputs) <- preparedLayoutInputs) {
+            if (!inputs.matches(admittedViewportOrigins)) { return false }
+        }
+        for (child in childNodes) {
+            if (!child.preparedLayoutInputsMatch(admittedViewportOrigins: admittedViewportOrigins)) { return false }
+        }
         return true
     }
     func acceptPreparedLayoutInputs(): Unit {

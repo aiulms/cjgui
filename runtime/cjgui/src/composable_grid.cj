@@ -103,7 +103,9 @@ public func cjguiComposableGrid(nodeId: Int64, semanticId: String, spec: CjguiGr
     style: CjguiComposableUiStyle, cellStyle: CjguiComposableUiStyle,
     separatorStyle: CjguiComposableUiStyle, ruleStyle: CjguiComposableUiStyle,
     caretNodeId!: Int64 = -1, caretOffset!: Int64 = -1,
-    caretColor!: CjguiComposableUiColor = CjguiComposableUiColor(0.0, 0.0, 0.0, 0.0)): CjguiComposableUiNode {
+    caretColor!: CjguiComposableUiColor = CjguiComposableUiColor(0.0, 0.0, 0.0, 0.0),
+    cellTextStyleRuns!: (Int64, Int64) -> Array<CjguiComposableUiTextStyleRun> = {_, _ => []},
+    emptyCellPosition!: Bool = false): CjguiComposableUiNode {
     // The grid and its rows must be as wide as the columns actually are: a container
     // measured only from its own content came out 24pt wide, so the header rule (added to
     // the grid) spanned just the first column instead of the table.
@@ -146,7 +148,8 @@ public func cjguiComposableGrid(nodeId: Int64, semanticId: String, spec: CjguiGr
             // keeps every row of a column aligned.
             let cellNodeId = spec.cellNodeId(nodeId, rowIndex, column)
             let cellRuns = ArrayList<CjguiComposableUiTextStyleRun>()
-            var displayCellText = cellText
+            for (run in cellTextStyleRuns(rowIndex, column)) { cellRuns.add(run) }
+            var displayCellText = if (emptyCellPosition && cellText.isEmpty()) { " " } else { cellText }
             if (cellNodeId == caretNodeId && caretOffset >= 0) {
                 // The caret offset is in DISPLAY BYTES (the renderer consumes UTF-8 byte
                 // ranges), so the run must cover the whole character at that offset --

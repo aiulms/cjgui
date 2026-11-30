@@ -1985,6 +1985,28 @@ func initialTextFocusRetainsPreSceneIntentUntilActualInstallReceipt(): Unit {
 }
 
 @Test
+func initialTextFocusRetiresWhenThePreSceneOwnerIsReplaced(): Unit {
+    let original = SelectionAuthorityTestOwner()
+    let incoming = SelectionAuthorityTestOwner()
+    let controller = SourceHandoffController(original.body)
+    let window = sourceHandoffWindow(controller)
+    try {
+        let first = window.bindRangeTextSession(8002, "initial-focus-rebound", original, original,
+            8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+        controller.attach(window, first)
+        @Assert(window.requestInitialOwnedTextFocusRestore(), true)
+        @Assert(window.testInitialTextFocusIntentPending(), true)
+        @Assert(window.pendingSelectionRestoreId(), -1)
+
+        let replacement = window.bindRangeTextSession(8002, "initial-focus-rebound", incoming, incoming,
+            8803, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+        @Assert(replacement.isBound(), true)
+        @Assert(window.testInitialTextFocusIntentPending(), false)
+        @Assert(window.pendingSelectionRestoreId(), -1)
+    } finally { window.close() }
+}
+
+@Test
 func ownerWriteAdmissionRetainsOriginalFirstInstallationBeforeHistoryPublication(): Unit {
     let authority = SelectionAuthorityTestOwner()
     authority.body.data = "ABCDE🙂\n".toArray()

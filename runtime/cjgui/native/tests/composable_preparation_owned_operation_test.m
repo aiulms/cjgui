@@ -206,7 +206,7 @@ int main(void) { @autoreleasepool {
     CHECK(r.state==CJGUI_PREPARATION_OPERATION_COMPLETED && r.status==0 && r.prefix==1 &&
         reopened.composablePreparation.filled.count==1,"single_surviving_wake_serves_only_new_generation");
     cjgui_internal_renderer_preparation_operation_retire(token,97);
-    uint64_t menuValues[32]={2,1};menuValues[16]=1;menuValues[17]=2;
+    uint64_t menuValues[32]={2,8};menuValues[16]=1;menuValues[17]=2;
     CjguiInternalRendererPreparationOperation menu={.kind=CJGUI_PREPARATION_OPERATION_COMMAND_BEGIN,.values32=menuValues};
     r=admitHeld(token,97,&menu,nowNs()+1000000000u);
     CHECK(r.state==CJGUI_PREPARATION_OPERATION_CAPACITY && !r.nonce,
@@ -234,6 +234,38 @@ int main(void) { @autoreleasepool {
         [item.title isEqualToString:@"original-menu-title"] && item.declarationToken==123 &&
         item.targetNodeId==100 && item.targetResourceId==1,
         "menu_strings_identity_and_policy_share_owned_ordered_operation");
+    CjguiInternalRendererPreparedCommandRow commandRows[7]={0};
+    const char *commandStrings[28]={0};
+    char commandNames[7][32];
+    for(uint32_t n=0;n<7;n++) {
+        snprintf(commandNames[n],sizeof(commandNames[n]),"batch-command-%u",n);
+        commandStrings[4*n]=commandNames[n];
+        commandStrings[4*n+1]="Prepared command";
+        commandStrings[4*n+2]="Edit";
+        commandStrings[4*n+3]="";
+        commandRows[n]=(CjguiInternalRendererPreparedCommandRow){
+            .focusScope=42,.declarationToken=200+n,.targetNodeId=300+n,.targetResourceId=-1,
+            .targetNodeKind=CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON,.menuSection=n,
+            .enabled=1,.checked=n%2,.completionPolicy=1,
+        };
+    }
+    uint64_t scenes[32]={0}; scenes[30]=1; scenes[31]=2;
+    menu=(CjguiInternalRendererPreparationOperation){.kind=CJGUI_PREPARATION_OPERATION_COMMAND_BATCH,
+        .firstIndex=1,.count=7,.stringCount=28,.values32=scenes,.strings=commandStrings,.commandRows=commandRows};
+    r=admitHeld(token,97,&menu,nowNs()+1000000000u); nonce=r.nonce;
+    memset(commandRows,0,sizeof(commandRows));
+    memset(commandNames,'x',sizeof(commandNames));
+    r=settle(token,97,nonce,YES);
+    CHECK(r.status==0 && r.prefix==7,"owned_menu_batch_carries_more_than_six_rows");
+    for(uint32_t n=0;n<7;n++) {
+        item=reopened.stagedComposableCommandMenuItems[n+1];
+        NSString *expectedId=[NSString stringWithFormat:@"batch-command-%u",n];
+        CHECK([item.commandId isEqualToString:expectedId] &&
+            item.declarationToken==200+n && item.targetNodeId==300+n && item.targetResourceId==-1 &&
+            item.focusScope==42 && item.menuSection==n && item.checked==(n%2) &&
+            item.enabled && item.completionPolicy==1,
+            "typed_menu_rows_and_strings_survive_async_ownership_in_original_order");
+    }
     CHECK(reopened.composableSceneVersion==1,"staged_menu_does_not_publish_or_invoke_commands");
     gCjguiOwnedPreparationAllocationFailureTest=YES;
     uint64_t allocationWords[32]={1,3,1};

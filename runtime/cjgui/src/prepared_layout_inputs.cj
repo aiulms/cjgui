@@ -154,11 +154,13 @@ class CjguiPreparedListData <: CjguiComposableUiVariableHeightListSource {
         }
         sealed = true
     }
-    func matches(): Bool {
+    func matches(admittedViewportOrigins: ArrayList<CjguiStaticLayoutViewportBasis>): Bool {
         if (let Some(source) <- originalVariable) {
             if (source.itemCount() != count || source.measurementGeneration() != generation) { return false }
         } else if (let Some(source) <- originalFixed) { if (source.itemCount() != count) { return false } }
-        for (row in rows) { if (!row.preparedLayoutInputsMatch()) { return false } }
+        for (row in rows) {
+            if (!row.preparedLayoutInputsMatch(admittedViewportOrigins: admittedViewportOrigins)) { return false }
+        }
         return true
     }
 }
@@ -233,7 +235,7 @@ class CjguiPreparedLayoutInputs {
         list = other.list; fixedSource = other.fixedSource; variableSource = other.variableSource
         viewportIdentity = other.viewportIdentity; viewportGeneration = other.viewportGeneration; viewportOffset = other.viewportOffset
     }
-    func matches(): Bool {
+    func matches(admittedViewportOrigins: ArrayList<CjguiStaticLayoutViewportBasis>): Bool {
         if (let Some(state) <- originalState) {
             if (!state.preparedLayoutBasisMatches(basisState.getOrThrow())) { return false }
         }
@@ -242,9 +244,20 @@ class CjguiPreparedLayoutInputs {
         }
         if (let Some(state) <- original.tabsState) { if (state.activeKey() != tabsKey) { return false } }
         if (let Some(viewport) <- original.scrollViewport) {
-            if (viewport.requestGeneration() != viewportGeneration || viewport.offset() != viewportOffset) { return false }
+            if (viewport.viewStateIdentity() != viewportIdentity) { return false }
+            if (viewport.requestGeneration() != viewportGeneration || viewport.offset() != viewportOffset) {
+                var admitted = false
+                for (origin in admittedViewportOrigins) {
+                    if (origin.viewport.viewStateIdentity() == viewportIdentity &&
+                        origin.generation == viewportGeneration && origin.offset == viewportOffset) {
+                        admitted = true
+                        break
+                    }
+                }
+                if (!admitted) { return false }
+            }
         }
-        if (let Some(data) <- list) { if (!data.matches()) { return false } }
+        if (let Some(data) <- list) { if (!data.matches(admittedViewportOrigins)) { return false } }
         if (let Some(old) <- original.style.gradient) {
             let frozen = frozenStyle.gradient.getOrThrow()
             for (i in 0..old.stops.size) {

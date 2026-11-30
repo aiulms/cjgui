@@ -476,7 +476,9 @@ private class StaticWindowProjection <: CjguiSharedOperationWindowProjectionProv
             3,
             ArrayList<CjguiSharedOperationRelation>([
                 CjguiSharedOperationRelation("window", "actualWindow", "CONTAINS", "control", "allowedControl", resourceIds: ArrayList<Int64>([42])),
-                CjguiSharedOperationRelation("control", "allowedControl", "BINDS", "resource", "resource42", resourceIds: ArrayList<Int64>([42]))
+                CjguiSharedOperationRelation("control", "allowedControl", "BINDS", "resource", "resource42", resourceIds: ArrayList<Int64>([42])),
+                CjguiSharedOperationRelation("control", "allowedControl", "BINDS", "field",
+                    "resource42_note.draft.text", resourceIds: ArrayList<Int64>([42]))
             ]),
             nodes: ArrayList<CjguiSharedOperationWindowNode>([
                 CjguiSharedOperationWindowNode(1, "actualWindow", "window", ArrayList<Int64>()),
@@ -484,7 +486,7 @@ private class StaticWindowProjection <: CjguiSharedOperationWindowProjectionProv
             ]),
             fieldValues: ArrayList<CjguiSharedOperationWindowFieldValue>([
                 CjguiSharedOperationWindowFieldValue(
-                    "allowedControl", 42, "excludedType", "draft", "component_value",
+                    "allowedControl", 42, "note.draft.text", "draft", "component_value",
                     CjguiSharedOperationValue.string("pending")
                 )
             ]),
@@ -703,7 +705,8 @@ func genericTransportAddsOnlyAnActiveProjectionProvidedByTheWindow(): Unit {
     @Assert(response.contains("WINDOW_COLLECTION rule_list"), false)
     @Assert(response.contains("WINDOW_NODE allowedControl 13 control"), true)
     @Assert(response.contains("RELATION window actualWindow CONTAINS control allowedControl"), true)
-    @Assert(response.contains("WINDOW_FIELD_VALUE allowedControl 42 excludedType draft component_value STRING 7 70656E64696E67"), true)
+    @Assert(response.contains("WINDOW_FIELD_VALUE allowedControl 42 note.draft.text draft component_value STRING 7 70656E64696E67"), true)
+    @Assert(response.contains("RELATION control allowedControl BINDS field resource42_note.draft.text"), true)
     @Assert(connection.consumeWindowRefreshRequest(), false)
     let applied = connection.dispatchPayload(applyBackupRulePayload(0, 42, true, 14, "746D70"))
     @Assert(applied.contains("APPLIED true"), true)

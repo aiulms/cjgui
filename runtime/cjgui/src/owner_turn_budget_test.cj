@@ -147,6 +147,29 @@ func testReadyContinuationDoesNotIdleBehindAWorkerWait(): Unit {
 }
 
 @Test
+func testCallerOwnedTurnDoesNotSleepWithRunnableScenePreparation(): Unit {
+    let clock = OwnerBudgetTestClock()
+    let budget = CjguiOwnerTurnBudget()
+    let state = OwnerSchedulingWaitState()
+    budget.testUseClock({ => clock.value })
+    budget.testUseSchedulingWait({ _, _ => state.calls += 1; return 0 })
+    // Retained owner work whose native preparation is no longer pending.
+    let owner = 0x4000000000000000u64
+    @Assert(internalRendererPreparationOperationWaiting(owner), false)
+    @Assert(budget.retainPreparedOwner(owner), true)
+    @Assert(budget.begin(), true)
+    @Assert(budget.finishScheduling(), 0)
+    @Assert(state.calls, 0)
+    budget.end()
+
+    budget.releasePreparedOwner(owner)
+    @Assert(budget.begin(), true)
+    @Assert(budget.finishScheduling(), 0)
+    @Assert(state.calls, 1)
+    budget.end()
+}
+
+@Test
 func testSiblingAnimationsKeepEarliestSchedulingWake(): Unit {
     let clock = OwnerBudgetTestClock()
     let budget = CjguiOwnerTurnBudget()

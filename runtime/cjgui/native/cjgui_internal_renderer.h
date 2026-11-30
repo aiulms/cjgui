@@ -722,7 +722,8 @@ typedef struct CjguiInternalRendererComposableNode {
     uint32_t tabSelected;
     // Platform-neutral accepted semantics. Selected and expanded are separate
     // from focus and paint; bit 0=selected, bit 1=expandable, bit 2=expanded,
-    // bit 3=disabled, bit 4=checked (owner-declared checkable state). A
+    // bit 3=disabled, bit 4=checked (owner-declared checkable state),
+    // bit 5=preserve keyboard focus on pointer capture of a reading slider. A
     // semantic row may be an inert layout node containing
     // a separate actionable child, so disabled cannot be inferred from kind.
     uint32_t semanticRole;
@@ -859,6 +860,7 @@ typedef struct CjguiInternalRendererComposableNode {
     int64_t contentAlignX;
     int64_t contentAlignY;
 } CjguiInternalRendererComposableNode;
+#define CJGUI_INTERNAL_COMPOSABLE_PRESERVE_POINTER_FOCUS 32u
 _Static_assert(offsetof(CjguiInternalRendererComposableNode, pointerControlMinimum) ==
                offsetof(CjguiInternalRendererComposableNode, iconTintAlpha) + 8 &&
                offsetof(CjguiInternalRendererComposableNode, scrollOffset) ==
@@ -1033,6 +1035,7 @@ void cjgui_internal_renderer_publish_owner_consumed_input_provenance(uint64_t se
 // actual producers freeze those tokens and focus before deferred FIFO dispatch.
 // This POD is a pump sideband, never a replacement Event or a new source receipt.
 #define CJGUI_INTERNAL_COMMAND_SOURCE_ABI 2
+#define CJGUI_INTERNAL_COMMAND_SOURCE_DOCUMENT_BINDING_CHANGED 1u
 typedef struct CjguiInternalCommandSource {
     uint64_t originSerial;
     uint64_t sessionGeneration;
@@ -1049,14 +1052,14 @@ typedef struct CjguiInternalCommandSource {
     uint64_t bindingEpoch;
     int64_t ownerVersion;
     uint32_t completionPolicy;
-    uint32_t reservedCompletion;
+    uint32_t retirementReason;
 } CjguiInternalCommandSource;
 CjguiInternalRendererStatus cjgui_internal_renderer_set_composable_command_completion_policy(
     uint64_t session, uint32_t itemIndex, uint32_t completionPolicy);
 CjguiInternalRendererStatus cjgui_internal_renderer_set_composable_command_identity(
     uint64_t session, uint32_t itemIndex, uint64_t declarationToken,
     uint64_t targetNodeId, int64_t targetResourceId, uint32_t targetNodeKind);
-// OK with isValid=0 means the genuine captured origin has since lost continuity.
+// An invalid origin can include a retirement reason verified at consumption.
 CjguiInternalRendererStatus cjgui_internal_renderer_owner_consumed_command_source(
     uint64_t session, CjguiInternalCommandSource *outSource);
 #define CJGUI_INTERNAL_COMMAND_TEXT_CONTEXT_ABI 1
@@ -1074,6 +1077,11 @@ CjguiInternalRendererStatus cjgui_internal_renderer_finish_command_text_context_
 CjguiInternalRendererStatus cjgui_internal_renderer_commit_installed_selection_command_menu(
     uint64_t session, uint64_t transferId, uint64_t generation, uint64_t bindingEpoch,
     int64_t ownerVersion, int64_t ownerSelectionRevision);
+// Private managed declaration equivalence for this stage and exact transfer.
+// Only a successful installed-selection menu commit can consume it.
+CjguiInternalRendererStatus cjgui_internal_renderer_stage_installed_history_continuity(
+    uint64_t session, uint32_t itemIndex, uint64_t transferId, uint64_t previousToken,
+    uint64_t stagedToken);
 #define CJGUI_INTERNAL_OWNER_COMMAND_RECEIPT_ABI 1
 // Exact original FIFO input plus one sealed actual owner result. No presentation ACK.
 CjguiInternalRendererStatus cjgui_internal_renderer_accept_owner_command_receipt(
@@ -1180,9 +1188,34 @@ typedef enum {
     CJGUI_FILE_CHOICE_INVALID_SELECTION = 7,
     CJGUI_FILE_CHOICE_PATH_TOO_LONG = 8,
     CJGUI_FILE_CHOICE_INVALID_SUGGESTED_NAME = 9,
+    CJGUI_FILE_CHOICE_INVALID_INITIAL_DIRECTORY = 10,
 } CjguiInternalFileChoiceStatus;
 
 #define CJGUI_FILE_CHOICE_PATH_CAPACITY 4096u
+// Read or move the actual active owned multiline viewport in logical points.
+// Both entry points require the accepted scene and native text binding.
+uint8_t cjgui_internal_renderer_owned_multiline_viewport(uint64_t session, uint64_t scene,
+    uint64_t node, int64_t resource, uint64_t binding, double *offset, double *extent, double *content);
+uint8_t cjgui_internal_renderer_scroll_owned_multiline_viewport(uint64_t session, uint64_t scene,
+    uint64_t node, int64_t resource, uint64_t binding, double offset);
+// Observe the visible UTF-16 span in the accepted input layout. A nonnegative
+// reveal location scrolls the same viewport first. Neither path selects text.
+uint8_t cjgui_internal_renderer_owned_multiline_source_viewport(uint64_t session, uint64_t scene,
+    uint64_t node, int64_t resource, uint64_t binding, int64_t reveal_utf16,
+    double *offset, int64_t *start_utf16, int64_t *end_utf16);
+// With a supplied bounded string, display a read-only slice over the same
+// owned control. Otherwise observe or scroll the exact existing reading lease.
+uint8_t cjgui_internal_renderer_detached_source_viewport(uint64_t session, uint64_t scene,
+    uint64_t node, int64_t resource, uint64_t binding, uint64_t lease,
+    const uint8_t *utf8, uint64_t byte_count, int64_t reveal_utf16,
+    double *offset, int64_t *start_utf16, int64_t *end_utf16);
+void cjgui_internal_renderer_clear_detached_source_viewport(uint64_t session, uint64_t lease);
+// Reveal the current installed selection in the same viewport. No text, focus,
+// or selection is installed by this operation.
+CjguiInternalRendererStatus cjgui_internal_renderer_reveal_owned_multiline_selection(uint64_t session,
+    uint64_t scene, uint64_t node, int64_t resource, uint64_t binding,
+    uint64_t transfer, uint64_t proxy_generation, uint64_t selection_revision);
+
 CjguiInternalFileChoiceStatus
 cjgui_internal_renderer_begin_file_choice(uint64_t session, uint64_t *out_request);
 // Shares the Open slot. Copies up to 255 UTF-8 bytes of a basename before
@@ -1190,6 +1223,9 @@ cjgui_internal_renderer_begin_file_choice(uint64_t session, uint64_t *out_reques
 CjguiInternalFileChoiceStatus
 cjgui_internal_renderer_begin_save_file_choice(uint64_t session, const char *suggested_name,
                                                uint32_t length, uint64_t *out_request);
+CjguiInternalFileChoiceStatus
+cjgui_internal_renderer_begin_save_file_choice_at(uint64_t session, const char *suggested_name,
+    uint32_t length, const char *directory, uint32_t directory_length, uint64_t *out_request);
 // A selected path is copied as out_length UTF-8 bytes, without a terminator.
 // Terminal states consume this exact request. NONE and PENDING carry no bytes.
 CjguiInternalFileChoiceStatus
@@ -1308,6 +1344,10 @@ enum {
     // reuse and resolve only an explicit cache miss within this same packet.
     CJGUI_PREPARATION_OPERATION_MIXED_NODES = 9,
     CJGUI_PREPARATION_OPERATION_DRAWABLE = 10,
+    // Copies count command rows and four strings per row in order.
+    // values32[30:31] identify the accepted scene and the candidate.
+    CJGUI_PREPARATION_OPERATION_COMMAND_BATCH = 11,
+    CJGUI_PREPARATION_COMMAND_BATCH_CAPACITY = 64,
     CJGUI_PREPARATION_OPERATION_PENDING = 1,
     CJGUI_PREPARATION_OPERATION_COMPLETED = 2,
     CJGUI_PREPARATION_OPERATION_CAPACITY = 3,
@@ -1317,6 +1357,12 @@ enum {
     CJGUI_PREPARATION_STOP_DEADLINE = 2,
     CJGUI_PREPARATION_STOP_FAILED = 3,
 };
+typedef struct CjguiInternalRendererPreparedCommandRow {
+    uint64_t focusScope, declarationToken, targetNodeId;
+    int64_t targetResourceId;
+    uint32_t menuSection, targetNodeKind, completionPolicy;
+    uint32_t enabled, checked, presentationOnly;
+} CjguiInternalRendererPreparedCommandRow;
 typedef struct CjguiInternalRendererPreparationOperation {
     uint32_t kind, firstIndex, count, stringCount;
     const uint64_t *values32;
@@ -1324,6 +1370,7 @@ typedef struct CjguiInternalRendererPreparationOperation {
     const CjguiInternalRendererComposableNode *nodes;
     const CjguiInternalRendererComposableGeometry *geometry;
     const char *const *strings;
+    const CjguiInternalRendererPreparedCommandRow *commandRows;
 } CjguiInternalRendererPreparationOperation;
 typedef struct CjguiInternalRendererPreparationOperationResult {
     uint32_t state, stop;
@@ -2962,6 +3009,17 @@ uint64_t cjgui_internal_renderer_source_install_gated_inputs(uint64_t session);
 // Serialized owner-only source admission; clearing cannot retire a newer id.
 CjguiInternalRendererStatus cjgui_internal_renderer_set_source_install_gate(
     uint64_t session, uint64_t bindingEpoch, uint64_t requestId, uint8_t pending);
+
+// Opt-in scratch input for an installed, temporarily read-only text receiver.
+// The draft is separate from the document and ordinary read-only nodes never opt in.
+// Operations: 0 begin, 1 read, 2 submit, 3 detach, 4 clear after transfer to consumer.
+// Read/detach fill {id, flags (detached/marked/full), length}; text is a UTF-8 byte copy.
+CjguiInternalRendererStatus cjgui_internal_renderer_deferred_text_draft(
+    uint64_t session, uint64_t bindingEpoch, uint32_t operation, uint64_t draftId,
+    uint64_t successorTransfer, uint64_t *metadata, uint8_t *text, uint32_t capacity);
+// Associate a still-focussed opening draft with the actual predecessor of an owner handoff.
+CjguiInternalRendererStatus cjgui_internal_renderer_associate_opening_text_draft(
+    uint64_t session, uint64_t draftId, uint64_t handoffId, int64_t anchor, int64_t focus);
 
 // Private provenance for ordinary, non-composition edits made through the
 // actual installed multiline NSTextView. These records are deliberately

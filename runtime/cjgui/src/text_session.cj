@@ -2557,8 +2557,9 @@ public class CjguiTextSession {
             // 一笔事务已落:caret 由 owner 回执的实际消费范围投影(消费起点 + 插入字节),
             // 不跨过"刚被自己替换"的范围去猜。
             let caretByte = outcome.startByte + cjguiUtf8Length(committed)
-            let _ = this.window.revealByte(caretByte)
-            let changed = this.window.refresh()
+            // A caret beyond the old window already refreshes it during reveal.
+            // Keep that result so setSelection16 clamps against the new mirror.
+            let changed = this.window.revealByte(caretByte) || this.window.refresh()
             if (changed) {
                 this.mirrorRevision += 1
                 this.mirrorUtf16Length = cjguiUtf16Length(this.window.text())

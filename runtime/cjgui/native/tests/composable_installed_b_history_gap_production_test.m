@@ -42,7 +42,7 @@ static void ActualInstalledBHistoryGapFixture(id<MTLDevice> device,BOOL cancel) 
     PreparePlainCandidate(ctx);
     CHECK(CjguiConfigureComposableCommandMenuOnMain(token,2,1)==0 &&
         CjguiSetComposableCommandMenuItemOnMain(token,0,"actual-gap-undo","Undo","Edit",
-            "shortcut:command+z",0,0,1,0)==0,"actual_gap_declared_history_in_B");
+            "shortcut:command+z",0,0,1,0,0)==0,"actual_gap_declared_history_in_B");
     CJGuiInternalComposableSceneNode *target=CjguiCloneComposableSceneNode(ctx,ctx.stagedComposableNodes[2],2,2);
     CjguiInternalRendererComposableNode raw=target.node;raw.nodeId=1013;raw.projectionVersion=2;
     target.node=raw;

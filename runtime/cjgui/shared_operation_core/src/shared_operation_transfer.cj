@@ -4,6 +4,8 @@ import std.sync.*
 
 private const CJGUI_SHARED_OPERATION_TRANSFER_TEXT_FORMAT: String = "text/utf-8"
 private const CJGUI_SHARED_OPERATION_TRANSFER_PNG_FORMAT: String = "image/png"
+public const CJGUI_LOCAL_IMAGE_BATCH_FORMAT: String = "application/vnd.cjgui.local-image-batch"
+public const CJGUI_LOCAL_IMAGE_BATCH_MAX_BYTES: Int64 = 16 * 1024 * 1024
 private const CJGUI_SHARED_OPERATION_TRANSFER_MAXIMUM_BYTES: Int64 = 512 * 1024
 private const CJGUI_SHARED_OPERATION_TRANSFER_MAX_IDENTIFIER_BYTES: Int64 = 128
 private const CJGUI_SHARED_OPERATION_TRANSFER_MAX_IDENTITY_BYTES: Int64 = 256
@@ -93,9 +95,12 @@ public class CjguiSharedOperationTransferFormat {
     }
 
     public func isValid(): Bool {
+        let limit = if (identifier == CJGUI_LOCAL_IMAGE_BATCH_FORMAT && kind == "BINARY") {
+            CJGUI_LOCAL_IMAGE_BATCH_MAX_BYTES
+        } else { CJGUI_SHARED_OPERATION_TRANSFER_MAXIMUM_BYTES }
         if (kind != "UTF8_TEXT" && kind != "STRUCTURED" && kind != "BINARY") { return false }
         if (identifier.size == 0 || identifier.size > CJGUI_SHARED_OPERATION_TRANSFER_MAX_IDENTIFIER_BYTES ||
-            version <= 0 || maximumBytes <= 0 || maximumBytes > CJGUI_SHARED_OPERATION_TRANSFER_MAXIMUM_BYTES) {
+            version <= 0 || maximumBytes <= 0 || maximumBytes > limit) {
             return false
         }
         if (kind == "UTF8_TEXT") {

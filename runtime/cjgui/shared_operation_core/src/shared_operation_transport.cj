@@ -4692,13 +4692,17 @@ public class CjguiSharedOperationExternalConnection {
     }
 
     private func isSafeRelation(relation: CjguiSharedOperationRelation): Bool {
-        return isSafeIdentifier(relation.sourceKind) && isSafeIdentifier(relation.sourceId) && isSafeIdentifier(
-            relation.relation) && isSafeIdentifier(relation.targetKind) && isSafeIdentifier(relation.targetId)
+        // Generated controls may publish dotted field identifiers. Preserve
+        // them in field endpoints without changing the grammar of selectors.
+        return isSafeIdentifier(relation.sourceKind) &&
+            isSafeIdentifier(relation.sourceId, allowFieldDots: relation.sourceKind == "field") &&
+            isSafeIdentifier(relation.relation) && isSafeIdentifier(relation.targetKind) &&
+            isSafeIdentifier(relation.targetId, allowFieldDots: relation.targetKind == "field")
     }
 
     private func isSafeWindowFieldValue(fieldValue: CjguiSharedOperationWindowFieldValue): Bool {
         if (fieldValue.resourceId < 0 || !isSafeIdentifier(fieldValue.nodeSemanticId) ||
-            !isSafeIdentifier(fieldValue.fieldId) || !isSafeIdentifier(fieldValue.displayValueRole) ||
+            !isSafeIdentifier(fieldValue.fieldId, allowFieldDots: true) || !isSafeIdentifier(fieldValue.displayValueRole) ||
             !isSafeIdentifier(fieldValue.valueSource)) {
             return false
         }
@@ -5411,7 +5415,7 @@ private func sharedOperationSafeMotionReference(value: String): Bool {
     return true
 }
 
-private func isSafeIdentifier(value: String): Bool {
+private func isSafeIdentifier(value: String, allowFieldDots!: Bool = false): Bool {
     if (value.size == 0 || value.size > 64 || !value.isAscii()) {
         return false
     }
@@ -5426,7 +5430,7 @@ private func isSafeIdentifier(value: String): Bool {
         // Hyphens are token-safe and are already accepted for capabilities;
         // rejecting them here made a valid live window look like an oversized
         // response instead of publishing its projection.
-        if (!isLetter && !isDigit && byte != b'_' && byte != b'-') {
+        if (!isLetter && !isDigit && byte != b'_' && byte != b'-' && !(allowFieldDots && byte == b'.')) {
             return false
         }
         index += 1

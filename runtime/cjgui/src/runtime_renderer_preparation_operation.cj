@@ -1,5 +1,22 @@
 package cjgui
 
+let CJGUI_OWNED_MIXED_NODE_CAPACITY: Int64 = 32
+let CJGUI_OWNED_COMMAND_BATCH_CAPACITY: Int64 = 64
+
+@C
+struct CjguiPreparedCommandRow {
+    var focusScope: UInt64 = 0u64
+    var declarationToken: UInt64 = 0u64
+    var targetNodeId: UInt64 = 0u64
+    var targetResourceId: Int64 = 0
+    var menuSection: UInt32 = 0u32
+    var targetNodeKind: UInt32 = 0u32
+    var completionPolicy: UInt32 = 0u32
+    var enabled: UInt32 = 0u32
+    var checked: UInt32 = 0u32
+    var presentationOnly: UInt32 = 0u32
+}
+
 // Internal declaration transport. The Cangjie packet keeps its existing
 // cursors; this state owns only the one native request/completion identity.
 class CjguiPreparationOperationState {
@@ -15,6 +32,7 @@ class CjguiPreparationOperationData {
     var nodes: Array<CjguiInternalRendererComposableNode> = []
     var geometry: Array<CjguiInternalRendererComposableGeometry> = []
     var strings: Array<String> = []
+    var commandRows: Array<CjguiPreparedCommandRow> = []
     let values = Array<UInt64>(32, repeat: 0u64)
     let signedValues = Array<Int64>(32, repeat: 0)
     init(kind: UInt32) { this.kind = kind }
@@ -31,6 +49,7 @@ struct CjguiNativePreparationOperation {
     var nodes: CPointer<CjguiInternalRendererComposableNode> = CPointer<CjguiInternalRendererComposableNode>()
     var geometry: CPointer<CjguiInternalRendererComposableGeometry> = CPointer<CjguiInternalRendererComposableGeometry>()
     var strings: CPointer<CString> = CPointer<CString>()
+    var commandRows: CPointer<CjguiPreparedCommandRow> = CPointer<CjguiPreparedCommandRow>()
 }
 
 @C
@@ -90,17 +109,22 @@ func internalRendererStepPreparationOperation(session: UInt64, preparation: UInt
         return result
     }
     if ((data.kind == 2u32 || data.kind == 3u32 || data.kind == 9u32) &&
-        (data.nodes.size <= 0 || data.nodes.size > (if (data.kind == 9u32) { 16 } else { 8 }) ||
+        (data.nodes.size <= 0 || data.nodes.size >
+         (if (data.kind == 9u32) { CJGUI_OWNED_MIXED_NODE_CAPACITY } else { 8 }) ||
          data.geometry.size != data.nodes.size ||
          data.strings.size != data.nodes.size * 9) ||
         (data.kind == 6u32 && data.strings.size != 2) ||
-        (data.kind == 8u32 && data.strings.size != 4)) {
+        (data.kind == 8u32 && data.strings.size != 4) ||
+        (data.kind == 11u32 && (data.commandRows.size <= 0 ||
+            data.commandRows.size > CJGUI_OWNED_COMMAND_BATCH_CAPACITY ||
+            data.strings.size != data.commandRows.size * 4))) {
         result.state = 2u32; result.status = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
         return result
     }
     var raw = CjguiNativePreparationOperation()
     raw.kind = data.kind; raw.firstIndex = data.firstIndex
-    raw.count = UInt32(data.nodes.size); raw.stringCount = UInt32(data.strings.size)
+    raw.count = UInt32(if (data.kind == 11u32) { data.commandRows.size } else { data.nodes.size })
+    raw.stringCount = UInt32(data.strings.size)
     let status = unsafe {
         let nodes = acquireArrayRawData(data.nodes)
         let geometry = acquireArrayRawData(data.geometry)
@@ -114,8 +138,19 @@ func internalRendererStepPreparationOperation(session: UInt64, preparation: UInt
             }
             raw.nodes = nodes.pointer; raw.geometry = geometry.pointer
             raw.values = values.pointer; raw.signedValues = signedValues.pointer; raw.strings = strings
-            cjgui_internal_renderer_preparation_operation_admit(session, preparation, deadline,
-                inout raw, inout result)
+            if (data.kind == 11u32) {
+                let commandRows = acquireArrayRawData(data.commandRows)
+                try {
+                    raw.commandRows = commandRows.pointer
+                    cjgui_internal_renderer_preparation_operation_admit(session, preparation, deadline,
+                        inout raw, inout result)
+                } finally {
+                    releaseArrayRawData(commandRows)
+                }
+            } else {
+                cjgui_internal_renderer_preparation_operation_admit(session, preparation, deadline,
+                    inout raw, inout result)
+            }
         } finally {
             for (i in 0..filled) { LibC.free(strings.read(i)) }
             LibC.free(strings)

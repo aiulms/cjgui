@@ -3484,6 +3484,7 @@ __attribute__((unused)) static void CjguiDropTextCpuScratch(CJGuiInternalMetalVi
 // so the normal NSTextView implementation would incorrectly return the
 // deliberately off-canvas proxy frame.
 @class CjguiButtonKeyInterpretation;
+@class CjguiInstalledRangeState;
 @class CjguiCaretInputSnapshot;
 @class CJGuiInternalComposableInputHost;
 @class CJGuiInternalComposableInputProxy;
@@ -3521,6 +3522,8 @@ __attribute__((unused)) static void CjguiDropTextCpuScratch(CJGuiInternalMetalVi
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 @end
 
+@class CjguiCaretInputSnapshot;
+@class CjguiSourceCompositionCommit;
 @interface CJGuiInternalComposableInputProxy : NSTextView
 @property(nonatomic, strong) CjguiButtonKeyInterpretation *buttonKeyInterpretation;
 - (BOOL)interpretInputEvent:(NSEvent *)event commandSource:(CjguiButtonKeyInterpretation *)source;
@@ -3540,6 +3543,12 @@ __attribute__((unused)) static void CjguiDropTextCpuScratch(CJGuiInternalMetalVi
 @property(nonatomic, assign) BOOL compositionSessionOwned;
 @property(nonatomic, assign) uint64_t compositionSessionId;
 @property(nonatomic, assign) uint64_t compositionSessionEpoch;
+@property(nonatomic, weak) CjguiInstalledRangeState *compositionSourceBasis;
+@property(nonatomic, strong) CjguiCaretInputSnapshot *compositionSourceBefore;
+@property(nonatomic, assign) uint64_t compositionSourceChoiceEpoch;
+@property(nonatomic, weak) CjguiSourceCompositionCommit *compositionPredecessor;
+@property(nonatomic, assign) BOOL compositionSourceMutation;
+@property(nonatomic, assign) NSRange compositionSourceMutationRange;
 // The node identity the composition belongs to, captured when it started: a
 // terminal (or a cancel caused by focus loss) is still addressed to the same
 // node even though the overlay's active identity has already moved on.
@@ -3560,6 +3569,7 @@ static const NSUInteger kCjguiPendingInteractionCapacity = 64;
 static const uint64_t kCjguiOwnerCommandMetadataBytes = 16384;
 @class CJGuiInternalQueuedInteraction;
 @class CjguiOwnerSelectionHandoff;
+@class CjguiOriginalCommandKey;
 static BOOL CjguiOwnerCommandSourceMatches(CJGuiInternalSession *,CJGuiInternalQueuedInteraction *);
 static BOOL CjguiOwnerHandoffContainsReceipt(CjguiOwnerSelectionHandoff *,CjguiOwnerSelectionHandoff *);
 static BOOL CjguiOwnerHandoffPresentationPending(CjguiOwnerSelectionHandoff *);
@@ -3597,7 +3607,7 @@ static BOOL CjguiEnqueueComposableCapturedPointerInteraction(CJGuiInternalSessio
 // names. Returns NO (and raises the queue-full notice) when the intent cannot
 // enter the FIFO, so a terminal can never be reported as delivered when it was
 // dropped.
-static BOOL CjguiEnqueueCompositionPhase(CJGuiInternalSession *session, uint32_t phase,
+static CJGuiInternalQueuedInteraction *CjguiEnqueueCompositionPhase(CJGuiInternalSession *session, uint32_t phase,
                                          uint32_t nodeIndex, NSString *text, NSRange inner,
                                          int64_t replacementStart, int64_t replacementLength,
                                          int64_t markedStart, int64_t markedLength,
@@ -3690,6 +3700,24 @@ static BOOL CjguiBuildAcceptedTextSelectionGeometry(CJGuiInternalSession *ctx,
 @implementation CjguiCaretInputSnapshot
 @end
 
+// One terminal from the native source input client. The FIFO event and its
+// original producer are the only ways to attach this proof to an owner edit.
+@interface CjguiSourceCompositionCommit : NSObject
+@property(nonatomic, weak) CJGuiInternalQueuedInteraction *terminal;
+@property(nonatomic, weak) CjguiOriginalCommandKey *producer;
+@property(nonatomic, weak) CJGuiInternalComposableInputHost *host;
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, weak) CjguiOwnerSelectionHandoff *handoff;
+@property(nonatomic, strong) CjguiCaretInputSnapshot *before;
+@property(nonatomic, copy) NSString *postBody;
+@property(nonatomic) NSRange postSelection;
+@property(nonatomic) uint64_t composition, choiceEpoch, receiptNativeRevision, postNativeRevision, chargedBytes;
+@property(nonatomic) int64_t receiptOwnerRevision;
+@property(nonatomic) BOOL valid, ready;
+@end
+@implementation CjguiSourceCompositionCommit
+@end
+
 // One resident installed input source. This is custody of the existing
 // proxy/basis, not an owner operation, pending selector, or another input FIFO.
 @interface CjguiResidentTextSource : NSObject
@@ -3756,6 +3784,7 @@ static BOOL CjguiBuildAcceptedTextSelectionGeometry(CJGuiInternalSession *ctx,
 @property(nonatomic, assign) uint8_t producerPhaseRecorded;
 @property(nonatomic, assign) uint64_t chargedBytes;
 @property(nonatomic, strong) CjguiCaretInputSnapshot *initialA;
+@property(nonatomic, strong) CjguiSourceCompositionCommit *sourceCompositionCommit;
 // Real install and atomic terminal facts survive capsule/cell retirement.
 @property(nonatomic, strong) CjguiCaretInputSnapshot *installedB;
 @property(nonatomic, assign) BOOL installedBCommitted;
@@ -3948,6 +3977,7 @@ static BOOL CjguiBuildAcceptedTextSelectionGeometry(CJGuiInternalSession *ctx,
 @property(nonatomic, strong) CjguiAfterCaretTextInput *afterCaretTextInput;
 @property(nonatomic, strong) CjguiOriginalCommandKey *originalCommandKey;
 @property(nonatomic, strong) id inputProductionInvocation;
+@property(nonatomic, strong) CjguiSourceCompositionCommit *sourceCompositionCommit;
 @property(nonatomic, strong) CjguiOwnerSelectionHandoff *ownerHandoff;
 @property(nonatomic, strong) CjguiCaretInputSnapshot *caretInputOrigin;
 @property(nonatomic, strong) CjguiCaretInputSnapshot *residentCaretSource;
@@ -4430,7 +4460,7 @@ typedef NS_ENUM(uint8_t,CjguiCommandProducerDomain) {
 
 typedef NS_ENUM(uint8_t,CjguiOriginalKeyDependency) {
     CjguiOriginalKeyCommand=1,CjguiOriginalKeyPointerEnd=2,CjguiOriginalKeyModalExit=3,
-    CjguiOriginalKeyOwnerEdit=4
+    CjguiOriginalKeyOwnerEdit=4,CjguiOriginalKeySourceComposition=5
 };
 // An original, successfully queued Escape owns only an input dependency.
 // Cangjie decides whether the layer exits; the existing modal return owns
@@ -4480,6 +4510,11 @@ typedef NS_ENUM(uint8_t,CjguiOriginalKeyDependency) {
 @property(nonatomic, strong) CjguiCaretInputSnapshot *originalA;
 @property(nonatomic, strong) CjguiCaretInputSnapshot *acquiredAtBegin;
 @property(nonatomic) uint64_t beginInstalledTransfer;
+// A marked run produced while interpreting an original key from this END.
+@property(nonatomic) uint64_t markedCompositionId;
+@property(nonatomic, weak) CjguiCaretInputSnapshot *markedSource;
+@property(nonatomic, weak) CJGuiInternalComposableInputHost *markedHost;
+@property(nonatomic, weak) NSString *markedBase;
 @end
 @implementation CjguiPointerTerminalCustody
 @end
@@ -4517,6 +4552,7 @@ typedef NS_ENUM(uint8_t,CjguiOriginalKeyDependency) {
 @property(nonatomic) BOOL retainedBeforePointerEnd;
 @property(nonatomic, strong) CjguiCaretInputSnapshot *pointerHistorySource;
 @property(nonatomic, strong) CjguiModalExitInput *modalExit;
+@property(nonatomic, strong) CjguiSourceCompositionCommit *sourceCompositionCommit;
 @end
 @implementation CjguiOriginalCommandKey
 @end
@@ -4651,6 +4687,9 @@ typedef NS_ENUM(uint8_t,CjguiOriginalKeyDependency) {
 @property(nonatomic, assign) uint64_t nextCommandOriginSerial;
 @property(nonatomic, assign) CjguiInternalCommandSource pumpedCommandSource;
 @property(nonatomic, strong) CJGuiInternalQueuedInteraction *pumpedCommandInteraction;
+@property(nonatomic, strong) CJGuiInternalQueuedInteraction *pumpedSourceCompositionCommit;
+@property(nonatomic, strong) CjguiSourceCompositionCommit *sourceCompositionContinuation;
+@property(nonatomic) uint64_t sourceCompositionChoiceEpoch;
 @property(nonatomic, strong) CjguiCommandTextContext *commandTextContext;
 // During reversible encoding, producers still see the published A menu/scene.
 @property(nonatomic, strong) NSEvent *commandPreFocusDownEvent;
@@ -6927,7 +6966,15 @@ static void CjguiCancelPointerTerminalCustody(CJGuiInternalSession *ctx,const ch
 static int CjguiRetainOriginalPointerKey(CJGuiInternalSession *ctx,NSEvent *event,CjguiOriginalCommandKey *first);
 static BOOL CjguiPointerOriginalKeyWaitsForB(CJGuiInternalSession *ctx,CjguiOriginalCommandKey *input,CjguiSelectionTransferCapsule *c);
 
-static void CjguiEnrolOriginalKeysAfterProducts(CJGuiInternalSession *ctx,NSArray<CJGuiInternalQueuedInteraction *> *produced);
+static void CjguiEnrolOriginalKeysAfterProducts(CJGuiInternalSession *ctx,
+    NSArray<CJGuiInternalQueuedInteraction *> *produced,CjguiOriginalCommandKey *producer);
+static void CjguiRetireSourceCompositionCommit(CJGuiInternalSession *ctx,
+    CjguiSourceCompositionCommit *commit,const char *reason);
+static BOOL CjguiSourceCompositionPostIsCurrent(CJGuiInternalSession *ctx,CjguiSourceCompositionCommit *commit);
+static BOOL CjguiSourceCompositionTransferMatches(CJGuiInternalSession *ctx,CjguiOwnerSelectionHandoff *h,
+    CjguiSelectionTransferCapsule *c);
+static BOOL CjguiSourceCompositionKeyOwnsActualSource(CJGuiInternalSession *ctx,
+    CjguiOriginalCommandKey *input,CjguiCaretInputSnapshot *source);
 static BOOL CjguiDispatchRetainedOriginalKeyUp(CJGuiInternalSession *ctx,CjguiOriginalCommandKey *input);
 static void CjguiTerminateModalExitInput(CJGuiInternalSession *ctx,const char *reason);
 static int CjguiRetainOriginalModalKey(CJGuiInternalSession *ctx,NSEvent *event);
@@ -6943,6 +6990,8 @@ static BOOL CjguiCompletedOriginalPointerSourceIsCurrent(CJGuiInternalSession *c
 static BOOL CjguiFrozenCaretSourceMatchesActual(CJGuiInternalSession *ctx,
     CjguiCaretInputSnapshot *snapshot);
 static BOOL CjguiCaretSnapshotMatchesActual(CJGuiInternalSession *ctx,
+    CjguiCaretInputSnapshot *snapshot);
+static BOOL CjguiCaretSnapshotAuthorityMatchesActual(CJGuiInternalSession *ctx,
     CjguiCaretInputSnapshot *snapshot);
 static void CjguiTraceOwnerHandoffProducerIdentity(CJGuiInternalSession *ctx,
     CjguiOwnerSelectionHandoff *h,CjguiCaretInputSnapshot *actual);
@@ -8381,18 +8430,18 @@ static void CjguiSealPhysicalPressPrefix(CJGuiInternalSession *ctx, NSUInteger f
     }
 }
 
-static BOOL CjguiEnqueueCompositionPhase(CJGuiInternalSession *session, uint32_t phase,
+static CJGuiInternalQueuedInteraction *CjguiEnqueueCompositionPhase(CJGuiInternalSession *session, uint32_t phase,
                                          uint32_t nodeIndex, NSString *text, NSRange inner,
                                          int64_t replacementStart, int64_t replacementLength,
                                          int64_t markedStart, int64_t markedLength,
                                          uint64_t compositionId, uint64_t bindingEpoch) {
-    if (!session || session.destroyed) return NO;
+    if (!session || session.destroyed) return nil;
     if (CjguiPendingInteractionOccupancy(session) >= kCjguiPendingInteractionCapacity) {
         // A dropped terminal is never treated as delivered: the same notice the
         // ordinary path raises tells the owner the edit did not reach it.
         session.pendingInputQueueFullNotice = YES;
         CjguiOwnerPumpTicketNoteWork(session);
-        return NO;
+        return nil;
     }
     CJGuiInternalQueuedInteraction *interaction =
         [[CJGuiInternalQueuedInteraction alloc] initWithKind:
@@ -8408,7 +8457,7 @@ static BOOL CjguiEnqueueCompositionPhase(CJGuiInternalSession *session, uint32_t
     if (!interaction) {
         session.pendingInputQueueFullNotice = YES;
         CjguiOwnerPumpTicketNoteWork(session);
-        return NO;
+        return nil;
     }
     interaction.modifierFlags = 0;
     interaction.compositionPhase = phase;
@@ -8428,7 +8477,7 @@ static BOOL CjguiEnqueueCompositionPhase(CJGuiInternalSession *session, uint32_t
     session.testComposableMaxPendingInteractionCount = (uint32_t)MIN(
         UINT32_MAX, MAX((NSUInteger)session.testComposableMaxPendingInteractionCount, session.pendingInteractions.count));
 #endif
-    return YES;
+    return interaction;
 }
 
 // Bodies live after the overlay/scene-node interfaces; these forward
@@ -20725,14 +20774,15 @@ static void CjguiWithInputProduction(CJGuiInternalSession *ctx,void (^callback)(
     ctx.callbackProductionInvocation=ctx.materializationInvocation;
     @try { callback(); } @finally {ctx.callbackProductionInvocation=previous;}
 }
-static NSUInteger CjguiMoveInputProductionToHead(CJGuiInternalSession *ctx,id invocation) {
+static NSUInteger CjguiMoveInputProductionToHead(CJGuiInternalSession *ctx,id invocation,
+    CjguiOriginalCommandKey *producer) {
     NSMutableArray<CJGuiInternalQueuedInteraction *> *produced=[NSMutableArray new];
     for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions)
         if(invocation && q.inputProductionInvocation==invocation)[produced addObject:q];
     [ctx.pendingInteractions removeObjectsInArray:produced];
     if(produced.count)[ctx.pendingInteractions insertObjects:produced
         atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,produced.count)]];
-    CjguiEnrolOriginalKeysAfterProducts(ctx,produced);
+    CjguiEnrolOriginalKeysAfterProducts(ctx,produced,producer);
     return produced.count;
 }
 
@@ -21339,7 +21389,7 @@ static void CjguiMarkInstalledRangeSourceParked(CJGuiInternalSession *ctx, BOOL 
     if (ctx.composableSceneOverlay) ctx.composableSceneOverlay.sourceInputParked = parked;
 }
 
-static BOOL CjguiInstalledRangeBasisMatchesActual(CJGuiInternalSession *ctx,
+static BOOL CjguiInstalledRangeBasisIdentityMatchesActual(CJGuiInternalSession *ctx,
     CJGuiInternalComposableSceneOverlay *overlay) {
     CjguiInstalledRangeState *basis = ctx.installedRangeBasis;
     return ctx && !ctx.destroyed && overlay && basis && basis.active && !basis.chainClosed && basis.proxy &&
@@ -21353,8 +21403,13 @@ static BOOL CjguiInstalledRangeBasisMatchesActual(CJGuiInternalSession *ctx,
         overlay.activeNodeId == basis.candidate.nodeId && overlay.activeNodeResourceId == basis.candidate.resourceId &&
         (overlay.activeNodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT ||
          (basis.selectionTransferId && overlay.activeNodeKind == basis.proxyNodeKind)) &&
-        CjguiInputProxyIsFirstResponder(overlay) && !overlay.inputProxy.hasMarkedText &&
-        !overlay.compositionTerminalInFlight;
+        CjguiInputProxyIsFirstResponder(overlay);
+}
+
+static BOOL CjguiInstalledRangeBasisMatchesActual(CJGuiInternalSession *ctx,
+    CJGuiInternalComposableSceneOverlay *overlay) {
+    return CjguiInstalledRangeBasisIdentityMatchesActual(ctx,overlay) &&
+        !overlay.inputProxy.hasMarkedText && !overlay.compositionTerminalInFlight;
 }
 
 static BOOL CjguiAdmittedRangeTailOwnsPointerSource(CJGuiInternalSession *ctx,
@@ -21741,6 +21796,8 @@ static BOOL CjguiOriginalCommandSnapshotsEqual(CjguiCaretInputSnapshot *a,CjguiC
 }
 
 static BOOL CjguiSameOriginalKeyRoot(CjguiOriginalCommandKey *a,CjguiOriginalCommandKey *b) {
+    if(a.dependency==CjguiOriginalKeySourceComposition || b.dependency==CjguiOriginalKeySourceComposition)
+        return a.sourceCompositionCommit && a.sourceCompositionCommit==b.sourceCompositionCommit;
     if(a.dependency==CjguiOriginalKeyOwnerEdit || b.dependency==CjguiOriginalKeyOwnerEdit)
         return a.dependency==b.dependency && a.handoff && a.handoff==b.handoff;
     if(a.dependency==CjguiOriginalKeyPointerEnd || b.dependency==CjguiOriginalKeyPointerEnd)
@@ -21752,8 +21809,32 @@ static BOOL CjguiSameOriginalKeyRoot(CjguiOriginalCommandKey *a,CjguiOriginalCom
         a.origin.originSerial==b.origin.originSerial && a.origin.declarationToken==b.origin.declarationToken &&
         a.domain==b.domain && a.actionSequence==b.actionSequence && a.branch==b.branch;
 }
-static void CjguiEnrolOriginalKeysAfterProducts(CJGuiInternalSession *ctx,NSArray<CJGuiInternalQueuedInteraction *> *produced) {
+static void CjguiAssignSourceCompositionKey(CjguiOriginalCommandKey *input,CjguiSourceCompositionCommit *commit) {
+    input.dependency=CjguiOriginalKeySourceComposition;
+    input.pointerTerminal=nil;input.pointerHistorySource=nil;input.publicationB=nil;
+    input.originalA=commit.before;input.sourceCompositionCommit=commit;
+    input.handoff=commit.handoff;input.branch=commit.handoff.branch;
+    input.completedHandoff=nil;input.completedB=nil;
+}
+
+static void CjguiEnrolOriginalKeysAfterProducts(CJGuiInternalSession *ctx,
+    NSArray<CJGuiInternalQueuedInteraction *> *produced,CjguiOriginalCommandKey *original) {
     for(CJGuiInternalQueuedInteraction *q in produced) {
+        CjguiSourceCompositionCommit *commit=q.sourceCompositionCommit;
+        if (commit && commit.valid && original && original.phase==1 && commit.producer==original &&
+            commit==ctx.sourceCompositionContinuation && commit.terminal==q) {
+            NSUInteger next=produced.count;
+            while(next<ctx.pendingInteractions.count) {
+                CjguiOriginalCommandKey *input=ctx.pendingInteractions[next++].originalCommandKey;
+                if(!input || input.phase!=0 || input.refusalReason || input.declaration ||
+                    input.waitingRange || input.waitingHandoff)break;
+                if(input.sourceCompositionCommit==commit)continue;
+                if(!CjguiSameOriginalKeyRoot(input,original))break;
+                CjguiAssignSourceCompositionKey(input,commit);
+            }
+            if(original.sourceCompositionCommit)
+                CjguiRetireSourceCompositionCommit(ctx,original.sourceCompositionCommit,"source_composition_prefix_advanced");
+        }
         CjguiInstalledRangeIntentState *state=q.installedRangeIntent;
         CjguiOriginalCommandKey *producer=state.custodyProducer;
         if(!producer || !state.custodySource || producer.phase!=1 || state.caretInputBranch!=producer.branch)continue;
@@ -21791,6 +21872,8 @@ static BOOL CjguiOriginalKeyHasRangeHop(CJGuiInternalSession *ctx,CjguiOriginalC
 }
 
 static BOOL CjguiOriginalCommandDeclarationLive(CJGuiInternalSession *ctx,CjguiOriginalCommandKey *input) {
+    if (input.dependency==CjguiOriginalKeySourceComposition)
+        return !input.declaration && input.sourceCompositionCommit.valid;
     if (input.dependency==CjguiOriginalKeyPointerEnd) {
         if (!input.pointerTerminal || input.pointerTerminal.refusalReason) return NO;
         if (!input.declaration) return YES;
@@ -21812,7 +21895,8 @@ static BOOL CjguiOriginalCommandDeclarationLive(CJGuiInternalSession *ctx,CjguiO
 
 static void CjguiCertifyOriginalCommandDeclarationAtB(CJGuiInternalSession *ctx,
     CjguiOriginalCommandKey *input,CjguiCaretInputSnapshot *actual) {
-    if(input.dependency==CjguiOriginalKeyPointerEnd && !input.declaration) {input.publicationB=actual;return;}
+    if((input.dependency==CjguiOriginalKeyPointerEnd || input.dependency==CjguiOriginalKeySourceComposition) &&
+        !input.declaration) {input.publicationB=actual;return;}
     if(input.dependency==CjguiOriginalKeyOwnerEdit && !input.declaration) {input.publicationB=actual;return;}
     input.declarationAtCompletedB=0;
     if(!actual || ctx.composableCommandMenuVersion!=actual.candidate.installedSceneVersion)return;
@@ -21827,27 +21911,117 @@ static void CjguiCertifyOriginalCommandDeclarationAtB(CJGuiInternalSession *ctx,
     input.refusalReason=@"original_declaration_absent_at_actual_B";
 }
 
-static BOOL CjguiCompletedOriginalPointerSourceIsCurrent(CJGuiInternalSession *ctx,CjguiOriginalCommandKey *input,
-    NSEvent *event,CjguiOwnerSelectionHandoff *handoff,CjguiCaretInputSnapshot *source) {
+static BOOL CjguiCompletedOriginalPointerOwnsSource(CJGuiInternalSession *ctx,CjguiOriginalCommandKey *input,
+    CjguiCaretInputSnapshot *source) {
     CjguiPointerTerminalCustody *terminal=input.pointerTerminal;
-    return ctx && input && terminal==ctx.pointerTerminalCustody && terminal.completed &&
-        !terminal.refusalReason && input.phase==1 && ctx.interpretingOriginalCommandKey==input &&
-        input.event==event && event.window==ctx.window && input.window==ctx.window &&
+    return ctx && input.dependency==CjguiOriginalKeyPointerEnd && terminal==ctx.pointerTerminalCustody &&
+        terminal.completed && !terminal.refusalReason && input.event.window==ctx.window && input.window==ctx.window &&
         terminal.window==ctx.window && NSApp.keyWindow==ctx.window &&
         terminal.generation==ctx.sessionGeneration && input.origin.sessionGeneration==ctx.sessionGeneration &&
         !ctx.destroyed && !input.waitingHandoff &&
         input.completedB && (input.completedHandoff ? (input.completedHandoff.completed &&
-            input.completedHandoff.installedBCommitted && input.completedB==input.completedHandoff.installedB &&
-            handoff==input.completedHandoff) : input.completedB==terminal.actualB) &&
+            input.completedHandoff.installedBCommitted && input.completedB==input.completedHandoff.installedB) :
+            input.completedB==terminal.actualB) &&
         input.branch==terminal.branch && input.branch.valid && ctx.caretInputBranch==input.branch &&
         input.originalA==input.branch.origin && source==input.branch.result &&
-        CjguiInputProxyIsFirstResponder(ctx.composableSceneOverlay) && CjguiCaretSnapshotMatchesActual(ctx,source);
+        CjguiInputProxyIsFirstResponder(ctx.composableSceneOverlay);
+}
+
+static BOOL CjguiOriginalMarkedSpanMatches(CJGuiInternalComposableInputProxy *proxy,CjguiCaretInputSnapshot *source) {
+    NSRange baseSelection=proxy.compositionBaseSelection;
+    NSRange marked=proxy.markedRange, selected=proxy.selectedRange;
+    NSString *base=proxy.compositionBaseString, *live=proxy.string;
+    if (!NSEqualRanges(baseSelection,source.selection) || NSMaxRange(baseSelection)>base.length ||
+        marked.location!=baseSelection.location || NSMaxRange(marked)>live.length ||
+        selected.location<marked.location || NSMaxRange(selected)>NSMaxRange(marked) ||
+        live.length-NSMaxRange(marked)!=base.length-NSMaxRange(baseSelection)) return NO;
+    NSRange prefix=NSMakeRange(0,marked.location);
+    NSRange suffix=NSMakeRange(NSMaxRange(marked),live.length-NSMaxRange(marked));
+    return [live compare:[base substringWithRange:prefix] options:NSLiteralSearch range:prefix]==NSOrderedSame &&
+        [live compare:[base substringFromIndex:NSMaxRange(baseSelection)]
+            options:NSLiteralSearch range:suffix]==NSOrderedSame;
+}
+
+static BOOL CjguiOriginalPointerMarkedSourceIsCurrent(CJGuiInternalSession *ctx,CjguiOriginalCommandKey *input,
+    CjguiCaretInputSnapshot *source) {
+    CjguiPointerTerminalCustody *terminal=input.pointerTerminal;
+    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+    CJGuiInternalComposableInputProxy *proxy=(CJGuiInternalComposableInputProxy *)o.inputProxy;
+    NSEvent *event=input.event;
+    if (!terminal.markedCompositionId || terminal.markedSource!=source || terminal.markedHost!=o.inputHost ||
+        !terminal.markedBase || terminal.markedBase!=proxy.compositionBaseString || input.declaration ||
+        (event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption)) ||
+        (event.type!=NSEventTypeKeyUp &&
+         (event.type!=NSEventTypeKeyDown || (!CjguiEventCanProduceOrdinaryTextRange(event) &&
+           !CjguiPlainCaretArrowIntent(event) && event.keyCode!=53))) ||
+        !proxy.hasMarkedText || !proxy.compositionSessionOwned || o.compositionTerminalInFlight ||
+        proxy.compositionSessionId!=terminal.markedCompositionId ||
+        proxy.compositionSessionEpoch!=source.candidate.bindingEpoch ||
+        proxy.compositionSessionNodeId!=source.candidate.nodeId ||
+        proxy.compositionSessionResourceId!=source.candidate.resourceId ||
+        proxy.compositionSessionNodeKind!=source.nodeKind ||
+        !CjguiCompletedOriginalPointerOwnsSource(ctx,input,source) ||
+        !CjguiCaretSnapshotAuthorityMatchesActual(ctx,source)) return NO;
+    return CjguiOriginalMarkedSpanMatches(proxy,source);
+}
+
+static BOOL CjguiSourceCompositionKeyOwnsActualSource(CJGuiInternalSession *ctx,
+    CjguiOriginalCommandKey *input,CjguiCaretInputSnapshot *source) {
+    CjguiSourceCompositionCommit *commit=input.sourceCompositionCommit;
+    return commit.valid && commit.ready && commit==ctx.sourceCompositionContinuation &&
+        commit.choiceEpoch==ctx.sourceCompositionChoiceEpoch && !ctx.destroyed && !ctx.closeRequested &&
+        input.origin.sessionGeneration==ctx.sessionGeneration && commit.window==ctx.window &&
+        input.window==ctx.window && input.event.window==ctx.window && ctx.window.isKeyWindow &&
+        commit.host==ctx.composableSceneOverlay.inputHost && CjguiInputProxyIsFirstResponder(ctx.composableSceneOverlay) &&
+        input.branch.valid && ctx.caretInputBranch==input.branch && source && input.branch.result==source &&
+        input.completedB && !input.waitingHandoff &&
+        (input.completedHandoff ? (input.completedHandoff.completed && input.completedHandoff.installedBCommitted &&
+            input.completedB==input.completedHandoff.installedB) : !commit.handoff) &&
+        source.candidate.bindingEpoch==ctx.ownedTextSessionBindingEpoch;
+}
+
+static BOOL CjguiOriginalSourceCompositionIsMarked(CJGuiInternalSession *ctx,
+    CjguiOriginalCommandKey *input,CjguiCaretInputSnapshot *source) {
+    CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
+    CJGuiInternalComposableInputProxy *proxy=(id)overlay.inputProxy;
+    NSRange marked=proxy.markedRange, selected=proxy.selectedRange;
+    // This proxy captured the actual, unmarked source before its first
+    // mutation. Recheck its authority and live marked range, not a copy of
+    // the source text on every continuation key.
+    return proxy.compositionPredecessor==input.sourceCompositionCommit &&
+        proxy.compositionSourceBefore==source && proxy.hasMarkedText && proxy.compositionSessionOwned &&
+        !overlay.compositionTerminalInFlight && proxy.compositionSourceBasis==ctx.installedRangeBasis &&
+        proxy.compositionSourceChoiceEpoch==ctx.sourceCompositionChoiceEpoch &&
+        proxy.compositionSessionEpoch==source.candidate.bindingEpoch &&
+        CjguiCaretSnapshotAuthorityMatchesActual(ctx,source) &&
+        marked.location==source.selection.location && selected.location>=marked.location &&
+        NSMaxRange(selected)<=NSMaxRange(marked);
+}
+
+static BOOL CjguiOriginalKeyMatchesCurrentSource(CJGuiInternalSession *ctx,CjguiOriginalCommandKey *input,
+    CjguiCaretInputSnapshot *source) {
+    if (input.dependency==CjguiOriginalKeySourceComposition)
+        return CjguiSourceCompositionKeyOwnsActualSource(ctx,input,source) &&
+            (CjguiCaretSnapshotMatchesActual(ctx,source) || CjguiOriginalSourceCompositionIsMarked(ctx,input,source));
+    return CjguiCaretSnapshotMatchesActual(ctx,source) ||
+        CjguiOriginalPointerMarkedSourceIsCurrent(ctx,input,source);
+}
+
+static BOOL CjguiCompletedOriginalPointerSourceIsCurrent(CJGuiInternalSession *ctx,CjguiOriginalCommandKey *input,
+    NSEvent *event,CjguiOwnerSelectionHandoff *handoff,CjguiCaretInputSnapshot *source) {
+    return input.phase==1 && ctx.interpretingOriginalCommandKey==input && input.event==event &&
+        (!input.completedHandoff || handoff==input.completedHandoff) &&
+        CjguiCompletedOriginalPointerOwnsSource(ctx,input,source) &&
+        CjguiOriginalKeyMatchesCurrentSource(ctx,input,source);
 }
 
 static BOOL CjguiCompletedOriginalCommandKeySourceIsCurrent(CJGuiInternalSession *ctx,CjguiButtonKeyInterpretation *scope) {
     CjguiOriginalCommandKey *input=scope.completedOriginalKey;
     if(input.dependency==CjguiOriginalKeyPointerEnd)
         return CjguiCompletedOriginalPointerSourceIsCurrent(ctx,input,scope.event,scope.handoff,scope.source);
+    if(input.dependency==CjguiOriginalKeySourceComposition)
+        return input.phase==1 && ctx.interpretingOriginalCommandKey==input && scope.event==input.event &&
+            CjguiOriginalKeyMatchesCurrentSource(ctx,input,scope.source);
     return ctx && input && ctx.interpretingOriginalCommandKey==input && input.phase==1 &&
         scope.event==input.event && scope.window==ctx.window && scope.event.window==ctx.window &&
         NSApp.keyWindow==ctx.window && CjguiInputProxyIsFirstResponder(ctx.composableSceneOverlay) &&
@@ -21870,6 +22044,8 @@ static void CjguiCancelOriginalCommandKeys(CJGuiInternalSession *ctx,
     if(!command) {
         CjguiTerminateModalExitInput(ctx,reason);
         CjguiCancelPointerTerminalCustody(ctx,reason);
+        ctx.sourceCompositionChoiceEpoch++;
+        CjguiRetireSourceCompositionCommit(ctx,ctx.sourceCompositionContinuation,reason);
     }
     BOOL changed=NO;
     for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions) {
@@ -22003,6 +22179,11 @@ static BOOL CjguiOriginalKeyWaitsForB(CJGuiInternalSession *ctx,
             NSEqualRanges(c.bSelection,NSMakeRange(w[7],w[8]-w[7])) && [c.bBody isEqualToString:fact.body];
     }
     CjguiOwnerSelectionHandoff *h=input.handoff;
+    if(input.dependency==CjguiOriginalKeySourceComposition && !input.completedB)
+        return input.phase==0 && !input.refusalReason && input.sourceCompositionCommit==h.sourceCompositionCommit &&
+            input.sourceCompositionCommit==ctx.sourceCompositionContinuation &&
+            input.branch==h.branch && c.ownerHandoff==h && h.transferId==c.transferId &&
+            CjguiSourceCompositionTransferMatches(ctx,h,c);
     if(input.dependency==CjguiOriginalKeyPointerEnd && !input.completedB)
         return CjguiPointerOriginalKeyWaitsForB(ctx,input,c);
     if(input.waitingHandoff) {
@@ -22379,6 +22560,82 @@ static int CjguiRetainOwnerEditKey(CJGuiInternalSession *ctx,NSEvent *event,Cjgu
 }
 
 // Result: 0=not this mechanism, 1=held original event, -1=explicit zero-write refusal.
+static void CjguiRetireSourceCompositionCommit(CJGuiInternalSession *ctx,
+    CjguiSourceCompositionCommit *commit,const char *reason) {
+    if(!commit.valid)return;
+    commit.valid=NO;
+    if(ctx.sourceCompositionContinuation==commit)ctx.sourceCompositionContinuation=nil;
+    if(ctx.pumpedSourceCompositionCommit.sourceCompositionCommit==commit)
+        ctx.pumpedSourceCompositionCommit=nil;
+    NSCAssert(ctx.retainedAfterCaretInputBytes>=commit.chargedBytes,@"source composition charge ownership");
+    ctx.retainedAfterCaretInputBytes-=commit.chargedBytes;
+    commit.chargedBytes=0;commit.before=nil;commit.postBody=nil;
+    for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions) {
+        CjguiOriginalCommandKey *key=q.originalCommandKey;
+        if(key && key.sourceCompositionCommit==commit) {
+            if(!key.refusalReason) key.refusalReason=@(reason ?: "source_composition_retired");
+            key.originalA=nil;
+        }
+    }
+    if (reason && getenv("CJGUI_KEY_ENTRY_TRACE"))
+        fprintf(stderr,"CJGUI_SOURCE_COMPOSITION_CUSTODY phase=retired id=%llu reason=%s mono_ns=%llu\n",
+            (unsigned long long)commit.composition,reason,(unsigned long long)CjguiOwnerTraceNanoseconds());
+    if (commit.handoff.valid && !commit.handoff.completed)
+        CjguiRetireOwnerHandoff(ctx,commit.handoff,reason);
+    CjguiOwnerPumpTicketNoteWork(ctx);
+}
+
+static void CjguiFinishUnusedSourceComposition(CJGuiInternalSession *ctx,CjguiSourceCompositionCommit *commit) {
+    if(!commit.ready || ctx.sourceCompositionContinuation!=commit)return;
+    for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions)
+        if(q.originalCommandKey.sourceCompositionCommit==commit)return;
+    CjguiRetireSourceCompositionCommit(ctx,commit,NULL);
+}
+
+static int CjguiRetainSourceCompositionKey(CJGuiInternalSession *ctx,NSEvent *event,
+    CjguiSourceCompositionCommit *commit,CjguiOriginalCommandKey *first) {
+    if(!commit.valid || ctx.sourceCompositionChoiceEpoch!=commit.choiceEpoch || commit.window!=ctx.window ||
+        !ctx.window.isKeyWindow || !CjguiInputProxyIsFirstResponder(ctx.composableSceneOverlay) ||
+        commit.host!=ctx.composableSceneOverlay.inputHost)return 0;
+    if(first && (first.refusalReason ||
+        (first.sourceCompositionCommit!=commit && first!=commit.producer &&
+         !CjguiSameOriginalKeyRoot(first,commit.producer))))return 0;
+    if(commit.ready && !first)return 0;
+    if(!commit.ready && !commit.terminal && !commit.handoff.valid)return 0;
+    if(event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption) ||
+        (event.type==NSEventTypeKeyDown && !CjguiEventCanProduceOrdinaryTextRange(event) &&
+         !CjguiPlainCaretArrowIntent(event) && event.keyCode!=53 && event.keyCode!=51 && event.keyCode!=117))return 0;
+    uint64_t charge=256+[event.characters lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if(charge>kCjguiAfterCaretByteCapacity || ctx.retainedAfterCaretInputBytes>kCjguiAfterCaretByteCapacity-charge ||
+        CjguiPendingInteractionOccupancy(ctx)+CJGUI_INSTALLED_RANGE_RESERVED_FIFO_SLOTS>=kCjguiPendingInteractionCapacity) {
+        ctx.pendingInputQueueFullNotice=YES;CjguiOwnerPumpTicketNoteWork(ctx);
+        return -1;
+    }
+    CjguiCaretInputSnapshot *a=commit.before;
+    CjguiOriginalCommandKey *input=[CjguiOriginalCommandKey new];
+    input.event=event;input.window=ctx.window;input.chargedBytes=charge;
+    input.origin=(CjguiInternalCommandSource){.sessionGeneration=ctx.sessionGeneration,
+        .bindingEpoch=a.candidate.bindingEpoch,.ownerVersion=a.acceptedVersion};
+    CjguiAssignSourceCompositionKey(input,commit);
+    if(commit.ready) {
+        input.branch=first.branch;input.handoff=first.handoff;
+        input.completedHandoff=first.completedHandoff;input.completedB=first.completedB;
+        input.publicationB=first.publicationB;input.waitingHandoff=first.waitingHandoff;input.waitingRange=first.waitingRange;
+    }
+    CJGuiInternalQueuedInteraction *q=[[CJGuiInternalQueuedInteraction alloc]
+        initWithKind:CJGUI_INTERNAL_RENDERER_EVENT_NONE recordIndex:0 selectionStart:0 selectionEnd:0
+        formText:@"" nodeId:a.candidate.nodeId projectionVersion:a.candidate.installedSceneVersion
+        resourceId:a.candidate.resourceId nodeKind:a.nodeKind];
+    q.originalCommandKey=input;
+    ctx.retainedAfterCaretInputBytes+=charge;[ctx.pendingInteractions addObject:q];
+    CjguiOwnerPumpTicketNoteWork(ctx);
+    if(getenv("CJGUI_KEY_ENTRY_TRACE"))fprintf(stderr,
+        "CJGUI_SOURCE_COMPOSITION_CUSTODY phase=held id=%llu key=%u type=%lu event_time=%.9f bound=%d ready=%d mono_ns=%llu\n",
+        (unsigned long long)commit.composition,event.keyCode,(unsigned long)event.type,event.timestamp,
+        commit.handoff!=nil,commit.ready,(unsigned long long)CjguiOwnerTraceNanoseconds());
+    return 1;
+}
+
 static int CjguiRetainOriginalCommandKey(CJGuiInternalSession *ctx,NSEvent *event,BOOL ownerEditOnly) {
     if(!ctx || !event || ctx.destroyed || event.window!=ctx.window ||
         (event.type!=NSEventTypeKeyDown && event.type!=NSEventTypeKeyUp))return 0;
@@ -22391,6 +22648,10 @@ static int CjguiRetainOriginalCommandKey(CJGuiInternalSession *ctx,NSEvent *even
         if(input && !first)first=input;
     }
     if(ctx.modalExitInput)return ownerEditOnly ? 0 : CjguiRetainOriginalModalKey(ctx,event);
+    if(!ownerEditOnly && ctx.sourceCompositionContinuation) {
+        int held=CjguiRetainSourceCompositionKey(ctx,event,ctx.sourceCompositionContinuation,first);
+        if(held || first.dependency==CjguiOriginalKeySourceComposition)return held;
+    }
     CjguiPointerTerminalCustody *pointer=ctx.pointerTerminalCustody;
     if(first.dependency==CjguiOriginalKeyPointerEnd || (!first &&
         ((pointer.originalEnd && !pointer.completed) ||
@@ -22657,7 +22918,7 @@ static BOOL CjguiMaterializeOriginalModalKey(CJGuiInternalSession *ctx,CjguiOrig
             }
         }
     } @finally {ctx.materializationInvocation=nil;ctx.interpretingOriginalCommandKey=nil;}
-    NSUInteger produced=CjguiMoveInputProductionToHead(ctx,invocation);
+    NSUInteger produced=CjguiMoveInputProductionToHead(ctx,invocation,nil);
     CjguiFinishOriginalCommandKey(ctx,input,NULL,produced);CjguiFinishUnusedModalExit(ctx,exit);return YES;
 }
 
@@ -22678,6 +22939,13 @@ static void CjguiCompleteOriginalCommandKeys(CJGuiInternalSession *ctx,CjguiOwne
             if(!CjguiOriginalCommandSnapshotsEqual(input.publicationB,actual))
                 CjguiCertifyOriginalCommandDeclarationAtB(ctx,input,actual);
             input.waitingHandoff=nil;input.waitingRange=nil;
+            continue;
+        }
+        if(input.dependency==CjguiOriginalKeySourceComposition && input.handoff==h) {
+            if(h.sourceCompositionCommit.ready && input.sourceCompositionCommit==h.sourceCompositionCommit &&
+                input.branch==h.branch && actual==h.installedB) {
+                input.completedB=actual;input.completedHandoff=h;input.publicationB=actual;
+            } else input.refusalReason=@"source_composition_install_identity";
             continue;
         }
         if(input.handoff!=h) {
@@ -22759,6 +23027,12 @@ static BOOL CjguiMaterializeOriginalCommandKeyAtHead(CJGuiInternalSession *ctx) 
             refusal=input.pointerTerminal.refusalReason.UTF8String;
         else if(!input.completedB)return NO;
     }
+    if(!refusal && input.dependency==CjguiOriginalKeySourceComposition && !input.completedB) {
+        CjguiSourceCompositionCommit *commit=input.sourceCompositionCommit;
+        if(commit.valid && ctx.sourceCompositionContinuation==commit &&
+            (commit.terminal || (commit.handoff.valid && !commit.handoff.completed)))return NO;
+        refusal="source_composition_terminal_retired";
+    }
     if(!refusal && input.dependency==CjguiOriginalKeyOwnerEdit && !input.completedB) {
         if(input.handoff.valid && !input.handoff.completed)return NO;
         refusal="original_owner_range_retired";
@@ -22783,7 +23057,7 @@ static BOOL CjguiMaterializeOriginalCommandKeyAtHead(CJGuiInternalSession *ctx) 
         input.actionSequence!=input.command.pressSequence || input.activation.commandTextContext!=input.command ||
         input.origin.originSerial!=input.activation.commandSource.originSerial ||
         input.origin.declarationToken!=input.activation.commandSource.declarationToken)) ||
-        (input.dependency!=CjguiOriginalKeyOwnerEdit &&
+        (input.dependency!=CjguiOriginalKeyOwnerEdit && input.dependency!=CjguiOriginalKeySourceComposition &&
          (!CjguiOriginalCommandSnapshotsEqual(input.branch.origin,input.originalA) ||
           !CjguiOriginalCommandDeclarationLive(ctx,input)))))refusal="original_key_prefix_or_declaration_superseded";
     if(!refusal && (ctx.activeCaretNavigation ||
@@ -22797,7 +23071,7 @@ static BOOL CjguiMaterializeOriginalCommandKeyAtHead(CJGuiInternalSession *ctx) 
         if(!focused || focused.node.inputScope!=input.declaration.focusScope)
             refusal="original_structural_history_scope_changed";
     }
-    if(!refusal && !CjguiCaretSnapshotMatchesActual(ctx,input.branch.result))
+    if(!refusal && !CjguiOriginalKeyMatchesCurrentSource(ctx,input,input.branch.result))
         refusal="original_key_actual_B_or_prefix_changed";
     if(!refusal && input.dependency==CjguiOriginalKeyOwnerEdit && ctx.modalExitInput) {
         // A preceding command such as Save can open a layer. Await its
@@ -22824,8 +23098,21 @@ static BOOL CjguiMaterializeOriginalCommandKeyAtHead(CJGuiInternalSession *ctx) 
         CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
         NSEvent *event=input.event;
         BOOL command=(event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))!=0;
-        if(event.type==NSEventTypeKeyUp) { (void)CjguiDispatchRetainedOriginalKeyUp(ctx,input); }
-        else if(command || event.keyCode==51 || event.keyCode==117 || (event.keyCode>=123 && event.keyCode<=126)) {
+        BOOL markedPointer=CjguiOriginalPointerMarkedSourceIsCurrent(ctx,input,input.branch.result);
+        BOOL markedSource=input.dependency==CjguiOriginalKeySourceComposition &&
+            CjguiOriginalSourceCompositionIsMarked(ctx,input,input.branch.result);
+        if(markedPointer && getenv("CJGUI_KEY_ENTRY_TRACE"))fprintf(stderr,
+            "CJGUI_POINTER_MARKED_CUSTODY phase=continue id=%llu key=%u type=%lu event_time=%.9f\n",
+            (unsigned long long)input.pointerTerminal.markedCompositionId,event.keyCode,(unsigned long)event.type,
+            event.timestamp);
+        if(event.type==NSEventTypeKeyUp) {
+            if(!CjguiDispatchRetainedOriginalKeyUp(ctx,input))refusal="original_keyup_source_invalidated";
+        }
+        else if((markedPointer || markedSource) && event.keyCode==53) {
+            CjguiWithInputProduction(ctx, ^{ [o cancelActiveComposition]; });
+        }
+        else if(!markedPointer && !markedSource &&
+            (command || event.keyCode==51 || event.keyCode==117 || (event.keyCode>=123 && event.keyCode<=126))) {
             CjguiWithInputProduction(ctx, ^{ if(!command || ![o performKeyEquivalent:event])[o keyDown:event]; });
         } else if(input.dependency==CjguiOriginalKeyOwnerEdit) {
             CjguiWithInputProduction(ctx, ^{ [o keyDown:event]; });
@@ -22835,6 +23122,10 @@ static BOOL CjguiMaterializeOriginalCommandKeyAtHead(CJGuiInternalSession *ctx) 
             scope.handoff=input.completedHandoff;scope.source=input.branch.result;scope.origin=input.origin;
             scope.pressSequence=input.actionSequence;scope.previousSequence=input.branch.settledSequence;
             scope.completedOriginalKey=input;
+            if (input.dependency==CjguiOriginalKeySourceComposition && getenv("CJGUI_KEY_ENTRY_TRACE"))
+                fprintf(stderr,"CJGUI_SOURCE_COMPOSITION_CUSTODY phase=interpret id=%llu key=%u mono_ns=%llu marked_before=%d\n",
+                    (unsigned long long)input.sourceCompositionCommit.composition,event.keyCode,
+                    (unsigned long long)CjguiOwnerTraceNanoseconds(),markedSource);
             (void)[(CJGuiInternalComposableInputProxy *)o.inputProxy interpretInputEvent:event commandSource:scope];
         }
     } @finally {
@@ -22842,8 +23133,9 @@ static BOOL CjguiMaterializeOriginalCommandKeyAtHead(CJGuiInternalSession *ctx) 
         ctx.interpretingOriginalCommandKey=nil;
         ctx.materializingAfterCaretInput=NO;ctx.materializingAfterCaretBranch=nil;
     }
-    NSUInteger produced=CjguiMoveInputProductionToHead(ctx,invocation);
-    CjguiFinishOriginalCommandKey(ctx,input,NULL,produced);
+    NSUInteger produced=CjguiMoveInputProductionToHead(ctx,invocation,input);
+    CjguiFinishOriginalCommandKey(ctx,input,refusal,produced);
+    CjguiFinishUnusedSourceComposition(ctx,input.sourceCompositionCommit);
     return YES;
 }
 
@@ -23152,11 +23444,11 @@ static void CjguiAdvanceCaretInputFromOwnerRangeAck(CJGuiInternalSession *ctx,
 
 }
 
-static BOOL CjguiCaretSnapshotMatchesActual(CJGuiInternalSession *ctx,
+static BOOL CjguiCaretSnapshotAuthorityMatchesActual(CJGuiInternalSession *ctx,
     CjguiCaretInputSnapshot *snapshot) {
     CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
     CjguiInstalledRangeState *basis=ctx.installedRangeBasis;
-    if(!snapshot || !CjguiInstalledRangeBasisMatchesActual(ctx,overlay) ||
+    if(!snapshot || !CjguiInstalledRangeBasisIdentityMatchesActual(ctx,overlay) ||
         ctx.installedRangeReservation || ctx.claimedInstalledRangeIntent ||
         ctx.installedRangeLocalTailSequence!=ctx.installedRangeObservedAckSequence ||
         basis.candidate.nonce!=snapshot.candidate.nonce ||
@@ -23169,7 +23461,16 @@ static BOOL CjguiCaretSnapshotMatchesActual(CJGuiInternalSession *ctx,
         ctx.installedRangeProxyGeneration!=snapshot.proxyGeneration ||
         overlay.installedRangeSelectionRevision!=snapshot.selectionRevision ||
         ctx.installedRangeObservedAckSequence!=snapshot.acceptedSequence ||
-        ctx.installedRangeObservedAckVersion!=snapshot.acceptedVersion ||
+        ctx.installedRangeObservedAckVersion!=snapshot.acceptedVersion) return NO;
+    return YES;
+}
+
+static BOOL CjguiCaretSnapshotMatchesActual(CJGuiInternalSession *ctx,
+    CjguiCaretInputSnapshot *snapshot) {
+    CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
+    CjguiInstalledRangeState *basis=ctx.installedRangeBasis;
+    if(!CjguiCaretSnapshotAuthorityMatchesActual(ctx,snapshot) || overlay.inputProxy.hasMarkedText ||
+        overlay.compositionTerminalInFlight ||
         !NSEqualRanges(overlay.inputProxy.selectedRange,snapshot.selection)) return NO;
     NSData *actual=[overlay.inputProxy.string dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
     return actual && [actual isEqualToData:snapshot.body] && [actual isEqualToData:basis.sourceUtf8];
@@ -23421,6 +23722,7 @@ static void CjguiRetireOwnerHandoff(CJGuiInternalSession *ctx, CjguiOwnerSelecti
     const char *reason) {
     if(!h || !h.valid || h.completed)return;
     h.valid=NO;
+    CjguiRetireSourceCompositionCommit(ctx,h.sourceCompositionCommit,reason ?: "source_composition_handoff_cancelled");
     for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions)
         if(q.originalCommandKey.handoff==h || (q.originalCommandKey.branch && q.originalCommandKey.branch==h.branch))
             q.originalCommandKey.refusalReason=@(reason ?: "original_handoff_cancelled");
@@ -23605,6 +23907,148 @@ CjguiInternalRendererStatus cjgui_internal_renderer_owner_handoff_begin(uint64_t
         window,context,binding,beforeVersion,rangeNonce,rangeSequence,CJGUI_OWNER_HANDOFF_BODY_MUTATION,outId);
 }
 
+static BOOL CjguiSourceCompositionPostIsCurrent(CJGuiInternalSession *ctx,CjguiSourceCompositionCommit *commit) {
+    CjguiCaretInputSnapshot *a=commit.before;
+    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+    return commit.valid && commit==ctx.sourceCompositionContinuation && a && !ctx.destroyed && !ctx.closeRequested &&
+        commit.choiceEpoch==ctx.sourceCompositionChoiceEpoch && commit.window==ctx.window && ctx.window.isKeyWindow &&
+        commit.host==o.inputHost && CjguiInputProxyIsFirstResponder(o) &&
+        a.proxy==o.inputProxy && !o.inputProxy.hasMarkedText && !o.compositionTerminalInFlight &&
+        a.candidate.bindingEpoch==ctx.ownedTextSessionBindingEpoch &&
+        ctx.selectionReceiptTransferId==a.candidate.nonce &&
+        ctx.selectionReceiptOwnerVersion==a.acceptedVersion &&
+        ctx.selectionReceiptOwnerRevision==commit.receiptOwnerRevision &&
+        ctx.selectionReceiptNativeRevision==commit.receiptNativeRevision &&
+        CjguiInstalledRangeBasisIdentityMatchesActual(ctx,o) &&
+        a.candidate.rendererSessionGeneration==ctx.sessionGeneration &&
+        ctx.installedRangeBasis.hasReceipt && ctx.installedRangeBasis.candidate.nonce==a.candidate.nonce &&
+        ctx.installedRangeProxyGeneration==a.proxyGeneration &&
+        ctx.installedRangeObservedAckVersion==a.acceptedVersion &&
+        ctx.installedRangeObservedAckSequence==a.acceptedSequence &&
+        ctx.installedRangeLocalTailSequence==a.acceptedSequence &&
+        !ctx.installedRangeReservation && !ctx.claimedInstalledRangeIntent &&
+        o.installedRangeSelectionRevision==commit.postNativeRevision &&
+        NSEqualRanges(o.inputProxy.selectedRange,commit.postSelection) &&
+        [o.inputProxy.string isEqualToString:commit.postBody];
+}
+
+static BOOL CjguiSourceCompositionUtf16Choice(CjguiInternalInstalledRangeCandidate basis,NSData *body,
+    int64_t anchor,int64_t focus,NSRange selection) {
+    if(anchor<0 || focus<0 || (uint64_t)MIN(anchor,focus)<basis.sourceStartByte)return NO;
+    uint64_t left=(uint64_t)MIN(anchor,focus)-basis.sourceStartByte;
+    uint64_t right=(uint64_t)MAX(anchor,focus)-basis.sourceStartByte;
+    const uint8_t *bytes=body.bytes;
+    if(!body || right>body.length || (left<body.length && (bytes[left]&0xC0)==0x80) ||
+        (right<body.length && (bytes[right]&0xC0)==0x80))return NO;
+    NSUInteger start=CjguiComposableUtf16OffsetForByte((const char *)bytes,body.length,left);
+    NSUInteger end=CjguiComposableUtf16OffsetForByte((const char *)bytes,body.length,right);
+    return NSEqualRanges(selection,NSMakeRange(start,end-start));
+}
+
+static BOOL CjguiSourceCompositionTransferMatches(CJGuiInternalSession *ctx,CjguiOwnerSelectionHandoff *h,
+    CjguiSelectionTransferCapsule *c) {
+    CjguiSourceCompositionCommit *commit=h.sourceCompositionCommit;
+    CjguiCaretInputSnapshot *a=commit.before;
+    if(!commit.valid || ctx.sourceCompositionContinuation!=commit || commit.handoff!=h ||
+        commit.choiceEpoch!=ctx.sourceCompositionChoiceEpoch || !h.valid || !h.sealed || h.completed ||
+        !h.branch.valid || ctx.caretInputBranch!=h.branch || c.window!=commit.window ||
+        c.proxy!=a.proxy || c.aProxyGeneration!=a.proxyGeneration || c.aSelectionRevision!=commit.postNativeRevision ||
+        c.aObservedAckSequence!=a.acceptedSequence || c.aObservedAckVersion!=a.acceptedVersion ||
+        c.aInstalledRangeBasis.candidate.nonce!=a.candidate.nonce ||
+        c.aOwnedTextSessionBindingEpoch!=a.candidate.bindingEpoch ||
+        !NSEqualRanges(c.aSelection,commit.postSelection) ||
+        ![c.aBody.string isEqualToString:commit.postBody] || !c.bInputBasis)return NO;
+    CjguiInternalInstalledRangeCandidate b=c.bInputBasis.candidate;
+    return b.rendererSessionGeneration==h.generation && b.windowInstanceToken==h.windowToken &&
+        b.contextEpoch==h.contextEpoch && b.ownerVersion==h.afterVersion &&
+        b.nodeId==a.candidate.nodeId && b.resourceId==a.candidate.resourceId && c.bNodeKind==a.nodeKind &&
+        (!c.candidateSceneTransfer || c.ownerSelectionRevision==h.choiceRevision) &&
+        CjguiSourceCompositionUtf16Choice(b,c.bInputBasis.sourceUtf8,h.anchorByte,h.focusByte,c.bSelection);
+}
+
+CjguiInternalRendererStatus cjgui_internal_renderer_begin_source_composition_handoff(
+    uint64_t session,uint64_t composition,uint64_t binding,const char *document,int64_t documentEpoch,
+    uint64_t window,uint64_t context,int64_t before,int64_t beforeRevision,int64_t anchor,int64_t focus,
+    uint64_t precedingTransfer,uint64_t *outIdentity) {
+    if(!outIdentity)return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
+    *outIdentity=0;
+    return CjguiInstalledRangeRunOnMainNamed(session,__func__,^CjguiInternalRendererStatus(CJGuiInternalSession *ctx) {
+        CJGuiInternalQueuedInteraction *terminal=ctx.pumpedSourceCompositionCommit;
+        CjguiSourceCompositionCommit *commit=terminal.sourceCompositionCommit;
+        CjguiCaretInputSnapshot *a=commit.before;
+        const char *reason=NULL;
+        if(!commit || commit.terminal!=terminal || terminal.compositionId!=composition ||
+            terminal.bindingEpoch!=binding || commit.handoff || commit.ready)reason="dequeued_terminal";
+        else if(!CjguiSourceCompositionPostIsCurrent(ctx,commit))reason="native_post_choice";
+        else if(a.candidate.nonce!=precedingTransfer || a.candidate.contextEpoch!=context ||
+            a.candidate.windowInstanceToken!=window || a.acceptedVersion!=before ||
+            beforeRevision<commit.receiptOwnerRevision ||
+            !CjguiSourceCompositionUtf16Choice(a.candidate,a.body,anchor,focus,a.selection))reason="owner_before";
+        else if(ctx.activeCaretNavigation || CjguiOwnerHandoffPresentationPending(ctx.ownerSelectionHandoff) ||
+            ctx.caretInputBranch.lastProducedSequence!=ctx.caretInputBranch.settledSequence)reason="preceding_input_unsettled";
+        if(reason) {
+            if(getenv("CJGUI_KEY_ENTRY_TRACE"))
+                fprintf(stderr,"CJGUI_SOURCE_COMPOSITION_CUSTODY phase=begin_refused id=%llu reason=%s owner=%lld source=%lld:%lld transfer=%llu\n",
+                    (unsigned long long)composition,reason,(long long)before,(long long)anchor,(long long)focus,
+                    (unsigned long long)precedingTransfer);
+            return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        }
+        CjguiInternalRendererStatus status=cjgui_internal_renderer_owner_handoff_begin(session,document,documentEpoch,
+            window,context,binding,before,0,0,outIdentity);
+        if(status!=CJGUI_INTERNAL_RENDERER_OK)return status;
+        CjguiOwnerSelectionHandoff *h=ctx.ownerSelectionHandoff;
+        commit.handoff=h;h.sourceCompositionCommit=commit;
+        for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions) {
+            CjguiOriginalCommandKey *input=q.originalCommandKey;
+            if(input.sourceCompositionCommit==commit && !input.refusalReason) {
+                input.branch=h.branch;input.handoff=h;
+            }
+        }
+        if(getenv("CJGUI_KEY_ENTRY_TRACE"))
+            fprintf(stderr,"CJGUI_SOURCE_COMPOSITION_CUSTODY phase=bound id=%llu handoff=%llu owner=%lld source=%lld:%lld mono_ns=%llu\n",
+                (unsigned long long)composition,(unsigned long long)h.identity,(long long)before,
+                (long long)anchor,(long long)focus,(unsigned long long)CjguiOwnerTraceNanoseconds());
+        return CJGUI_INTERNAL_RENDERER_OK;
+    });
+}
+
+CjguiInternalRendererStatus cjgui_internal_renderer_finish_source_composition_without_install(
+    uint64_t session,uint64_t composition,uint64_t binding,uint8_t unchanged) {
+    return CjguiInstalledRangeRunOnMainNamed(session,__func__,^CjguiInternalRendererStatus(CJGuiInternalSession *ctx) {
+        CJGuiInternalQueuedInteraction *terminal=ctx.pumpedSourceCompositionCommit;
+        CjguiSourceCompositionCommit *commit=terminal.sourceCompositionCommit;
+        if(!commit || commit.terminal!=terminal || terminal.compositionId!=composition || terminal.bindingEpoch!=binding)
+            return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        if(!unchanged || commit.handoff || !CjguiSourceCompositionPostIsCurrent(ctx,commit) ||
+            !CjguiCaretSnapshotMatchesActual(ctx,commit.before)) {
+            CjguiRetireSourceCompositionCommit(ctx,commit,"source_composition_unchanged_not_installed");
+            return CJGUI_INTERNAL_RENDERER_OK;
+        }
+        CjguiCaretInputBranch *branch=ctx.caretInputBranch;
+        if(!branch.valid) {
+            branch=[CjguiCaretInputBranch new];branch.valid=YES;
+            branch.origin=commit.before;branch.result=commit.before;
+            branch.settledSequence=ctx.lastVerticalInputSequence;branch.lastProducedSequence=branch.settledSequence;
+            ctx.caretInputBranch=branch;
+        }
+        if(!CjguiOriginalCommandSnapshotsEqual(branch.result,commit.before) ||
+            CjguiOwnerHandoffPresentationPending(branch.ownerHandoff)) {
+            CjguiRetireSourceCompositionCommit(ctx,commit,"source_composition_unchanged_prefix_changed");
+            return CJGUI_INTERNAL_RENDERER_OK;
+        }
+        commit.ready=YES;
+        for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions) {
+            CjguiOriginalCommandKey *input=q.originalCommandKey;
+            if(input.sourceCompositionCommit==commit && !input.refusalReason) {
+                input.branch=branch;input.completedB=branch.result;input.publicationB=branch.result;
+            }
+        }
+        CjguiFinishUnusedSourceComposition(ctx,commit);
+        CjguiOwnerPumpTicketNoteWork(ctx);
+        return CJGUI_INTERNAL_RENDERER_OK;
+    });
+}
+
 CjguiInternalRendererStatus cjgui_internal_renderer_owner_handoff_seal(uint64_t session,uint64_t id,
     int64_t afterVersion,int64_t revision,int64_t anchor,int64_t focus,int64_t editTicket) {
     return CjguiInstalledRangeRunOnMainNamed(session,__func__,^CjguiInternalRendererStatus(CJGuiInternalSession *ctx) {
@@ -23618,7 +24062,10 @@ CjguiInternalRendererStatus cjgui_internal_renderer_owner_handoff_seal(uint64_t 
         if(h.sealed)return h.afterVersion==afterVersion && h.choiceRevision==revision &&
             h.anchorByte==anchor && h.focusByte==focus && h.editTicket==editTicket
             ? CJGUI_INTERNAL_RENDERER_OK : CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-        if(h.rangeNonce && ctx.installedRangeObservedAckSequence<h.cutoffRange)
+        if(h.sourceCompositionCommit && (editTicket<0 || h.beforeVersion==INT64_MAX ||
+        afterVersion!=h.beforeVersion+1 || !CjguiSourceCompositionPostIsCurrent(ctx,h.sourceCompositionCommit)))
+        return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+    if(h.rangeNonce && ctx.installedRangeObservedAckSequence<h.cutoffRange)
             return CJGUI_INTERNAL_RENDERER_PRESENT_PENDING;
         if(h.rangeNonce && (ctx.installedRangeBasis.candidate.nonce!=h.rangeNonce ||
             ctx.installedRangeObservedAckVersion!=afterVersion))return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
@@ -23704,6 +24151,8 @@ CjguiInternalRendererStatus cjgui_internal_renderer_owner_handoff_bind(uint64_t 
             (c.candidateSceneTransfer && c.ownerSelectionRevision!=h.choiceRevision) ||
             c.proxy!=h.initialA.proxy || c.aProxyGeneration!=h.initialA.proxyGeneration ||
             ![[c.aBody.string dataUsingEncoding:NSUTF8StringEncoding] isEqualToData:h.initialA.body])
+            return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        if(h.sourceCompositionCommit && !CjguiSourceCompositionTransferMatches(ctx,h,c))
             return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         uint32_t state=0,refs=0;uint8_t cancelled=0;
         if(cjgui_internal_renderer_selection_transfer_state(session,transfer,&state,&cancelled,&refs)!=0 ||
@@ -23802,7 +24251,22 @@ CjguiInternalRendererStatus cjgui_internal_renderer_owner_handoff_complete(uint6
                 CjguiDetachDeferredTextDraft(ctx);
             }
         }
+        CjguiSourceCompositionCommit *commit=h.sourceCompositionCommit;
+        if(commit && (!commit.valid || ctx.sourceCompositionContinuation!=commit || commit.handoff!=h ||
+            commit.choiceEpoch!=ctx.sourceCompositionChoiceEpoch || commit.window!=ctx.window ||
+            commit.host!=ctx.composableSceneOverlay.inputHost || ![ctx.window isKeyWindow] ||
+            h.editTicket<0 || h.installedBSourceNonce!=commit.before.candidate.nonce ||
+            h.installedBSourceAckSequence!=commit.before.acceptedSequence ||
+            h.installedBSourceAckVersion!=commit.before.acceptedVersion ||
+            ctx.selectionReceiptOwnerRevision!=revision))return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         h.branch.result=actual;h.completed=YES;
+        if(commit) {
+            commit.ready=YES;
+            if(getenv("CJGUI_KEY_ENTRY_TRACE"))
+                fprintf(stderr,"CJGUI_SOURCE_COMPOSITION_CUSTODY phase=installed id=%llu handoff=%llu transfer=%llu owner=%lld source=%lld:%lld mono_ns=%llu\n",
+                    (unsigned long long)commit.composition,(unsigned long long)id,(unsigned long long)transfer,
+                    (long long)version,(long long)anchor,(long long)focus,(unsigned long long)CjguiOwnerTraceNanoseconds());
+        }
         CjguiCompleteOriginalCommandKeys(ctx,h,actual);
         if(h.completionPolicy==1) {
             h.branch.settledSequence=h.caretInputSequence;
@@ -23818,6 +24282,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_owner_handoff_complete(uint6
             node.ownerCommandPredecessor=nil;node=previous;
         }
         ctx.ownerSelectionHandoff=nil;ctx.composableSceneOverlay.sourceInputParked=NO;
+        CjguiFinishUnusedSourceComposition(ctx,commit);
         fprintf(stderr,"CJGUI_OWNER_HANDOFF_COMPLETE id=%llu transfer=%llu owner=%lld original_origin=%lld cutoff=%llu\n",
             (unsigned long long)id,(unsigned long long)transfer,(long long)version,
             (long long)h.branch.origin.acceptedVersion,(unsigned long long)h.cutoffCaret);
@@ -23907,7 +24372,15 @@ static BOOL CjguiGuardButtonKeyCallback(CJGuiInternalComposableInputProxy *proxy
     if (!scope) return NO;
     scope.callbacks++;
     CJGuiInternalSession *ctx=scope.session;
-    if (proxy.composableOverlay.session==ctx && CjguiButtonKeySourceIsCurrent(ctx,scope)) return NO;
+    if (proxy.composableOverlay.session==ctx && CjguiButtonKeySourceIsCurrent(ctx,scope)) {
+        CjguiOriginalKeyDependency dependency=scope.completedOriginalKey.dependency;
+        if (!proxy.hasMarkedText || (dependency!=CjguiOriginalKeyPointerEnd && dependency!=CjguiOriginalKeySourceComposition))
+            return NO;
+        NSRange actual=CjguiResolvedPlatformReplacement(proxy,replacementRange);
+        NSRange marked=proxy.markedRange;
+        if (actual.location>=marked.location && actual.location<=NSMaxRange(marked) &&
+            actual.length<=NSMaxRange(marked)-actual.location) return NO;
+    }
     if(scope.completedOriginalKey)CjguiCancelOriginalCommandKeys(ctx,scope.command,
         "completed_original_source_invalidated_in_system_callback");
     NSString *payload=CjguiInputArgumentText(argument) ?: @"";
@@ -24178,7 +24651,7 @@ static BOOL CjguiMaterializeAfterCaretInputAtHead(CJGuiInternalSession *ctx) {
         ctx.materializationInvocation=nil;
         ctx.materializingAfterCaretInput=NO;ctx.materializingAfterCaretBranch=nil;
     }
-    NSUInteger producedCount=CjguiMoveInputProductionToHead(ctx,invocation);
+    NSUInteger producedCount=CjguiMoveInputProductionToHead(ctx,invocation,nil);
     if(!producedCount) {
         // No TextKit mutation escaped a refused delegate. Retain this exact
         // payload with the other recovery inputs, then retire the prefix.
@@ -24537,6 +25010,59 @@ static BOOL CjguiInstalledRangeScopeMatchesCurrent(CJGuiInternalSession *ctx,
         overlay.activeNodeResourceId == state.candidate.resourceId &&
         (overlay.activeNodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT ||
          (state.selectionTransferId && overlay.activeNodeKind == state.proxyNodeKind));
+}
+
+static BOOL CjguiActualSourceCanOwnComposition(CJGuiInternalSession *ctx,
+    CJGuiInternalComposableSceneOverlay *overlay) {
+    return overlay.activeNodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT &&
+        overlay.activeNodeId == ctx.ownedTextSourceNodeId &&
+        overlay.activeNodeResourceId == ctx.ownedTextSourceResourceId &&
+        ctx.ownedTextSourceNodeKind == overlay.activeNodeKind &&
+        !ctx.sourceHandoffInputBlocked && !ctx.installedRangeProvisional &&
+        !ctx.installedRangeReservation && !ctx.claimedInstalledRangeIntent && !ctx.pumpedInstalledRangeIntent &&
+        ctx.installedRangeLocalTailSequence == ctx.installedRangeObservedAckSequence &&
+        CjguiInstalledRangeBasisIdentityMatchesActual(ctx, overlay);
+}
+
+static BOOL CjguiSourceCompositionMatchesActual(CJGuiInternalComposableInputProxy *proxy) {
+    CJGuiInternalComposableSceneOverlay *overlay = proxy.composableOverlay;
+    CJGuiInternalSession *ctx = overlay.session;
+    return proxy.compositionSessionOwned && proxy.compositionSourceBasis &&
+        proxy.compositionSourceBasis == ctx.installedRangeBasis && proxy == overlay.inputProxy &&
+        proxy.compositionSessionNodeId == overlay.activeNodeId &&
+        proxy.compositionSessionResourceId == overlay.activeNodeResourceId &&
+        proxy.compositionSessionNodeKind == overlay.activeNodeKind &&
+        proxy.compositionSessionEpoch == ctx.ownedTextSessionBindingEpoch &&
+        CjguiActualSourceCanOwnComposition(ctx, overlay);
+}
+
+static void CjguiBeginSourceCompositionMutation(CJGuiInternalComposableInputProxy *proxy, NSRange range) {
+    NSUInteger length = proxy.string.length;
+    proxy.compositionSourceMutation = CjguiSourceCompositionMatchesActual(proxy) &&
+        range.location <= length && range.length <= length - range.location;
+    proxy.compositionSourceMutationRange = range;
+}
+
+static BOOL CjguiPendingSourceRestoreKeepsCompositionChoice(CJGuiInternalComposableInputProxy *proxy,
+    NSRange replacement) {
+    CJGuiInternalComposableSceneOverlay *overlay = proxy.composableOverlay;
+    CJGuiInternalSession *ctx = overlay.session;
+    CjguiSelectionTransferCapsule *choice = ctx.selectionTransferCapsule;
+    // A source choice already painted by the same adapter can have an
+    // outstanding publication of that exact choice. Its private preparation
+    // cannot block the first marked character at the actual source.
+    return choice && choice.transferId == ctx.selectionTransferId && choice.window == ctx.window &&
+        choice.overlay == overlay && choice.proxy == proxy && ctx.window.isKeyWindow &&
+        !choice.ownerHandoff && !choice.caretInputBranch && !choice.commandTextContext &&
+        !choice.pointerSelectionDispatch && choice.aInstalledRangeBasis == ctx.installedRangeBasis &&
+        choice.aProxyGeneration == ctx.installedRangeProxyGeneration &&
+        choice.aSelectionRevision == overlay.installedRangeSelectionRevision &&
+        choice.aOwnedTextSessionBindingEpoch == ctx.ownedTextSessionBindingEpoch &&
+        choice.bNodeId == choice.aNodeId && choice.bResourceId == choice.aResourceId &&
+        choice.bNodeKind == choice.aNodeKind &&
+        NSEqualRanges(choice.aSelection, proxy.selectedRange) && NSEqualRanges(choice.bSelection, replacement) &&
+        NSEqualRanges(proxy.selectedRange, replacement) && [choice.aBody.string isEqualToString:proxy.string] &&
+        [choice.bBody isEqualToString:proxy.string] && CjguiActualSourceCanOwnComposition(ctx, overlay);
 }
 
 static void CjguiRetireInstalledRangeReservation(CJGuiInternalSession *ctx,
@@ -25413,6 +25939,51 @@ static NSInteger CjguiIndexOfComposableNodeIdentity(CJGuiInternalComposableScene
     return NSNotFound;
 }
 
+static void CjguiRecordSourceCompositionCommit(CJGuiInternalComposableInputProxy *proxy,
+    CJGuiInternalQueuedInteraction *terminal) {
+    CJGuiInternalComposableSceneOverlay *o=proxy.composableOverlay;
+    CJGuiInternalSession *ctx=o.session;
+    CjguiCaretInputSnapshot *a=proxy.compositionSourceBefore;
+    if(!terminal || !a || proxy.compositionSourceChoiceEpoch!=ctx.sourceCompositionChoiceEpoch ||
+        !CjguiSourceCompositionMatchesActual(proxy) || proxy.hasMarkedText || o.compositionTerminalInFlight ||
+        !ctx.window.isKeyWindow || a.candidate.nonce!=ctx.selectionReceiptTransferId ||
+        a.acceptedVersion!=ctx.selectionReceiptOwnerVersion || ctx.selectionReceiptOwnerRevision<0 ||
+        terminal.nodeId!=a.candidate.nodeId || terminal.resourceId!=a.candidate.resourceId ||
+        terminal.nodeKind!=a.nodeKind || terminal.bindingEpoch!=a.candidate.bindingEpoch)return;
+    NSString *base=proxy.compositionBaseString;
+    NSString *insert=terminal.formText;
+    NSString *actual=proxy.string;
+    NSRange chosen=a.selection;
+    NSRange post=proxy.selectedRange;
+    if(!base || chosen.location>base.length || chosen.length>base.length-chosen.location ||
+        !NSEqualRanges(post,NSMakeRange(chosen.location+insert.length,0)) ||
+        ![[base stringByReplacingCharactersInRange:chosen withString:insert] isEqualToString:actual])return;
+    uint64_t charge=a.body.length+[actual lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if(charge>kCjguiAfterCaretByteCapacity || ctx.retainedAfterCaretInputBytes>kCjguiAfterCaretByteCapacity-charge)return;
+    CjguiOriginalCommandKey *producer=ctx.interpretingOriginalCommandKey;
+    if(producer.phase!=1 || !terminal.inputProductionInvocation ||
+        terminal.inputProductionInvocation!=ctx.materializationInvocation)producer=nil;
+    CjguiSourceCompositionCommit *old=ctx.sourceCompositionContinuation;
+    if(old && (!producer || producer.sourceCompositionCommit!=old)) {
+        if(old.handoff.valid && !old.handoff.completed)return;
+        CjguiRetireSourceCompositionCommit(ctx,old,"source_composition_new_terminal");
+    }
+    CjguiSourceCompositionCommit *commit=[CjguiSourceCompositionCommit new];
+    commit.terminal=terminal;commit.producer=producer;commit.host=o.inputHost;commit.window=ctx.window;
+    commit.before=a;commit.postBody=actual;commit.postSelection=post;
+    commit.composition=terminal.compositionId;commit.choiceEpoch=ctx.sourceCompositionChoiceEpoch;
+    commit.receiptOwnerRevision=ctx.selectionReceiptOwnerRevision;
+    commit.receiptNativeRevision=ctx.selectionReceiptNativeRevision;
+    commit.postNativeRevision=o.installedRangeSelectionRevision;commit.chargedBytes=charge;commit.valid=YES;
+    terminal.sourceCompositionCommit=commit;ctx.sourceCompositionContinuation=commit;
+    ctx.retainedAfterCaretInputBytes+=charge;
+    if(getenv("CJGUI_KEY_ENTRY_TRACE"))fprintf(stderr,
+        "CJGUI_SOURCE_COMPOSITION_CUSTODY phase=terminal id=%llu transfer=%llu binding=%llu local=%lu:%lu post=%lu:%lu mono_ns=%llu\n",
+        (unsigned long long)commit.composition,(unsigned long long)a.candidate.nonce,
+        (unsigned long long)a.candidate.bindingEpoch,(unsigned long)chosen.location,(unsigned long)NSMaxRange(chosen),
+        (unsigned long)post.location,(unsigned long)NSMaxRange(post),(unsigned long long)CjguiOwnerTraceNanoseconds());
+}
+
 // Emit one phase of the composition this proxy currently tracks. Ranges are
 // forwarded in the proxy's own UTF-16 coordinates; NSNotFound is converted
 // explicitly (never through NSUInteger overflow). A missing node identity means
@@ -25427,12 +25998,14 @@ static BOOL CjguiEmitProxyCompositionPhase(CJGuiInternalComposableInputProxy *pr
                                                              proxy.compositionSessionResourceId,
                                                              proxy.compositionSessionNodeKind);
     if (nodeIndex == NSNotFound || nodeIndex < 0) return NO;
-    return CjguiEnqueueCompositionPhase(session, phase, (uint32_t)nodeIndex, text, inner,
+    CJGuiInternalQueuedInteraction *terminal=CjguiEnqueueCompositionPhase(session, phase, (uint32_t)nodeIndex, text, inner,
         replacement.location == NSNotFound ? -1 : (int64_t)replacement.location,
         replacement.location == NSNotFound ? 0 : (int64_t)replacement.length,
         marked.location == NSNotFound ? -1 : (int64_t)marked.location,
         marked.location == NSNotFound ? 0 : (int64_t)marked.length,
         proxy.compositionSessionId, proxy.compositionSessionEpoch);
+    if(phase==CJGUI_INTERNAL_RENDERER_TEXT_COMPOSITION_COMMIT)CjguiRecordSourceCompositionCommit(proxy,terminal);
+    return terminal!=nil;
 }
 
 static BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
@@ -25756,6 +26329,10 @@ static CjguiInternalRendererStatus CjguiCaptureSelectionTransferCurrent(
         if (targetIdentityCount != 1) targetIndex = NSNotFound;
         BOOL prefixSource=candidateScene && CjguiOwnerHandoffAuthorizesCandidateSource(ctx,
             candidate->sourceOwnerVersion,ownerRevision);
+        CjguiSourceCompositionCommit *sourceCommit=ctx.ownerSelectionHandoff.sourceCompositionCommit;
+        BOOL sourceRevisionMatches=sourceReceipt && (overlay.installedRangeSelectionRevision==sourceReceipt->selectionRevision ||
+            (prefixSource && sourceCommit.receiptNativeRevision==sourceReceipt->selectionRevision &&
+             CjguiSourceCompositionPostIsCurrent(ctx,sourceCommit)));
         CjguiCommandTextContext *command=ctx.commandTextContext;
         BOOL commandSource=CjguiCommandContextOwnsResidentSource(ctx,YES) && !command.transferId;
         uint64_t sourceNode=commandSource ? command.source.candidate.nodeId : overlay.activeNodeId;
@@ -25772,7 +26349,7 @@ static CjguiInternalRendererStatus CjguiCaptureSelectionTransferCurrent(
                 ctx.selectionReceiptBindingEpoch != sourceReceipt->bindingEpoch ||
                 ctx.installedRangeBasis.candidate.nonce != sourceReceipt->transferId ||
                 ctx.installedRangeProxyGeneration != sourceReceipt->proxyGeneration ||
-                overlay.installedRangeSelectionRevision != sourceReceipt->selectionRevision ||
+                !sourceRevisionMatches ||
                 sourceNode != sourceReceipt->nodeId || sourceResource != sourceReceipt->resourceId ||
                 sourceKind != sourceReceipt->nodeKind ||
                 (!prefixSource && (proxy.selectedRange.location != sourceReceipt->selectionStart16 ||
@@ -25799,7 +26376,7 @@ static CjguiInternalRendererStatus CjguiCaptureSelectionTransferCurrent(
                 candidateScene && ctx.selectionReceiptBindingEpoch!=sourceReceipt->bindingEpoch ? "receipt_binding" :
                 candidateScene && ctx.installedRangeBasis.candidate.nonce!=sourceReceipt->transferId ? "source_nonce" :
                 candidateScene && ctx.installedRangeProxyGeneration!=sourceReceipt->proxyGeneration ? "source_proxy" :
-                candidateScene && overlay.installedRangeSelectionRevision!=sourceReceipt->selectionRevision ? "source_native_revision" :
+                candidateScene && !sourceRevisionMatches ? "source_native_revision" :
                 candidateScene && sourceNode!=sourceReceipt->nodeId ? "chosen_source_node" :
                 candidateScene && sourceResource!=sourceReceipt->resourceId ? "chosen_source_resource" :
                 candidateScene && sourceKind!=sourceReceipt->nodeKind ? "chosen_source_kind" :
@@ -25828,7 +26405,7 @@ static CjguiInternalRendererStatus CjguiCaptureSelectionTransferCurrent(
                     if (ctx.selectionReceiptBindingEpoch != sourceReceipt->bindingEpoch) sourceMismatch |= UINT64_C(1) << 4;
                     if (!ctx.installedRangeBasis || ctx.installedRangeBasis.candidate.nonce != sourceReceipt->transferId) sourceMismatch |= UINT64_C(1) << 5;
                     if (ctx.installedRangeProxyGeneration != sourceReceipt->proxyGeneration) sourceMismatch |= UINT64_C(1) << 6;
-                    if (overlay.installedRangeSelectionRevision != sourceReceipt->selectionRevision) sourceMismatch |= UINT64_C(1) << 7;
+                    if (!sourceRevisionMatches) sourceMismatch |= UINT64_C(1) << 7;
                     if (overlay.activeNodeId != sourceReceipt->nodeId) sourceMismatch |= UINT64_C(1) << 8;
                     if (overlay.activeNodeResourceId != sourceReceipt->resourceId) sourceMismatch |= UINT64_C(1) << 9;
                     if (overlay.activeNodeKind != sourceReceipt->nodeKind) sourceMismatch |= UINT64_C(1) << 10;
@@ -28589,7 +29166,7 @@ static BOOL CjguiDispatchRetainedOriginalKeyUp(CJGuiInternalSession *ctx,CjguiOr
         input.event.type!=NSEventTypeKeyUp || input.window!=ctx.window || input.event.window!=ctx.window ||
         input.origin.sessionGeneration!=ctx.sessionGeneration || NSApp.keyWindow!=ctx.window ||
         !CjguiInputProxyIsFirstResponder(ctx.composableSceneOverlay) ||
-        !CjguiCaretSnapshotMatchesActual(ctx,input.branch.result))return NO;
+        !CjguiOriginalKeyMatchesCurrentSource(ctx,input,input.branch.result))return NO;
     input.originalDefaultDispatched=YES;
     [(CJGuiInternalWindow *)ctx.window dispatchRetainedOriginalKeyUp:input.event];
     return YES;
@@ -31864,6 +32441,8 @@ CjguiInstallCompositionReanchor(CJGuiInternalComposableSceneOverlay *overlay,
                     command.origin.targetResourceId!=node.node.resourceId ? "target_resource" :
                     command.origin.targetNodeKind!=node.node.nodeKind ? "target_kind" : "resident_source_predicate",NO,NO);
             CjguiRetireCommandTextContext(self.session,"unrelated_focus_changed");
+            self.session.sourceCompositionChoiceEpoch++;
+            CjguiRetireSourceCompositionCommit(self.session,self.session.sourceCompositionContinuation,"text_focus_changed");
             if(self.session.ownerSelectionHandoff)
                 CjguiRetireOwnerHandoff(self.session,self.session.ownerSelectionHandoff,"text_focus_changed");
             else if(self.session.caretInputBranch.valid)
@@ -33762,13 +34341,21 @@ static CGFloat CjguiDragEdgeScrollRows(CGFloat distance) {
     self.testActiveTextWorkReason = CjguiInternalTextWorkReasonSelectionCaret;
 #endif
     [self refreshGpuTextForActiveInput];
-    (void)CjguiEnqueueComposableInteraction(self.session,
-                                            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_SELECTION_CHANGED,
-                                            node.index, @"", self.inputProxy.selectedRange);
-    CjguiStampPointerPositionOnQueuedInteraction(self.session,
-        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_SELECTION_CHANGED, node.index, point);
-    CjguiStampPointerModifiersOnQueuedInteraction(self.session,
-        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_SELECTION_CHANGED, node.index);
+    CJGuiInternalSession *ctx = self.session;
+    NSRange selection = self.inputProxy.selectedRange;
+    BOOL reverseSourceDrag = character < self.draggingAnchor && selection.length > 0 &&
+        node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT &&
+        node.node.nodeId == ctx.ownedTextSourceNodeId &&
+        node.node.resourceId == ctx.ownedTextSourceResourceId &&
+        [ctx.window isKeyWindow] && CjguiInstalledRangeBasisMatchesActual(ctx, self);
+    // NSRange remains ordered for TextKit and the event's existing consumers.
+    // Only this native drag stipulates which endpoint is the semantic anchor.
+    uint32_t kind = CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_SELECTION_CHANGED;
+    if (CjguiEnqueueComposableInteraction(ctx, kind, node.index,
+        reverseSourceDrag ? @"native_source_drag_reverse" : @"", selection)) {
+        CjguiStampPointerPositionOnQueuedInteraction(ctx, kind, node.index, point);
+        CjguiStampPointerModifiersOnQueuedInteraction(ctx, kind, node.index);
+    }
     [self setNeedsDisplay:YES];
     return YES;
 }
@@ -33872,6 +34459,17 @@ static CGFloat CjguiDragEdgeScrollRows(CGFloat distance) {
     }
     if (textView == self.inputProxy && !self.applyingProjection &&
         CjguiAcceptedTextWriteIsReadOnly(self.session)) return NO;
+    CJGuiInternalComposableInputProxy *proxy = (CJGuiInternalComposableInputProxy *)self.inputProxy;
+    if (textView == proxy && proxy.compositionSourceMutation && !self.applyingProjection) {
+        NSRange admitted = proxy.compositionSourceMutationRange;
+        // TextKit can set marked state before it calls the delegate. The
+        // authenticated composition already owns this replacement, so it
+        // must not be reserved a second time as a regular source edit.
+        return CjguiSourceCompositionMatchesActual(proxy) &&
+            affectedCharRange.location >= admitted.location &&
+            affectedCharRange.location <= NSMaxRange(admitted) &&
+            affectedCharRange.length <= NSMaxRange(admitted) - affectedCharRange.location;
+    }
     if (textView == self.inputProxy && !self.applyingProjection &&
         CjguiSelectionTransferDeferNativeInput(self.session, 4, replacementString ?: @"",
             affectedCharRange, affectedCharRange)) return NO;
@@ -33971,6 +34569,7 @@ static CGFloat CjguiDragEdgeScrollRows(CGFloat distance) {
     self.testInputCallbackTrace.textCallbackCount += 1;
 #endif
     (void)notification;
+    BOOL sourceComposition = ((CJGuiInternalComposableInputProxy *)self.inputProxy).compositionSourceMutation;
     if (!self.applyingProjection) [self resetCaretBlink];
     // Do not request glyphs from NSTextView in its synchronous edit callback.
     // On a long paragraph that query can expand layout all the way to the
@@ -34012,7 +34611,7 @@ static CGFloat CjguiDragEdgeScrollRows(CGFloat distance) {
     // projection, leaving the hidden proxy showing a value the owner had already replaced.
     BOOL hasRangeEdit = self.activeTextRangeEditPending;
     self.activeTextRangeEditPending = NO;
-    if (self.applyingProjection || self.inputProxy.hasMarkedText) hasRangeEdit = NO;
+    if (self.applyingProjection || self.inputProxy.hasMarkedText || sourceComposition) hasRangeEdit = NO;
     // A kind-52 terminal is inside its synchronous platform call right now: the
     // proxy text it just changed belongs to that composition, and an ordinary
     // TEXT_CHANGED/RANGE_CHANGED pair from here would make the session-owned
@@ -34029,7 +34628,7 @@ static CGFloat CjguiDragEdgeScrollRows(CGFloat distance) {
         (void)CjguiCompleteInstalledRangeReservation(self);
         hasRangeEdit = NO;
     }
-    if (!self.applyingProjection && !self.compositionTerminalInFlight &&
+    if (!self.applyingProjection && !self.compositionTerminalInFlight && !sourceComposition &&
         self.activeNodeIndex != NSNotFound && self.activeNodeId != 0 && !self.inputProxy.hasMarkedText) {
         // Consume the captured delta exactly once, whether or not the node
         // identity still resolves: a stale delta must never be re-sent.
@@ -34099,7 +34698,9 @@ static CGFloat CjguiDragEdgeScrollRows(CGFloat distance) {
     // Selection is owned by the platform text service. Keep it separate from
     // a text edit: Cangjie records it only as window query state, never as a
     // domain write or a reason to rebuild the scene.
-    if (self.applyingProjection || self.activeNodeIndex == NSNotFound || self.activeNodeId == 0 || self.inputProxy.hasMarkedText) {
+    if (self.applyingProjection || self.activeNodeIndex == NSNotFound || self.activeNodeId == 0 ||
+        self.inputProxy.hasMarkedText ||
+        ((CJGuiInternalComposableInputProxy *)self.inputProxy).compositionSourceMutation) {
 #ifdef CJGUI_INTERNAL_TESTING
         self.session.testComposableSelectionDelegateMicros = CjguiMonotonicMicros() - started;
 #endif
@@ -37350,10 +37951,20 @@ static CjguiInternalRendererStatus CjguiPrepareStagedFocusedSingleLineTiles(CJGu
         selectedRange, replacementRange)) return;
     if (!self.hasMarkedText && CjguiRetainAfterCaretText(self,string,replacementRange,3)) return;
     BOOL wasMarked = self.hasMarkedText;
-    if (!wasMarked && CjguiRefuseSourceSelectionInput(overlay.session, @"composition_begin")) return;
     NSString *text = CjguiInputArgumentText(string) ?: @"";
     NSRange effectiveReplacement = CjguiResolvedPlatformReplacement(self, replacementRange);
+    if (!wasMarked && CjguiSourceInstallPending(overlay.session) &&
+        !CjguiPendingSourceRestoreKeepsCompositionChoice(self, effectiveReplacement) &&
+        CjguiRefuseSourceSelectionInput(overlay.session, @"composition_begin")) return;
+    CjguiButtonKeyInterpretation *scope=self.buttonKeyInterpretation;
+    CjguiOriginalCommandKey *original=scope.completedOriginalKey;
+    CJGuiInternalSession *ctx=overlay.session;
+    BOOL beginsRetainedComposition=!wasMarked && text.length>0 && original.dependency==CjguiOriginalKeyPointerEnd &&
+        ctx.callbackProductionInvocation && ctx.callbackProductionInvocation==ctx.materializationInvocation &&
+        NSEqualRanges(effectiveReplacement,scope.source.selection) &&
+        CjguiCompletedOriginalPointerSourceIsCurrent(ctx,original,scope.event,scope.handoff,scope.source);
     if (!wasMarked) {
+        self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
         self.compositionBaseString = self.string ?: @"";
         self.compositionBaseSelection = self.selectedRange;
     }
@@ -37364,6 +37975,21 @@ static CjguiInternalRendererStatus CjguiPrepareStagedFocusedSingleLineTiles(CJGu
     if (!wasMarked && text.length > 0 && !self.compositionSessionOwned &&
         !overlay.compositionTerminalInFlight && [overlay activeNodeOwnsCompositionSession]) {
         CJGuiInternalSession *session = overlay.session;
+        self.compositionSourceBasis = nil;
+        if (CjguiActualSourceCanOwnComposition(session, overlay)) {
+            BOOL retainedSource=original.dependency==CjguiOriginalKeySourceComposition &&
+                ctx.callbackProductionInvocation && ctx.callbackProductionInvocation==ctx.materializationInvocation &&
+                CjguiSourceCompositionKeyOwnsActualSource(ctx,original,scope.source);
+            CjguiCaretInputSnapshot *before=retainedSource ? scope.source : CjguiCaptureCaretInputSnapshot(session);
+            if ([before.body isEqualToData:session.installedRangeBasis.sourceUtf8]) {
+                self.compositionSourceBasis = session.installedRangeBasis;
+                if (NSEqualRanges(effectiveReplacement,before.selection)) {
+                    self.compositionSourceBefore=before;
+                    self.compositionSourceChoiceEpoch=session.sourceCompositionChoiceEpoch;
+                    if(retainedSource)self.compositionPredecessor=original.sourceCompositionCommit;
+                }
+            }
+        }
         session.nextCompositionId += 1;
         self.compositionSessionOwned = YES;
         self.compositionSessionId = session.nextCompositionId;
@@ -37379,20 +38005,41 @@ static CjguiInternalRendererStatus CjguiPrepareStagedFocusedSingleLineTiles(CJGu
         // the storage callbacks inside this `super` must not become ordinary
         // text events for a node whose writer is the session.
         overlay.compositionTerminalInFlight = YES;
+        CjguiBeginSourceCompositionMutation(self, effectiveReplacement);
         [super setMarkedText:string selectedRange:selectedRange replacementRange:replacementRange];
+        self.compositionSourceMutation = NO;
         overlay.compositionTerminalInFlight = NO;
         (void)CjguiEmitProxyCompositionPhase(self,
             CJGUI_INTERNAL_RENDERER_TEXT_COMPOSITION_CANCEL, @"", NSMakeRange(0, 0),
             NSMakeRange(NSNotFound, 0), NSMakeRange(NSNotFound, 0));
         self.compositionSessionOwned = NO;
+        self.compositionSourceBasis = nil;
+        self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
     } else {
+        CjguiBeginSourceCompositionMutation(self, effectiveReplacement);
         [super setMarkedText:string selectedRange:selectedRange replacementRange:replacementRange];
-        if (text.length > 0 && self.compositionSessionOwned && !overlay.compositionTerminalInFlight) {
+        self.compositionSourceMutation = NO;
+        if (self.hasMarkedText && text.length > 0 && self.compositionSessionOwned &&
+            !overlay.compositionTerminalInFlight) {
             // Post-super marked range is the ACTUAL preedit span; the replacement
             // is the range the platform resolved before mutating.
-            (void)CjguiEmitProxyCompositionPhase(self,
+            BOOL queued=CjguiEmitProxyCompositionPhase(self,
                 CJGUI_INTERNAL_RENDERER_TEXT_COMPOSITION_UPDATE, text, selectedRange,
                 effectiveReplacement, self.markedRange);
+            if (queued && beginsRetainedComposition && self.hasMarkedText) {
+                CjguiPointerTerminalCustody *terminal=original.pointerTerminal;
+                terminal.markedCompositionId=self.compositionSessionId;
+                terminal.markedSource=scope.source;
+                terminal.markedHost=overlay.inputHost;
+                terminal.markedBase=self.compositionBaseString;
+                if(getenv("CJGUI_KEY_ENTRY_TRACE"))fprintf(stderr,
+                    "CJGUI_POINTER_MARKED_CUSTODY phase=bound id=%llu key=%u event_time=%.9f\n",
+                    (unsigned long long)terminal.markedCompositionId,scope.event.keyCode,scope.event.timestamp);
+            }
+        } else if (!wasMarked && !self.hasMarkedText && self.compositionSessionOwned) {
+            self.compositionSessionOwned = NO;
+            self.compositionSourceBasis = nil;
+            self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
         }
     }
     // The composition changed the storage content/attributes: invalidate the
@@ -37418,7 +38065,9 @@ static CjguiInternalRendererStatus CjguiPrepareStagedFocusedSingleLineTiles(CJGu
             preedit = [current substringWithRange:marked];
         }
         overlay.compositionTerminalInFlight = YES;
+        CjguiBeginSourceCompositionMutation(self, marked);
         [super unmarkText];
+        self.compositionSourceMutation = NO;
         overlay.compositionTerminalInFlight = NO;
         (void)CjguiEmitProxyCompositionPhase(self,
             CJGUI_INTERNAL_RENDERER_TEXT_COMPOSITION_COMMIT, preedit, self.selectedRange,
@@ -37429,6 +38078,8 @@ static CjguiInternalRendererStatus CjguiPrepareStagedFocusedSingleLineTiles(CJGu
     }
     self.compositionBaseString = nil;
     self.compositionBaseSelection = NSMakeRange(0, 0);
+    self.compositionSourceBasis = nil;
+    self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
     self.composableOverlay.activeTextAttributedGeneration += 1;
 #ifdef CJGUI_INTERNAL_TESTING
     self.composableOverlay.testActiveTextWorkReason = CjguiInternalTextWorkReasonSelectionCaret;
@@ -37469,7 +38120,9 @@ static CjguiInternalRendererStatus CjguiPrepareStagedFocusedSingleLineTiles(CJGu
         NSString *committed = CjguiInputArgumentText(string) ?: @"";
         NSRange effectiveReplacement = CjguiResolvedPlatformReplacement(self, replacementRange);
         overlay.compositionTerminalInFlight = YES;
+        CjguiBeginSourceCompositionMutation(self, effectiveReplacement);
         [super insertText:string replacementRange:replacementRange];
+        self.compositionSourceMutation = NO;
         overlay.compositionTerminalInFlight = NO;
         (void)CjguiEmitProxyCompositionPhase(self,
             CJGUI_INTERNAL_RENDERER_TEXT_COMPOSITION_COMMIT, committed, self.selectedRange,
@@ -37483,6 +38136,8 @@ static CjguiInternalRendererStatus CjguiPrepareStagedFocusedSingleLineTiles(CJGu
 #endif
     self.compositionBaseString = nil;
     self.compositionBaseSelection = NSMakeRange(0, 0);
+    self.compositionSourceBasis = nil;
+    self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
     self.composableOverlay.activeTextAttributedGeneration += 1;
 #ifdef CJGUI_INTERNAL_TESTING
     self.composableOverlay.testActiveTextWorkReason = CjguiInternalTextWorkReasonActiveContent;
@@ -37518,6 +38173,8 @@ static CjguiInternalRendererStatus CjguiPrepareStagedFocusedSingleLineTiles(CJGu
     }
     overlay.compositionTerminalInFlight = NO;
     self.compositionSessionOwned = NO;
+    self.compositionSourceBasis = nil;
+    self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
     if (sessionOwned) {
         // The session has to hear about a platform-side cancellation: without
         // this it would keep a live draft whose preedit no longer exists.
@@ -56663,6 +57320,11 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
         ctx.pumpedActivationPrefix = interaction.activationPrefix;
         ctx.pumpedCommandSource=interaction.commandSource;
         if (interaction.commandSource.isValid) ctx.pumpedCommandInteraction=interaction;
+        CJGuiInternalQueuedInteraction *oldComposition=ctx.pumpedSourceCompositionCommit;
+        if(oldComposition && oldComposition.sourceCompositionCommit.valid && !oldComposition.sourceCompositionCommit.handoff &&
+            !oldComposition.sourceCompositionCommit.ready)
+            CjguiRetireSourceCompositionCommit(ctx,oldComposition.sourceCompositionCommit,"source_composition_commit_not_adopted");
+        ctx.pumpedSourceCompositionCommit=interaction.sourceCompositionCommit ? interaction : nil;
         if(interaction.pointerStreamPhase && interaction.kind==interaction.pointerStreamPhase)
             ctx.pumpedPointerInteraction=interaction;
         CjguiPublishMainPumpedPointerCoordinateLifetime(ctx, interaction);

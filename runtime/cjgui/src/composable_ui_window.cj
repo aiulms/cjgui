@@ -10,6 +10,16 @@ import std.random.*
 import std.sync.*
 import std.time.*
 
+@When[os == "macOS"]
+foreign {
+    func cjgui_internal_renderer_begin_source_composition_handoff(session: UInt64, composition: UInt64,
+        binding: UInt64, document: CString, documentEpoch: Int64, window: UInt64, context: UInt64,
+        before: Int64, beforeRevision: Int64, anchorByte: Int64, focusByte: Int64, precedingTransfer: UInt64,
+        outIdentity: CPointer<UInt64>): Int32
+    func cjgui_internal_renderer_finish_source_composition_without_install(session: UInt64, composition: UInt64,
+        binding: UInt64, unchanged: UInt8): Int32
+}
+
 /// A slider with this pointer-control role leaves keyboard focus with the
 /// current editor when clicked or dragged. Explicit focus still uses the
 /// ordinary keyboard and accessibility routes. Experimental on macOS.
@@ -6803,8 +6813,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                                 // A proven fresh pointer can supersede a pending
                                 // installation; old callbacks cannot acknowledge it.
                                 let semantic = session.freezeSelectionTicket()
-                                acceptSelection = session.commitSelectionTicket(semantic,
-                                    Int64(nativeEvent.selectionStart), Int64(nativeEvent.selectionEnd), { =>
+                                let start16 = Int64(nativeEvent.selectionStart)
+                                let end16 = Int64(nativeEvent.selectionEnd)
+                                let reversed = humanSourceSelection && this.nativeSourceDragIsReversed(nativeEvent)
+                                let anchor16 = if (reversed) { end16 } else { start16 }
+                                let focus16 = if (reversed) { start16 } else { end16 }
+                                acceptSelection = session.commitSelectionTicket(semantic, anchor16, focus16, { =>
                                         let current = internalRendererReadComposableSelection(sessionToken,
                                             resolved.nodeId, resolved.resourceId, resolved.nodeKind,
                                             nativeInputScene.version, resolved.value)
@@ -7291,7 +7305,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 // owner 不参与，也不会出现同一次提交的第二写入者。
                 let compositionCommitted = routeOwnedTextCompositionPhase(nativeEvent)
                 didApply = didApply || compositionCommitted
-                requiresProjection = true
+                requiresProjection = requiresProjection ||
+                    !this.isPaintedNativeSourcePreedit(nativeEvent, compositionCommitted)
             } else if (nativeEvent.eventKind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_CONTEXT_MENU_REQUEST) {
                 if (routeContextMenuRequest(nativeEvent)) {
                     requiresProjection = true
@@ -13641,6 +13656,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // The original body edit and this scene are already committed.
             // The original FOCUS event will publish the author's actual choice.
             selectionCompletionPublication.clear()
+            lastPublishedOwnedSourceSelectionCompletion = None
             activeSelectionTransferProof = None
             residentInstalledSelectionSource = None
             this.clearProjectedFocus()
@@ -23215,6 +23231,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// 交回会话所有权：解绑并清空身份，之后该节点的范围意图重新由 owner 判决。
     public func releaseTextSession(): Unit {
         residentInstalledSelectionSource = None
+        lastPublishedOwnedSourceSelectionCompletion = None
         this.retireOwnerSelectionHandoff("text_binding_retired")
         if (!this.prepareTextSessionUnbind()) { return }
         // A pre-scene focus ticket belongs to the retiring session. The new
@@ -23924,15 +23941,149 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return routed
     }
 
+    @When[os == "macOS"]
+    private func isPaintedNativeSourcePreedit(nativeEvent: InternalRendererPumpResult, accepted: Bool): Bool {
+        // The active bounded source adapter has already changed its marked
+        // text. Keep owner decisions and wakeups, without rebuilding the scene
+        // for each letter. Commits, cancellation and recovery still refresh.
+        return accepted && nativeEvent.compositionPhase == 1u32 && nativeEvent.markedStart16 >= 0 &&
+            ownerTurnBudget.isSome() && activeSelectionTransferProof.isSome() &&
+            nativeEvent.bindingEpoch == textSessionBindingEpoch &&
+            Int64(nativeEvent.nodeId) == ownedTextSessionNodeId &&
+            nativeEvent.resourceId == ownedTextSessionResourceId &&
+            Int64(nativeEvent.nodeKind) == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
+            focusedNodeId == ownedTextSessionNodeId && focusedResourceId == ownedTextSessionResourceId &&
+            focusedNodeKind == ownedTextSessionNodeKind && !pendingExternalCompositionDisruption
+    }
+
+    @When[os != "macOS"]
+    private func isPaintedNativeSourcePreedit(_: InternalRendererPumpResult, _: Bool): Bool { false }
+
+    @When[os == "macOS"]
+    private func finishSourceCompositionWithoutInstall(event: InternalRendererPumpResult, unchanged: Bool): Unit {
+        if (event.compositionPhase == 2u32 &&
+            Int64(event.nodeKind) == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT && event.compositionId > 0u64) {
+            let _ = unsafe { cjgui_internal_renderer_finish_source_composition_without_install(
+                sessionToken, event.compositionId, event.bindingEpoch, if (unchanged) { 1u8 } else { 0u8 }) }
+        }
+    }
+
+    @When[os != "macOS"]
+    private func finishSourceCompositionWithoutInstall(_: InternalRendererPumpResult, _: Bool): Unit {}
+
+    @When[os == "macOS"]
+    private func sourceCompositionHandoffBefore(session: CjguiTextSession, event: InternalRendererPumpResult):
+        ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion) {
+        if (Int64(event.nodeKind) != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT || !isWindowOpen ||
+            this.closeStopsNewOwnerWork() || ownerSelectionHandoff.isSome() ||
+            focusedNodeId != ownedTextSessionNodeId || focusedResourceId != ownedTextSessionResourceId ||
+            focusedNodeKind != ownedTextSessionNodeKind ||
+            session.compositionIdValue() != Int64(event.compositionId)) { return None }
+        let before = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return None }
+        // A drag can advance the source choice without reinstalling its proxy.
+        // The private installation is still only a lease for that actual A.
+        // Native independently checks this terminal's frozen body and choice.
+        let completion = this.installedSelectionCompletion()
+        let a = match (if (completion.isSome()) { completion } else { lastPublishedOwnedSourceSelectionCompletion }) {
+            case Some(value) => value
+            case None => return None
+        }
+        let installed = a.sourceSelection
+        let context = session.contextEpochValue()
+        let mirror = session.mirrorSnapshot()
+        if (before.documentId.isEmpty() || before.sessionEpoch <= 0 || context <= 0 ||
+            before.version != session.compositionBaseVersionValue() || before.version != session.contentVersion() ||
+            before.anchorByte < 0 || before.focusByte < 0 || !mirror.prepared ||
+            mirror.contentVersion != before.version || mirror.sourceVersion != before.version ||
+            installed.documentId != before.documentId || installed.sessionEpoch != before.sessionEpoch ||
+            installed.viewGeneration != before.viewGeneration || installed.version != before.version ||
+            installed.revision > before.revision || a.semantic.contextEpoch != context ||
+            a.semantic.mirrorRevision != mirror.mirrorRevision || a.targetBody != mirror.text ||
+            a.windowSession != sessionToken || a.windowInstanceToken != UInt64(instanceToken) ||
+            a.targetBindingEpoch != event.bindingEpoch || a.targetNodeId != Int64(event.nodeId) ||
+            a.targetResourceId != event.resourceId || a.targetNodeKind != Int64(event.nodeKind) ||
+            this.acceptedSelectionTransferId(a.targetNodeId, a.targetResourceId) != a.transferId) { return None }
+        return Some((before, a))
+    }
+
+    @When[os != "macOS"]
+    private func sourceCompositionHandoffBefore(_: CjguiTextSession, _: InternalRendererPumpResult):
+        ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion) { None }
+
+    @When[os == "macOS"]
+    private func settleSourceCompositionSuccessor(session: CjguiTextSession, event: InternalRendererPumpResult,
+        receipt: CjguiTextSessionEdit, acknowledged: Bool, beforeVersion: Int64,
+        source: ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion)): Unit {
+        if (Int64(event.nodeKind) != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT || event.compositionId == 0u64) { return }
+        if (!receipt.accepted || (receipt.ticket >= 0 && !acknowledged) || event.bindingEpoch != textSessionBindingEpoch ||
+            receipt.contextEpoch != session.contextEpochValue() || receipt.versionAfter != session.contentVersion() ||
+            !isWindowOpen || this.closeStopsNewOwnerWork()) {
+            this.finishSourceCompositionWithoutInstall(event, false)
+            return
+        }
+        if (receipt.versionAfter == beforeVersion) {
+            this.finishSourceCompositionWithoutInstall(event, true)
+            return
+        }
+        let (before, installation) = match (source) {
+            case Some(value) => value
+            case None =>
+                this.traceOwnerBoundaryDecision("source_composition_before_install_unavailable", false)
+                this.finishSourceCompositionWithoutInstall(event, false)
+                return
+        }
+        let target = match (session.sourceSelectionSnapshot()) {
+            case Some(value) => value
+            case None =>
+                this.finishSourceCompositionWithoutInstall(event, false)
+                return
+        }
+        if (ownerSelectionHandoff.isSome() || beforeVersion == Int64.Max || receipt.versionAfter != beforeVersion + 1 ||
+            receipt.ticket < 0 || receipt.mirrorRevision != session.mirrorRevisionValue() ||
+            session.awaitingCalibration() || target.documentId != before.documentId ||
+            target.sessionEpoch != before.sessionEpoch || target.viewGeneration != before.viewGeneration ||
+            target.version != receipt.versionAfter || target.anchorByte < 0 || target.focusByte < 0) {
+            this.traceOwnerBoundaryDecision("source_composition_accepted_result_superseded", false)
+            this.finishSourceCompositionWithoutInstall(event, false)
+            return
+        }
+        let document = unsafe { LibC.mallocCString(before.documentId) }
+        var status = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+        var identity = 0u64
+        try (resource = document.asResource()) {
+            status = unsafe { cjgui_internal_renderer_begin_source_composition_handoff(sessionToken, event.compositionId,
+                event.bindingEpoch, resource.value, before.sessionEpoch, UInt64(instanceToken),
+                UInt64(receipt.contextEpoch), before.version, before.revision, before.anchorByte, before.focusByte,
+                installation.transferId, inout identity) }
+        }
+        ownerHandoffBeginStatus = status
+        if (status != CJGUI_INTERNAL_RENDERER_OK || identity == 0u64) {
+            this.traceOwnerBoundaryDecision("source_composition_native_begin_refused", false)
+            this.finishSourceCompositionWithoutInstall(event, false)
+            return
+        }
+        ownerSelectionHandoff = Some(CjguiOwnerSelectionHandoff(identity, before, receipt.contextEpoch,
+            sourceCompletion: Some(installation)))
+        this.sealOwnerSelectionHandoff(identity, Some(target), receipt.ticket)
+    }
+
+    @When[os != "macOS"]
+    private func settleSourceCompositionSuccessor(_: CjguiTextSession, _: InternalRendererPumpResult,
+        _: CjguiTextSessionEdit, _: Bool, _: Int64,
+        _: ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion)): Unit {}
+
     private func routeOwnedTextCompositionPhase(nativeEvent: InternalRendererPumpResult): Bool {
         let session = match (ownedTextSession) {
             case Some(owned) => owned
-            case None => return false
+            case None =>
+                this.finishSourceCompositionWithoutInstall(nativeEvent, false)
+                return false
         }
         if (nativeEvent.bindingEpoch != textSessionBindingEpoch) {
             // 换绑/销毁前入队的旧组合相位：新会话不能继承旧代次的坐标与草稿。
             textSessionCompositionStaleRefusals += 1
             lastTextSessionCompositionReason = "composition_stale_binding"
+            this.finishSourceCompositionWithoutInstall(nativeEvent, false)
             return false
         }
         let sourceSurface = Int64(nativeEvent.nodeId) == ownedTextSessionNodeId &&
@@ -23944,6 +24095,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!sourceSurface && !presentationSurface) {
             textSessionCompositionStaleRefusals += 1
             lastTextSessionCompositionReason = "composition_node_mismatch"
+            this.finishSourceCompositionWithoutInstall(nativeEvent, false)
             return false
         }
         if (presentationSurface) {
@@ -23970,8 +24122,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             getStdOut().writeln("CJGUI_COMPOSITION_STALE phase=${nativeEvent.compositionPhase} " +
                 "id=${compositionId} active_id=${sessionActiveCompositionId} " +
                 "reason=${lastTextSessionCompositionReason}")
+            this.finishSourceCompositionWithoutInstall(nativeEvent, false)
             return false
         }
+        let canRetainSourceTerminal = pendingReanchorBase.isEmpty() && !pendingExternalCompositionDisruption
         textSessionCompositionDecisions += 1
         if (session.hasComposition() && session.compositionArbitrationDeclared() &&
             session.compositionClaimTokenValue() >= 0 && pendingReanchorBase.size > 0 &&
@@ -23996,14 +24150,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let decision = session.updateComposition(eventText, nativeEvent.replacementStart16,
                 nativeEvent.replacementLength16, nativeEvent.markedStart16, Int64(nativeEvent.selectionStart),
                 Int64(nativeEvent.selectionEnd), compositionId: compositionId)
-            return this.settleOwnedCompositionDecision(session, decision, 1)
+            let (accepted, _) = this.settleOwnedCompositionDecision(session, decision, 1)
+            return accepted
         }
         if (nativeEvent.compositionPhase == 2u32) {
             getStdOut().writeln("CJGUI_COMPOSITION_COMMIT id=${compositionId} " +
                 "terminal_bytes=${eventText.toArray().size} text=[${eventText}]")
+            let beforeVersion = session.contentVersion()
+            let source: ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion) = if (canRetainSourceTerminal) {
+                this.sourceCompositionHandoffBefore(session, nativeEvent)
+            } else { None }
             pendingExternalCompositionDisruption = false
             let decision = session.commitComposition(finalText: eventText, compositionId: compositionId)
-            let accepted = this.settleOwnedCompositionDecision(session, decision, 2)
+            let (accepted, acknowledged) = this.settleOwnedCompositionDecision(session, decision, 2)
             if (accepted && nativeEvent.bindingEpoch == textSessionBindingEpoch &&
                 focusedNodeId == ownedTextSessionNodeId && focusedResourceId == ownedTextSessionResourceId &&
                 focusedNodeKind == ownedTextSessionNodeKind && nativeEvent.selectionStart <= nativeEvent.selectionEnd &&
@@ -24015,6 +24174,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     focused.nodeKind == focusedNodeKind) {
                     rememberInteraction(focused, 33, Int64(nativeEvent.selectionStart), Int64(nativeEvent.selectionEnd))
                 }
+            }
+            if (canRetainSourceTerminal) {
+                this.settleSourceCompositionSuccessor(session, nativeEvent, decision, acknowledged, beforeVersion, source)
+            } else {
+                this.finishSourceCompositionWithoutInstall(nativeEvent, false)
             }
             return accepted
         }
@@ -24312,10 +24476,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// 组字相位的判决结算：与范围意图同规（一意图一票据一判决，票据立即结算），
     /// 拒绝必须具名留痕并触发代理恢复 —— 平台侧 preedit/已提交文本不能留在代理里。
     private func settleOwnedCompositionDecision(session: CjguiTextSession, decision: CjguiTextSessionEdit,
-        phase: UInt32): Bool {
-        if (decision.ticket >= 0) {
-            let _ = session.acknowledge(decision.ticket, decision.contextEpoch)
-        }
+        phase: UInt32): (Bool, Bool) {
+        let acknowledged = decision.ticket >= 0 && session.acknowledge(decision.ticket, decision.contextEpoch)
         lastTextSessionDecision = Some(decision)
         lastTextSessionCompositionReason = if (decision.reason.isEmpty()) {
             "accepted"
@@ -24327,7 +24489,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // 提交的写入由镜像/版本与 sink 轨迹证明。若把相位算进这一对计数，
             // `rangeDecisionCount == accepted + refused` 这个消费方用来对账的恒等式
             // 会在提交后失效。
-            return true
+            return (true, acknowledged)
         }
         textSessionCompositionRefusals += 1
         if (!decision.proxyRecoveryRequired) {
@@ -24335,7 +24497,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // the same native proxy now. Restoring accepted A bytes here would
             // erase B's live marked text and selection.
             textSessionCompositionStaleRefusals += 1
-            return false
+            return (false, acknowledged)
         }
         // 拒绝时 owner 没有接受这笔正文，而平台代理已经本地应用了它：
         // 先结束进行中的组合（update 相位），再按既有有界回滚把代理恢复到
@@ -24345,7 +24507,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         this.scheduleCompositionProxyRecovery()
         clearPendingLocalTextValue()
-        return false
+        return (false, acknowledged)
     }
 
     /// 组字拒绝后的代理恢复意图：复用范围编辑的同一槽位与同一条恢复路径
@@ -24383,6 +24545,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         localTextContinuationValue = ""
         localTextContinuationOwnerVersion = -1
     }
+    @When[os == "macOS"]
+    private func nativeSourceDragIsReversed(event: InternalRendererPumpResult): Bool {
+        return event.selectionStart < event.selectionEnd &&
+            internalRendererFormEventText(sessionToken) == "native_source_drag_reverse"
+    }
+
+    @When[os != "macOS"]
+    private func nativeSourceDragIsReversed(_: InternalRendererPumpResult): Bool { false }
+
     private func rememberInteraction(node: CjguiComposableUiLayoutNode, eventKind: Int64, selectionStart: Int64,
         selectionEnd: Int64) {
         if (eventKind == 27 || eventKind == 28 || eventKind == 29 || eventKind == 31 || eventKind == 33) {
@@ -27278,6 +27449,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // Same-value selections still supersede it through selectionRevision.
     private var pendingSelectionRestore: ?CjguiPendingSelectionRestore = None
     private let selectionCompletionPublication = CjguiSelectionCompletionPublication()
+    // Last actual source lease, independent of the current-selection readback.
+    private var lastPublishedOwnedSourceSelectionCompletion: ?CjguiInstalledSelectionCompletion = None
     // Classification only: an expired actual installation can never become bootstrap A.
     private var ownerSelectionInstallationSeen = false
     // Retain the same bounded paint obligation even when subsequent legal
@@ -27705,6 +27878,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             lastNativeFailure = "installed_owner_publication:${lastNativeStatus}"
             return None
         }
+        lastPublishedOwnedSourceSelectionCompletion =
+            if (completed.targetNodeId == ownedTextSessionNodeId &&
+                completed.targetResourceId == ownedTextSessionResourceId &&
+                completed.targetNodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
+                ownedTextSessionNodeKind == completed.targetNodeKind) { Some(completed) } else { None }
         // Diagnostic arming consumes only this actual common completion. It
         // never requests a choice or supplies authority to the input path.
         if (preparationCorrelationEnabled && preparationCorrelationSelection &&

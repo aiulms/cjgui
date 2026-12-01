@@ -138,24 +138,18 @@ LAUNCHER_ARCHIVE="$NATIVE_LIB_DIR/libcjgui_macos_application_launcher.a"
 FINGERPRINT_FILE="$NATIVE_LIB_DIR/cjgui_macos_application_host.fingerprint"
 LINK_FINGERPRINT_FILE="$NATIVE_LIB_DIR/cjgui_macos_application_host.linked.fingerprint"
 NATIVE_HASHES_FILE="$NATIVE_LIB_DIR/cjgui_macos_application_host.archives.sha256"
-RENDERER_SOURCE="$NATIVE_SOURCE_DIR/cjgui_internal_renderer.m"
-BRIDGE_SOURCE="$NATIVE_SOURCE_DIR/cjgui_native_bridge.m"
-ASYNC_MEASURE_SOURCE="$NATIVE_SOURCE_DIR/cjgui_async_multiline_measure.m"
-ASYNC_BRIDGE_SOURCE="$NATIVE_SOURCE_DIR/cjgui_async_multiline_bridge.m"
-RENDERER_HEADER="$NATIVE_SOURCE_DIR/cjgui_internal_renderer.h"
-BRIDGE_HEADER="$NATIVE_SOURCE_DIR/cjgui_native_bridge.h"
-ASYNC_MEASURE_HEADER="$NATIVE_SOURCE_DIR/cjgui_async_multiline_measure.h"
-FONT_SNAPSHOT_HEADER="$NATIVE_SOURCE_DIR/cjgui_composable_font_snapshot.h"
+NATIVE_SOURCE_SET="$RUNTIME_DIR/native/scripts/lib_cjgui_source_set.sh"
+source "$NATIVE_SOURCE_SET"
+cjgui_macos_renderer_inputs "$NATIVE_SOURCE_DIR"
 LAUNCHER_SOURCE="$NATIVE_SOURCE_DIR/cjgui_macos_application_launcher.m"
-for native_input in "$RENDERER_SOURCE" "$BRIDGE_SOURCE" "$ASYNC_MEASURE_SOURCE" "$ASYNC_BRIDGE_SOURCE" "$RENDERER_HEADER" "$BRIDGE_HEADER" "$ASYNC_MEASURE_HEADER" "$FONT_SNAPSHOT_HEADER" "$LAUNCHER_SOURCE"; do
-  if [[ ! -f "$native_input" ]]; then
-    echo "cjgui macOS application host: missing native input $native_input" >&2
-    exit 2
-  fi
-done
+if [[ ! -f "$LAUNCHER_SOURCE" ]]; then
+  echo "cjgui macOS application host: missing native input $LAUNCHER_SOURCE" >&2
+  exit 2
+fi
 
 typeset -a CLANG_FLAGS
 CLANG_FLAGS=(-O2 -fobjc-arc -fno-objc-msgsend-selector-stubs -fmodules -fstack-protector-strong -mmacosx-version-min=12.0)
+CLANG_FLAGS+=("${CJGUI_MACOS_RENDERER_FLAGS[@]}")
 # This is an explicit build input (for example a temporary -D flag in a reproducer), not an application argument.
 if [[ -n "${CJGUI_NATIVE_CLANG_FLAGS_APPEND:-}" ]]; then
   CLANG_FLAGS+=( ${=CJGUI_NATIVE_CLANG_FLAGS_APPEND} )
@@ -178,17 +172,13 @@ sdk_identity() {
 }
 
 native_fingerprint() {
-  print -r -- 'format=2'
+  print -r -- 'format=3'
   print -r -- "native_source_dir=$NATIVE_SOURCE_DIR"
-  print -r -- "renderer=$(hash_file "$RENDERER_SOURCE")"
-  print -r -- "bridge=$(hash_file "$BRIDGE_SOURCE")"
-  print -r -- "async_measure=$(hash_file "$ASYNC_MEASURE_SOURCE")"
-  print -r -- "async_bridge=$(hash_file "$ASYNC_BRIDGE_SOURCE")"
-  print -r -- "renderer_header=$(hash_file "$RENDERER_HEADER")"
-  print -r -- "bridge_header=$(hash_file "$BRIDGE_HEADER")"
-  print -r -- "async_measure_header=$(hash_file "$ASYNC_MEASURE_HEADER")"
-  print -r -- "font_snapshot_header=$(hash_file "$FONT_SNAPSHOT_HEADER")"
-  print -r -- "launcher=$(hash_file "$LAUNCHER_SOURCE")"
+  print -r -- "native_source_set=$(hash_file "$NATIVE_SOURCE_SET")"
+  local input
+  for input in "${CJGUI_MACOS_RENDERER_INPUTS[@]}" "$LAUNCHER_SOURCE"; do
+    print -r -- "${input:t}=$(hash_file "$input")"
+  done
   print -r -- "clang_path=$CLANG_PATH"
   print -r -- "clang_binary=$(hash_file "$CLANG_PATH")"
   print -r -- "clang_version=$($CLANG_PATH --version | tr '\n' ' ')"
@@ -238,11 +228,13 @@ fi
 
 if (( NEEDS_NATIVE_REBUILD )); then
   NATIVE_BUILD_DIR="$(mktemp -d "$NATIVE_LIB_DIR/.cjgui-native-build.XXXXXX")"
-  "$CLANG_PATH" "${CLANG_FLAGS[@]}" -isysroot "$SDKROOT_PATH" -c "$RENDERER_SOURCE" -o "$NATIVE_BUILD_DIR/cjgui_internal_renderer.o"
-  "$CLANG_PATH" "${CLANG_FLAGS[@]}" -isysroot "$SDKROOT_PATH" -c "$BRIDGE_SOURCE" -o "$NATIVE_BUILD_DIR/cjgui_native_bridge.o"
-  "$CLANG_PATH" "${CLANG_FLAGS[@]}" -isysroot "$SDKROOT_PATH" -c "$ASYNC_MEASURE_SOURCE" -o "$NATIVE_BUILD_DIR/cjgui_async_multiline_measure.o"
-  "$CLANG_PATH" "${CLANG_FLAGS[@]}" -isysroot "$SDKROOT_PATH" -c "$ASYNC_BRIDGE_SOURCE" -o "$NATIVE_BUILD_DIR/cjgui_async_multiline_bridge.o"
-  "$AR_PATH" rcs "$NATIVE_BUILD_DIR/libcjgui_internal_renderer.a" "$NATIVE_BUILD_DIR/cjgui_internal_renderer.o" "$NATIVE_BUILD_DIR/cjgui_native_bridge.o" "$NATIVE_BUILD_DIR/cjgui_async_multiline_measure.o" "$NATIVE_BUILD_DIR/cjgui_async_multiline_bridge.o"
+  typeset -a NATIVE_OBJECTS
+  for native_unit in "${CJGUI_MACOS_RENDERER_UNITS[@]}"; do
+    native_object="$NATIVE_BUILD_DIR/${${native_unit:t}:r}.o"
+    "$CLANG_PATH" "${CLANG_FLAGS[@]}" -isysroot "$SDKROOT_PATH" -c "$native_unit" -o "$native_object"
+    NATIVE_OBJECTS+=("$native_object")
+  done
+  "$AR_PATH" rcs "$NATIVE_BUILD_DIR/libcjgui_internal_renderer.a" "${NATIVE_OBJECTS[@]}"
   "$CLANG_PATH" "${CLANG_FLAGS[@]}" -isysroot "$SDKROOT_PATH" -I "$NATIVE_SOURCE_DIR" -c "$LAUNCHER_SOURCE" -o "$NATIVE_BUILD_DIR/cjgui_macos_application_launcher.o"
   "$AR_PATH" rcs "$NATIVE_BUILD_DIR/libcjgui_macos_application_launcher.a" "$NATIVE_BUILD_DIR/cjgui_macos_application_launcher.o"
   if [[ "$(native_fingerprint)" != "$FINGERPRINT" ]]; then

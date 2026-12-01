@@ -1,4 +1,6 @@
-package cjgui
+package cjgui.headless_probe
+
+import cjgui.*
 
 private func require(condition: Bool, message: String): Bool {
     if (!condition) {

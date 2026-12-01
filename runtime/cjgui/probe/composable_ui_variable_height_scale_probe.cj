@@ -1,4 +1,6 @@
-package cjgui
+package cjgui.headless_probe
+
+import cjgui.*
 
 import std.collection.*
 import std.time.*

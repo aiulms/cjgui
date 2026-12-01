@@ -103,15 +103,72 @@ cjgui_package_source_paths() {
   done
 }
 
-# The normal macOS runner builds the top-level native translation units and
-# their headers. Native tests and generated native/lib remain outside this set.
+# The normal macOS runner builds the top-level native translation units,
+# their headers and private implementation includes. Native tests and generated native/lib remain outside this set.
 cjgui_macos_native_source_paths() {
   local native_dir="$1" source_path
-  for source_path in "$native_dir/"*.(m|h)(N); do
+  for source_path in "$native_dir/"*.(m|h|inc)(N); do
     if [[ -L "$source_path" || ! -f "$source_path" ]]; then
       print -u2 -- "cjgui native source is not a regular local file: $source_path"
       return 2
     fi
     print -r -- "$source_path"
+  done
+}
+
+# Resolve the archive and cache inputs for the selected native directory.
+# A deliberately selected old snapshot still builds its four original units.
+# New renderer sources opt in by carrying the shared private header.
+cjgui_macos_renderer_inputs() {
+  local native_dir="$1"
+  local native_name
+  typeset -ga CJGUI_MACOS_RENDERER_UNITS CJGUI_MACOS_RENDERER_INPUTS CJGUI_MACOS_RENDERER_FLAGS
+  local -a unit_names header_names
+  unit_names=(
+    cjgui_internal_renderer.m
+    cjgui_native_bridge.m
+    cjgui_async_multiline_measure.m
+    cjgui_async_multiline_bridge.m
+  )
+  header_names=(
+    cjgui_internal_renderer.h
+    cjgui_native_bridge.h
+    cjgui_async_multiline_measure.h
+    cjgui_composable_font_snapshot.h
+  )
+  CJGUI_MACOS_RENDERER_FLAGS=()
+  if [[ -f "$native_dir/cjgui_macos_native_private.h" ]]; then
+    unit_names+=(
+      cjgui_macos_owner_trace.m
+      cjgui_macos_metal_view.m
+      cjgui_macos_accessibility_state.m
+      cjgui_native_bridge_tokens.m
+      cjgui_macos_bridge_programs.m
+      cjgui_macos_system_preferences.m
+    )
+    header_names+=(
+      cjgui_macos_native_private.h
+      cjgui_macos_owner_trace.h
+      cjgui_macos_metal_view.h
+      cjgui_macos_accessibility_state.h
+      cjgui_macos_bridge_private.h
+    )
+    CJGUI_MACOS_RENDERER_FLAGS=(-DCJGUI_MACOS_SEPARATE_NATIVE_MODULES)
+  fi
+  CJGUI_MACOS_RENDERER_UNITS=()
+  CJGUI_MACOS_RENDERER_INPUTS=()
+  for native_name in "${unit_names[@]}"; do
+    CJGUI_MACOS_RENDERER_UNITS+=("$native_dir/$native_name")
+  done
+  CJGUI_MACOS_RENDERER_INPUTS=("${CJGUI_MACOS_RENDERER_UNITS[@]}")
+  for native_name in "${header_names[@]}"; do
+    CJGUI_MACOS_RENDERER_INPUTS+=("$native_dir/$native_name")
+  done
+  CJGUI_MACOS_RENDERER_INPUTS+=("$native_dir/"cjgui_macos_*.inc(N))
+  for native_name in "${CJGUI_MACOS_RENDERER_INPUTS[@]}"; do
+    if [[ ! -f "$native_name" ]]; then
+      print -u2 -- "cjgui native renderer: missing input $native_name"
+      return 2
+    fi
   done
 }

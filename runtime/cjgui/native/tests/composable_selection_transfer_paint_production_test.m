@@ -314,6 +314,27 @@ static void VerifySparseCowTransfer(id<MTLDevice> device) {
               CjguiEffectiveDeclaredSelectionDecorations(ctx, ctx.view.composableNodes[2]).count == 1 &&
               ctx.view.composableNodes[2].textDeclaredSelectionDecorations.count == 1,
               "sparse_scene_keeps_other_declarations_until_coherent_publication");
+
+        CjguiInstalledRangeState *basis = ctx.installedRangeBasis;
+        uint64_t transfer = basis.selectionTransferId;
+        uint64_t binding = basis.candidate.bindingEpoch;
+        int64_t version = basis.candidate.ownerVersion;
+        const int64_t revision = 38;
+        uint8_t needsRefresh = 0;
+        CHECK(cjgui_internal_renderer_finish_selection_paint_publication(token, transfer,
+            ctx.sessionGeneration, binding, basis.proxyGeneration, basis.selectionRevision, version,
+            revision, 1, &needsRefresh) == CJGUI_INTERNAL_RENDERER_OK, "sparse_scene_adopts_current_selection");
+        uint64_t key[12] = {basis.candidate.windowInstanceToken, binding, basis.candidate.contextEpoch,
+            basis.candidate.mirrorRevision, version, version, revision, 1, version, revision, 25, 30};
+        const char *ranges = "401:0:0;402:0:5;403:0:0";
+        CHECK(cjgui_internal_renderer_stage_accepted_selection_decoration(token, transfer,
+            ctx.sessionGeneration, binding, version, revision, 1, 2, .4, .6, .9, .5, ranges, key) ==
+            CJGUI_INTERNAL_RENDERER_SCENE_STALE, "retained_node_does_not_authorize_a_stale_paint_scene");
+        CHECK(cjgui_internal_renderer_stage_accepted_selection_decoration(token, transfer,
+            ctx.sessionGeneration, binding, version, revision, 1, 3, .4, .6, .9, .5, ranges, key) ==
+            CJGUI_INTERNAL_RENDERER_OK && target.textDeclaredSelectionDecorations.count > 0 &&
+            ctx.composableSceneOverlay.acceptedScenePresentScheduled,
+            "current_selection_paints_on_retained_accepted_node");
     }
     cjgui_internal_renderer_destroy(token);
 

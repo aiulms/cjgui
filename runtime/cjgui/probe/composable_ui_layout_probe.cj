@@ -1,4 +1,6 @@
-package cjgui
+package cjgui.headless_probe
+
+import cjgui.*
 
 import cjgui_shared_operation_core.*
 import std.collection.*

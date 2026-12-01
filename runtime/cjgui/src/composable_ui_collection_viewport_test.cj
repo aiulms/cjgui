@@ -1,5 +1,7 @@
 package cjgui
 
+import std.collection.ArrayList
+
 private class BoundFixedViewportTestSource <: CjguiComposableUiVirtualListSource {
     var prepend: Int64 = 0
     public func itemCount(): Int64 { return 100 + prepend }
@@ -177,7 +179,7 @@ func collectionFixedPreparedCandidateFreezesAndRejectsNewerRequest(): Unit {
     @Assert(result.isValid(), true)
     let inputs = node.preparedLayoutInputs.getOrThrow()
     @Assert(inputs.workingState.getOrThrow().scrollOffset(), 200)
-    @Assert(inputs.matches(), false)
+    @Assert(inputs.matches(ArrayList<CjguiStaticLayoutViewportBasis>()), false)
     @Assert(state.scrollOffset(), 0)
     viewport.discardStagedExtents()
     @Assert(viewport.acceptedOffset(), 0)

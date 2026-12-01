@@ -9,7 +9,7 @@ test -f "$RUNTIME_DIR/scripts/run_macos_application.sh"
 
 rg -q 'cjgui_macos_application_launcher' "$RUNTIME_DIR/scripts/run_macos_application.sh"
 rg -q 'CJGUI_MACOS_APP_BUNDLE_NAME' "$RUNTIME_DIR/scripts/run_macos_application.sh"
-rg -q 'format=2' "$RUNTIME_DIR/scripts/run_macos_application.sh"
+rg -q 'format=3' "$RUNTIME_DIR/scripts/run_macos_application.sh"
 rg -q 'hash_file' "$RUNTIME_DIR/scripts/run_macos_application.sh"
 rg -q 'CJGUI_NATIVE_SOURCE_DIR' "$RUNTIME_DIR/scripts/run_macos_application.sh"
 rg -q 'macos_application_build.lock' "$RUNTIME_DIR/scripts/run_macos_application.sh"
@@ -20,8 +20,10 @@ rg -q 'open -W .*--args' "$RUNTIME_DIR/scripts/run_macos_application.sh"
   "$RUNTIME_DIR/src/macos_application_host.cj" "$RUNTIME_DIR/src/composable_ui_platform_state.cj" "$RUNTIME_DIR/src/macos_application_host_test.cj"
 rg -q 'requestCloseFromApplication' "$RUNTIME_DIR/src/composable_ui_window.cj"
 rg -q 'public func requestClose' "$RUNTIME_DIR/src/macos_application_host.cj"
+scene_commit="$RUNTIME_DIR/native/cjgui_macos_scene_commit.inc"
+rg -q '^static CjguiInternalRendererStatus CjguiCommitComposableSceneOnMain' "$scene_commit"
 ! sed -n '/static CjguiInternalRendererStatus CjguiCommitComposableSceneOnMain/,/return CJGUI_INTERNAL_RENDERER_OK/p' \
-  "$RUNTIME_DIR/native/cjgui_internal_renderer.m" | rg -q 'setTitle'
+  "$scene_commit" | rg -q 'setTitle'
 
 for app_dir in "$RUNTIME_DIR/examples/rule_set_window_app" "$RUNTIME_DIR/examples/shared_document_window_app"; do
   test -f "$app_dir/cjgui_macos_app.sh"

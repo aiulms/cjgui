@@ -26,22 +26,17 @@ elif [[ "${CJGUI_NATIVE_CLANG_FLAGS_APPEND:-}" == *CJGUI_INTERNAL_TESTING* ]]; t
   exit 2
 fi
 mkdir -p "$output_dir"
-renderer_source="$runtime_dir/native/cjgui_internal_renderer.m"
-renderer_header="$runtime_dir/native/cjgui_internal_renderer.h"
-bridge_source="$runtime_dir/native/cjgui_native_bridge.m"
-bridge_header="$runtime_dir/native/cjgui_native_bridge.h"
-async_measure_source="$runtime_dir/native/cjgui_async_multiline_measure.m"
-async_measure_header="$runtime_dir/native/cjgui_async_multiline_measure.h"
-async_bridge_source="$runtime_dir/native/cjgui_async_multiline_bridge.m"
-font_snapshot_header="$runtime_dir/native/cjgui_composable_font_snapshot.h"
-renderer_object="$output_dir/cjgui_internal_renderer.o"
-bridge_object="$output_dir/cjgui_native_bridge.o"
-async_measure_object="$output_dir/cjgui_async_multiline_measure.o"
-async_bridge_object="$output_dir/cjgui_async_multiline_bridge.o"
+source "$script_dir/lib_cjgui_source_set.sh"
+cjgui_macos_renderer_inputs "$runtime_dir/native"
+typeset -a renderer_objects
+for unit in "${CJGUI_MACOS_RENDERER_UNITS[@]}"; do
+  renderer_objects+=("$output_dir/${${unit:t}:r}.o")
+done
 archive="$output_dir/libcjgui_internal_renderer.a"
 fingerprint_file="$output_dir/cjgui_internal_renderer_sidecar.fingerprint"
 typeset -a compile_flags
 compile_flags=(-O2 -fobjc-arc -fno-objc-msgsend-selector-stubs -fmodules -fstack-protector-strong -mmacosx-version-min=12.0)
+compile_flags+=("${CJGUI_MACOS_RENDERER_FLAGS[@]}")
 if [[ "$mode" == testing ]]; then
   compile_flags+=(-DCJGUI_INTERNAL_TESTING)
 fi
@@ -54,17 +49,21 @@ if [[ -n "${CJGUI_NATIVE_CLANG_FLAGS_APPEND:-}" ]]; then
 fi
 source_fingerprint() {
   print -r -- "mode=$mode sdk=$sdkroot_path flags=${(j: :)compile_flags}"
-  shasum -a 256 "$renderer_source" "$renderer_header" "$bridge_source" "$bridge_header" \
-    "$async_measure_source" "$async_measure_header" "$async_bridge_source" "$font_snapshot_header"
+  shasum -a 256 "$script_dir/build_cjgui_internal_renderer_sidecar.sh" "$script_dir/lib_cjgui_source_set.sh" "${CJGUI_MACOS_RENDERER_INPUTS[@]}"
 }
 fingerprint="$(source_fingerprint)"
 
 needs_rebuild=0
-if [[ ! -f "$archive" || ! -f "$renderer_object" || ! -f "$bridge_object" || ! -f "$async_measure_object" || ! -f "$async_bridge_object" || ! -f "$fingerprint_file" ||
+if [[ ! -f "$archive" || ! -f "$fingerprint_file" ||
       "$(< "$fingerprint_file")" != "$fingerprint" || "$sdkroot_path" -nt "$fingerprint_file" ]]; then
   needs_rebuild=1
 fi
-for input in "$renderer_source" "$renderer_header" "$bridge_source" "$bridge_header" "$async_measure_source" "$async_measure_header" "$async_bridge_source" "$font_snapshot_header"; do
+for object in "${renderer_objects[@]}"; do
+  if [[ ! -f "$object" ]]; then
+    needs_rebuild=1
+  fi
+done
+for input in "${CJGUI_MACOS_RENDERER_INPUTS[@]}"; do
   if [[ "$input" -nt "$archive" ]]; then
     needs_rebuild=1
   fi
@@ -78,26 +77,19 @@ staging_dir="$(mktemp -d "$output_dir/.cjgui-sidecar.XXXXXX")"
 cleanup() { rm -rf "$staging_dir"; }
 trap cleanup EXIT
 trap 'exit 130' HUP INT TERM
-clang "${compile_flags[@]}" -isysroot "$sdkroot_path" \
-  -c "$renderer_source" \
-  -o "$staging_dir/cjgui_internal_renderer.o"
-clang "${compile_flags[@]}" -isysroot "$sdkroot_path" \
-  -c "$bridge_source" \
-  -o "$staging_dir/cjgui_native_bridge.o"
-clang "${compile_flags[@]}" -isysroot "$sdkroot_path" \
-  -c "$async_measure_source" \
-  -o "$staging_dir/cjgui_async_multiline_measure.o"
-clang "${compile_flags[@]}" -isysroot "$sdkroot_path" \
-  -c "$async_bridge_source" \
-  -o "$staging_dir/cjgui_async_multiline_bridge.o"
-ar rcs "$staging_dir/libcjgui_internal_renderer.a" "$staging_dir/cjgui_internal_renderer.o" \
-  "$staging_dir/cjgui_native_bridge.o" "$staging_dir/cjgui_async_multiline_measure.o" "$staging_dir/cjgui_async_multiline_bridge.o"
+typeset -a staged_objects
+for unit in "${CJGUI_MACOS_RENDERER_UNITS[@]}"; do
+  object="$staging_dir/${${unit:t}:r}.o"
+  clang "${compile_flags[@]}" -isysroot "$sdkroot_path" -c "$unit" -o "$object"
+  staged_objects+=("$object")
+done
+ar rcs "$staging_dir/libcjgui_internal_renderer.a" "${staged_objects[@]}"
 if [[ "$(source_fingerprint)" != "$fingerprint" ]]; then
   print -u2 'cjgui native sidecar: inputs changed during compilation; previous archive preserved'
   exit 2
 fi
-for object in "$renderer_object" "$bridge_object" "$async_measure_object" "$async_bridge_object"; do
-  mv "$staging_dir/${object:t}" "$object"
+for object in "${staged_objects[@]}"; do
+  mv "$object" "$output_dir/${object:t}"
 done
 mv "$staging_dir/libcjgui_internal_renderer.a" "$archive"
 print -rn -- "$fingerprint" > "$staging_dir/fingerprint"

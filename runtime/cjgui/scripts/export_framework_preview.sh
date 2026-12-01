@@ -117,7 +117,7 @@ def source_category(source):
     if relative == 'build.cj':
         return 'build'
     if relative.startswith(('native/', 'platforms/linux/native/')):
-        if relative.endswith(('.m', '.c', '.h')):
+        if relative.endswith(('.m', '.c', '.h', '.inc')):
             return 'native'
         return 'script'
     if relative.startswith('templates/'):
@@ -467,7 +467,7 @@ elif lock_mode == 'legacy':
     current_inputs = {p for package in [runtime, runtime / 'shared_operation_core']
                       for p in (package / 'src').glob('*.cj')
                       if not p.name.endswith('_test.cj') and p.relative_to(runtime).as_posix() in locked}
-    current_inputs.update(p for p in (runtime / 'native').iterdir() if p.suffix in ['.m', '.h'])
+    current_inputs.update(p for p in (runtime / 'native').iterdir() if p.suffix in ['.m', '.h', '.inc'])
 if changed or current_inputs != package_inputs:
     raise RuntimeError(f'export source changed during capture; retry after source settles: {changed}')
 closure_categories_counted = {}

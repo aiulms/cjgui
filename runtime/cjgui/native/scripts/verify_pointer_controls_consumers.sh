@@ -19,12 +19,12 @@ require_line() {
   fi
 }
 
-require_line "cjguiComposableSplitView" "$RUNTIME_DIR/src/composable_ui.cj"
+require_line "cjguiComposableSplitView" "$RUNTIME_DIR/src/composable_ui_controls.cj"
 require_line "cjguiComposableSlider" "$RUNTIME_DIR/src/composable_ui.cj"
 require_line "CJGUI_COMPOSABLE_UI_SPLIT_HANDLE" "$RUNTIME_DIR/src/composable_ui.cj"
 require_line "CJGUI_COMPOSABLE_UI_SLIDER" "$RUNTIME_DIR/src/composable_ui.cj"
-require_line "CjguiComposableUiSplitGeometry" "$RUNTIME_DIR/src/composable_ui.cj"
-require_line "CjguiComposableUiSliderGeometry" "$RUNTIME_DIR/src/composable_ui.cj"
+require_line "CjguiComposableUiSplitGeometry" "$RUNTIME_DIR/src/composable_ui_geometry.cj"
+require_line "CjguiComposableUiSliderGeometry" "$RUNTIME_DIR/src/composable_ui_geometry.cj"
 require_line "main(): Int64" "$PROBE"
 require_line "CjguiComposableUiLayoutEngine.layout" "$PROBE"
 require_line "cjguiComposableSplitView" "$PROBE"
@@ -45,33 +45,11 @@ if rg -n "cjgui_internal_renderer|runtime_state|renderer_state|NSEvent|NSView" "
   exit 11
 fi
 
-# Compile only the platform-free public source and probe into a dedicated
-# temporary output. This reads the already-built shared-core artifact and
-# never invokes the cjgui cjpm target shared with the parent task.
-if ! command -v cjc >/dev/null 2>&1; then
-  if [[ -f "/Users/jiangxuanyang/cangjie-toolchains/cangjie-1.1.3/envsetup.sh" ]]; then
-    set +u
-    source "/Users/jiangxuanyang/cangjie-toolchains/cangjie-1.1.3/envsetup.sh"
-    set -u
-  fi
-fi
-if ! command -v cjc >/dev/null 2>&1; then
-  echo "pointer-controls verifier: cjc unavailable (static contract passed; compile not_run)" >&2
-  exit 12
-fi
-export DYLD_LIBRARY_PATH="$CANGJIE_HOME/runtime/lib/darwin_aarch64_cjnative:${DYLD_LIBRARY_PATH:-}"
-SHARED_CORE="$RUNTIME_DIR/shared_operation_core/target/release/cjgui_shared_operation_core"
-if [[ ! -f "$SHARED_CORE/libcjgui_shared_operation_core.a" ]]; then
-  echo "pointer-controls verifier: shared-core artifact missing" >&2
-  exit 13
-fi
+# Compile against the regular package in a probe-owned target.
 mkdir -p "$TMP_DIR"
 COMPILE_LOG="$TMP_DIR/compile.log"
-if ! SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk \
-  cjc --sysroot /Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk \
-  --import-path "$SHARED_CORE" "$RUNTIME_DIR/src/composable_ui.cj" "$PROBE" \
-  -L "$SHARED_CORE" -lcjgui_shared_operation_core -o "$TMP_DIR/pointer_controls_probe" \
-  >"$COMPILE_LOG" 2>&1; then
+source "$SCRIPT_DIR/lib_compile_headless_cjgui_probe.sh"
+if ! cjgui_compile_headless_probe "$RUNTIME_DIR" "$PROBE" "$TMP_DIR/pointer_controls_probe"   >"$COMPILE_LOG" 2>&1; then
   cat "$COMPILE_LOG" >&2
   exit 14
 fi

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Selected package tests linked to a separate testing archive, never native/lib.
 
-Reuses the ordinary source/config helpers and shared four-member native builder.
+Reuses the ordinary source/config helpers and shared native archive builder.
 --output owns the reusable package/application graph; --evidence-output owns
 the unique logs, input snapshots, and result (default: <output>/evidence).
 Evidence is never overwritten. One owned graph is retired in finally unless --keep-build is set.
-Consumer tests use the standard Cangjie runner and the same four renderer
+Consumer tests use the standard Cangjie runner and the same renderer
 members; the application-only interposed runtime launcher is never linked.
 """
 from __future__ import annotations

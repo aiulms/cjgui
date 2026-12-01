@@ -140,6 +140,15 @@ cjgui_macos_renderer_inputs() {
   if [[ -f "$native_dir/cjgui_macos_native_private.h" ]]; then
     unit_names+=(
       cjgui_macos_owner_trace.m
+      cjgui_macos_vector_geometry.m
+      cjgui_macos_text_style_wire.m
+      cjgui_macos_window_placement.m
+      cjgui_macos_pasteboard.m
+      cjgui_macos_selection_geometry.m
+      cjgui_macos_system_menu.m
+      cjgui_macos_text_input_transactions.m
+      cjgui_macos_image_transfer_codec.m
+      cjgui_macos_frame_cadence.m
       cjgui_macos_metal_view.m
       cjgui_macos_accessibility_state.m
       cjgui_native_bridge_tokens.m
@@ -149,6 +158,15 @@ cjgui_macos_renderer_inputs() {
     header_names+=(
       cjgui_macos_native_private.h
       cjgui_macos_owner_trace.h
+      cjgui_macos_vector_geometry.h
+      cjgui_macos_text_style_wire.h
+      cjgui_macos_window_placement.h
+      cjgui_macos_pasteboard.h
+      cjgui_macos_selection_geometry.h
+      cjgui_macos_system_menu.h
+      cjgui_macos_text_input_transactions.h
+      cjgui_macos_image_transfer_codec.h
+      cjgui_macos_frame_cadence.h
       cjgui_macos_metal_view.h
       cjgui_macos_accessibility_state.h
       cjgui_macos_bridge_private.h

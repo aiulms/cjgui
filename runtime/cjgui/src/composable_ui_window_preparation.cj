@@ -1,6 +1,7 @@
 package cjgui
 
 import std.collection.*
+import std.overflow.*
 import std.sync.*
 
 // A viewport first mentioned by a candidate must not be half-solved by a
@@ -110,24 +111,47 @@ class CjguiComposableUiPreparedRunDeclaration {
     }
 }
 
+enum CjguiPreparedNodeAdmission { | Admitted | Invalid | Fallback }
+enum CjguiPreparedNodeReceipt { | Accepted | Retry | Pending | Failed | Fallback | InvalidPrefix }
+
+struct CjguiPreparedNativeNodeRequest {
+    let data: CjguiPreparationOperationData
+    let count: Int64
+    let mixed: Bool
+    let forcedFull: Bool
+    let reuse: Bool
+    let newAdmission: Bool
+
+    init(data: CjguiPreparationOperationData, count: Int64, mixed: Bool,
+        forcedFull: Bool, reuse: Bool, newAdmission: Bool) {
+        this.data = data
+        this.count = count
+        this.mixed = mixed
+        this.forcedFull = forcedFull
+        this.reuse = reuse
+        this.newAdmission = newAdmission
+    }
+}
+
+/// A candidate's bounded, copied payload and its native prefix acknowledgments.
 class CjguiComposableUiPreparedScenePacket {
     let sceneNodes: ArrayList<CjguiComposableUiLayoutNode>
     let previousNodes: ArrayList<CjguiComposableUiLayoutNode>
-    let nodes = ArrayList<CjguiComposableUiPreparedNodePacket>()
+    private let nodes = ArrayList<CjguiComposableUiPreparedNodePacket>()
     let inputScopes: CjguiComposableUiNativeInputScopeTable
     let previousInputScopes = CjguiComposableUiNativeInputScopeTable()
-    let runSources = ArrayList<CjguiComposableUiNode>()
-    let runDeclarations = ArrayList<CjguiComposableUiPreparedRunDeclaration>()
-    let runsByNodeId = HashMap<Int64, String>()
-    var packetCursor: Int64 = 0
-    var nativeCursor: Int64 = 0
+    private let runSources = ArrayList<CjguiComposableUiNode>()
+    private let runDeclarations = ArrayList<CjguiComposableUiPreparedRunDeclaration>()
+    private let runsByNodeId = HashMap<Int64, String>()
+    private var packetCursor: Int64 = 0
+    private var nativeCursor: Int64 = 0
     var imageCursor: Int64 = 0
     var previousScopeCursor: Int64 = 0
-    var runSourcesInitialized: Bool = false
+    private var runSourcesInitialized: Bool = false
     var nativeBegun: Bool = false
     var nativePreludeCursor: Int64 = 0
-    var forceFullCursor: Int64 = -1
-    var narrowNextMixedPacket: Bool = false
+    private var forceFullCursor: Int64 = -1
+    private var narrowNextMixedPacket: Bool = false
     var ownedProtocolUsed = false
     let operationState = CjguiPreparationOperationState()
     var commandBindingsFrozen = false
@@ -138,9 +162,138 @@ class CjguiComposableUiPreparedScenePacket {
     var commandMenuBatchLimit: Int64 = CJGUI_OWNED_COMMAND_BATCH_CAPACITY
     let commandBindings = ArrayList<CjguiComposableUiWindowCommandBinding>()
     var ready: Bool = false
-    var hasImageNodes: Bool = false
     var syncFallback: Bool = false
     var unsupportedReason: String = "none"
+    func startRunDeclarations(root: CjguiComposableUiNode): Unit {
+        if (!runSourcesInitialized) {
+            runSources.add(root)
+            runSourcesInitialized = true
+        }
+    }
+
+    func advanceRunDeclarations(budget: CjguiOwnerTurnBudget): Unit {
+        while (runSources.size > 0 && budget.remainingMicroseconds() > 2000) {
+            let sourceIndex = runSources.size - 1
+            let source = runSources[sourceIndex]
+            runSources.remove(at: sourceIndex)
+            let encoded = cjguiEncodeNativeTextRuns(source)
+            let _ = runsByNodeId.add(source.nodeId, encoded)
+            runDeclarations.add(
+                CjguiComposableUiPreparedRunDeclaration(source.nodeId, encoded))
+            let children = source.children()
+            var childIndex = children.size - 1
+            while (childIndex >= 0) {
+                runSources.add(children[childIndex])
+                childIndex -= 1
+            }
+        }
+    }
+
+    func remainingRunSources(): Int64 { return runSources.size }
+    func encodedRuns(nodeId: Int64): ?String { return runsByNodeId.get(nodeId) }
+    func installRunDeclarations(session: UInt64, version: UInt64): Int32 {
+        return internalRendererInstallRunDeclarations(session, version, runDeclarations)
+    }
+
+    func preparedNodeCount(): Int64 { return nodes.size }
+    func preparedNode(index: Int64): CjguiComposableUiPreparedNodePacket { return nodes[index] }
+    func nextLocalNode(): Int64 { return packetCursor }
+    func nextNativeNode(): Int64 { return nativeCursor }
+
+    func admitNode(node: CjguiComposableUiPreparedNodePacket): CjguiPreparedNodeAdmission {
+        if (node.geometry.clipCount > 4 || !validPreparedSemanticMetadata(node.node)) {
+            return CjguiPreparedNodeAdmission.Invalid
+        }
+        nodes.add(node)
+        if (node.node.nodeKind == CJGUI_COMPOSABLE_UI_IMAGE &&
+            (!internalRendererPreparedImagesSupported() || node.node.imageTransferOffer.isSome() ||
+             node.node.imageResourcePath.startsWith("cjgui-transfer:"))) {
+            syncFallback = true
+            unsupportedReason = "image_preparation_unsupported"
+            return CjguiPreparedNodeAdmission.Fallback
+        }
+        packetCursor += 1
+        return CjguiPreparedNodeAdmission.Admitted
+    }
+
+    private func validPreparedSemanticMetadata(node: CjguiComposableUiLayoutNode): Bool {
+        return node.semanticRole >= CJGUI_COMPOSABLE_UI_SEMANTIC_AUTO &&
+            node.semanticRole <= CJGUI_COMPOSABLE_UI_SEMANTIC_CHECKBOX && node.semanticLevel >= 0 &&
+            node.semanticLevel <= 64 && node.semanticIncarnation >= 0 &&
+            (!node.semanticExpanded || node.semanticExpandable) &&
+            (node.semanticRole != CJGUI_COMPOSABLE_UI_SEMANTIC_TREE_ROW || !node.semanticKey.isEmpty())
+    }
+
+    func buildNativeNodeRequest(): CjguiPreparedNativeNodeRequest {
+        // The packet owns the complete copied declaration and help. A
+        // pending reuse is not a cache miss and cannot start a full upload.
+        let first = nativeCursor
+        let mixed = internalRendererUsesOwnedPreparationOperations()
+        let forceFull = forceFullCursor == first
+        let reuse = !forceFull && !nodes[first].shouldPrepare
+        let maximumCount = if (forceFull) { 1 } else {
+            // Owned packets share one deadline. AppKit still checks it
+            // at each node and returns only the completed prefix.
+            let packetLimit = if (mixed && !narrowNextMixedPacket) {
+                CJGUI_OWNED_MIXED_NODE_CAPACITY
+            } else { 8 }
+            min(packetLimit, nodes.size - first)
+        }
+        var count: Int64 = if (mixed) { maximumCount } else { 1 }
+        while (!mixed && count < maximumCount && nodes[first + count].shouldPrepare == !reuse) { count += 1 }
+        let data = CjguiPreparationOperationData(if (mixed) { 9u32 } else if (reuse) { 3u32 } else { 2u32 })
+        data.firstIndex = UInt32(first)
+        if (operationState.nonce == 0u64) {
+            if (mixed) {
+                for (i in 0..count) {
+                    if (forceFull || nodes[first + i].shouldPrepare) {
+                        data.values[0] = data.values[0] | (1u64 << i)
+                    }
+                }
+            }
+            data.nodes = Array<CjguiInternalRendererComposableNode>(count, { i => nodes[first + i].nativeNode })
+            data.geometry = Array<CjguiInternalRendererComposableGeometry>(count, { i => nodes[first + i].geometry })
+            data.strings = Array<String>(count * 9, { i =>
+                let node = nodes[first + i / 9]
+                match (i % 9) {
+                    case 0 => node.label
+                    case 1 => node.value
+                    case 2 => node.semanticId
+                    case 3 => node.semanticBindingKey
+                    case 4 => node.semanticRowKey
+                    case 5 => node.semanticParentRowKey
+                    case 6 => node.semanticLabel
+                    case 7 => node.encodedRuns
+                    case _ => node.semanticHelp
+                }
+            })
+        }
+        let newAdmission = operationState.nonce == 0u64
+        return CjguiPreparedNativeNodeRequest(data, count, mixed, forceFull, reuse, newAdmission)
+    }
+
+    func acceptNativeNodeResult(request: CjguiPreparedNativeNodeRequest,
+        result: CjguiPreparationOperationResult): CjguiPreparedNodeReceipt {
+        // An oversized packet can be refused before starting its first row.
+        if (request.mixed && request.count > 8 && request.newAdmission && result.prefix == 0u32 &&
+            result.status == CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED) {
+            narrowNextMixedPacket = true
+            return CjguiPreparedNodeReceipt.Retry
+        }
+        narrowNextMixedPacket = false
+        if (result.status == CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED) { return CjguiPreparedNodeReceipt.Fallback }
+        if (result.status != CJGUI_INTERNAL_RENDERER_OK) { return CjguiPreparedNodeReceipt.Failed }
+        if (result.prefix > UInt32(request.count)) { return CjguiPreparedNodeReceipt.InvalidPrefix }
+        nativeCursor += Int64(result.prefix)
+        if (result.prefix > 0u32 && request.forcedFull) { forceFullCursor = -1 }
+        if (!request.mixed && request.reuse && result.stop == 1u32) {
+            forceFullCursor = nativeCursor
+            return CjguiPreparedNodeReceipt.Retry
+        }
+        if (result.stop == 2u32 || result.prefix < UInt32(request.count)) { return CjguiPreparedNodeReceipt.Pending }
+        return CjguiPreparedNodeReceipt.Accepted
+    }
+
     init(sceneNodes: ArrayList<CjguiComposableUiLayoutNode>,
         previousNodes: ArrayList<CjguiComposableUiLayoutNode>,
         inputScopes: CjguiComposableUiNativeInputScopeTable) {
@@ -298,92 +451,73 @@ class CjguiComposableUiStaticLayoutPreparation {
     }
 }
 
-class CjguiComposableUiPendingPresentTransaction {
-    /// 提交类型：0 = 完整刷新投影；1 = 交互投影。
-    /// 交互投影没有 participant/identity/layout 候选，因此不得调用完整刷新的
-    /// 回滚链，也只做自己的收尾（Astra：交互投影走自己的收尾）。
-    let kind: Int64
-    /// 本地单调递增的提交尝试编号（每窗口唯一在途事务的护栏）。
-    let attemptId: Int64
-    /// native 侧票据编号；0 表示 native 声称 PENDING 却没给票据（协议缺口）。
-    let ticketId: UInt64
-    /// 发起本次提交时的刷新请求代际。结算只消费它，不消费更新值。
-    let consumedRequestEpoch: Int64
-    /// 本次提交要晋升的场景（两类提交都有）。
-    let paintScene: CjguiComposableUiScene
-    // ---- kind = 0（完整刷新）专用 ----
-    let root: ?CjguiComposableUiNode
-    let previouslySubmittedScene: ?CjguiComposableUiScene
-    let participant: ?CjguiComposableUiSceneRefreshParticipant
-    let candidateCommands: ?ArrayList<CjguiComposableUiCommand>
-    let candidateDataTransferBindings: ?ArrayList<CjguiComposableUiDataTransferBinding>
-    let declaredVersion: Int64
-    let candidateBusinessOwnerRevision: Int64
-    let viewportResizeVersion: UInt64
-    let viewportResourceCompletionVersion: UInt64
-    // The window-scoped background request frozen with this scene candidate.
-    // A later generated submission cannot change a pending transaction.
-    let windowBackgroundToken: String
-    let windowBackgroundColorScheme: UInt32
-    // ---- kind = 1（交互投影）专用 ----
-    let interactionDataTransferBindings: ?ArrayList<CjguiComposableUiDataTransferBinding>
-    let selectionTransfer: ?CjguiCandidateSelectionTransfer
-    let candidateSelection: ?CjguiCandidateSelectionDeclaration
-    let selectionObservation: ?CjguiSelectionGeometryRequest
-    let residentSource: ?CjguiResidentInstalledSelectionSource
-    let modalReturn: ?CjguiCandidateModalReturn
-    /// 是否已结算。结算只发生一次；重复查询不得再次 commit/rollback。
-    var settled: Bool = false
-    // ---- A1：native 终态、核心收尾、ACK 完成三者分开 ----
-    // settled 只表示 native 终态已观察（Accepted/Rejected），不再改判；
-    // acceptanceStarted 表示核心收尾已进入过一次——一旦为真绝不再进入同一
-    // 回调（防止重复 participant/focus 调用）；
-    // coreSettled 表示核心收尾完整成功；ackCompleted 只表示原票 ACK 完成
-    // （协议层了结），不得当成核心收尾成功；settlementFault 是核心未完整
-    // 收尾时的命名原因（进入不可回滚的终止收敛路径）。
-    var acceptanceStarted: Bool = false
-    var coreSettled: Bool = false
-    var ackCompleted: Bool = false
-    var settlementFault: String = ""
-
-    init(kind: Int64, attemptId: Int64, ticketId: UInt64, consumedRequestEpoch: Int64,
-        paintScene: CjguiComposableUiScene, root!: ?CjguiComposableUiNode = None,
-        previouslySubmittedScene!: ?CjguiComposableUiScene = None,
-        participant!: ?CjguiComposableUiSceneRefreshParticipant = None,
-        candidateCommands!: ?ArrayList<CjguiComposableUiCommand> = None,
-        candidateDataTransferBindings!: ?ArrayList<CjguiComposableUiDataTransferBinding> = None,
-        declaredVersion!: Int64 = 0, candidateBusinessOwnerRevision!: Int64 = -1,
-        viewportResizeVersion!: UInt64 = 0u64,
-        viewportResourceCompletionVersion!: UInt64 = 0u64,
-        windowBackgroundToken!: String = CjguiWindowBackgroundPolicy.OPAQUE,
-        windowBackgroundColorScheme!: UInt32 = 2u32,
-        interactionDataTransferBindings!: ?ArrayList<CjguiComposableUiDataTransferBinding> = None,
-        selectionTransfer!: ?CjguiCandidateSelectionTransfer = None,
-        candidateSelection!: ?CjguiCandidateSelectionDeclaration = None,
-        selectionObservation!: ?CjguiSelectionGeometryRequest = None,
-        residentSource!: ?CjguiResidentInstalledSelectionSource = None,
-        modalReturn!: ?CjguiCandidateModalReturn = None) {
-        this.kind = kind
-        this.attemptId = attemptId
-        this.ticketId = ticketId
-        this.consumedRequestEpoch = consumedRequestEpoch
-        this.paintScene = paintScene
-        this.root = root
-        this.previouslySubmittedScene = previouslySubmittedScene
-        this.participant = participant
-        this.candidateCommands = candidateCommands
-        this.candidateDataTransferBindings = candidateDataTransferBindings
-        this.declaredVersion = declaredVersion
-        this.candidateBusinessOwnerRevision = candidateBusinessOwnerRevision
-        this.viewportResizeVersion = viewportResizeVersion
-        this.viewportResourceCompletionVersion = viewportResourceCompletionVersion
-        this.windowBackgroundToken = windowBackgroundToken
-        this.windowBackgroundColorScheme = windowBackgroundColorScheme
-        this.interactionDataTransferBindings = interactionDataTransferBindings
-        this.selectionTransfer = selectionTransfer
-        this.candidateSelection = candidateSelection
-        this.selectionObservation = selectionObservation
-        this.residentSource = residentSource
-        this.modalReturn = modalReturn
+// One encoding for the original scalar fallback and both batch callers.
+private func cjguiEncodeNativeTextRuns(node: CjguiComposableUiNode): String {
+    var encoded = ""
+    var index: Int64 = 0
+    while (index < node.textStyleRuns.size) {
+        if (index > 0) { encoded += ";" }
+        encoded += node.textStyleRuns[index].encoded()
+        index += 1
     }
+    return encoded
+}
+
+private func cjguiNativeRunDeclarationCount(node: CjguiComposableUiNode): Int64 {
+    var count: Int64 = 1
+    for (child in node.children()) { count = count.saturatingAdd(cjguiNativeRunDeclarationCount(child)) }
+    return count
+}
+
+private func cjguiVisitNativeRunDeclarations(node: CjguiComposableUiNode,
+    emit: (UInt64, String) -> Unit): Unit {
+    emit(UInt64(node.nodeId), cjguiEncodeNativeTextRuns(node))
+    for (child in node.children()) { cjguiVisitNativeRunDeclarations(child, emit) }
+}
+
+private func internalRendererInstallRunDeclarations(session: UInt64, projectionVersion: UInt64,
+    declarations: ArrayList<CjguiComposableUiPreparedRunDeclaration>): Int32 {
+    return internalRendererSetComposableTextRunsBatch(session, projectionVersion, declarations.size, { emit =>
+        for (value in declarations) { emit(UInt64(value.nodeId), value.encoded) }
+    })
+}
+
+func internalRendererInstallComposableTextRuns(session: UInt64, node: CjguiComposableUiNode,
+    projectionVersion: UInt64): Int32 {
+    return internalRendererSetComposableTextRunsBatch(session, projectionVersion,
+        cjguiNativeRunDeclarationCount(node), { emit => cjguiVisitNativeRunDeclarations(node, emit) })
+}
+
+/// Install style runs for every node in a composable tree. The controller's tree
+/// is the authoritative carrier of presentation runs; walking it here means the
+/// runs do not have to survive every layout/clone path inside the engine.
+func internalRendererInstallComposableTextRuns(session: UInt64, node: CjguiComposableUiNode): Int32 {
+    var status: Int32 = CJGUI_INTERNAL_RENDERER_OK
+    // Always publish this node's runs, INCLUDING the empty case: a node that had a caret
+    // run and no longer does must clear the session entry, otherwise the stale mark stays
+    // in the accepted picture (the run table is the renderer's source of truth).
+    let encoded = cjguiEncodeNativeTextRuns(node)
+    status = internalRendererSetComposableTextRuns(session, UInt64(node.nodeId), encoded)
+    let children = node.children()
+    var index: Int64 = 0
+    while (index < children.size) {
+        let childStatus = internalRendererInstallComposableTextRuns(session, children[index])
+        if (childStatus != CJGUI_INTERNAL_RENDERER_OK && status == CJGUI_INTERNAL_RENDERER_OK) {
+            status = childStatus
+        }
+        index += 1
+    }
+    return status
+}
+
+/// Install one node's encoded presentation runs into the renderer session.
+func internalRendererSetComposableTextRuns(session: UInt64, nodeId: UInt64, encoded: String): Int32 {
+    var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+    let cEncoded = unsafe { LibC.mallocCString(encoded) }
+    try (resource = cEncoded.asResource()) {
+        unsafe {
+            status = cjgui_internal_renderer_set_composable_text_runs(session, nodeId, resource.value)
+        }
+    }
+    return status
 }

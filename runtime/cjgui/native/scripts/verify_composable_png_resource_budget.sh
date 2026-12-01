@@ -42,6 +42,7 @@ clang -fobjc-arc -fno-objc-msgsend-selector-stubs -fmodules -fstack-protector-st
   -isysroot "$SDKROOT_PATH" -mmacosx-version-min=12.0 \
   "$RUNTIME_DIR/native/tests/composable_png_resource_budget_test.m" \
   "$RUNTIME_DIR/native/cjgui_native_bridge.m" \
+  "$RUNTIME_DIR/native/cjgui_async_multiline_measure.m" \
   -framework AppKit -framework Metal -framework MetalKit -framework QuartzCore -lobjc \
   -o "$OUTPUT_DIR/composable_png_resource_budget_test" \
   >"$OUTPUT_DIR/build.stdout.log" 2>"$OUTPUT_DIR/build.stderr.log" || {

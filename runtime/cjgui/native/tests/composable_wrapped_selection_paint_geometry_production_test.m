@@ -474,7 +474,7 @@ static void RunZeroVisibleResidencyCase(id<MTLDevice> device, const char *name,
     CHECK(WrappedSelectedGlyphsAreFullyClipped(target, selected),
           "zero_visible_selected_source_glyphs_are_all_outside_current_clip");
     CjguiSelectionPaintGeometry *emptyProof = CjguiPreparedSelectionPaintGeometry(
-        layout, selected, sceneText, visibleText);
+        layout, selected, sceneText, visibleText, YES);
     CHECK(emptyProof && emptyProof.completion ==
               CjguiSelectionPaintGeometryCompleteClippedEmpty && emptyProof.rects.count == 0,
           "zero_visible_empty_has_same_graph_complete_clip_proof");
@@ -512,7 +512,7 @@ static void RunZeroVisibleResidencyCase(id<MTLDevice> device, const char *name,
         NSMinX(nodeRect), NSMinY(nodeRect));
     visibleText = NSIntersectionRect(sceneText, CjguiComposableVisualClipBounds(target));
     CjguiSelectionPaintGeometry *visibleProof = CjguiPreparedSelectionPaintGeometry(
-        target.preparedTextLayout, selected, sceneText, visibleText);
+        target.preparedTextLayout, selected, sceneText, visibleText, YES);
     CHECK(visibleProof && visibleProof.completion ==
               CjguiSelectionPaintGeometryCompleteVisible && visibleProof.rects.count > 0,
           "revealed_same_graph_has_complete_visible_geometry");
@@ -520,7 +520,7 @@ static void RunZeroVisibleResidencyCase(id<MTLDevice> device, const char *name,
         target.preparedTextLayout, visibleProof.rects.firstObject.rectValue,
         NSMakePoint(NSMinX(sceneText), NSMinY(sceneText)));
     CjguiSelectionPaintGeometry *overBudgetProof = CjguiPreparedSelectionPaintGeometry(
-        overBudget, selected, sceneText, visibleText);
+        overBudget, selected, sceneText, visibleText, YES);
     CHECK(overBudget.layoutManager.firstUnlaidCharacterIndex == overBudget.storage.length &&
           !overBudgetProof,
           "1025_visible_enclosing_rects_interrupt_budget_without_empty_success");
@@ -530,7 +530,7 @@ static void RunZeroVisibleResidencyCase(id<MTLDevice> device, const char *name,
           dropped.layoutManager.firstUnlaidCharacterIndex == dropped.storage.length,
           "visible_enumeration_mutation_retains_full_same_body_graph");
     CjguiSelectionPaintGeometry *droppedProof = CjguiPreparedSelectionPaintGeometry(
-        dropped, selected, sceneText, visibleText);
+        dropped, selected, sceneText, visibleText, YES);
     CHECK(!droppedProof,
           "visible_characters_with_enclosing_rects_dropped_are_not_clipped_empty");
     NSArray<NSValue *> *rejectedRects = nil;

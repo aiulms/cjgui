@@ -63,6 +63,28 @@ static uint64_t CjguiDragEdgeScrollPeriodMicros(void) {
 #include <time.h>
 #include <pthread.h>
 
+#import "cjgui_macos_vector_geometry.h"
+#import "cjgui_macos_text_style_wire.h"
+#import "cjgui_macos_window_placement.h"
+#import "cjgui_macos_pasteboard.h"
+#import "cjgui_macos_selection_geometry.h"
+#import "cjgui_macos_system_menu.h"
+#import "cjgui_macos_text_input_transactions.h"
+#import "cjgui_macos_image_transfer_codec.h"
+#import "cjgui_macos_frame_cadence.h"
+
+#ifndef CJGUI_MACOS_SEPARATE_NATIVE_MODULES
+#import "cjgui_macos_vector_geometry.m"
+#import "cjgui_macos_text_style_wire.m"
+#import "cjgui_macos_window_placement.m"
+#import "cjgui_macos_pasteboard.m"
+#import "cjgui_macos_selection_geometry.m"
+#import "cjgui_macos_system_menu.m"
+#import "cjgui_macos_text_input_transactions.m"
+#import "cjgui_macos_image_transfer_codec.m"
+#import "cjgui_macos_frame_cadence.m"
+#endif
+
 // ---- helpers reused by both runtime probe and smoke shim ----
 
 // The application-level scheduler supports one, two and four windows in the
@@ -169,21 +191,7 @@ enum { CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY = 4 };
 // more but still splits only at complete-triangle boundaries.
 enum {
     CJGUI_INTERNAL_METAL_SET_VERTEX_BYTES_CAPACITY = 4 * 1024,
-    CJGUI_INTERNAL_COMPOSABLE_VECTOR_MAX_POINTS = 12,
     CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS = 32,
-};
-
-enum {
-    CJGUI_INTERNAL_VECTOR_LINE = 1,
-    CJGUI_INTERNAL_VECTOR_POLYLINE = 2,
-    CJGUI_INTERNAL_VECTOR_ELLIPSE = 3,
-    CJGUI_INTERNAL_VECTOR_SIMPLE_POLYGON = 4,
-    CJGUI_INTERNAL_VECTOR_CAP_BUTT = 1,
-    CJGUI_INTERNAL_VECTOR_CAP_ROUND = 2,
-    CJGUI_INTERNAL_VECTOR_CAP_SQUARE = 3,
-    CJGUI_INTERNAL_VECTOR_JOIN_MITER = 1,
-    CJGUI_INTERNAL_VECTOR_JOIN_BEVEL = 2,
-    CJGUI_INTERNAL_VECTOR_JOIN_ROUND = 3,
 };
 
 #import "cjgui_macos_metal_view.h"
@@ -227,32 +235,6 @@ typedef struct CJGuiInternalMetalVertex {
     vector_float4 gradientStop3;
     vector_float4 gradientStopAlphas;
 } CJGuiInternalMetalVertex;
-
-typedef struct CjguiInternalComposableVectorPoint {
-    double x;
-    double y;
-} CjguiInternalComposableVectorPoint;
-
-typedef struct CjguiInternalComposableVectorGeometry {
-    uint32_t kind;
-    uint32_t pointCount;
-    uint32_t cap;
-    uint32_t join;
-    double viewBoxWidth;
-    double viewBoxHeight;
-    double strokeWidth;
-    double fillRed, fillGreen, fillBlue, fillAlpha;
-    double strokeRed, strokeGreen, strokeBlue, strokeAlpha;
-    CjguiInternalComposableVectorPoint center;
-    double radiusX;
-    double radiusY;
-    CjguiInternalComposableVectorPoint points[CJGUI_INTERNAL_COMPOSABLE_VECTOR_MAX_POINTS];
-    // Ear clipping is performed once when the copied scene payload changes.
-    // Each triplet indexes `points`; a 12-point simple polygon has at most
-    // ten triangles, so this remains a fixed 30-byte bound.
-    uint8_t triangleIndices[(CJGUI_INTERNAL_COMPOSABLE_VECTOR_MAX_POINTS - 2) * 3];
-    uint32_t triangleIndexCount;
-} CjguiInternalComposableVectorGeometry;
 
 typedef struct CJGuiInternalMetalTextureVertex {
     vector_float2 position;
@@ -384,23 +366,6 @@ __attribute__((unused)) static void CjguiDropTextCpuScratch(CJGuiInternalMetalVi
 @class CjguiCaretInputSnapshot;
 @class CJGuiInternalComposableInputHost;
 @class CJGuiInternalComposableInputProxy;
-@interface CjguiDeferredTextDraft : NSObject
-@property(nonatomic, strong) NSTextView *editor;
-@property(nonatomic, weak) CJGuiInternalComposableInputHost *host;
-@property(nonatomic, strong) CjguiCaretInputSnapshot *origin;
-@property(nonatomic, strong) CjguiCaretInputSnapshot *successor;
-@property(nonatomic, assign) uint64_t identity;
-@property(nonatomic, assign) uint64_t handoffIdentity;
-@property(nonatomic, assign) int64_t ownerSelectionRevision;
-@property(nonatomic, assign) int64_t anchorByte;
-@property(nonatomic, assign) int64_t focusByte;
-@property(nonatomic, assign) BOOL detached;
-@property(nonatomic, assign) BOOL full;
-@end
-
-@implementation CjguiDeferredTextDraft
-@end
-
 @interface CJGuiInternalComposableInputHost : NSView <NSTextInputClient>
 @property(nonatomic, weak) CJGuiInternalComposableSceneOverlay *composableOverlay;
 @property(nonatomic, strong) NSTextInputContext *ownedInputContext;
@@ -3767,211 +3732,7 @@ static NSRect CjguiComposableVisualClipBounds(CJGuiInternalComposableSceneNode *
     return result;
 }
 
-static const double CjguiComposableVectorEpsilon = 1.0e-9;
 static const double CjguiComposableVectorMiterLimit = 4.0;
-
-static BOOL CjguiComposableVectorFiniteUnit(double value) {
-    return isfinite(value) && value >= 0.0 && value <= 1.0;
-}
-
-static BOOL CjguiComposableVectorParseDouble(NSString *token, double *outValue) {
-    if (!token || !outValue) return NO;
-    const char *bytes = token.UTF8String;
-    if (!bytes || bytes[0] == '\0') return NO;
-    char *end = NULL;
-    double value = strtod(bytes, &end);
-    if (!end || end == bytes || *end != '\0' || !isfinite(value)) return NO;
-    *outValue = value;
-    return YES;
-}
-
-static BOOL CjguiComposableVectorParseUInt(NSString *token, uint32_t *outValue) {
-    double value = 0.0;
-    if (!outValue || !CjguiComposableVectorParseDouble(token, &value) || value < 0.0 ||
-        value > (double)UINT32_MAX || floor(value) != value) return NO;
-    *outValue = (uint32_t)value;
-    return YES;
-}
-
-static double CjguiComposableVectorCross(CjguiInternalComposableVectorPoint a,
-                                         CjguiInternalComposableVectorPoint b,
-                                         CjguiInternalComposableVectorPoint c) {
-    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-}
-
-static BOOL CjguiComposableVectorSamePoint(CjguiInternalComposableVectorPoint a,
-                                           CjguiInternalComposableVectorPoint b) {
-    return a.x == b.x && a.y == b.y;
-}
-
-static BOOL CjguiComposableVectorPointInViewBox(CjguiInternalComposableVectorPoint point,
-                                                CjguiInternalComposableVectorGeometry geometry) {
-    return isfinite(point.x) && isfinite(point.y) && point.x >= 0.0 && point.y >= 0.0 &&
-        point.x <= geometry.viewBoxWidth && point.y <= geometry.viewBoxHeight;
-}
-
-static BOOL CjguiComposableVectorBetween(double value, double first, double second) {
-    return value >= MIN(first, second) && value <= MAX(first, second);
-}
-
-static BOOL CjguiComposableVectorSegmentsIntersect(CjguiInternalComposableVectorPoint a,
-                                                   CjguiInternalComposableVectorPoint b,
-                                                   CjguiInternalComposableVectorPoint c,
-                                                   CjguiInternalComposableVectorPoint d) {
-    double abC = CjguiComposableVectorCross(a, b, c);
-    double abD = CjguiComposableVectorCross(a, b, d);
-    double cdA = CjguiComposableVectorCross(c, d, a);
-    double cdB = CjguiComposableVectorCross(c, d, b);
-    if (fabs(abC) <= CjguiComposableVectorEpsilon && CjguiComposableVectorBetween(c.x, a.x, b.x) &&
-        CjguiComposableVectorBetween(c.y, a.y, b.y)) return YES;
-    if (fabs(abD) <= CjguiComposableVectorEpsilon && CjguiComposableVectorBetween(d.x, a.x, b.x) &&
-        CjguiComposableVectorBetween(d.y, a.y, b.y)) return YES;
-    if (fabs(cdA) <= CjguiComposableVectorEpsilon && CjguiComposableVectorBetween(a.x, c.x, d.x) &&
-        CjguiComposableVectorBetween(a.y, c.y, d.y)) return YES;
-    if (fabs(cdB) <= CjguiComposableVectorEpsilon && CjguiComposableVectorBetween(b.x, c.x, d.x) &&
-        CjguiComposableVectorBetween(b.y, c.y, d.y)) return YES;
-    return ((abC > 0.0 && abD < 0.0) || (abC < 0.0 && abD > 0.0)) &&
-        ((cdA > 0.0 && cdB < 0.0) || (cdA < 0.0 && cdB > 0.0));
-}
-
-static BOOL CjguiComposableVectorPointInTriangle(CjguiInternalComposableVectorPoint point,
-                                                 CjguiInternalComposableVectorPoint a,
-                                                 CjguiInternalComposableVectorPoint b,
-                                                 CjguiInternalComposableVectorPoint c,
-                                                 double winding) {
-    double first = CjguiComposableVectorCross(a, b, point) * winding;
-    double second = CjguiComposableVectorCross(b, c, point) * winding;
-    double third = CjguiComposableVectorCross(c, a, point) * winding;
-    return first >= -CjguiComposableVectorEpsilon && second >= -CjguiComposableVectorEpsilon &&
-        third >= -CjguiComposableVectorEpsilon;
-}
-
-static BOOL CjguiComposableVectorTriangulate(CjguiInternalComposableVectorGeometry *geometry) {
-    if (!geometry || geometry->kind != CJGUI_INTERNAL_VECTOR_SIMPLE_POLYGON ||
-        geometry->pointCount < 3 || geometry->pointCount > CJGUI_INTERNAL_COMPOSABLE_VECTOR_MAX_POINTS) return NO;
-    double signedArea = 0.0;
-    for (uint32_t index = 0; index < geometry->pointCount; index++) {
-        uint32_t next = index + 1 == geometry->pointCount ? 0 : index + 1;
-        signedArea += geometry->points[index].x * geometry->points[next].y -
-            geometry->points[next].x * geometry->points[index].y;
-    }
-    if (fabs(signedArea) <= CjguiComposableVectorEpsilon) return NO;
-    double winding = signedArea > 0.0 ? 1.0 : -1.0;
-    uint8_t remaining[CJGUI_INTERNAL_COMPOSABLE_VECTOR_MAX_POINTS] = {0};
-    uint32_t remainingCount = geometry->pointCount;
-    for (uint32_t index = 0; index < remainingCount; index++) remaining[index] = (uint8_t)index;
-    geometry->triangleIndexCount = 0;
-    while (remainingCount > 3) {
-        BOOL foundEar = NO;
-        for (uint32_t position = 0; position < remainingCount; position++) {
-            uint32_t before = position == 0 ? remainingCount - 1 : position - 1;
-            uint32_t after = position + 1 == remainingCount ? 0 : position + 1;
-            uint8_t first = remaining[before];
-            uint8_t middle = remaining[position];
-            uint8_t last = remaining[after];
-            CjguiInternalComposableVectorPoint a = geometry->points[first];
-            CjguiInternalComposableVectorPoint b = geometry->points[middle];
-            CjguiInternalComposableVectorPoint c = geometry->points[last];
-            if (CjguiComposableVectorCross(a, b, c) * winding <= CjguiComposableVectorEpsilon) continue;
-            BOOL containsOther = NO;
-            for (uint32_t candidate = 0; candidate < remainingCount; candidate++) {
-                uint8_t candidateIndex = remaining[candidate];
-                if (candidateIndex == first || candidateIndex == middle || candidateIndex == last) continue;
-                if (CjguiComposableVectorPointInTriangle(geometry->points[candidateIndex], a, b, c, winding)) {
-                    containsOther = YES;
-                    break;
-                }
-            }
-            if (containsOther) continue;
-            if (geometry->triangleIndexCount + 3 > sizeof(geometry->triangleIndices)) return NO;
-            geometry->triangleIndices[geometry->triangleIndexCount++] = first;
-            geometry->triangleIndices[geometry->triangleIndexCount++] = middle;
-            geometry->triangleIndices[geometry->triangleIndexCount++] = last;
-            for (uint32_t shift = position; shift + 1 < remainingCount; shift++) remaining[shift] = remaining[shift + 1];
-            remainingCount -= 1;
-            foundEar = YES;
-            break;
-        }
-        if (!foundEar) return NO;
-    }
-    if (geometry->triangleIndexCount + 3 > sizeof(geometry->triangleIndices)) return NO;
-    geometry->triangleIndices[geometry->triangleIndexCount++] = remaining[0];
-    geometry->triangleIndices[geometry->triangleIndexCount++] = remaining[1];
-    geometry->triangleIndices[geometry->triangleIndexCount++] = remaining[2];
-    return YES;
-}
-
-static BOOL CjguiParseComposableVectorGeometry(NSString *payload,
-                                               CjguiInternalComposableVectorGeometry *outGeometry) {
-    if (!payload || !outGeometry) return NO;
-    NSArray<NSString *> *parts = [payload componentsSeparatedByString:@";"];
-    if (parts.count < 20 || ![parts[0] isEqualToString:@"cg1"]) return NO;
-    CjguiInternalComposableVectorGeometry geometry = {0};
-    if (!CjguiComposableVectorParseUInt(parts[1], &geometry.kind) ||
-        !CjguiComposableVectorParseDouble(parts[2], &geometry.viewBoxWidth) ||
-        !CjguiComposableVectorParseDouble(parts[3], &geometry.viewBoxHeight) ||
-        !CjguiComposableVectorParseDouble(parts[4], &geometry.strokeWidth) ||
-        !CjguiComposableVectorParseUInt(parts[5], &geometry.cap) ||
-        !CjguiComposableVectorParseUInt(parts[6], &geometry.join) ||
-        !CjguiComposableVectorParseDouble(parts[7], &geometry.fillRed) ||
-        !CjguiComposableVectorParseDouble(parts[8], &geometry.fillGreen) ||
-        !CjguiComposableVectorParseDouble(parts[9], &geometry.fillBlue) ||
-        !CjguiComposableVectorParseDouble(parts[10], &geometry.fillAlpha) ||
-        !CjguiComposableVectorParseDouble(parts[11], &geometry.strokeRed) ||
-        !CjguiComposableVectorParseDouble(parts[12], &geometry.strokeGreen) ||
-        !CjguiComposableVectorParseDouble(parts[13], &geometry.strokeBlue) ||
-        !CjguiComposableVectorParseDouble(parts[14], &geometry.strokeAlpha) ||
-        !CjguiComposableVectorParseDouble(parts[15], &geometry.center.x) ||
-        !CjguiComposableVectorParseDouble(parts[16], &geometry.center.y) ||
-        !CjguiComposableVectorParseDouble(parts[17], &geometry.radiusX) ||
-        !CjguiComposableVectorParseDouble(parts[18], &geometry.radiusY) ||
-        !CjguiComposableVectorParseUInt(parts[19], &geometry.pointCount)) return NO;
-    if (geometry.kind < CJGUI_INTERNAL_VECTOR_LINE || geometry.kind > CJGUI_INTERNAL_VECTOR_SIMPLE_POLYGON ||
-        geometry.viewBoxWidth <= 0.0 || geometry.viewBoxHeight <= 0.0 || geometry.strokeWidth < 0.0 ||
-        geometry.cap < CJGUI_INTERNAL_VECTOR_CAP_BUTT || geometry.cap > CJGUI_INTERNAL_VECTOR_CAP_SQUARE ||
-        geometry.join < CJGUI_INTERNAL_VECTOR_JOIN_MITER || geometry.join > CJGUI_INTERNAL_VECTOR_JOIN_ROUND ||
-        !CjguiComposableVectorFiniteUnit(geometry.fillRed) || !CjguiComposableVectorFiniteUnit(geometry.fillGreen) ||
-        !CjguiComposableVectorFiniteUnit(geometry.fillBlue) || !CjguiComposableVectorFiniteUnit(geometry.fillAlpha) ||
-        !CjguiComposableVectorFiniteUnit(geometry.strokeRed) || !CjguiComposableVectorFiniteUnit(geometry.strokeGreen) ||
-        !CjguiComposableVectorFiniteUnit(geometry.strokeBlue) || !CjguiComposableVectorFiniteUnit(geometry.strokeAlpha)) return NO;
-    if (geometry.pointCount > CJGUI_INTERNAL_COMPOSABLE_VECTOR_MAX_POINTS ||
-        parts.count != 20 + geometry.pointCount * 2) return NO;
-    for (uint32_t index = 0; index < geometry.pointCount; index++) {
-        if (!CjguiComposableVectorParseDouble(parts[20 + index * 2], &geometry.points[index].x) ||
-            !CjguiComposableVectorParseDouble(parts[21 + index * 2], &geometry.points[index].y) ||
-            !CjguiComposableVectorPointInViewBox(geometry.points[index], geometry)) return NO;
-        if (index > 0 && CjguiComposableVectorSamePoint(geometry.points[index - 1], geometry.points[index])) return NO;
-    }
-    BOOL fillVisible = geometry.fillAlpha > 0.0;
-    BOOL strokeVisible = geometry.strokeAlpha > 0.0;
-    if ((strokeVisible && geometry.strokeWidth <= 0.0) || (!fillVisible && !strokeVisible)) return NO;
-    if (geometry.kind == CJGUI_INTERNAL_VECTOR_ELLIPSE) {
-        if (geometry.pointCount != 1 || !CjguiComposableVectorPointInViewBox(geometry.center, geometry) ||
-            geometry.radiusX <= 0.0 || geometry.radiusY <= 0.0 || geometry.center.x - geometry.radiusX < 0.0 ||
-            geometry.center.y - geometry.radiusY < 0.0 || geometry.center.x + geometry.radiusX > geometry.viewBoxWidth ||
-            geometry.center.y + geometry.radiusY > geometry.viewBoxHeight) return NO;
-    } else {
-        uint32_t minimum = geometry.kind == CJGUI_INTERNAL_VECTOR_SIMPLE_POLYGON ? 3u : 2u;
-        if (geometry.pointCount < minimum || (geometry.kind == CJGUI_INTERNAL_VECTOR_LINE && geometry.pointCount != 2)) return NO;
-        if ((geometry.kind == CJGUI_INTERNAL_VECTOR_LINE || geometry.kind == CJGUI_INTERNAL_VECTOR_POLYLINE) &&
-            !strokeVisible) return NO;
-        if (geometry.kind == CJGUI_INTERNAL_VECTOR_SIMPLE_POLYGON) {
-            if (CjguiComposableVectorSamePoint(geometry.points[0], geometry.points[geometry.pointCount - 1])) return NO;
-            for (uint32_t index = 0; index < geometry.pointCount; index++) {
-                uint32_t next = index + 1 == geometry.pointCount ? 0 : index + 1;
-                for (uint32_t other = index + 1; other < geometry.pointCount; other++) {
-                    if (other == index + 1 || (index == 0 && other == geometry.pointCount - 1)) continue;
-                    uint32_t nextOther = other + 1 == geometry.pointCount ? 0 : other + 1;
-                    if (CjguiComposableVectorSegmentsIntersect(geometry.points[index], geometry.points[next],
-                                                               geometry.points[other], geometry.points[nextOther])) return NO;
-                }
-            }
-            if (!CjguiComposableVectorTriangulate(&geometry)) return NO;
-        }
-    }
-    *outGeometry = geometry;
-    return YES;
-}
 
 // Join the existing admitted FIFO identity to the product's consumed event.
 // This diagnostic neither allocates an input identity nor changes admission.
@@ -4873,43 +4634,6 @@ static NSData *CjguiReadTransferFile(CJGuiInternalFileTransferOperation *operati
 #endif
     }
     *outFailure = failure;
-    return result;
-}
-
-static NSData *CjguiNormalizeTransferImage(NSData *bytes, BOOL allowClipboardTiff, uint8_t *imageType,
-                                            NSUInteger maximumBytes) {
-    if (!bytes.length || bytes.length > maximumBytes) return nil;
-    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)bytes, NULL);
-    if (!source) return nil;
-    NSString *type = (__bridge NSString *)CGImageSourceGetType(source);
-    NSDictionary *metadata = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
-    uint64_t width = [metadata[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedLongLongValue];
-    uint64_t height = [metadata[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedLongLongValue];
-    if (CGImageSourceGetCount(source) != 1 || !width || !height || width > 16384 || height > 16384 ||
-        width * height > 32u * 1024u * 1024u || CGImageSourceGetStatus(source) != kCGImageStatusComplete) {
-        CFRelease(source);
-        return nil;
-    }
-    if ([type isEqualToString:@"public.png"] || [type isEqualToString:@"public.jpeg"]) {
-        *imageType = [type isEqualToString:@"public.png"] ? 1 : 2;
-        CFRelease(source);
-        return bytes;
-    }
-    NSData *result = nil;
-    if (allowClipboardTiff && [type isEqualToString:@"public.tiff"]) {
-        NSMutableData *output = [NSMutableData data];
-        CGImageDestinationRef destination = CGImageDestinationCreateWithData(
-            (__bridge CFMutableDataRef)output, CFSTR("public.png"), 1, NULL);
-        if (destination) {
-            CGImageDestinationAddImageFromSource(destination, source, 0, NULL);
-            if (CGImageDestinationFinalize(destination) && output.length <= maximumBytes) {
-                result = [output copy];
-                *imageType = 1;
-            }
-            CFRelease(destination);
-        }
-    }
-    CFRelease(source);
     return result;
 }
 
@@ -6370,7 +6094,6 @@ static NSDictionary *CjguiComposableTypographyAttributesForNode(NSDictionary *ba
     return attributes;
 }
 
-static NSData *CjguiComposableDecodeStyleRuns(NSString *encoded);
 static BOOL CjguiComposableRunsChangeMetrics(CJGuiInternalComposableSceneNode *node);
 
 static NSRect CjguiComposableTextTextureRectForNodeWithText(CJGuiInternalComposableSceneNode *node,
@@ -6473,24 +6196,6 @@ static NSString *CjguiComposableTextClipSignature(CJGuiInternalComposableSceneNo
     // Ancestor clips, including rounded corners, are applied by the visual
     // shader. No moving ancestor clip is baked into a body tile.
     return @"visual_shader_clip_tile_v2";
-}
-
-// The key must cover EVERYTHING that changes the rasterized pixels. Style runs
-// are part of that: a run-only change (an inline-code tint, a caret mark, a
-// newly bold span) left the key identical and reused a stale texture, so the
-// window kept painting the previous appearance.
-// A tagged selection background is a scene decoration. It does not change a
-// glyph pixel or TextKit layout and must not evict the immutable body tiles.
-static NSString *CjguiComposableRasterStyleSignature(NSString *signature) {
-    if (signature.length == 0) return @"";
-    NSMutableArray<NSString *> *raster = [NSMutableArray array];
-    for (NSString *entry in [signature componentsSeparatedByString:@";"]) {
-        NSArray<NSString *> *fields = [entry componentsSeparatedByString:@":"];
-        if (fields.count == 15 && ([fields[14] isEqualToString:@"1"] ||
-            [fields[14] isEqualToString:@"2"])) continue;
-        [raster addObject:entry];
-    }
-    return [raster componentsJoinedByString:@";"];
 }
 
 static NSString *CjguiComposableTextTextureKey(CJGuiInternalComposableSceneNode *node, CGFloat scaleX, CGFloat scaleY,
@@ -6898,82 +6603,6 @@ static NSUInteger CjguiComposableUtf16OffsetForByte(const char *utf8, NSUInteger
 // Accepted caret geometry is resolved by text_position_v1 below, using the
 // same canonical stop records as hit and visual navigation.
 
-// A presentation style run: display byte range plus its permitted attributes.
-// Ordinary runs retain their declaration order. Explicit selection-background
-// runs may overlap them, but have no authority to change layout or foreground.
-// Byte offsets are UTF-8. This struct is private to paired source builds.
-typedef struct CjguiInternalTextStyleRun {
-    uint32_t start;
-    uint32_t end;
-    double fontSize;
-    uint32_t fontWeight;      // 0/1 legacy boolean, or 100..1000 numeric weight
-    uint32_t fontFamily;      // 0 system, 1 monospaced
-    float red;
-    float green;
-    float blue;
-    float alpha;
-    // Optional run background (inline code, highlighted spans). hasBackground
-    // distinguishes "no background" from a fully transparent one.
-    uint32_t hasBackground;
-    float backgroundRed;
-    float backgroundGreen;
-    float backgroundBlue;
-    float backgroundAlpha;
-    uint32_t selectionBackground;
-    BOOL strikethrough;
-} CjguiInternalTextStyleRun;
-
-static const NSUInteger CjguiSelectionBackgroundRunCapacity = 1024;
-static const NSUInteger CjguiSelectionBackgroundTotalRunCapacity = 2048;
-static const NSUInteger CjguiSelectionBackgroundTextByteCapacity = 65536;
-static const NSUInteger CjguiTextStyleRunWireByteCapacity = 2u * 1024u * 1024u;
-
-static BOOL CjguiSelectionBackgroundParseByte(NSString *field, uint32_t *outValue) {
-    const char *bytes = field.UTF8String;
-    if (!bytes || !bytes[0]) return NO;
-    uint32_t value = 0;
-    for (const unsigned char *cursor = (const unsigned char *)bytes; *cursor; cursor++) {
-        if (*cursor < '0' || *cursor > '9') return NO;
-        uint32_t digit = *cursor - '0';
-        if (value > (UINT32_MAX - digit) / 10u) return NO;
-        value = value * 10u + digit;
-    }
-    *outValue = value;
-    return YES;
-}
-
-static BOOL CjguiSelectionBackgroundParseColor(NSString *field, float *outValue) {
-    const char *bytes = field.UTF8String;
-    if (!bytes || !bytes[0] || (unsigned char)bytes[0] <= ' ') return NO;
-    char *end = NULL;
-    double value = strtod(bytes, &end);
-    if (end == bytes || !end || *end ||
-        !isfinite(value) || value < 0.0 || value > 1.0) return NO;
-    *outValue = (float)value;
-    return YES;
-}
-
-static CjguiInternalRendererStatus CjguiSelectionBackgroundRunFromFields(
-    NSArray<NSString *> *fields, CjguiInternalTextStyleRun *outRun) {
-    if (fields.count != 15 ||
-        (![fields[14] isEqualToString:@"1"] && ![fields[14] isEqualToString:@"2"]) ||
-        ![fields[9] isEqualToString:@"1"]) return CJGUI_INTERNAL_RENDERER_STYLE_RUN_INVALID;
-    CjguiInternalTextStyleRun run = {0};
-    if (!CjguiSelectionBackgroundParseByte(fields[0], &run.start) ||
-        !CjguiSelectionBackgroundParseByte(fields[1], &run.end) || run.end <= run.start)
-        return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
-    if (!CjguiSelectionBackgroundParseColor(fields[10], &run.backgroundRed) ||
-        !CjguiSelectionBackgroundParseColor(fields[11], &run.backgroundGreen) ||
-        !CjguiSelectionBackgroundParseColor(fields[12], &run.backgroundBlue) ||
-        !CjguiSelectionBackgroundParseColor(fields[13], &run.backgroundAlpha))
-        return CJGUI_INTERNAL_RENDERER_STYLE_RUN_INVALID;
-    // Fields 2..8 are wire placeholders, never font/foreground permissions.
-    run.hasBackground = 1;
-    run.selectionBackground = [fields[14] isEqualToString:@"2"] ? 2 : 1;
-    if (outRun) *outRun = run;
-    return CJGUI_INTERNAL_RENDERER_OK;
-}
-
 static NSColor *CjguiComposablePlatformSelectionColor(void) {
     return NSColor.selectedTextBackgroundColor;
 }
@@ -6982,69 +6611,6 @@ static NSColor *CjguiSelectionBackgroundColorForRun(const CjguiInternalTextStyle
     if (run->selectionBackground == 2) return CjguiComposablePlatformSelectionColor();
     return [NSColor colorWithSRGBRed:run->backgroundRed green:run->backgroundGreen
                               blue:run->backgroundBlue alpha:run->backgroundAlpha];
-}
-
-static BOOL CjguiTextStyleRunHasStrike(NSArray<NSString *> *fields) {
-    return fields.count == 15 && [fields[14] isEqualToString:@"3"];
-}
-
-// A nil text validates the wire before it is staged. Final admission MUST use
-// the actual candidate text: set_text_runs can precede set_scene_node, so an
-// older node's value is not a valid range witness for this candidate.
-static CjguiInternalRendererStatus CjguiComposableValidateSelectionBackgroundRuns(
-    NSString *encoded, NSString *displayText) {
-    if (!encoded.length) return CJGUI_INTERNAL_RENDERER_OK;
-    if ([encoded lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > CjguiTextStyleRunWireByteCapacity)
-        return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-    NSUInteger selectionCount = 0, totalCount = 0;
-    NSUInteger textLength = 0;
-    const unsigned char *textBytes = NULL;
-    BOOL readText = NO;
-    for (NSString *item in [encoded componentsSeparatedByString:@";"]) {
-        if (!item.length) continue;
-        totalCount++;
-        NSArray<NSString *> *fields = [item componentsSeparatedByString:@":"];
-        BOOL strikethrough = CjguiTextStyleRunHasStrike(fields);
-        // Only real font-bearing runs need a live resource lease. Selection
-        // decorations intentionally carry non-authoritative font placeholders.
-        if (fields.count >= 5 && (fields.count <= 14 || strikethrough || [fields[14] intValue] == 0)) {
-            uint32_t family = (uint32_t)[fields[4] longLongValue];
-            if (family >= 4 && !CjguiFontResourceLease(family)) return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED;
-        }
-        if (fields.count <= 14) continue; // Existing ordinary-run interpretation.
-        CjguiInternalTextStyleRun run = {0};
-        if (strikethrough) {
-            if (!CjguiSelectionBackgroundParseByte(fields[0], &run.start) ||
-                !CjguiSelectionBackgroundParseByte(fields[1], &run.end) || run.end <= run.start)
-                return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
-        } else {
-            CjguiInternalRendererStatus status = CjguiSelectionBackgroundRunFromFields(fields, &run);
-            if (status != CJGUI_INTERNAL_RENDERER_OK) return status;
-        }
-        if (displayText && !readText) {
-            // Only the new tag pays for a bounded UTF-8 witness. Ordinary
-            // large-document runs keep their existing preparation behavior.
-            if (displayText.length > CjguiSelectionBackgroundTextByteCapacity)
-                return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-            textLength = [displayText lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-            if (textLength > CjguiSelectionBackgroundTextByteCapacity)
-                return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-            textBytes = (const unsigned char *)displayText.UTF8String;
-            readText = YES;
-        }
-        selectionCount++;
-        if (selectionCount > CjguiSelectionBackgroundRunCapacity ||
-            totalCount > CjguiSelectionBackgroundTotalRunCapacity ||
-            (displayText && textLength > CjguiSelectionBackgroundTextByteCapacity))
-            return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-        if (displayText && (!textBytes || run.end > textLength ||
-            (run.start < textLength && (textBytes[run.start] & 0xC0) == 0x80) ||
-            (run.end < textLength && (textBytes[run.end] & 0xC0) == 0x80)))
-            return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
-    }
-    if (selectionCount && totalCount > CjguiSelectionBackgroundTotalRunCapacity)
-        return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-    return CJGUI_INTERNAL_RENDERER_OK;
 }
 
 static NSAttributedString *CjguiComposableAttributedText(CJGuiInternalComposableSceneNode *node,
@@ -7276,7 +6842,6 @@ static NSAttributedString *CjguiFreezeTextAttributes(CJGuiInternalComposableScen
 
 // The node's family codes identify immutable font generations. This key excludes
 // paint, clipping and translation; width, paragraph and font facts remain exact.
-static NSData *CjguiComposableDecodeStyleRuns(NSString *encoded);
 static NSString *CjguiReadonlyMetricSignature(CJGuiInternalComposableSceneNode *node,NSString *body,CGFloat scale){
     if(node.node.nodeKind!=CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT || node.node.isInteractive) return nil;
     NSMutableString *key=[NSMutableString stringWithFormat:@"%@|%lld:%lld|%.17g:%u:%u|%.17g:%.17g|%u:%u|%.17g|%@",
@@ -7410,7 +6975,7 @@ static void CjguiNormalizeTextBitmapBGRA(uint8_t *pixels, NSUInteger width,
     }
 }
 
-// NOTE(P1 verify): the CjguiInternalTextStyleRun definition was moved above
+// The wire run type comes from the private paired source header.
 // CjguiPrepareTextNodeLayout, which takes sizeof of the complete struct; a
 // forward declaration alone left it incomplete at the use site.
 
@@ -7496,48 +7061,6 @@ static NSAttributedString *CjguiComposableAttributedText(CJGuiInternalComposable
         }
     }
     return attributed;
-}
-
-// Decode "start:end:fontSize:weight:family:r:g:b:a;..." into a C array. The
-// caller owns the buffer via the returned NSData.
-static NSData *CjguiComposableDecodeStyleRuns(NSString *encoded) {
-    if (encoded.length == 0) return nil;
-    if (CjguiComposableValidateSelectionBackgroundRuns(encoded, nil) != CJGUI_INTERNAL_RENDERER_OK)
-        return nil;
-    NSMutableData *buffer = [NSMutableData data];
-    for (NSString *item in [encoded componentsSeparatedByString:@";"]) {
-        if (item.length == 0) continue;
-        NSArray<NSString *> *fields = [item componentsSeparatedByString:@":"];
-        if (fields.count < 9) continue;
-        CjguiInternalTextStyleRun run = {0};
-        run.strikethrough = CjguiTextStyleRunHasStrike(fields);
-        if (fields.count == 15 && !run.strikethrough) {
-            // Validation rejects every other extended tag before any decode;
-            // an unknown extension cannot be reinterpreted as an ordinary run.
-            if (CjguiSelectionBackgroundRunFromFields(fields, &run) != CJGUI_INTERNAL_RENDERER_OK)
-                return nil;
-            [buffer appendBytes:&run length:sizeof(run)];
-            continue;
-        }
-        run.start = (uint32_t)fields[0].intValue;
-        run.end = (uint32_t)fields[1].intValue;
-        run.fontSize = fields[2].doubleValue;
-        run.fontWeight = (uint32_t)fields[3].intValue;
-        run.fontFamily = (uint32_t)fields[4].intValue;
-        run.red = fields[5].floatValue;
-        run.green = fields[6].floatValue;
-        run.blue = fields[7].floatValue;
-        run.alpha = fields[8].floatValue;
-        if (fields.count >= 13) {
-            run.hasBackground = (uint32_t)fields[9].intValue;
-            run.backgroundRed = fields[10].floatValue;
-            run.backgroundGreen = fields[11].floatValue;
-            run.backgroundBlue = fields[12].floatValue;
-            run.backgroundAlpha = fields.count >= 14 ? fields[13].floatValue : 1.0f;
-        }
-        [buffer appendBytes:&run length:sizeof(run)];
-    }
-    return buffer.length > 0 ? buffer : nil;
 }
 
 static CjguiTextPreparationWorkerInput *CjguiCreateTextPreparationWorkerInput(
@@ -7648,147 +7171,16 @@ static BOOL CjguiSelectionDecorationNilTraceHasCapacity(void) {
     }
     return NO;
 }
-// Both accepted owner declarations and an installed input proxy paint the
-// same selected character range from its own prepared graph. TextKit's glyph
-// bounding box omits the selected blank tail; whole-range enclosing queries
-// can also coalesce several wrapped lines. Enumerate actual visible lines,
-// keeping the original selected glyph range for the platform's endpoint rules.
-typedef NS_ENUM(NSUInteger, CjguiSelectionPaintGeometryCompletion) {
-    CjguiSelectionPaintGeometryCompleteVisible = 1,
-    CjguiSelectionPaintGeometryCompleteClippedEmpty = 2
-};
-
-@interface CjguiSelectionPaintGeometry : NSObject
-@property(nonatomic, copy) NSArray<NSValue *> *rects;
-@property(nonatomic, assign) CjguiSelectionPaintGeometryCompletion completion;
-@end
-@implementation CjguiSelectionPaintGeometry
-@end
-
-static CjguiSelectionPaintGeometry *CjguiCompletedSelectionPaintGeometry(
-    NSArray<NSValue *> *rects, CjguiSelectionPaintGeometryCompletion completion) {
-    CjguiSelectionPaintGeometry *result = [[CjguiSelectionPaintGeometry alloc] init];
-    result.rects = rects; result.completion = completion;
-    return result;
-}
-
-// Explicit line height can add leading above the glyphs. Use the baseline(s)
-// and font metrics of the already prepared line for paint, keeping its full
-// line fragment rectangle for layout, hit testing and movement.
-static NSRect CjguiPreparedTextDecorationLine(CjguiPreparedTextNodeLayout *prepared,
+static inline NSRect CjguiPreparedTextDecorationLine(CjguiPreparedTextNodeLayout *prepared,
     NSRange lineGlyphs, NSRect line) {
-    if (lineGlyphs.length == 0) return line;
-    NSLayoutManager *layout = prepared.layoutManager;
-    NSRange characters = [layout characterRangeForGlyphRange:lineGlyphs actualGlyphRange:NULL];
-    if (characters.location == NSNotFound || NSMaxRange(characters) > prepared.storage.length)
-        return line;
-    __block CGFloat top = CGFLOAT_MAX, bottom = -CGFLOAT_MAX;
-    [prepared.storage enumerateAttribute:NSFontAttributeName inRange:characters options:0
-        usingBlock:^(id value, NSRange run, BOOL *stop) {
-            (void)stop;
-            if (![value isKindOfClass:NSFont.class]) return;
-            NSFont *font = value;
-            NSUInteger glyph = [layout glyphIndexForCharacterAtIndex:run.location];
-            if (!NSLocationInRange(glyph, lineGlyphs)) return;
-            CGFloat baseline = NSMinY(line) + [layout locationForGlyphAtIndex:glyph].y;
-            top = MIN(top, baseline - font.ascender);
-            bottom = MAX(bottom, baseline - font.descender);
-        }];
-    top = MAX(top, NSMinY(line));
-    bottom = MIN(bottom, NSMaxY(line));
-    if (!(top < bottom)) return line;
-    if (getenv("CJGUI_LINE_PAINT_TRACE")) {
-        static _Atomic(uint32_t) count = 0;
-        if (atomic_fetch_add_explicit(&count, 1, memory_order_relaxed) < 128) {
-            CGFloat baseline = NSMinY(line) + [layout locationForGlyphAtIndex:lineGlyphs.location].y;
-            fprintf(stderr, "CJGUI_LINE_PAINT chars=%lu:%lu baseline=%.2f line=%.2f:%.2f paint=%.2f:%.2f\n",
-                (unsigned long)characters.location, (unsigned long)NSMaxRange(characters),
-                baseline, NSMinY(line), NSMaxY(line), top, bottom);
-        }
-    }
-    return NSMakeRect(NSMinX(line), top, NSWidth(line), bottom - top);
+    return CjguiTextSelectionLineRect(prepared.storage, prepared.layoutManager, lineGlyphs, line);
 }
 
-static CjguiSelectionPaintGeometry *CjguiPreparedSelectionPaintGeometry(
-    CjguiPreparedTextNodeLayout *prepared, NSRange characters,
-    NSRect textRect, NSRect visible, BOOL alignToTextLine) {
-    if (characters.length == 0 || NSIsEmptyRect(visible)) return nil;
-    NSLayoutManager *layout = prepared.layoutManager;
-    NSTextContainer *container = prepared.container;
-    if (!prepared.storage || !layout || !container ||
-        characters.location > prepared.storage.length ||
-        characters.length > prepared.storage.length - characters.location) return nil;
-    NSRange selectedGlyphs = [layout glyphRangeForCharacterRange:characters actualCharacterRange:NULL];
-    if (selectedGlyphs.location == NSNotFound || selectedGlyphs.length == 0 ||
-        selectedGlyphs.location > layout.numberOfGlyphs ||
-        selectedGlyphs.length > layout.numberOfGlyphs - selectedGlyphs.location) return nil;
-    NSRect visibleLocal = NSOffsetRect(visible, -NSMinX(textRect), -NSMinY(textRect));
-    NSRange visibleGlyphs = [layout glyphRangeForBoundingRect:visibleLocal inTextContainer:container];
-    NSRange glyphs = NSIntersectionRange(selectedGlyphs, visibleGlyphs);
-    NSMutableArray<NSValue *> *rects = [NSMutableArray array];
-    [layout enumerateLineFragmentsForGlyphRange:glyphs usingBlock:^(NSRect lineRect, NSRect usedRect,
-        NSTextContainer *lineContainer, NSRange lineGlyphs, BOOL *lineStop) {
-        (void)usedRect; (void)lineContainer;
-        NSRange onLine = NSIntersectionRange(glyphs, lineGlyphs);
-        if (onLine.length == 0) return;
-        NSRect paintLine = alignToTextLine ? CjguiPreparedTextDecorationLine(prepared, lineGlyphs, lineRect) : lineRect;
-        [layout enumerateEnclosingRectsForGlyphRange:onLine withinSelectedGlyphRange:selectedGlyphs
-            inTextContainer:container usingBlock:^(NSRect rect, BOOL *stop) {
-                if (alignToTextLine && !NSIsEmptyRect(rect)) {
-                    rect.origin.y = NSMinY(paintLine);
-                    rect.size.height = NSHeight(paintLine);
-                }
-                NSRect clipped = NSIntersectionRect(
-                    NSOffsetRect(rect, NSMinX(textRect), NSMinY(textRect)), visible);
-                if (!NSIsEmptyRect(clipped)) [rects addObject:[NSValue valueWithRect:clipped]];
-                if (rects.count > 1024) { *stop = YES; *lineStop = YES; }
-            }];
-    }];
-    if (rects.count > 1024) return nil;
-    if (rects.count != 0) return CjguiCompletedSelectionPaintGeometry(
-        rects, CjguiSelectionPaintGeometryCompleteVisible);
-
-    // An empty visible enumeration alone proves nothing. For this exceptional
-    // case, inspect the original selected glyphs in the SAME completed source
-    // graph. Only complete, nonempty, finite platform coverage which is wholly
-    // removed by the current clip can authorize an empty paint result.
-    if (layout.firstUnlaidCharacterIndex < prepared.storage.length) return nil;
-    NSRange coveredCharacters = [layout characterRangeForGlyphRange:selectedGlyphs actualGlyphRange:NULL];
-    if (coveredCharacters.location == NSNotFound || coveredCharacters.location > characters.location ||
-        NSMaxRange(coveredCharacters) < NSMaxRange(characters)) return nil;
-    __block NSUInteger lines = 0, enclosingCount = 0, coveredGlyphs = 0;
-    __block BOOL unresolved = NO, hadUnclippedCoverage = NO;
-    [layout enumerateLineFragmentsForGlyphRange:selectedGlyphs usingBlock:^(NSRect lineRect,
-        NSRect usedRect, NSTextContainer *lineContainer, NSRange lineGlyphs, BOOL *lineStop) {
-        (void)usedRect;
-        NSRange onLine = NSIntersectionRange(selectedGlyphs, lineGlyphs);
-        if (lineContainer != container || onLine.length == 0 || ++lines > 1024) {
-            unresolved = YES; *lineStop = YES; return;
-        }
-        coveredGlyphs += onLine.length;
-        NSRect paintLine = alignToTextLine ? CjguiPreparedTextDecorationLine(prepared, lineGlyphs, lineRect) : lineRect;
-        [layout enumerateEnclosingRectsForGlyphRange:onLine withinSelectedGlyphRange:selectedGlyphs
-            inTextContainer:container usingBlock:^(NSRect rect, BOOL *stop) {
-                if (++enclosingCount > 1024 || !isfinite(rect.origin.x) || !isfinite(rect.origin.y) ||
-                    !isfinite(rect.size.width) || !isfinite(rect.size.height)) {
-                    unresolved = YES; *stop = YES; *lineStop = YES; return;
-                }
-                if (NSIsEmptyRect(rect)) return;
-                if (alignToTextLine) {
-                    rect.origin.y = NSMinY(paintLine);
-                    rect.size.height = NSHeight(paintLine);
-                }
-                hadUnclippedCoverage = YES;
-                NSRect world = NSOffsetRect(rect, NSMinX(textRect), NSMinY(textRect));
-                if (!NSIsEmptyRect(NSIntersectionRect(world, visible))) {
-                    // A visible rectangle missing from the first enumeration
-                    // is an unresolved discrepancy, never a clipped-empty win.
-                    unresolved = YES; *stop = YES; *lineStop = YES;
-                }
-            }];
-    }];
-    if (unresolved || !hadUnclippedCoverage || coveredGlyphs != selectedGlyphs.length) return nil;
-    return CjguiCompletedSelectionPaintGeometry(@[], CjguiSelectionPaintGeometryCompleteClippedEmpty);
+static inline CjguiSelectionPaintGeometry *CjguiPreparedSelectionPaintGeometry(
+    CjguiPreparedTextNodeLayout *prepared, NSRange characters, NSRect textRect,
+    NSRect visible, BOOL alignToTextLine) {
+    return CjguiTextSelectionGeometry(prepared.storage, prepared.layoutManager,
+        prepared.container, characters, textRect, visible, alignToTextLine);
 }
 
 static NSArray<NSValue *> *CjguiPreparedSelectionPaintRects(
@@ -10356,13 +9748,10 @@ static NSUInteger CjguiMoveInputProductionToHead(CJGuiInternalSession *ctx,id in
     return produced.count;
 }
 
-static const NSUInteger kCjguiDeferredTextBytes = 8192;
 static BOOL CjguiAcceptedTextWriteIsReadOnly(CJGuiInternalSession *ctx);
 
 static void CjguiDetachDeferredTextDraft(CJGuiInternalSession *ctx) {
-    CjguiDeferredTextDraft *draft = ctx.deferredTextDraft;
-    if (draft && !draft.detached) {
-        draft.detached = YES;
+    if ([ctx.inputTransactions detachOpeningDraft]) {
         CjguiOwnerPumpTicketNoteWork(ctx);
     }
 }
@@ -10428,10 +9817,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_associate_opening_text_draft
             !CjguiOriginalCommandSnapshotsEqual(a, draft.origin) ||
             a.acceptedSequence != draft.origin.acceptedSequence ||
             !CjguiCaretSnapshotMatchesActual(ctx, a)) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-        draft.origin = a;
-        draft.handoffIdentity = handoffId;
-        draft.anchorByte = anchor;
-        draft.focusByte = focus;
+        [draft bindAuthorizedHandoff:handoffId origin:a anchor:anchor focus:focus];
         if (getenv("CJGUI_KEY_ENTRY_TRACE")) {
             fprintf(stderr, "CJGUI_OPENING_DRAFT_HANDOFF phase=associated draft=%llu id=%llu transfer=%llu mono_ns=%llu\n",
                 (unsigned long long)draftId, (unsigned long long)handoffId, (unsigned long long)a.candidate.nonce,
@@ -10439,20 +9825,6 @@ CjguiInternalRendererStatus cjgui_internal_renderer_associate_opening_text_draft
         }
         return CJGUI_INTERNAL_RENDERER_OK;
     });
-}
-
-static BOOL CjguiDeferredDraftAccepts(CjguiDeferredTextDraft *draft, id value, NSRange range) {
-    NSTextView *editor = draft.editor;
-    NSString *text = [value isKindOfClass:[NSAttributedString class]] ? [value string] : value;
-    if (![text isKindOfClass:[NSString class]]) return NO;
-    if (range.location == NSNotFound) range = editor.hasMarkedText ? editor.markedRange : editor.selectedRange;
-    NSString *old = editor.string ?: @"";
-    if (range.location > old.length || range.length > old.length - range.location) return NO;
-    NSUInteger prior = [old lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    NSUInteger replaced = [[old substringWithRange:range] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    NSUInteger inserted = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    draft.full = inserted > kCjguiDeferredTextBytes - (prior - replaced);
-    return !draft.full;
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_deferred_text_draft(
@@ -10464,42 +9836,26 @@ CjguiInternalRendererStatus cjgui_internal_renderer_deferred_text_draft(
         if (operation == 0) {
             if (!overlay || !metadata || draft || !CjguiInputProxyIsFirstResponder(overlay) ||
                 !CjguiAcceptedTextWriteIsReadOnly(ctx) || ctx.ownedTextSessionBindingEpoch != bindingEpoch ||
-                !CjguiInstalledRangeBasisMatchesActual(ctx, overlay) || ctx.deferredTextDraftSerial == UINT64_MAX)
+                !CjguiInstalledRangeBasisMatchesActual(ctx, overlay) || !ctx.inputTransactions.canOpenDraft)
                 return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
             CjguiCaretInputSnapshot *origin = CjguiCaptureCaretInputSnapshot(ctx);
             if (!CjguiCaretSnapshotMatchesActual(ctx, origin) || !ctx.installedRangeBasis.selectionTransferId ||
                 origin.candidate.nonce != ctx.selectionReceiptTransferId || ctx.selectionReceiptOwnerRevision < 0)
                 return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-            draft = [CjguiDeferredTextDraft new];
-            draft.editor = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 400, 80)];
-            draft.editor.richText = NO;
-            draft.editor.allowsUndo = NO;
-            draft.identity = ++ctx.deferredTextDraftSerial;
-            draft.host = overlay.inputHost;
-            draft.origin = origin;
-            draft.ownerSelectionRevision = ctx.selectionReceiptOwnerRevision;
-            ctx.deferredTextDraft = draft;
+            draft = [ctx.inputTransactions openAuthorizedDraftForHost:overlay.inputHost
+                origin:origin ownerSelectionRevision:ctx.selectionReceiptOwnerRevision];
             metadata[0] = draft.identity;
             return CJGUI_INTERNAL_RENDERER_OK;
         }
         if (!draft || (draftId && draft.identity != draftId)) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         if (operation == 4 && draft.detached) {
-            ctx.deferredTextDraft = nil;
+            [ctx.inputTransactions releaseOpeningDraft:draft];
             return CJGUI_INTERNAL_RENDERER_OK;
         }
         if (operation == 3) CjguiDetachDeferredTextDraft(ctx);
         CjguiDeferredTextDraft *current = CjguiCurrentDeferredTextDraft(overlay);
         if (operation == 1 || operation == 3) {
-            if (!metadata) return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
-            NSData *bytes = [draft.editor.string dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
-            if (!bytes || bytes.length > capacity || (bytes.length && !text))
-                return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-            metadata[0] = draft.identity;
-            metadata[1] = (draft.detached ? 1u : 0u) | (draft.editor.hasMarkedText ? 2u : 0u) |
-                (draft.full ? 4u : 0u);
-            metadata[2] = bytes.length;
-            if (bytes.length) memcpy(text, bytes.bytes, bytes.length);
-            return CJGUI_INTERNAL_RENDERER_OK;
+            return CjguiCopyDeferredDraftState(draft, metadata, text, capacity);
         }
         if (operation != 2 || !current || bindingEpoch != ctx.ownedTextSessionBindingEpoch)
             return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
@@ -10522,7 +9878,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_deferred_text_draft(
             [overlay.inputProxy insertText:inserted replacementRange:NSMakeRange(NSNotFound, 0)];
             if (ctx.installedRangeLocalTailSequence == tail) return CJGUI_INTERNAL_RENDERER_PRESENT_PENDING;
         }
-        ctx.deferredTextDraft = nil;
+        [ctx.inputTransactions releaseOpeningDraft:draft];
         if (getenv("CJGUI_KEY_ENTRY_TRACE"))
             fprintf(stderr, "CJGUI_DEFERRED_TEXT_SUBMITTED id=%llu length16=%lu sequence=%llu successor=%llu\n",
                 (unsigned long long)draft.identity, (unsigned long)inserted.length,
@@ -10731,7 +10087,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_owner_handoff_complete(uint6
         CjguiDeferredTextDraft *draft = ctx.deferredTextDraft;
         if (draft.handoffIdentity == id) {
             if (CjguiDeferredDraftInstalledSuccessor(ctx, draft, h) == actual) {
-                draft.successor = actual;
+                [draft recordAuthorizedSuccessor:actual];
                 if (getenv("CJGUI_KEY_ENTRY_TRACE")) {
                     fprintf(stderr, "CJGUI_OPENING_DRAFT_HANDOFF phase=installed draft=%llu id=%llu transfer=%llu mono_ns=%llu\n",
                         (unsigned long long)draft.identity, (unsigned long long)id, (unsigned long long)transfer,
@@ -15682,51 +15038,6 @@ static void CjguiReleaseComposableImageDomain(CJGuiInternalSession *session) {
     }
 }
 
-static BOOL CjguiWindowFrameFitsVisibleArea(NSRect frame, NSRect visibleArea) {
-    return NSWidth(frame) > 0.0 && NSHeight(frame) > 0.0 && NSContainsRect(visibleArea, frame);
-}
-
-static BOOL CjguiWindowFrameAvoidsVisibleWindows(NSWindow *window, NSRect frame) {
-    for (NSWindow *existing in NSApp.windows) {
-        if (existing == window || !existing.isVisible || existing.isMiniaturized) continue;
-        if (NSIntersectsRect(frame, existing.frame)) return NO;
-    }
-    return YES;
-}
-
-// A regular application can open multiple independent composable windows.
-// Centering each one at the same point turns an otherwise valid source/target
-// pair into an obscured single-window surface. Prefer one adjacent, entirely
-// visible slot when it exists; retain the conventional centred fallback for
-// large or crowded displays. This is platform presentation only: it neither
-// creates a Cangjie coordinate API nor changes session ownership.
-static void CjguiPlaceNewWindowWithoutObscuringVisibleSibling(NSWindow *window) {
-    if (!window) return;
-    NSScreen *screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
-    NSRect visibleArea = screen ? screen.visibleFrame : NSZeroRect;
-    if (NSIsEmptyRect(visibleArea)) return;
-    NSRect original = window.frame;
-    for (NSWindow *existing in NSApp.windows) {
-        if (existing == window || !existing.isVisible || existing.isMiniaturized) continue;
-        NSRect sibling = existing.frame;
-        NSRect candidates[] = {
-            NSMakeRect(NSMaxX(sibling) + 24.0, NSMinY(sibling), NSWidth(original), NSHeight(original)),
-            NSMakeRect(NSMinX(sibling) - 24.0 - NSWidth(original), NSMinY(sibling),
-                       NSWidth(original), NSHeight(original)),
-            NSMakeRect(NSMinX(sibling), NSMinY(sibling) - 24.0 - NSHeight(original),
-                       NSWidth(original), NSHeight(original)),
-            NSMakeRect(NSMinX(sibling), NSMaxY(sibling) + 24.0, NSWidth(original), NSHeight(original)),
-        };
-        for (NSUInteger index = 0; index < sizeof(candidates) / sizeof(candidates[0]); index++) {
-            if (CjguiWindowFrameFitsVisibleArea(candidates[index], visibleArea) &&
-                CjguiWindowFrameAvoidsVisibleWindows(window, candidates[index])) {
-                [window setFrameOrigin:candidates[index].origin];
-                return;
-            }
-        }
-    }
-}
-
 // ---- ABI: create ----
 
 // Keep creation's caller turn immutable across the same main hop. These are
@@ -16053,23 +15364,6 @@ cjgui_internal_renderer_choose_directory(uint64_t session,
     return CjguiChooseDirectoryOnMain(session, out_path, capacity, out_chosen);
 }
 
-static CjguiInternalRendererStatus
-CjguiCopyToPasteboardOnMain(const char *text) {
-    if (!text) {
-        return CJGUI_INTERNAL_RENDERER_INVALID_ARGUMENT;
-    }
-    NSString *value = [NSString stringWithUTF8String:text];
-    if (!value) {
-        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    }
-    NSPasteboard *board = [NSPasteboard generalPasteboard];
-    [board clearContents];
-    if (![board setString:value forType:NSPasteboardTypeString]) {
-        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    }
-    return CJGUI_INTERNAL_RENDERER_OK;
-}
-
 CjguiInternalRendererStatus
 cjgui_internal_renderer_copy_to_pasteboard(const char *text) {
     if (!CjguiIsMainThread()) {
@@ -16078,11 +15372,11 @@ cjgui_internal_renderer_copy_to_pasteboard(const char *text) {
         }
         __block CjguiInternalRendererStatus status = CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD;
         dispatch_sync(dispatch_get_main_queue(), ^{
-            status = CjguiCopyToPasteboardOnMain(text);
+            status = CjguiCopyToPasteboardOnMain(text, nil);
         });
         return status;
     }
-    return CjguiCopyToPasteboardOnMain(text);
+    return CjguiCopyToPasteboardOnMain(text, nil);
 }
 
 
@@ -18797,16 +18091,6 @@ static CjguiInternalRendererStatus CjguiApplyComposableTextRunsOnMain(CJGuiInter
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
-static CjguiInternalRendererStatus CjguiDecodeComposableTextRuns(const char *encoded, NSString **out) {
-    if (!encoded || !encoded[0]) { *out = @""; return CJGUI_INTERNAL_RENDERER_OK; }
-    size_t bytes = strnlen(encoded, CjguiTextStyleRunWireByteCapacity + 1u);
-    if (bytes > CjguiTextStyleRunWireByteCapacity) return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-    NSString *value = [[NSString alloc] initWithBytes:encoded length:bytes encoding:NSUTF8StringEncoding];
-    if (!value) return CJGUI_INTERNAL_RENDERER_INVALID_UTF8;
-    CjguiInternalRendererStatus status = CjguiComposableValidateSelectionBackgroundRuns(value, nil);
-    if (status == CJGUI_INTERNAL_RENDERER_OK) *out = value;
-    return status;
-}
 
 static CjguiInternalRendererStatus CjguiSetComposableTextRunsOnMain(uint64_t session,
     uint64_t nodeId, const char *encoded) {
@@ -20615,8 +19899,7 @@ static CjguiInternalRendererStatus CjguiDestroyCommittedSession(uint64_t session
     CjguiInvalidateCoordinateLifetimeForIdentity(session,ctx.sessionGeneration);
     ctx.composablePreparation = nil;
     [ctx.retiringComposablePreparations removeAllObjects];
-    ctx.sourceProxyPreparation = nil;
-    [ctx.retiringSourceProxyPreparations removeAllObjects];
+    [ctx.inputTransactions releaseAllSourceProxyPreparations];
     for (CJGuiInternalFileTransferOperation *operation in ctx.pendingFileTransfers) operation.cancelled = YES;
 #ifdef CJGUI_INTERNAL_TESTING
     for (CJGuiInternalFileTransferOperation *operation in ctx.pendingFileTransfers)

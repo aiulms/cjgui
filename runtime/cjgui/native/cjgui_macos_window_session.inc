@@ -35,9 +35,10 @@
 // charged until bounded pump work releases their last resource reference.
 @property(nonatomic, strong) CjguiComposablePreparation *composablePreparation;
 @property(nonatomic, strong) NSMutableArray<CjguiComposablePreparation *> *retiringComposablePreparations;
-// E owns the actual unpublished input graph, separately from scene/H tickets.
-@property(nonatomic, strong) CjguiSourceProxyPreparation *sourceProxyPreparation;
-@property(nonatomic, strong) NSMutableArray<CjguiSourceProxyPreparation *> *retiringSourceProxyPreparations;
+// Input holds are retired independently of a scene or drawable ticket.
+@property(nonatomic, strong, readonly) CjguiTextInputTransactions *inputTransactions;
+@property(nonatomic, readonly) CjguiSourceProxyPreparation *sourceProxyPreparation;
+@property(nonatomic, readonly) NSArray<CjguiSourceProxyPreparation *> *retiringSourceProxyPreparations;
 @property(nonatomic, strong) CJGuiInternalSharedEditingFormOverlay *sharedEditingFormOverlay;
 @property(nonatomic, strong) CJGuiInternalComposableSceneOverlay *composableSceneOverlay;
 @property(nonatomic, strong) CJGuiInternalDiagnosticOverlay *diagnosticOverlay;
@@ -274,8 +275,7 @@
 @property(nonatomic, assign) int64_t ownedTextSourceResourceId;
 @property(nonatomic, assign) uint32_t ownedTextSourceNodeKind;
 @property(nonatomic, strong) CjguiInstalledRangeIntentState *installedRangeReservation;
-@property(nonatomic, strong) CjguiDeferredTextDraft *deferredTextDraft;
-@property(nonatomic, assign) uint64_t deferredTextDraftSerial;
+@property(nonatomic, readonly) CjguiDeferredTextDraft *deferredTextDraft;
 @property(nonatomic, assign) uint64_t installedWholeChoiceSequence;
 @property(nonatomic, assign) uint64_t installedWholeChoiceNonce;
 @property(nonatomic, assign) uint64_t installedWholeChoicePrevious;
@@ -564,9 +564,22 @@ static void CjguiCancelOriginalCommandKeys(CJGuiInternalSession *ctx,
     _composableImageDecodeStartCount = value; CjguiPublishWorkloadAttemptCounts(self);
 }
 
+- (CjguiSourceProxyPreparation *)sourceProxyPreparation {
+    return self.inputTransactions.sourceProxyPreparation;
+}
+
+- (NSArray<CjguiSourceProxyPreparation *> *)retiringSourceProxyPreparations {
+    return self.inputTransactions.retiringSourceProxyPreparations;
+}
+
+- (CjguiDeferredTextDraft *)deferredTextDraft {
+    return self.inputTransactions.openingDraft;
+}
+
 - (instancetype)init {
     self = [super init];
     if (!self) return nil;
+    _inputTransactions = [CjguiTextInputTransactions new];
     self.pendingInteractions = [NSMutableArray array];
     self.installedRangeObservedAckVersion = -1;
     self.pendingFileTransfers = [NSMutableArray array];

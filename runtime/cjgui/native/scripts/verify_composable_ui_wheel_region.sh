@@ -10,40 +10,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 RUNTIME_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-source "$SCRIPT_DIR/lib_cjgui_source_set.sh"
-typeset -a CJGUI_FRAMEWORK_SOURCE_PATHS
-CJGUI_FRAMEWORK_SOURCE_PATHS=("${(@f)$(cjgui_framework_source_paths "$RUNTIME_DIR" false)}")
-SDKROOT_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+
+source "$SCRIPT_DIR/lib_compile_same_package_cjgui_probe.sh"
 OUTPUT_DIR="${CJGUI_WHEEL_REGION_TMPDIR:-/private/tmp/cjgui-wheel-region}"
-mkdir -p "$OUTPUT_DIR/native"
-
-set +u
-source "${CJGUI_CANGJIE_HOME:-/Users/jiangxuanyang/cangjie-toolchains/cangjie-1.1.3}/envsetup.sh"
-set -u
-
-(
-  cd "$RUNTIME_DIR/shared_operation_core"
-  SDKROOT="$SDKROOT_PATH" cjpm build --skip-script
-)
-
-clang -fobjc-arc -fno-objc-msgsend-selector-stubs -fmodules -fstack-protector-strong \
-  -DCJGUI_INTERNAL_TESTING -isysroot "$SDKROOT_PATH" -mmacosx-version-min=12.0 \
-  -c "$RUNTIME_DIR/native/cjgui_internal_renderer.m" -o "$OUTPUT_DIR/native/cjgui_internal_renderer.o"
-clang -fobjc-arc -fno-objc-msgsend-selector-stubs -fmodules -fstack-protector-strong \
-  -isysroot "$SDKROOT_PATH" -mmacosx-version-min=12.0 \
-  -c "$RUNTIME_DIR/native/cjgui_native_bridge.m" -o "$OUTPUT_DIR/native/cjgui_native_bridge.o"
-ar rcs "$OUTPUT_DIR/native/libcjgui_wheel_region.a" \
-  "$OUTPUT_DIR/native/cjgui_internal_renderer.o" "$OUTPUT_DIR/native/cjgui_native_bridge.o"
-
-cjc --sysroot "$SDKROOT_PATH" \
-  --import-path "$RUNTIME_DIR/shared_operation_core/target/release/cjgui_shared_operation_core" \
-  "${CJGUI_FRAMEWORK_SOURCE_PATHS[@]}" \
-  "$RUNTIME_DIR/probe/composable_ui_wheel_region_probe.cj" \
-  -L "$RUNTIME_DIR/shared_operation_core/target/release/cjgui_shared_operation_core" \
-  -lcjgui_shared_operation_core \
-  -L "$OUTPUT_DIR/native" -lcjgui_wheel_region \
-  --link-options "-framework AppKit -framework Metal -framework MetalKit -framework QuartzCore -lobjc" \
-  -o "$OUTPUT_DIR/composable_ui_wheel_region_probe"
+mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
+cjgui_compile_same_package_probe "$RUNTIME_DIR" "$RUNTIME_DIR/probe/composable_ui_wheel_region_probe.cj" \
+  "$OUTPUT_DIR/composable_ui_wheel_region_probe" --testing
 
 export DYLD_LIBRARY_PATH="$CANGJIE_HOME/runtime/lib/darwin_aarch64_cjnative:${DYLD_LIBRARY_PATH:-}"
 ( cd "$RUNTIME_DIR/resources" && "$OUTPUT_DIR/composable_ui_wheel_region_probe" ) | tee "$OUTPUT_DIR/probe.log"

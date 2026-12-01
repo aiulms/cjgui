@@ -232,9 +232,7 @@ static void CjguiCancelSourceProxyPreparation(CJGuiInternalSession *ctx) {
     if (!p) return;
     CjguiCancelTextPreparationWorker(p.workerAdmission);
     p.workerAdmission = nil;
-    ctx.sourceProxyPreparation = nil;
-    if (!ctx.retiringSourceProxyPreparations) ctx.retiringSourceProxyPreparations = [NSMutableArray array];
-    [ctx.retiringSourceProxyPreparations addObject:p];
+    [ctx.inputTransactions retireSourceProxyPreparation:p];
     CjguiOwnerPumpTicketNoteWork(ctx);
 }
 static void CjguiRetireSourceProxyPreparationUnit(CJGuiInternalSession *ctx) {
@@ -242,14 +240,7 @@ static void CjguiRetireSourceProxyPreparationUnit(CJGuiInternalSession *ctx) {
     if (current && (!CjguiSourceInstallPending(ctx) ||
         current.requestId != atomic_load_explicit(&gCjguiSourceInstallRequest[ctx.rendererSessionToken-1], memory_order_acquire) ||
         current.bindingEpoch != ctx.ownedTextSessionBindingEpoch)) CjguiCancelSourceProxyPreparation(ctx);
-    CjguiSourceProxyPreparation *p = ctx.retiringSourceProxyPreparations.firstObject;
-    if (!p) return;
-    if (p.textures.count) { [p.textures removeLastObject]; return; }
-    if (p.target) { p.target = nil; return; }
-    if (p.painter) { p.painter = nil; return; }
-    if (p.sourceLayout) { p.sourceLayout = nil; return; }
-    if (p.overlay) { p.overlay = nil; return; }
-    [ctx.retiringSourceProxyPreparations removeObjectAtIndex:0];
+    [ctx.inputTransactions releaseNextRetiredSourceProxyResource];
 }
 
 static BOOL CjguiSourceProxyPreparationMatches(CJGuiInternalSession *ctx, CjguiSourceProxyPreparation *p,
@@ -791,9 +782,7 @@ static CjguiInternalRendererStatus CjguiAdoptSourceProxyPreparation(CJGuiInterna
     prepared.inputProxy=oldProxy; prepared.inputScrollProxy=oldScroll;
     prepared.nodes=@[]; [prepared addSubview:oldScroll];
     p.target=retiredNode; p.textures=[NSMutableArray array];
-    ctx.sourceProxyPreparation=nil;
-    if (!ctx.retiringSourceProxyPreparations) ctx.retiringSourceProxyPreparations=[NSMutableArray array];
-    [ctx.retiringSourceProxyPreparations addObject:p];
+    [ctx.inputTransactions retireSourceProxyPreparation:p];
     CjguiOwnerPumpTicketNoteWork(ctx);
     [live postAccessibilityFocusChangedForNode:target]; [live resetCaretBlink];
     [ctx.view setNeedsDisplay:YES];
@@ -885,7 +874,7 @@ static CjguiInternalRendererStatus CjguiInstallOwnedSourceSelectionOnMain(
         CjguiCancelSourceProxyPreparation(ctx); return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
     }
     if (!p) {
-        if (ctx.retiringSourceProxyPreparations.count>=2) return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
+        if (!ctx.inputTransactions.canPrepareSourceProxy) return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
         p=[CjguiSourceProxyPreparation new]; p.sessionGeneration=ctx.sessionGeneration; p.bindingEpoch=bindingEpoch;
         p.requestId=requestId; p.sceneVersion=sceneVersion; p.viewport=ctx.view.bounds.size;
         p.scale=MAX(1.0,[ctx.view currentBackingScale]); p.acceptedTarget=target;
@@ -914,7 +903,7 @@ static CjguiInternalRendererStatus CjguiInstallOwnedSourceSelectionOnMain(
             oldCoverage,oldTiles,NSMakePoint(target.node.x,target.node.y),[live multilineScrollOffsetForNode:target],
             live.activeTextBodyGeneration,live.activeTextAttributedGeneration);
         if (!p.originalSourceCredential) return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED;
-        ctx.sourceProxyPreparation=p;
+        [ctx.inputTransactions rememberSourceProxyPreparation:p];
         // The first invocation creates only private state. The original
         // selection ticket is rechecked by the owner before another unit.
         *outDeferred=1; return CJGUI_INTERNAL_RENDERER_SCENE_STALE;

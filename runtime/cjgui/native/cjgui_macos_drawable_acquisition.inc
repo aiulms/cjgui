@@ -410,8 +410,7 @@ static void CjguiFrameCadenceChoice(CJGuiInternalSession *ctx,int64_t anchor,int
     if(!CjguiFrameCadenceEnabled() || !ctx || ctx.rendererSessionToken<1 || ctx.rendererSessionToken>4) return;
     CjguiFrameCadenceRecord r=CjguiFrameCadenceSnapshot(ctx,ctx.view.frameIndex);
     r.anchor=anchor;r.focus=focus;r.revision=revision;r.choiceKnown=YES;
-    gCjguiFrameCadenceChoices[r.session-1]=r;
-    CjguiFrameCadenceStore(r,"choice",0,NO);
+    CjguiFrameCadenceRememberChoice(r);
 }
 
 // A pause keeps the one timer's promise, never its accumulated displacement.

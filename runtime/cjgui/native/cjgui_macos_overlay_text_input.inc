@@ -1008,14 +1008,14 @@ static BOOL CjguiEnqueueComposableShortcut(CJGuiInternalSession *session, NSStri
             self.inputProxy.selectedRange.length > 0) {
             NSString *sel = [self.inputProxy.string substringWithRange:self.inputProxy.selectedRange];
             NSPasteboard *pb = [NSPasteboard generalPasteboard];
-            [pb clearContents]; [pb writeObjects:@[sel]];
+            CjguiWritePlainTextSelectionToPasteboard(sel, pb);
             return;
         }
         if (activeNode && [key isEqualToString:@"x"] &&
             self.inputProxy.selectedRange.length > 0) {
             NSString *sel = [self.inputProxy.string substringWithRange:self.inputProxy.selectedRange];
             NSPasteboard *pb = [NSPasteboard generalPasteboard];
-            [pb clearContents]; [pb writeObjects:@[sel]];
+            CjguiWritePlainTextSelectionToPasteboard(sel, pb);
             // 剪切 = 复制 + 删除选区（走代理 shouldChangeTextInRange 链）
             [self.inputProxy shouldChangeTextInRange:self.inputProxy.selectedRange
                                    replacementString:@""];
@@ -1024,7 +1024,7 @@ static BOOL CjguiEnqueueComposableShortcut(CJGuiInternalSession *session, NSStri
         }
         if (activeNode && [key isEqualToString:@"v"]) {
             NSPasteboard *pb = [NSPasteboard generalPasteboard];
-            NSString *content = [pb stringForType:NSPasteboardTypeString];
+            NSString *content = CjguiReadPlainTextFromPasteboard(pb);
             if (content.length > 0) {
                 NSRange target = self.inputProxy.selectedRange;
                 [self.inputProxy shouldChangeTextInRange:target

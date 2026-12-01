@@ -127,6 +127,10 @@ typedef enum CjguiInternalRendererStatus {
     // No frame/ticket was submitted. An actual A input must be dispatched
     // before this candidate; a Pending pump request alone never returns it.
     CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING = 39,
+    // The scene committed and the original selection installed. A later
+    // physical focus now owns this same scene, so the old owner receipt may
+    // not be published as current.
+    CJGUI_INTERNAL_RENDERER_INSTALLED_OWNER_FOCUS_SUPERSEDED = 40,
     // An extended private style run has an unknown tag or malformed fields.
     // No candidate using it may become accepted or fall back to ordinary runs.
     CJGUI_INTERNAL_RENDERER_STYLE_RUN_INVALID = 36,
@@ -861,6 +865,8 @@ typedef struct CjguiInternalRendererComposableNode {
     int64_t contentAlignY;
 } CjguiInternalRendererComposableNode;
 #define CJGUI_INTERNAL_COMPOSABLE_PRESERVE_POINTER_FOCUS 32u
+#define CJGUI_INTERNAL_COMPOSABLE_TEXT_POINTER_BACKGROUND 64u
+#define CJGUI_INTERNAL_COMPOSABLE_TEXT_POINTER_TARGET 128u
 _Static_assert(offsetof(CjguiInternalRendererComposableNode, pointerControlMinimum) ==
                offsetof(CjguiInternalRendererComposableNode, iconTintAlpha) + 8 &&
                offsetof(CjguiInternalRendererComposableNode, scrollOffset) ==

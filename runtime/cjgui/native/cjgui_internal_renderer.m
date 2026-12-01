@@ -3107,6 +3107,7 @@ static BOOL CjguiColorByteMatches(uint8_t actual, uint8_t expected) {
 @property(nonatomic, assign) BOOL readbackProbeColorMatched;
 @property(nonatomic, assign) uint64_t frameIndex;
 @property(nonatomic, assign) uint64_t lastDrawableAcquireRequest;
+@property(nonatomic, assign) uint64_t encodedInstalledRangeEditGeneration;
 @property(nonatomic, assign) CGSize lastSubmittedDrawableSize;
 @property(nonatomic, assign) NSSize lastSubmittedPointSize;
 @property(nonatomic, assign) CGFloat lastSubmittedContentsScale;
@@ -3834,6 +3835,7 @@ static BOOL CjguiBuildAcceptedTextSelectionGeometry(CJGuiInternalSession *ctx,
 @property(nonatomic) uint64_t residenceDeadlineMicros;
 @property(nonatomic) int64_t ownerSelectionRevision;
 @property(nonatomic) CjguiInternalSelectionTransferReceipt candidateReceipt;
+@property(nonatomic, strong) CJGuiInternalQueuedInteraction *supersedingPointerFocus;
 @property(nonatomic, copy) NSArray<NSValue *> *candidateSelectionRects;
 @property(nonatomic) NSRect candidateSelectionCaret;
 @property(nonatomic, strong) CjguiPreparedTextNodeLayout *candidateSelectionLayout;
@@ -10484,6 +10486,72 @@ CjguiInternalRendererStatus cjgui_internal_renderer_finish_composable_png_transf
 // A source-verified image frame is useful after a dynamic resource or
 // fit/fill change, but forcing a synchronous readback for unrelated text
 // edits would make ordinary refreshes unnecessarily expensive.
+static BOOL CjguiScrollKeepsImageProbe(void) {
+    static dispatch_once_t once;
+    static BOOL enabled;
+    dispatch_once(&once, ^{
+        const char *setting = getenv("CJGUI_SCROLL_KEEP_IMAGE_PROBE");
+        enabled = !setting || strcmp(setting, "0") != 0;
+    });
+    return enabled;
+}
+
+static CJGuiInternalComposableSceneNode *CjguiImageScrollAncestor(
+    NSArray<CJGuiInternalComposableSceneNode *> *nodes, CJGuiInternalComposableSceneNode *image) {
+    if (image.index >= nodes.count || nodes[image.index] != image) return nil;
+    for (NSUInteger i = image.index; i > 0; --i) {
+        CJGuiInternalComposableSceneNode *ancestor = nodes[i - 1];
+        CjguiInternalRendererComposableNode value = ancestor.node;
+        if (value.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SCROLL_AREA &&
+            value.effectGroupSubtreeCount > image.index - (i - 1)) {
+            return value.scrollProjectionPresent ? ancestor : nil;
+        }
+    }
+    return nil;
+}
+
+static BOOL CjguiImageClipFollowsScroll(CJGuiInternalComposableSceneNode *previous,
+    CJGuiInternalComposableSceneNode *current, int64_t shift) {
+    CjguiInternalRendererComposableNode a = previous.node, b = current.node;
+    if (a.clipConstraintCount == 0 || a.clipConstraintCount != b.clipConstraintCount) return NO;
+    for (uint32_t i = 0; i < a.clipConstraintCount; ++i) {
+        CGFloat ax, ay, aw, ah, ar, bx, by, bw, bh, br;
+        CjguiComposableVisualClipConstraintAt(previous, i, &ax, &ay, &aw, &ah, &ar);
+        CjguiComposableVisualClipConstraintAt(current, i, &bx, &by, &bw, &bh, &br);
+        if (ax != bx || aw != bw || ah != bh || ar != br ||
+            (ay != by && ay + (CGFloat)shift != by)) return NO;
+    }
+    return YES;
+}
+
+// Match the scene's actual displaced image against its accepted viewport.
+// This proof only suppresses a diagnostic blit. Paint, clipping, texture
+// ownership and the input scene still use the new candidate's geometry.
+static BOOL CjguiImageMovedWithSameScroll(NSArray<CJGuiInternalComposableSceneNode *> *before,
+    NSArray<CJGuiInternalComposableSceneNode *> *after, CJGuiInternalComposableSceneNode *previous,
+    CJGuiInternalComposableSceneNode *current) {
+    if (previous.index != current.index || previous.node.resourceId != current.node.resourceId ||
+        previous.node.acceptedBindingEpoch != current.node.acceptedBindingEpoch ||
+        ![(previous.semanticBindingKey ?: @"") isEqualToString:(current.semanticBindingKey ?: @"")]) return NO;
+    CJGuiInternalComposableSceneNode *oldViewport = CjguiImageScrollAncestor(before, previous);
+    CJGuiInternalComposableSceneNode *newViewport = CjguiImageScrollAncestor(after, current);
+    if (!oldViewport || !newViewport) return NO;
+    CjguiInternalRendererComposableNode a = oldViewport.node, b = newViewport.node;
+    if (a.nodeId != b.nodeId || a.resourceId != b.resourceId || a.acceptedBindingEpoch != b.acceptedBindingEpoch ||
+        ![(oldViewport.semanticBindingKey ?: @"") isEqualToString:(newViewport.semanticBindingKey ?: @"")] ||
+        a.x != b.x || a.y != b.y || a.width != b.width || a.height != b.height ||
+        a.clipX != b.clipX || a.clipY != b.clipY || a.clipWidth != b.clipWidth || a.clipHeight != b.clipHeight ||
+        a.scrollMinimum != b.scrollMinimum || a.scrollMaximum != b.scrollMaximum ||
+        a.scrollViewportExtent != b.scrollViewportExtent || a.scrollContentExtent != b.scrollContentExtent) return NO;
+    int64_t scrollShift, imageShift;
+    if (__builtin_sub_overflow(a.scrollOffset, b.scrollOffset, &scrollShift) || scrollShift == 0 ||
+        __builtin_sub_overflow(current.node.y, previous.node.y, &imageShift) || imageShift != scrollShift) return NO;
+    CjguiInternalRendererComposableGeometry oldGeometry = previous.geometry, newGeometry = current.geometry;
+    return oldGeometry.translateX == newGeometry.translateX && oldGeometry.translateY == newGeometry.translateY &&
+        oldGeometry.scaleX == newGeometry.scaleX && oldGeometry.scaleY == newGeometry.scaleY &&
+        CjguiImageClipFollowsScroll(previous, current, scrollShift);
+}
+
 static BOOL CjguiComposableImageContentChanged(NSArray<CJGuiInternalComposableSceneNode *> *before,
                                                NSArray<CJGuiInternalComposableSceneNode *> *after) {
     NSMutableDictionary<NSNumber *, CJGuiInternalComposableSceneNode *> *oldByNodeId = [NSMutableDictionary dictionary];
@@ -10492,16 +10560,24 @@ static BOOL CjguiComposableImageContentChanged(NSArray<CJGuiInternalComposableSc
     }
     NSUInteger oldImageCount = oldByNodeId.count;
     NSUInteger newImageCount = 0;
+    BOOL retainForScroll = CjguiScrollKeepsImageProbe();
     for (CJGuiInternalComposableSceneNode *node in after) {
         if (node.node.nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_IMAGE) continue;
         newImageCount += 1;
         CJGuiInternalComposableSceneNode *previous = oldByNodeId[@(node.node.nodeId)];
-        if (!previous || ![previous.imageTextureCacheKey isEqualToString:node.imageTextureCacheKey] ||
+        if (!previous || ![(previous.imageTextureCacheKey ?: @"") isEqualToString:(node.imageTextureCacheKey ?: @"")] ||
             previous.node.imageContentMode != node.node.imageContentMode ||
-            previous.node.x != node.node.x || previous.node.y != node.node.y ||
-            previous.node.width != node.node.width || previous.node.height != node.node.height ||
-            previous.node.clipX != node.node.clipX || previous.node.clipY != node.node.clipY ||
-            previous.node.clipWidth != node.node.clipWidth || previous.node.clipHeight != node.node.clipHeight) return YES;
+            previous.node.x != node.node.x || previous.node.width != node.node.width ||
+            previous.node.height != node.node.height || previous.node.clipX != node.node.clipX ||
+            previous.node.clipWidth != node.node.clipWidth) return YES;
+        if (retainForScroll && (previous.imageTexture != node.imageTexture ||
+            previous.imageResourceVersion != node.imageResourceVersion ||
+            ![(previous.imageResourcePath ?: @"") isEqualToString:(node.imageResourcePath ?: @"")] ||
+            ![(previous.imageResourceId ?: @"") isEqualToString:(node.imageResourceId ?: @"")] ||
+            ![(previous.imageTextureContentKey ?: @"") isEqualToString:(node.imageTextureContentKey ?: @"")])) return YES;
+        if ((previous.node.y != node.node.y || previous.node.clipY != node.node.clipY ||
+            previous.node.clipHeight != node.node.clipHeight) &&
+            !(retainForScroll && CjguiImageMovedWithSameScroll(before, after, previous, node))) return YES;
     }
     return oldImageCount != newImageCount;
 }
@@ -13373,6 +13449,8 @@ typedef NS_ENUM(uint32_t, CjguiTextPreparationWorkerState) {
 @property(nonatomic, copy) NSData *semanticIdentity; // frozen candidate scalars, never a live mirror
 @property(nonatomic, strong) CjguiCaretInputSnapshot *originSnapshot;
 @property(nonatomic, copy) NSData *originReceipt; // frozen real source completion, sixteen scalars
+@property(nonatomic) uint64_t acceptedDragPaintGesture;
+@property(nonatomic) uint64_t acceptedDragPaintScene;
 @end
 @implementation CjguiCandidateCaretProjection
 @end
@@ -18119,6 +18197,15 @@ static CjguiInternalRendererStatus CjguiPrepareEffectTargets(CJGuiInternalMetalV
 static BOOL CjguiEncodeEffectGroupComposite(CJGuiInternalMetalView *view, id<MTLRenderCommandEncoder> encoder,
                                             CGSize drawableSize, CJGuiInternalComposableSceneNode *node);
 
+static uint64_t CjguiUnpaintedInstalledRangeEdit(CJGuiInternalSession *ctx,
+    CJGuiInternalComposableSceneNode *node);
+
+static NSRect CjguiComposableClippedBodyRect(CJGuiInternalComposableSceneNode *node,
+                                            NSRect visualClip, CjguiMetalRotation rotation) {
+    return NSIntersectionRect(
+        CjguiComposableRotationBounds(rotation, CjguiComposableVisualNodeRect(node)), visualClip);
+}
+
 static BOOL CjguiEncodeComposablePaintNodesRange(id view, NSArray<CJGuiInternalComposableSceneNode *> *paintNodes,
                                             id<MTLRenderCommandEncoder> encoder,
                                             CGSize drawableSize, uint32_t targetX, uint32_t targetY,
@@ -18240,8 +18327,7 @@ static BOOL CjguiEncodeComposablePaintNodesRange(id view, NSArray<CJGuiInternalC
         CjguiMetalRotation rotation = CjguiComposableMetalRotation(node);
         // Rotation is paint-only, so the unrotated rect is not a safe
         // visibility bound: a corner can swing into the clip or drawable.
-        NSRect visualBody = NSIntersectionRect(
-            CjguiComposableRotationBounds(rotation, CjguiComposableVisualNodeRect(node)), visualClip);
+        NSRect visualBody = CjguiComposableClippedBodyRect(node, visualClip, rotation);
         if (NSIsEmptyRect(visualBody)) {
             if (value.shadowPresent == 0 || !(value.shadowAlpha > 0.0)) continue;
             // The shadow output range already contains the paint-only scale, so
@@ -18338,6 +18424,12 @@ static BOOL CjguiEncodeComposablePaintNodesRange(id view, NSArray<CJGuiInternalC
                                         NSMinX(tileRect), NSMinY(tileRect),
                                         NSWidth(tileRect), NSHeight(tileRect),
                                         node.textTileTextures[tileIndex], node, YES, (float)value.textAlpha);
+            }
+            if (ownGroupIndex == NSUIntegerMax &&
+                value.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT &&
+                ((node.textTexture && !NSIsEmptyRect(textureRect)) || node.textTileTextures.count)) {
+                uint64_t edit = CjguiUnpaintedInstalledRangeEdit(ctx,node);
+                if (edit) metalView.encodedInstalledRangeEditGeneration = edit;
             }
             if (hasTextTexture) [encoder setRenderPipelineState:scenePipeline];
             vector_float4 foregroundFill = CjguiMetalColorFromNSColor(NSColor.keyboardFocusIndicatorColor);
@@ -19642,6 +19734,9 @@ static void CjguiAdvanceDragEdgeDemand(CjguiDragEdgeDemand *d,uint64_t now,
 // scene; invalidating the CAMetalLayer-backed view does not submit one.
 @property(nonatomic, assign) BOOL acceptedScenePresentScheduled;
 @property(nonatomic, assign) BOOL acceptedPaintAcquisitionMode;
+@property(nonatomic, assign) BOOL acceptedPaintBeforeTick;
+@property(nonatomic, assign) BOOL acceptedTextPaintWakeScheduled;
+@property(nonatomic, assign) uint64_t paintedInstalledRangeEditGeneration;
 @property(nonatomic, strong) CADisplayLink *acceptedPaintDisplayLink API_AVAILABLE(macos(14.0));
 @property(nonatomic, assign) BOOL acceptedPaintFallbackScheduled;
 // When a local ASCII edit keeps one visible paragraph's vertical geometry,
@@ -19889,6 +19984,7 @@ static void CjguiAdvanceDragEdgeDemand(CjguiDragEdgeDemand *d,uint64_t now,
 - (BOOL)tryPasteLocalImages;
 - (void)clearDataTransferHoverAtPoint:(NSPoint)point;
 - (CJGuiInternalComposableSceneNode *)nodeAtPoint:(NSPoint)point;
+- (CJGuiInternalComposableSceneNode *)primaryDownNodeAtPoint:(NSPoint)point;
 - (void)setText:(NSString *)text forNode:(CJGuiInternalComposableSceneNode *)node;
 - (void)positionInputProxyForNode:(CJGuiInternalComposableSceneNode *)node;
 - (void)ensureActiveLayoutForCharacterRange:(NSRange)range layoutManager:(NSLayoutManager *)layoutManager;
@@ -20223,6 +20319,43 @@ static void CjguiCancelDrawableSlot(CJGuiInternalSession *ctx) {
         CjguiClearDrawableSlot(slot);
     }
 }
+// A local edit may be encoded before the owner ACK. Only that exact
+// texture in a committed frame discharges the edit's paint obligation.
+static uint64_t CjguiUnpaintedInstalledRangeEdit(CJGuiInternalSession *ctx,
+    CJGuiInternalComposableSceneNode *node) {
+    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+    uint64_t edit=o.activeLocalEditGeneration;
+    if (!edit || edit==o.paintedInstalledRangeEditGeneration || !node ||
+        !ctx.installedRangeLocalTailSequence || o.activeTextTexturePreparationFailed ||
+        o.activeLocalEditProxy!=o.inputProxy || o.activeLocalEditBindingEpoch!=ctx.ownedTextSessionBindingEpoch ||
+        o.activeLocalEditNodeId!=node.node.nodeId || o.activeLocalEditResourceId!=node.node.resourceId ||
+        node.node.nodeKind!=CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT ||
+        !CjguiInstalledRangeBasisMatchesActual(ctx,o)) return 0;
+    CjguiTextRasterSourceCredential *source=node.textTextureSourceCredential;
+    return source && source.bodyGeneration==o.activeTextBodyGeneration &&
+        source.attributedGeneration==o.activeTextAttributedGeneration &&
+        [source.body isEqualToString:o.inputProxy.string] ? edit : 0;
+}
+
+static void CjguiScheduleAcceptedTextPaintWake(CJGuiInternalSession *ctx);
+static BOOL CjguiServiceAcceptedTextPaint(CJGuiInternalSession *ctx);
+
+static BOOL CjguiMayPresentReadyDragPaint(CJGuiInternalSession *ctx) {
+    if (@available(macOS 14.0, *)) {
+        CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
+        CjguiCandidateCaretProjection *paint=ctx.acceptedCaretProjection;
+        NSWindow *window=overlay.window;
+        return overlay.acceptedPaintDisplayLink && !overlay.acceptedPaintDisplayLink.paused &&
+            !overlay.acceptedPaintBeforeTick && window==ctx.window && window.isKeyWindow &&
+            (window.occlusionState & NSWindowOcclusionStateVisible) &&
+            !ctx.composablePreparation && !ctx.composableScenePublishInProgress &&
+            ctx.pendingInteractions.count==0 && overlay.pointerCaptureActive &&
+            paint.acceptedDragPaintGesture==overlay.pointerCaptureGestureEpoch &&
+            paint.acceptedDragPaintScene==ctx.composableSceneVersion &&
+            CjguiCaretSnapshotMatchesActual(ctx,paint.originSnapshot);
+    }
+    return NO;
+}
 static CjguiDrawableLease *CjguiRequestDrawableLease(CJGuiInternalSession *ctx,
     uint64_t preparationId,uint64_t projectionVersion) {
     if (!CjguiIsMainThread() || !ctx || ctx.destroyed || ctx.closeRequested ||
@@ -20313,8 +20446,11 @@ static CjguiDrawableLease *CjguiRequestDrawableLease(CJGuiInternalSession *ctx,
                         if (live) CjguiFrameCadenceDrawableEvent(live,"acquire_drop",slot,publicationThread,publicationMain);
                         CjguiClearDrawableSlot(slot);
                     }
-                    if (live && live.sessionGeneration==generation && !live.destroyed && !live.closeRequested)
+                    if (live && live.sessionGeneration==generation && !live.destroyed && !live.closeRequested) {
                         cjgui_internal_renderer_owner_notify_work();
+                        if (same && !prep && projection)
+                            CjguiScheduleAcceptedTextPaintWake(live);
+                    }
                     return;
                 }
                 slot.drawable=drawable;slot.state=2;
@@ -20323,13 +20459,115 @@ static CjguiDrawableLease *CjguiRequestDrawableLease(CJGuiInternalSession *ctx,
                 // slot and the existing deferred-paint flag in Cangjie.
                 // Readiness must wake that owner as well as display-only A.
                 cjgui_internal_renderer_owner_notify_work();
-                if (!prep && live.composableSceneOverlay.acceptedScenePresentScheduled)
-                    [live.composableSceneOverlay armAcceptedScenePresent];
+                CJGuiInternalComposableSceneOverlay *overlay=live.composableSceneOverlay;
+                if (!prep && overlay.acceptedScenePresentScheduled) {
+                    // This is already a deferred main-queue turn with a Ready
+                    // drawable. Use it once before a display tick for an exact
+                    // held drag, and keep the normal tick to coalesce other work.
+                    if (!projection && CjguiMayPresentReadyDragPaint(live)) {
+                        overlay.acceptedPaintBeforeTick=YES;
+                        CjguiFrameCadenceDrawableEvent(live,"selection_ready_wake",slot,publicationThread,publicationMain);
+                        [overlay presentAcceptedSceneIfNeeded];
+                    } else if (projection || !CjguiServiceAcceptedTextPaint(live)) {
+                        [overlay armAcceptedScenePresent];
+                    }
+                }
             });
         }
     });
     return nil;
 }
+static BOOL CjguiAcceptedTextPaintUsesRoot(CJGuiInternalMetalView *view,
+                                          CJGuiInternalComposableSceneNode *textNode) {
+    NSArray<CJGuiInternalComposableSceneNode *> *paintNodes = view.composableNodes;
+    const NSUInteger count = paintNodes.count;
+    for (NSUInteger index = 0; index < count;) {
+        CJGuiInternalComposableSceneNode *node = paintNodes[index];
+        CjguiInternalRendererComposableNode value = node.node;
+        if (value.effectGroupPresent) {
+            // The root composites one target and skips this entire range,
+            // including the group root itself, even if it has no target.
+            if (!value.effectGroupSubtreeCount || value.effectGroupSubtreeCount > count - index) return NO;
+            index += value.effectGroupSubtreeCount;
+            continue;
+        }
+        if (node == textNode) return YES;
+        index++;
+    }
+    return NO;
+}
+
+static BOOL CjguiAcceptedTextPaintIsPending(CJGuiInternalSession *ctx) {
+    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+    uint64_t edit=o.activeLocalEditSettledGeneration;
+    if (!edit || edit!=o.activeLocalEditGeneration || edit==o.paintedInstalledRangeEditGeneration ||
+        ctx.installedRangeLocalTailSequence!=ctx.installedRangeObservedAckSequence ||
+        o.applyingProjection || o.detachedSourcePreparation || o.sourceSelectionInstallActive ||
+        o.sourceInputParked || o.pointerCaptureActive || ctx.closeRequested || ctx.destroyed) return NO;
+    CJGuiInternalComposableSceneNode *node=[o activeFocusableNode];
+    if (!node) return NO;
+    CjguiInternalRendererComposableNode value = node.node;
+    if (value.width <= 0 || value.height <= 0 || value.clipWidth <= 0 || value.clipHeight <= 0 ||
+        ((!node.textTexture || NSIsEmptyRect(node.textTextureRect)) && !node.textTileTextures.count)) return NO;
+    // Only direct root encoding can settle this edit on commit. Use the
+    // current paint list and visible body again whenever we attempt a wake.
+    CJGuiInternalMetalView *view = ctx.view;
+    NSSize size = view.bounds.size;
+    NSRect viewport = NSMakeRect(0, 0, size.width, size.height);
+    NSRect visualBody = CjguiComposableClippedBodyRect(
+        node, CjguiComposableVisualClipBounds(node), CjguiComposableMetalRotation(node));
+    return NSIntersectsRect(visualBody, viewport) && CjguiAcceptedTextPaintUsesRoot(view, node) &&
+        CjguiUnpaintedInstalledRangeEdit(ctx, node) == edit;
+}
+
+static BOOL CjguiServiceAcceptedTextPaint(CJGuiInternalSession *ctx) {
+    if (@available(macOS 14.0, *)) {
+        CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+        NSWindow *window=o.window;
+        if (!o.acceptedScenePresentScheduled || o.acceptedPaintBeforeTick ||
+            !o.acceptedPaintDisplayLink || o.acceptedPaintDisplayLink.paused ||
+            window!=ctx.window || !window.isKeyWindow ||
+            !(window.occlusionState & NSWindowOcclusionStateVisible) ||
+            ctx.composableScenePublishInProgress || ctx.stagedFrameResourceProof.requiresDrawableLease ||
+            !CjguiAcceptedTextPaintIsPending(ctx) ||
+            CjguiPresentInputDispositionOnMain(ctx,nil)!=CjguiPresentNoActualInput) return NO;
+
+        CjguiDrawableAcquireSlot *slot=ctx.view.drawableAcquireSlot;
+        if (!slot.state) {
+            // A new accepted-scene request competes under the existing slot
+            // rules. An interaction preflight or prepared candidate keeps its
+            // exact request and can still take priority while acquiring.
+            (void)CjguiRequestDrawableLease(ctx,0,0);
+        } else if (slot.state==2 && CjguiDrawableSlotIdentityMatches(slot,ctx,0,0)) {
+            o.acceptedPaintBeforeTick=YES;
+            CjguiFrameCadenceDrawableEvent(ctx,"text_ready_wake",slot,0,YES);
+            [o presentAcceptedSceneIfNeeded];
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void CjguiScheduleAcceptedTextPaintWake(CJGuiInternalSession *ctx) {
+    if (@available(macOS 14.0, *)) {
+        CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+        if (!CjguiAcceptedTextPaintIsPending(ctx)) return;
+        [o scheduleAcceptedScenePresent];
+        if (o.acceptedTextPaintWakeScheduled || o.acceptedPaintBeforeTick) return;
+        o.acceptedTextPaintWakeScheduled=YES;
+        uint64_t token=ctx.rendererSessionToken, generation=ctx.sessionGeneration;
+        __weak CJGuiInternalComposableSceneOverlay *weakOverlay=o;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CJGuiInternalComposableSceneOverlay *overlay=weakOverlay;
+            overlay.acceptedTextPaintWakeScheduled=NO;
+            CJGuiInternalSession *live=CjguiLookupSession(token);
+            if (overlay && live && live.sessionGeneration==generation &&
+                live.composableSceneOverlay==overlay)
+                (void)CjguiServiceAcceptedTextPaint(live);
+        });
+    }
+}
+
 static BOOL CjguiConsumeDrawableLease(CJGuiInternalSession *ctx,CjguiDrawableLease *lease,
     uint64_t preparationId,uint64_t projectionVersion,id<CAMetalDrawable> *outDrawable) {
     if (outDrawable) *outDrawable=nil;
@@ -20422,6 +20660,7 @@ API_AVAILABLE(macos(14.0))
     CJGuiInternalComposableSceneOverlay *overlay = self.overlay;
     if (!overlay) { [link invalidate]; return; }
     if (overlay.acceptedPaintDisplayLink != link) return;
+    overlay.acceptedPaintBeforeTick = NO;
     CjguiFrameCadenceEvent(overlay.session,"display_tick",overlay.session.view.frameIndex,0);
     [overlay presentAcceptedSceneIfNeeded];
 }
@@ -21116,6 +21355,36 @@ static BOOL CjguiInstalledRangeBasisMatchesActual(CJGuiInternalSession *ctx,
          (basis.selectionTransferId && overlay.activeNodeKind == basis.proxyNodeKind)) &&
         CjguiInputProxyIsFirstResponder(overlay) && !overlay.inputProxy.hasMarkedText &&
         !overlay.compositionTerminalInFlight;
+}
+
+static BOOL CjguiAdmittedRangeTailOwnsPointerSource(CJGuiInternalSession *ctx,
+    CJGuiInternalComposableSceneOverlay *overlay) {
+    uint64_t tail=ctx.installedRangeLocalTailSequence;
+    if (tail<=ctx.installedRangeObservedAckSequence ||
+        !CjguiInstalledRangeBasisMatchesActual(ctx,overlay)) return NO;
+
+    CjguiInstalledRangeIntentState *state=ctx.claimedInstalledRangeIntent;
+    if (!state || state.value.seq!=tail) state=ctx.pumpedInstalledRangeInteraction.installedRangeIntent;
+    if (!state || state.value.seq!=tail) {
+        for (CJGuiInternalQueuedInteraction *queued in ctx.pendingInteractions.reverseObjectEnumerator) {
+            CjguiInstalledRangeIntentState *pending=queued.installedRangeIntent;
+            if (!pending || pending.value.seq!=tail) continue;
+            state=pending;
+            break;
+        }
+    }
+    if (!state || state.settled || !state.localEditRecorded) return NO;
+    CjguiInternalInstalledRangeIntent value=state.value;
+    CjguiInstalledRangeState *basis=ctx.installedRangeBasis;
+    if ((value.flags & 1u) || value.seq!=tail || value.nonce!=basis.candidate.nonce ||
+        value.rendererSessionGeneration!=ctx.sessionGeneration ||
+        value.windowInstanceToken!=basis.candidate.windowInstanceToken ||
+        value.contextEpoch!=basis.candidate.contextEpoch ||
+        value.bindingEpoch!=basis.candidate.bindingEpoch || value.nodeId!=basis.candidate.nodeId ||
+        value.resourceId!=basis.candidate.resourceId || value.proxyGeneration!=basis.proxyGeneration ||
+        state.localEditProxy!=overlay.inputProxy || state.localEditNodeKind!=overlay.activeNodeKind ||
+        state.localEditGeneration!=overlay.activeLocalEditGeneration) return NO;
+    return [state.postBody isEqualToData:[overlay.inputProxy.string dataUsingEncoding:NSUTF8StringEncoding]];
 }
 
 static const uint64_t kCjguiAfterCaretByteCapacity=262144;
@@ -24340,6 +24609,7 @@ static void CjguiSettleInstalledRangeLocalEditForAck(CJGuiInternalSession *ctx,
     // Selection is a separate owner ticket. A later caret/selection change does
     // not revoke this body's exact ACK and must not make its generation immortal.
     overlay.activeLocalEditSettledGeneration = state.localEditGeneration;
+    CjguiScheduleAcceptedTextPaintWake(ctx);
 }
 
 static BOOL CjguiReserveInstalledRangeEdit(CJGuiInternalComposableSceneOverlay *overlay,
@@ -27512,9 +27782,30 @@ CjguiInternalRendererStatus cjgui_internal_renderer_discard_pointer_capture_cont
     });
 }
 
+static BOOL CjguiInstalledOwnerFocusWasSuperseded(CJGuiInternalSession *ctx,
+    const CjguiInternalSelectionTransferReceipt *receipt) {
+    CjguiSelectionTransferCapsule *capsule=ctx.selectionTransferCapsule;
+    CJGuiInternalQueuedInteraction *focus=capsule.supersedingPointerFocus;
+    CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
+    if (!focus || !focus.physicalProducerNonce || ctx.destroyed || ctx.closeRequested ||
+        capsule.window!=ctx.window ||
+        capsule.overlay!=overlay || overlay.window!=ctx.window || !ctx.window.isKeyWindow ||
+        ctx.window.firstResponder!=overlay ||
+        capsule.transferId!=receipt->transferId || capsule.bSceneVersion!=receipt->sceneVersion ||
+        ctx.composableSceneVersion!=receipt->sceneVersion || focus.projectionVersion!=receipt->sceneVersion ||
+        ctx.ownedTextSessionBindingEpoch!=receipt->bindingEpoch ||
+        focus.kind!=CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FOCUS ||
+        (focus.nodeId==receipt->nodeId && focus.resourceId==receipt->resourceId &&
+         focus.nodeKind==receipt->nodeKind)) return NO;
+    CJGuiInternalComposableSceneNode *target=[overlay activeFocusableNode];
+    return target && target.index==focus.recordIndex && target.node.nodeId==focus.nodeId &&
+        target.node.resourceId==focus.resourceId && target.node.nodeKind==focus.nodeKind;
+}
+
 static CjguiInternalRendererStatus CjguiPublishInstalledSelectionOwnerOnMain(
     CJGuiInternalSession *ctx,uint64_t generation,uint64_t window,uint64_t context,
-    const CjguiInternalSelectionTransferReceipt *r,int64_t version,int64_t revision) {
+    const CjguiInternalSelectionTransferReceipt *r,int64_t version,int64_t revision,
+    BOOL distinguishPointerFocus) {
     CjguiInstalledRangeState *b=ctx.installedRangeBasis;
     if(!r || !r->transferId || !r->firstResponder || revision<0 || !b.hasReceipt ||
         generation!=ctx.sessionGeneration || generation!=b.candidate.rendererSessionGeneration ||
@@ -27530,9 +27821,13 @@ static CjguiInternalRendererStatus CjguiPublishInstalledSelectionOwnerOnMain(
         r->nodeKind!=ctx.selectionReceiptFocusNodeKind || r->projectionVersion!=b.installedProjectionVersion ||
         r->selectionStart16!=b.actualSelectionStart16 || r->selectionEnd16!=b.actualSelectionEnd16 ||
         version!=b.candidate.ownerVersion || version!=ctx.selectionReceiptOwnerVersion ||
-        (ctx.selectionReceiptOwnerRevision>=0 && ctx.selectionReceiptOwnerRevision!=revision) ||
-        !CjguiInstalledRangeBasisMatchesActual(ctx,ctx.composableSceneOverlay))
+        (ctx.selectionReceiptOwnerRevision>=0 && ctx.selectionReceiptOwnerRevision!=revision))
         return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+    if (!CjguiInstalledRangeBasisMatchesActual(ctx,ctx.composableSceneOverlay)) {
+        if (distinguishPointerFocus && CjguiInstalledOwnerFocusWasSuperseded(ctx,r))
+            return CJGUI_INTERNAL_RENDERER_INSTALLED_OWNER_FOCUS_SUPERSEDED;
+        return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+    }
     ctx.selectionReceiptOwnerRevision=revision;
     if(ctx.selectionPaintTransferId==r->transferId)ctx.selectionPaintOwnerRevision=revision;
     CjguiOwnerSelectionHandoff *h=ctx.ownerSelectionHandoff;
@@ -27549,7 +27844,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_publish_installed_selection_
     if(!receipt)return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
     CjguiInternalSelectionTransferReceipt frozen=*receipt;
     return CjguiInstalledRangeRunOnMainNamed(session,__func__,^CjguiInternalRendererStatus(CJGuiInternalSession *ctx) {
-        return CjguiPublishInstalledSelectionOwnerOnMain(ctx,generation,window,context,&frozen,version,revision);
+        return CjguiPublishInstalledSelectionOwnerOnMain(ctx,generation,window,context,&frozen,version,revision,YES);
     });
 }
 
@@ -27732,7 +28027,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_selection_d
             (coversEnd==2 ? (!CjguiOriginalCommandSnapshotsEqual(p.source,actual) ||
                 p.ownerVersion!=version || p.ownerRevision!=revision || p.anchor!=anchor || p.focus!=focus)
              : ctx.selectionReceiptPointerDispatch!=p))return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-        CjguiInternalRendererStatus metadata=CjguiPublishInstalledSelectionOwnerOnMain(ctx,generation,window,context,&frozen,version,revision);
+        CjguiInternalRendererStatus metadata=CjguiPublishInstalledSelectionOwnerOnMain(ctx,generation,window,context,&frozen,version,revision,NO);
         if(metadata!=CJGUI_INTERNAL_RENDERER_OK)return metadata;
         CjguiFrameCadenceChoice(ctx,anchor,focus,revision);
         p.actualB=actual;
@@ -27881,7 +28176,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_finish_selection_paint_publi
         receipt.selectionStart16=basis.actualSelectionStart16;receipt.selectionEnd16=basis.actualSelectionEnd16;
         receipt.firstResponder=1;
         CjguiInternalRendererStatus published=CjguiPublishInstalledSelectionOwnerOnMain(ctx,generation,
-            basis.candidate.windowInstanceToken,basis.candidate.contextEpoch,&receipt,ownerVersion,ownerRevision);
+            basis.candidate.windowInstanceToken,basis.candidate.contextEpoch,&receipt,ownerVersion,ownerRevision,NO);
         if(published!=CJGUI_INTERNAL_RENDERER_OK)return published;
         CJGuiInternalComposableSceneOverlay *edge = ctx.composableSceneOverlay;
         if (edge.dragEdgeScrollActive && edge.pointerCaptureActive && edge.dragEdgeScrollPhase == 3) {
@@ -28204,7 +28499,7 @@ static void CjguiOwnedPointerTrace(CJGuiInternalSession *ctx,NSEvent *event,cons
         o.window == self && !o.detachedSourcePreparation && CjguiInputProxyIsFirstResponder(o) &&
         ctx.nextPointerGestureEpoch != UINT64_MAX) {
         NSPoint point = [o convertPoint:event.locationInWindow fromView:nil];
-        CJGuiInternalComposableSceneNode *hit = [o nodeAtPoint:point];
+        CJGuiInternalComposableSceneNode *hit = [o primaryDownNodeAtPoint:point];
         if (hit && hit.node.isInteractive && !hit.node.isReadOnly &&
             CjguiComposableNodeIsPressable(hit.node.nodeKind)) {
             CjguiCaptureButtonCommandContext(ctx, hit, ctx.nextPointerGestureEpoch + 1);
@@ -28237,6 +28532,17 @@ static void CjguiOwnedPointerTrace(CJGuiInternalSession *ctx,NSEvent *event,cons
                         (unsigned long long)CjguiOwnerTraceNanoseconds(),
                         (unsigned long long)receipt.sceneVersion,(unsigned long long)receipt.transferId,
                         (unsigned long long)receipt.nodeId,(unsigned long long)hit.node.nodeId);
+            } else if (self.isKeyWindow && CjguiAdmittedRangeTailOwnsPointerSource(ctx,o)) {
+                // The earlier local edit already has a FIFO entry and needs
+                // this real responder until its owner claims it. Queue the
+                // original click normally behind it without AppKit moving
+                // focus to the overlay on the way to mouseDown:.
+                o.pressPreservingTextFocus = event;
+                if (getenv("CJGUI_TRACE_IME_PUMP"))
+                    fprintf(stderr,"CJGUI_RANGE_BEFORE_TEXT_PRESS mono_ns=%llu scene=%llu binding=%llu tail=%llu hit=%llu\n",
+                        (unsigned long long)CjguiOwnerTraceNanoseconds(),
+                        (unsigned long long)ctx.composableSceneVersion,(unsigned long long)ctx.ownedTextSessionBindingEpoch,
+                        (unsigned long long)ctx.installedRangeLocalTailSequence,(unsigned long long)hit.node.nodeId);
             }
             CjguiCaretInputSnapshot *source=CjguiCaptureCaretInputSnapshot(ctx);
             uint64_t charge=256+source.body.length;
@@ -31206,6 +31512,37 @@ CjguiInstallCompositionReanchor(CJGuiInternalComposableSceneOverlay *overlay,
             (unsigned long long)(best ? best.node.nodeId : 0), (unsigned)(best ? best.node.nodeKind : 0));
     return best;
 }
+- (CJGuiInternalComposableSceneNode *)primaryDownNodeAtPoint:(NSPoint)point {
+    CJGuiInternalComposableSceneNode *hit = [self nodeAtPoint:point];
+    if (!hit || !(hit.node.semanticState & CJGUI_INTERNAL_COMPOSABLE_TEXT_POINTER_BACKGROUND) ||
+        !self.session.ownedTextSessionEnabled || !self.window.isKeyWindow) return hit;
+
+    // Only an actual background hit opts into the owner's accepted text
+    // targets. A button, image, scrollbar or another input scope keeps the
+    // hit it already won. Keep the original point for the ordinary gesture.
+    CJGuiInternalComposableSceneNode *nearest = nil;
+    CGFloat bestDistance = CGFLOAT_MAX;
+    for (CJGuiInternalComposableSceneNode *node in self.nodes) {
+        if (!(node.node.semanticState & CJGUI_INTERNAL_COMPOSABLE_TEXT_POINTER_TARGET) ||
+            node.node.nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT ||
+            node.node.inputScope != hit.node.inputScope || node.node.isReadOnly ||
+            !CjguiComposableNodeCanCapturePointer(node)) continue;
+        NSRect visible = NSIntersectionRect(CjguiComposableRect(node, self), CjguiComposableVisualClipBounds(node));
+        if (NSIsEmptyRect(visible)) continue;
+        NSPoint clamped = NSMakePoint(MAX(NSMinX(visible), MIN(point.x, NSMaxX(visible) - 0.000001)),
+                                     MAX(NSMinY(visible), MIN(point.y, NSMaxY(visible) - 0.000001)));
+        if (!CjguiPointInComposableNodeClip(clamped, node, self)) continue;
+        CGFloat dx = clamped.x - point.x, dy = clamped.y - point.y;
+        CGFloat distance = dx * dx + dy * dy;
+        if (distance < bestDistance) { nearest = node; bestDistance = distance; }
+    }
+    if (nearest && getenv("CJGUI_DRAG_ROUTE_TRACE")) {
+        fprintf(stderr, "CJGUI_TEXT_POINTER_BACKGROUND scene=%llu node=%llu target=%llu\n",
+            (unsigned long long)self.session.composableSceneVersion,
+            (unsigned long long)hit.node.nodeId, (unsigned long long)nearest.node.nodeId);
+    }
+    return nearest ?: hit;
+}
 - (BOOL)focusCommittedNodeId:(uint64_t)nodeId {
     for (CJGuiInternalComposableSceneNode *node in self.nodes) {
         if (node.node.nodeId == nodeId && node.node.isInteractive != 0) {
@@ -33237,15 +33574,40 @@ CjguiInstallCompositionReanchor(CJGuiInternalComposableSceneOverlay *overlay,
         ctx.physicalProducerNonce=ctx.nextActivationPairNonce==UINT64_MAX ? 0 : ++ctx.nextActivationPairNonce;
     } else { ctx.physicalProducerContaminated=YES; }
     uint64_t nonce=ctx.physicalProducerNonce;
+    CjguiSelectionTransferCapsule *installed=ctx.selectionTransferCapsule;
+    // AppKit may already have moved its responder by the time a real
+    // mouseDown arrives here. The exact committed B receipt proves the old
+    // installation. It does not authorize input after the responder changes.
+    CjguiInternalSelectionTransferReceipt originalReceipt={0};
+    BOOL canReplaceInstalledFocus=outer && nonce && installed.candidateSceneTransfer &&
+        installed.ownerHandoff && installed.transferId==ctx.selectionReceiptTransferId &&
+        installed.bSceneVersion==scene && self.window==ctx.window && self.window.isKeyWindow &&
+        cjgui_internal_renderer_candidate_selection_receipt(ctx.rendererSessionToken,
+            scene,installed.transferId,&originalReceipt)==CJGUI_INTERNAL_RENDERER_OK &&
+        originalReceipt.firstResponder && originalReceipt.bindingEpoch==binding;
     ctx.physicalProducerDepth++;
     @try {
         [self updateHoverAtPoint:point];
-        CJGuiInternalComposableSceneNode *node=[self nodeAtPoint:point];
+        CJGuiInternalComposableSceneNode *node=[self primaryDownNodeAtPoint:point];
         if (node) {
             self.lastPointerDownPoint=point;
             [self mouseDownForNode:node atPoint:point];
             CjguiStampPointerPositionOnRecentQueuedInteraction(ctx,
                 CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FOCUS,node.index,point,first);
+            if (canReplaceInstalledFocus && !ctx.physicalProducerContaminated &&
+                ctx.selectionTransferCapsule==installed && ctx.sessionGeneration==generation &&
+                ctx.composableSceneVersion==scene && ctx.inputDequeueSerial==dequeue &&
+                self.window.firstResponder==self && [self activeFocusableNode]==node) {
+                for (NSUInteger index=first;index<ctx.pendingInteractions.count;index++) {
+                    CJGuiInternalQueuedInteraction *focus=ctx.pendingInteractions[index];
+                    if (focus.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FOCUS &&
+                        focus.physicalProducerNonce==nonce && focus.recordIndex==node.index &&
+                        focus.hasPrecisePointer) {
+                        installed.supersedingPointerFocus=focus;
+                        break;
+                    }
+                }
+            }
         } else { [self clearDraggingSelection]; }
     } @catch (NSException *exception) {
         ctx.physicalProducerContaminated=YES;
@@ -35251,6 +35613,31 @@ static BOOL CjguiEnqueueComposableShortcut(CJGuiInternalSession *session, NSStri
     caret = NSIntersectionRect(caret, visibleTextRect);
     if (!NSIsEmptyRect(caret)) node.textCaretRect = caret;
 }
+// A sealed input painter still uses contiguous TextKit geometry. At its
+// leading tiles, lay only enough of that same graph to prove coverage.
+// Bounding-rect layout on a fresh manager may fill glyphs for the whole body.
+static BOOL CjguiLayOutSealedRasterPrefix(CjguiPreparedTextNodeLayout *source, NSRect visible) {
+    NSLayoutManager *manager = source.layoutManager;
+    if (manager.allowsNonContiguousLayout) return NO;
+    NSString *body = source.storage.string;
+    NSUInteger limit = MIN(body.length, 4096u);
+    for (;;) {
+        NSUInteger next = manager.firstUnlaidCharacterIndex;
+        if (next >= body.length) return YES;
+        NSUInteger glyph = manager.firstUnlaidGlyphIndex;
+        if (glyph > 0) {
+            NSRect line = [manager lineFragmentRectForGlyphAtIndex:glyph - 1 effectiveRange:NULL
+                                          withoutAdditionalLayout:YES];
+            if (!NSIsEmptyRect(line) && NSMinY(line) > NSMaxY(visible)) return YES;
+        }
+        if (next >= limit) return NO;
+        NSUInteger end = MIN(limit, next + 1024u);
+        end = NSMaxRange([body rangeOfComposedCharacterSequenceAtIndex:end - 1]);
+        [manager ensureLayoutForCharacterRange:NSMakeRange(next, end - next)];
+        if (manager.firstUnlaidCharacterIndex <= next) return NO;
+    }
+}
+
 - (void)drawMultilineNode:(CJGuiInternalComposableSceneNode *)node active:(BOOL)active
             sourceLayout:(CjguiPreparedTextNodeLayout *)sourceLayout
           outLayoutMicros:(uint64_t *)outLayoutMicros outDrawMicros:(uint64_t *)outDrawMicros
@@ -35340,11 +35727,13 @@ static BOOL CjguiEnqueueComposableShortcut(CJGuiInternalSession *session, NSStri
     NSRect visibleLayoutRect = NSMakeRect(NSMinX(visibleTextRect) - NSMinX(contentRect),
         scroll + NSMinY(visibleTextRect) - NSMinY(contentRect),
         NSWidth(visibleTextRect), NSHeight(visibleTextRect));
+    BOOL coveredBySealedPrefix = active && sourceLayout && scroll == 0.0 && value.length > 4096u &&
+        CjguiLayOutSealedRasterPrefix(sourceLayout, visibleLayoutRect);
     if (active && !sourceLayout)
         [self ensureActiveLayoutForBoundingRect:visibleLayoutRect container:container layoutManager:layoutManager];
-    else
+    else if (!coveredBySealedPrefix)
         [layoutManager ensureLayoutForBoundingRect:visibleLayoutRect inTextContainer:container];
-    NSRange visibleGlyphs = active && !sourceLayout
+    NSRange visibleGlyphs = (active && !sourceLayout) || coveredBySealedPrefix
         ? [layoutManager glyphRangeForBoundingRectWithoutAdditionalLayout:visibleLayoutRect inTextContainer:container]
         : [layoutManager glyphRangeForBoundingRect:visibleLayoutRect inTextContainer:container];
     if (visibleGlyphs.location == NSNotFound) visibleGlyphs = NSMakeRange(0, 0);
@@ -35886,6 +36275,7 @@ static BOOL CjguiEnqueueComposableShortcut(CJGuiInternalSession *session, NSStri
                 CjguiComposableTextTileUnion(tileRects);
             active.textTileLayoutOrigin = NSMakePoint((CGFloat)active.node.x, (CGFloat)active.node.y);
         }
+        CjguiScheduleAcceptedTextPaintWake(self.session);
         [metalView setNeedsDisplay:YES];
 #ifdef CJGUI_INTERNAL_TESTING
         if (self.session.testMidworkAStartMicros > 0 && self.session.testMidworkAEndMicros == 0)
@@ -36472,10 +36862,12 @@ static void CjguiApplyActiveRunAttribute(NSTextStorage *storage, NSString *key,
         CjguiFrameCallEnd(live, 387, span);
     }
     if (@available(macOS 14.0, *))
-        self.acceptedPaintDisplayLink.paused = !self.acceptedScenePresentScheduled;
+        self.acceptedPaintDisplayLink.paused =
+            !self.acceptedScenePresentScheduled && !self.acceptedPaintBeforeTick;
 }
 - (void)stopAcceptedScenePresent {
     self.acceptedScenePresentScheduled = NO;
+    self.acceptedPaintBeforeTick = NO;
     if (@available(macOS 14.0, *)) {
         [self.acceptedPaintDisplayLink invalidate];
         self.acceptedPaintDisplayLink = nil;
@@ -40363,11 +40755,13 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         // clipped row, alpha overlay or image whose centre does not identify
         // one deterministic output pixel; claiming otherwise produced the
         // resize-time scene_color_mismatch reported by the normal rule app.
+        BOOL shouldProbe = !view.readbackProbeCompleted && !view.readbackProbeTask;
+        BOOL planProbe = shouldProbe || !CjguiScrollKeepsImageProbe();
         CjguiComposableReadbackProbePoint sceneProbePoint = {0};
         CJGuiInternalComposableSceneNode *sceneProbeNode =
-            hasEffectGroups ? nil : CjguiComposableSafeOpaqueProbeNode(
+            (hasEffectGroups || !planProbe) ? nil : CjguiComposableSafeOpaqueProbeNode(
                 ctx, view.composableNodes, view.bounds.size, drawableSize, &sceneProbePoint);
-        BOOL sceneHasPotentialMetalDraw = CjguiComposableSceneHasPotentialMetalDraw(ctx, view.composableNodes);
+        BOOL sceneHasPotentialMetalDraw = planProbe && CjguiComposableSceneHasPotentialMetalDraw(ctx, view.composableNodes);
         MTLClearColor expectedReadbackColor = clearColor;
         if (sceneProbeNode) {
             CjguiInternalRendererComposableNode sceneValue = sceneProbeNode.node;
@@ -40381,7 +40775,6 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         // Retain the one-shot completion observation even when colour is not
         // derivable. It preserves the first-frame lifecycle fact without
         // manufacturing a pixel match or adding a repeating GPU wait.
-        BOOL shouldProbe = !view.readbackProbeCompleted && !view.readbackProbeTask;
         const NSUInteger readbackBytesPerRow = 256;
         id<MTLBuffer> readbackBuffer = nil;
         BOOL readbackBlitEncoded = NO;
@@ -40422,6 +40815,7 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         BOOL diagnosticTiming = ctx.diagnosticTimingEnabled;
         uint64_t diagnosticEncodeStarted = diagnosticTiming ? CjguiDiagnosticMonotonicNanoseconds() : 0;
         uint64_t sceneEncodeSpan = CjguiFrameCallBegin(ctx, 382);
+        view.encodedInstalledRangeEditGeneration=0;
         BOOL composableEncoded = [view encodeComposableNodes:encoder
             drawableSize:drawableSize];
         CjguiFrameCallEnd(ctx, 382, sceneEncodeSpan);
@@ -40904,6 +41298,9 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         [commandBuffer commit];
         CjguiFrameCadenceEvent(ctx,"commit",submittedFrameIndex,0);
         CjguiFrameCallEnd(ctx, 377, commitSpan);
+        if (view.encodedInstalledRangeEditGeneration)
+            ctx.composableSceneOverlay.paintedInstalledRangeEditGeneration=
+                view.encodedInstalledRangeEditGeneration;
         // This main-thread submission encoded the current accepted paint.
         // Consume its queued repaint only after commit. A failed submission
         // keeps the obligation; later input/publication can request a new one.
@@ -40914,7 +41311,9 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         if (!leasedAcquisition && ctx.view.drawableAcquireSlot.preparationId==0)
             CjguiCancelDrawableSlot(ctx);
         if (@available(macOS 14.0, *))
-            ctx.composableSceneOverlay.acceptedPaintDisplayLink.paused = YES;
+            ctx.composableSceneOverlay.acceptedPaintDisplayLink.paused =
+                !ctx.composableSceneOverlay.acceptedPaintBeforeTick;
+        CjguiScheduleAcceptedTextPaintWake(ctx);
         if (diagnosticCommitTiming) ctx.diagnosticSubmitNanoseconds = CjguiSaturatingAddU64(
             ctx.diagnosticSubmitNanoseconds,
             CjguiDiagnosticMonotonicNanoseconds() - diagnosticSubmitStarted);
@@ -41497,7 +41896,14 @@ static BOOL CjguiPreparationNativeSourceBasisMatches(CJGuiInternalSession *ctx, 
     return YES;
 }
 
+#ifdef CJGUI_INTERNAL_TESTING
+static NSUInteger gCjguiTestPreparationFullSourceChecks;
+#endif
+
 static BOOL CjguiPreparationNativeSourceMatches(CJGuiInternalSession *ctx, CjguiComposablePreparation *p) {
+#ifdef CJGUI_INTERNAL_TESTING
+    gCjguiTestPreparationFullSourceChecks++;
+#endif
     if (!CjguiPreparationNativeSourceBasisMatches(ctx, p)) return NO;
     CJGuiInternalComposableSceneNode *active = CjguiPreparationLiveActiveNode(ctx);
     if (p.activeSourceCredential) {
@@ -42263,7 +42669,10 @@ static CjguiInternalRendererStatus CjguiCancelComposablePreparationOnMain(uint64
     if (!ctx || ctx.destroyed) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
     if (!preparationId) {
         CjguiDrawableAcquireSlot *slot=ctx.view.drawableAcquireSlot;
-        if (slot.preparationId==0 && slot.projectionVersion!=0) CjguiCancelDrawableSlot(ctx);
+        if (slot.preparationId==0 && slot.projectionVersion!=0) {
+            CjguiCancelDrawableSlot(ctx);
+            CjguiScheduleAcceptedTextPaintWake(ctx);
+        }
         return CJGUI_INTERNAL_RENDERER_OK;
     }
     if (ctx.stagedModalReturn && ctx.stagedModalReturn->words[15] == preparationId)
@@ -42534,7 +42943,8 @@ static CjguiInternalRendererStatus CjguiPrepareComposableNodeBatchOnMain(uint64_
 static CjguiInternalRendererStatus CjguiReuseComposableNodeBatchWithStopOnMain(uint64_t session,
     uint64_t preparationId, uint32_t firstIndex, uint32_t count,
     const CjguiInternalRendererComposableNode *nodes,
-    const CjguiInternalRendererComposableGeometry *geometry, uint64_t deadlineNs, uint32_t *outReused, uint32_t *outStop) {
+    const CjguiInternalRendererComposableGeometry *geometry, uint64_t deadlineNs, uint32_t *outReused,
+    uint32_t *outStop, BOOL sourceCheckedInMainEntry) {
     if (!outReused) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
     *outReused = 0;
     if(outStop)*outStop=CJGUI_PREPARATION_STOP_COMPLETE;
@@ -42549,10 +42959,13 @@ static CjguiInternalRendererStatus CjguiReuseComposableNodeBatchWithStopOnMain(u
     for (uint32_t offset = 0; offset < count; ++offset) {
         uint64_t now = cjgui_internal_renderer_owner_clock_ns();
         if (deadlineNs && (now >= deadlineNs || deadlineNs - now < 2000000u)) break;
-        // Preserve the exact session/scene/owner/active-source/selection/scale
-        // qualification before every reused slot. A stale basis is terminal;
-        // a merely unequal declaration is a safe optimization miss.
-        if (!CjguiPreparationNativeSourceMatches(ctx, p)) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        // Each main-queue batch begins by reading the actual attributed
+        // source, including temporary changes not covered by generations.
+        // The remaining slots only modify private clones on this same
+        // synchronous entry. Keep checking the scalar basis and deadline.
+        BOOL sourceMatches = offset == 0 && !sourceCheckedInMainEntry
+            ? CjguiPreparationNativeSourceMatches(ctx, p) : CjguiPreparationNativeSourceBasisMatches(ctx, p);
+        if (!sourceMatches) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         uint32_t index = firstIndex + offset;
         const CjguiInternalRendererComposableNode *raw = nodes + offset;
         const CjguiInternalRendererComposableGeometry *sidecar = geometry + offset;
@@ -42594,7 +43007,7 @@ static CjguiInternalRendererStatus CjguiReuseComposableNodeBatchOnMain(uint64_t 
     const CjguiInternalRendererComposableNode *nodes,const CjguiInternalRendererComposableGeometry *geometry,
     uint64_t deadlineNs,uint32_t *outReused) {
     return CjguiReuseComposableNodeBatchWithStopOnMain(session,preparationId,firstIndex,count,
-        nodes,geometry,deadlineNs,outReused,NULL);
+        nodes,geometry,deadlineNs,outReused,NULL,NO);
 }
 CjguiInternalRendererStatus cjgui_internal_renderer_prepare_composable_node_batch(uint64_t session,
     uint64_t preparationId, uint32_t firstIndex, uint32_t count,
@@ -42971,6 +43384,16 @@ static CjguiInternalRendererStatus CjguiStagePreparedCommandBatch(CJGuiInternalS
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
+static BOOL CjguiMixedSourceCheckOnceEnabled(void) {
+    static dispatch_once_t once;
+    static BOOL enabled;
+    dispatch_once(&once, ^{
+        const char *setting=getenv("CJGUI_MIXED_SOURCE_CHECK_ONCE");
+        enabled=!setting || strcmp(setting,"0")!=0;
+    });
+    return enabled;
+}
+
 static void CjguiServiceOwnedPreparation(NSUInteger index,CjguiPreparationAdvanceTicket captured,
     CjguiOwnedPreparationOperation *owned,uint64_t wakeRevision) {
     CjguiInternalRendererStatus status=CJGUI_INTERNAL_RENDERER_SCENE_STALE;
@@ -43015,16 +43438,26 @@ static void CjguiServiceOwnedPreparation(NSUInteger index,CjguiPreparationAdvanc
             ctx.composablePreparation.baseSceneVersion!=ctx.composableSceneVersion)status=CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         else if(r->kind==CJGUI_PREPARATION_OPERATION_DECLARE || r->kind==CJGUI_PREPARATION_OPERATION_REUSE ||
             r->kind==CJGUI_PREPARATION_OPERATION_MIXED_NODES) {
+            BOOL mixed=r->kind==CJGUI_PREPARATION_OPERATION_MIXED_NODES;
+            BOOL checkSourceOnce=mixed && CjguiMixedSourceCheckOnceEnabled();
+            BOOL sourceCheckedInMainEntry=NO;
             for(uint32_t n=0;n<r->count;n++) {
                 now=cjgui_internal_renderer_owner_clock_ns();
                 if(now>=captured.deadlineNs || captured.deadlineNs-now<2000000u){stop=CJGUI_PREPARATION_STOP_DEADLINE;break;}
                 uint32_t copied=0;const char *const *strings=r->strings+n*9u;
-                BOOL mixed=r->kind==CJGUI_PREPARATION_OPERATION_MIXED_NODES;
                 if(r->kind==CJGUI_PREPARATION_OPERATION_DECLARE || (mixed && (u[0] & (UINT64_C(1)<<n))))
                     status=CjguiPrepareComposableNodeBatchOnMain(captured.session,captured.preparationId,
                         r->firstIndex+n,1,r->nodes+n,r->geometry+n,strings,captured.deadlineNs,&copied);
-                else status=CjguiReuseComposableNodeBatchWithStopOnMain(captured.session,captured.preparationId,
-                    r->firstIndex+n,1,r->nodes+n,r->geometry+n,captured.deadlineNs,&copied,&stop);
+                else {
+                    status=CjguiReuseComposableNodeBatchWithStopOnMain(captured.session,captured.preparationId,
+                        r->firstIndex+n,1,r->nodes+n,r->geometry+n,captured.deadlineNs,&copied,&stop,
+                        sourceCheckedInMainEntry);
+                    // Both a completed reuse and an actual cache miss have
+                    // checked the live source. In this serialized main entry
+                    // declaration, fallback and help only write private nodes.
+                    if(checkSourceOnce && status==0 && (copied || stop==CJGUI_PREPARATION_STOP_CACHE_MISS))
+                        sourceCheckedInMainEntry=YES;
+                }
                 if(mixed && status==0 && !copied && stop==CJGUI_PREPARATION_STOP_CACHE_MISS) {
                     // A real miss has no side effect. The packet already owns
                     // the full declaration; reuse the SAME absolute allowance.
@@ -43038,8 +43471,10 @@ static void CjguiServiceOwnedPreparation(NSUInteger index,CjguiPreparationAdvanc
                 if(status!=0)break;
                 prefix++;
 #ifdef CJGUI_INTERNAL_TESTING
-                if(gCjguiOwnedPreparationNodeCompletedTestHook)
+                if(gCjguiOwnedPreparationNodeCompletedTestHook) {
                     gCjguiOwnedPreparationNodeCompletedTestHook(captured.session,captured.preparationId,prefix,captured.deadlineNs);
+                    sourceCheckedInMainEntry=NO;
+                }
 #endif
             }
         } else if(r->kind==CJGUI_PREPARATION_OPERATION_RESIDENT)
@@ -48360,8 +48795,16 @@ CjguiInternalRendererStatus cjgui_internal_renderer_stage_accepted_selection_dec
         NSRect targetRect=CjguiComposableVisualNodeRect(target);
         target.textCaretRect=NSOffsetRect(caret.rect,targetRect.origin.x,targetRect.origin.y);
         target.textCaretIsDeclared=!NSIsEmptyRect(target.textCaretRect);
-        ctx.acceptedCaretProjection=caret;
         CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
+        NSData *previousKey=ctx.acceptedCaretProjection.semanticIdentity;
+        const uint64_t *previous=previousKey.length==key.length ? previousKey.bytes : NULL;
+        if (overlay.pointerCaptureActive &&
+            overlay.pointerCaptureNodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+            k[10]!=k[11] && (!previous || previous[10]!=k[10] || previous[11]!=k[11])) {
+            caret.acceptedDragPaintGesture=overlay.pointerCaptureGestureEpoch;
+            caret.acceptedDragPaintScene=scene;
+        }
+        ctx.acceptedCaretProjection=caret;
         overlay.hasDeclaredInputCaret=YES;overlay.declaredInputCaretNodeId=caret.nodeId;
         overlay.declaredInputCaretRect=caret.rect;
         ctx.selectionPaintTransferId=0;ctx.selectionPaintStagedScene=0;
@@ -54061,25 +54504,52 @@ static void CjguiOwnerPumpTicketBumpRevisionLocked(CjguiOwnerPumpTicket *ticket)
     pthread_cond_broadcast(&gCjguiOwnerPumpTicketCondition);
 }
 
+static void CjguiOwnerPumpTicketService(uint64_t session, NSUInteger index,
+    uint64_t nonce, uint64_t sessionGeneration,
+    uint64_t traceTurn, uint64_t traceDispatch, uint32_t tracePhase);
+
 static void CjguiOwnerPumpTicketNoteWork(CJGuiInternalSession *session) {
     if (!session || session.destroyed || !session.rendererSessionToken) return;
-    if (CjguiOwnerPumpLiveSessionGeneration(session.rendererSessionToken) !=
-        session.sessionGeneration) return;
-    NSUInteger index = CjguiOwnerPumpTicketIndex(session.rendererSessionToken);
+    uint64_t sessionToken = session.rendererSessionToken;
+    uint64_t generation = session.sessionGeneration;
+    if (CjguiOwnerPumpLiveSessionGeneration(sessionToken) != generation) return;
+    NSUInteger index = CjguiOwnerPumpTicketIndex(sessionToken);
     if (index == NSNotFound) return;
+
+    uint64_t nonce = 0;
+    uint64_t traceTurn = 0;
+    uint64_t traceDispatch = 0;
+    uint32_t tracePhase = 0;
     CjguiOwnerWaitNotifyFact notifyFact = {0};
     pthread_mutex_lock(&gCjguiOwnerPumpTicketLock);
     CjguiOwnerPumpTicket *ticket = &gCjguiOwnerPumpTickets[index];
-    gCjguiOwnerPumpEmptyProofGeneration[index]=0;
+    gCjguiOwnerPumpEmptyProofGeneration[index] = 0;
     (void)CjguiOwnerPumpGlobalWorkRevisionBumpLocked(CjguiOwnerWaitNotifyTicketWork,
-        session.rendererSessionToken, &notifyFact);
+        sessionToken, &notifyFact);
     if (ticket->state != CjguiOwnerPumpTicketEmpty &&
-        ticket->session == session.rendererSessionToken &&
-        ticket->sessionGeneration == session.sessionGeneration) {
+        ticket->session == sessionToken && ticket->sessionGeneration == generation) {
         CjguiOwnerPumpTicketBumpRevisionLocked(ticket);
+        if (ticket->state == CjguiOwnerPumpTicketReady && ticket->wantsEvent &&
+            ticket->status == CJGUI_INTERNAL_RENDERER_OK &&
+            ticket->event.kind == CJGUI_INTERNAL_RENDERER_EVENT_NONE &&
+            ticket->workRevision != ticket->servicedWorkRevision) {
+            // Reopen this empty ticket before the woken owner can consume NONE
+            // and sleep on the new work revision with no Main service queued.
+            ticket->state = CjguiOwnerPumpTicketPending;
+            nonce = ticket->nonce;
+            traceTurn = ticket->traceTurn;
+            traceDispatch = ticket->traceDispatch;
+            tracePhase = ticket->tracePhase;
+        }
     }
     pthread_mutex_unlock(&gCjguiOwnerPumpTicketLock);
     CjguiOwnerWaitTraceEmitNotify(&notifyFact);
+    if (nonce != 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CjguiOwnerPumpTicketService(sessionToken, index, nonce, generation,
+                traceTurn, traceDispatch, tracePhase);
+        });
+    }
 }
 
 int32_t cjgui_internal_renderer_observed_reduce_motion(uint64_t *outSeq, int32_t *outValue) {

@@ -3,6 +3,7 @@ package cjgui
 import cjgui_shared_operation_core.*
 import std.collection.*
 import std.convert.*
+import std.env.*
 import std.math.*
 import std.time.*
 import std.overflow.*
@@ -7895,6 +7896,9 @@ private class CjguiComposableUiLayoutWorkCounter {
     var horizontalContainerSolveCount: Int64 = 0
     var layerHostSolveCount: Int64 = 0
     var scrollAreaSolveCount: Int64 = 0
+    var scrollLayout: ?(Int64, Int64) = None
+    var resourceGeneration: UInt64 = 0u64
+    var reuseTranslatedScrollContent: Bool = true
     /// Hidden tab pages this solve presented WITHOUT measuring or drawing them.
     var hiddenTabPageCount: Int64 = 0
     var clipConstraintCapacityExceeded: Bool = false
@@ -7965,6 +7969,8 @@ class CjguiComposableUiLayoutReuseSignature {
 /// region when its current value-derived signature, bounds, clip chain and
 /// inherited input scope are all exact matches. The fixed entry and byte caps
 /// deliberately decline reuse for unbounded text rather than retaining it.
+private let cjguiScrollContentLayoutTrace = getVariable("CJGUI_SCROLL_CONTENT_LAYOUT_TRACE") == Some("1")
+
 public class CjguiComposableUiLayoutReuseCache {
     private let maximumEntryCount: Int64
     private let maximumSignatureBytes: Int64
@@ -8151,6 +8157,52 @@ public class CjguiComposableUiLayoutReuseCache {
         } else {
             ""
         }, nodeCount[0])
+    }
+
+    func scrollContentSignature(node: CjguiComposableUiNode, bounds: CjguiComposableUiRect,
+        fixedClips: ArrayList<CjguiComposableUiClipConstraint>, inputScope: String,
+        environment: String, viewport: CjguiComposableUiScrollViewport, revision: Int64,
+        resourceGeneration: UInt64): ?CjguiComposableUiLayoutReuseSignature {
+        if (environment.isEmpty() || viewport.originStageRefusal().size > 0 ||
+            viewport.pendingOriginAnchor().isSome() || viewport.stagedOriginNavigation() ||
+            viewport.layoutOriginOffset() != viewport.acceptedOriginOffset() ||
+            !canTranslateScrollContent(node)) { return None }
+        let builder = StringBuilder(256)
+        let bytes = ArrayList<Int64>([0])
+        let cacheable = ArrayList<Bool>([true])
+        appendString(builder, bytes, cacheable, "scroll-content-v1")
+        appendString(builder, bytes, cacheable, environment)
+        appendString(builder, bytes, cacheable, inputScope)
+        appendString(builder, bytes, cacheable, "${resourceGeneration}")
+        appendInt(builder, bytes, cacheable, viewport.viewStateIdentity())
+        appendInt(builder, bytes, cacheable, viewport.acceptedOriginOffset())
+        appendInt(builder, bytes, cacheable, revision)
+        appendRect(builder, bytes, cacheable, bounds)
+        appendInt(builder, bytes, cacheable, fixedClips.size)
+        for (clip in fixedClips) {
+            appendRect(builder, bytes, cacheable, clip.rect)
+            appendInt(builder, bytes, cacheable, clip.cornerRadius)
+            appendString(builder, bytes, cacheable, clip.ownerIdentity)
+        }
+        appendNode(builder, bytes, ArrayList<Int64>([0]), cacheable, node, includeChildren: false)
+        if (!cacheable[0]) { return None }
+        return Some(CjguiComposableUiLayoutReuseSignature(node.nodeId, true, builder.toString(), 0))
+    }
+
+    // A moving clip can coincide with a fixed clip when cached. Layout folds
+    // equal clips together, so only subtrees without their own clip preserve
+    // the same clip ownership under translation.
+    // Geometry-only reuse still builds the current scene and rechecks identity.
+    private func canTranslateScrollContent(node: CjguiComposableUiNode): Bool {
+        if (node.style.clipsContent || node.nodeKind == CJGUI_COMPOSABLE_UI_SCROLL_AREA ||
+            node.nodeKind == CJGUI_COMPOSABLE_UI_LAYER_HOST ||
+            node.nodeKind == CJGUI_COMPOSABLE_UI_SLIDER || node.isSplitView() || node.isTabsContainer() ||
+            node.isTabPage() || node.layerId().size > 0 || node.layerKind().size > 0 ||
+            node.scopedIdentity().isSome() || node.imageTransferOffer.isSome()) { return false }
+        for (child in node.children()) {
+            if (!canTranslateScrollContent(child)) { return false }
+        }
+        return true
     }
 
     func replay(signature: CjguiComposableUiLayoutReuseSignature): ?ArrayList<CjguiComposableUiLayoutNode> {
@@ -9006,9 +9058,14 @@ public class CjguiComposableUiLayoutEngine {
     public static func layoutWithMetrics(root: CjguiComposableUiNode, viewport: CjguiComposableUiRect, version: Int64,
         measurer: CjguiComposableUiTextMeasurer, reuseMeasurements!: Bool = true,
         reuseCache!: ?CjguiComposableUiLayoutReuseCache = None, commitReusePass!: Bool = true,
-        identityRegistry!: ?CjguiComposableUiIdentityRegistry = None): CjguiComposableUiLayoutResult {
+        identityRegistry!: ?CjguiComposableUiIdentityRegistry = None,
+        scrollLayout!: ?(Int64, Int64) = None, resourceGeneration!: UInt64 = 0u64,
+        reuseTranslatedScrollContent!: Bool = true): CjguiComposableUiLayoutResult {
         let nodes = ArrayList<CjguiComposableUiLayoutNode>()
         let work = CjguiComposableUiLayoutWorkCounter()
+        work.scrollLayout = scrollLayout
+        work.resourceGeneration = resourceGeneration
+        work.reuseTranslatedScrollContent = reuseTranslatedScrollContent
         let layoutMeasurer = CjguiComposableUiLayoutMeasurer(measurer, reuseMeasurements: reuseMeasurements)
         let declarationIssue = layoutDeclarationIssue(root)
         if (declarationIssue.size > 0) {
@@ -9236,7 +9293,31 @@ public class CjguiComposableUiLayoutEngine {
         }
         if (node.nodeKind == CJGUI_COMPOSABLE_UI_SCROLL_AREA) {
             let content = children[0]
-            let natural = if (content.virtualContentHeight() > 0) {
+            var translatedSignature: ?CjguiComposableUiLayoutReuseSignature = None
+            var translatedNodes: ?ArrayList<CjguiComposableUiLayoutNode> = None
+            let measureStart: ?MonoTime = if (cjguiScrollContentLayoutTrace) { Some(MonoTime.now()) } else { None }
+            if (let Some((scrollNode, revision)) <- work.scrollLayout) {
+                if (work.reuseTranslatedScrollContent && scrollNode == node.nodeId && node.layoutVirtualListState().isNone() &&
+                    node.layoutVariableHeightListSource().isNone() && node.layoutVirtualListSource().isNone()) {
+                    if (let Some(cache) <- reuseCache) {
+                        if (let Some(viewport) <- node.scrollViewport) {
+                            let environment = match (measurer as CjguiComposableUiLayoutMeasurementEnvironment) {
+                                case Some(value) => value.layoutMeasurementEnvironmentKey()
+                                case None => ""
+                            }
+                            translatedSignature = cache.scrollContentSignature(content, inner, childClipConstraints,
+                                inputScope, environment, viewport, revision,
+                                work.resourceGeneration)
+                            if (let Some(signature) <- translatedSignature) {
+                                translatedNodes = cache.replay(signature)
+                            }
+                        }
+                    }
+                }
+            }
+            let natural = if (let Some(previous) <- translatedNodes) {
+                previous[0].bounds.height
+            } else if (content.virtualContentHeight() > 0) {
                 content.virtualContentHeight()
             } else {
                 naturalHeight(content, inner.width, measurer)
@@ -9361,15 +9442,34 @@ public class CjguiComposableUiLayoutEngine {
                         finishSubtreeNode(output, subtreeStartIndex)
                         return
                     }
+                } else if (let Some(previous) <- translatedNodes) {
+                    let deltaY = contentBounds.y + content.style.offsetY - previous[0].bounds.y
+                    translateScrollCandidate(previous, deltaY, childClipConstraints.size)
+                    output.add(all: previous)
                 } else {
+                    let first = output.size
                     layoutNode(content, contentBounds, childClipConstraints, output, measurer, inputScope, work,
                         reuseCache: reuseCache, reuseDepth: reuseDepth + 1,
                         identityRegistry: identityRegistry)
+                    if (let Some(signature) <- translatedSignature) {
+                        if (let Some(cache) <- reuseCache) {
+                            let retained = ArrayList<CjguiComposableUiLayoutNode>()
+                            for (i in first..output.size) { retained.add(output[i]) }
+                            cache.stage(signature, retained)
+                        }
+                    }
                 }
             } else {
                 layoutNode(content, contentBounds, childClipConstraints, output, measurer, inputScope, work,
                     reuseCache: reuseCache, reuseDepth: reuseDepth + 1,
                     identityRegistry: identityRegistry)
+            }
+            if (cjguiScrollContentLayoutTrace && work.scrollLayout.isSome()) {
+                let (target, _) = work.scrollLayout.getOrThrow()
+                if (target == node.nodeId) {
+                    println("CJGUI_SCROLL_CONTENT_LAYOUT node=${node.nodeId} reused=${translatedNodes.isSome()} " +
+                        "natural=${natural} ns=${(MonoTime.now() - measureStart.getOrThrow()).toNanoseconds()}")
+                }
             }
             // Content placement: the scroll contract pins top-anchored content
             // minus the offset. Only when the whole content fits with room to

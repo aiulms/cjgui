@@ -151,7 +151,7 @@ static void CjguiOwnerPumpTicketService(uint64_t session, NSUInteger index,
         CjguiOwnerPumpTicket *ticket = &gCjguiOwnerPumpTickets[index];
         ticket->status = status;
         ticket->canReuseEmptyProof = !ctx.pendingInteractions.count &&
-            !ctx.pendingTransferTerminalFacts.count && !ctx.pendingInputQueueFullNotice &&
+            !ctx.transfers.pendingTerminalCount && !ctx.pendingInputQueueFullNotice &&
             !ctx.closeRequested && !ctx.retiringComposablePreparations.count &&
             !ctx.retiringSourceProxyPreparations.count && !ctx.sourceProxyPreparation;
         ticket->event = event;
@@ -642,12 +642,11 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
     // bridge has already accepted.  Keep the FIFO itself below so this does
     // not alter target identity or close semantics.  With no owner-visible
     // event, this remains the single bounded AppKit acquisition point.
-    if (ctx.pendingInteractions.count == 0 && ctx.pendingTransferTerminalFacts.count > 0) {
-        [ctx.pendingInteractions addObject:ctx.pendingTransferTerminalFacts.firstObject];
-        [ctx.pendingTransferTerminalFacts removeObjectAtIndex:0];
+    if (ctx.pendingInteractions.count == 0 && ctx.transfers.pendingTerminalCount > 0) {
+        [ctx.pendingInteractions addObject:[ctx.transfers takePendingTerminal]];
     }
     BOOL hasImmediateOwnerEvent = outEvent &&
-        (ctx.pendingInteractions.count > 0 || ctx.pendingTransferTerminalFacts.count > 0 ||
+        (ctx.pendingInteractions.count > 0 || ctx.transfers.pendingTerminalCount > 0 ||
          ctx.pendingInputQueueFullNotice || ctx.closeRequested);
     // Bounded, opt-in trace for a posted IME terminal that never reaches the
     // in-process NSEvent monitor. A successful CGEventPost is not a delivery
@@ -718,7 +717,7 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
                 (unsigned long long)imeTracePumps, (unsigned long long)imeTraceOwnerSkips,
                 (unsigned long long)imeTraceDragSkips, (unsigned long long)imeTraceAcquired,
                 (unsigned long long)imeTraceKeys, (unsigned long)ctx.pendingInteractions.count,
-                (unsigned long)ctx.pendingTransferTerminalFacts.count);
+                (unsigned long)ctx.transfers.pendingTerminalCount);
     }
 
     // Refresh window content if size changed during the pump.
@@ -893,12 +892,7 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
                 (unsigned long long)ctx.composableSceneVersion, interaction.selectionStart,
                 interaction.selectionEnd, (unsigned long)ctx.pendingInteractions.count);
         }
-        CJGuiInternalTransferDeliveryIdentity *delivery = interaction.transferDeliveryIdentity;
-        if (interaction.dataTransferEventId > 0 && delivery && delivery.firstDeliveryOrdinal == 0 &&
-            ctx.nextTransferDeliveryOrdinal < UINT64_MAX) {
-            delivery.firstDeliveryOrdinal = ++ctx.nextTransferDeliveryOrdinal;
-        }
-        ctx.pumpedTransferDeliveryOrdinal = delivery.firstDeliveryOrdinal;
+        [ctx.transfers recordPumpedInteraction:interaction];
 #ifdef CJGUI_INTERNAL_TESTING
         ctx.testComposableLastPumpedKind = interaction.kind;
         ctx.testComposableLastPumpedNodeId = interaction.nodeId;
@@ -906,58 +900,21 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
 #endif
         ctx.pumpedFormText = interaction.formText ?: @"";
         ctx.pumpedFormTextUtf8 = CjguiStableUtf8CString(ctx.pumpedFormText);
-        ctx.pumpedDataTransferFormat = interaction.dataTransferFormat ?: @"";
-        ctx.pumpedDataTransferBytes = interaction.dataTransferBytes;
-        ctx.pumpedDataTransferEventId = interaction.dataTransferEventId;
-        ctx.pumpedDataTransferBindingEpoch = interaction.bindingEpoch;
-        ctx.pumpedDataTransferNodeId = interaction.nodeId;
-        ctx.pumpedDataTransferFormatUtf8 = CjguiStableUtf8CString(ctx.pumpedDataTransferFormat);
-        ctx.pumpedDataTransferSourceKind = interaction.dataTransferSourceKind ?: @"";
-        ctx.pumpedDataTransferSourceKindUtf8 = CjguiStableUtf8CString(ctx.pumpedDataTransferSourceKind);
-        ctx.pumpedDataTransferSourceIdentity = interaction.dataTransferSourceIdentity ?: @"";
-        ctx.pumpedDataTransferSourceIdentityUtf8 = CjguiStableUtf8CString(ctx.pumpedDataTransferSourceIdentity);
-        ctx.pumpedDataTransferSourceId = interaction.dataTransferSourceId;
-        ctx.pumpedDataTransferExpectedOwnerVersion = interaction.expectedOwnerVersion;
     } else if (outEvent && ctx.pendingInputQueueFullNotice) {
-        ctx.pumpedTransferDeliveryOrdinal = 0;
-        ctx.pumpedDataTransferBytes = nil;
-        ctx.pumpedDataTransferEventId = 0;
+        [ctx.transfers clearPumpedReceiptResettingOrdinal:YES];
         ctx.pendingInputQueueFullNotice = NO;
         ctx.pumpedFormText = @"";
         ctx.pumpedFormTextUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferFormat = @"";
-        ctx.pumpedDataTransferFormatUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferSourceKind = @"";
-        ctx.pumpedDataTransferSourceKindUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferSourceIdentity = @"";
-        ctx.pumpedDataTransferSourceIdentityUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferSourceId = -1;
         outEvent->kind = CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_INPUT_QUEUE_FULL;
     } else if (outEvent && ctx.closeRequested) {
-        ctx.pumpedDataTransferBytes = nil;
-        ctx.pumpedDataTransferEventId = 0;
+        [ctx.transfers clearPumpedReceiptResettingOrdinal:NO];
         ctx.pumpedFormText = @"";
         ctx.pumpedFormTextUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferFormat = @"";
-        ctx.pumpedDataTransferFormatUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferSourceKind = @"";
-        ctx.pumpedDataTransferSourceKindUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferSourceIdentity = @"";
-        ctx.pumpedDataTransferSourceIdentityUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferSourceId = -1;
         outEvent->kind = CJGUI_INTERNAL_RENDERER_EVENT_CLOSE_REQUESTED;
     } else if (outEvent) {
-        ctx.pumpedDataTransferBytes = nil;
-        ctx.pumpedDataTransferEventId = 0;
+        [ctx.transfers clearPumpedReceiptResettingOrdinal:NO];
         ctx.pumpedFormText = @"";
         ctx.pumpedFormTextUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferFormat = @"";
-        ctx.pumpedDataTransferFormatUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferSourceKind = @"";
-        ctx.pumpedDataTransferSourceKindUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferSourceIdentity = @"";
-        ctx.pumpedDataTransferSourceIdentityUtf8 = CjguiStableUtf8CString(@"");
-        ctx.pumpedDataTransferSourceId = -1;
     }
 
     if (outEvent) CjguiPublishPumpedFormText(ctx);

@@ -1,6 +1,6 @@
 // AppKit window session state and delegate lifecycle.
 
-@interface CJGuiInternalSession : NSObject <NSWindowDelegate>
+@interface CJGuiInternalSession : NSObject <NSWindowDelegate, CjguiMacTransferHost>
 #ifdef CJGUI_INTERNAL_TESTING
 @property(nonatomic, assign) uint64_t testLegacyFrameResourceCheckCount;
 #endif
@@ -8,7 +8,6 @@
 // Private, opt-in resource observation; never participates in rendering.
 @property(nonatomic, assign) BOOL effectObservationEnabled;
 @property(nonatomic, assign) uint64_t effectObservationBarrierFrame;
-@property(nonatomic, assign) uint64_t effectObservationCommittedPasses;
 @property(nonatomic, assign) uint64_t closeTraceLastNativeMask;
 @property(nonatomic, assign) BOOL closeTraceHasNativeMask;
 @property(nonatomic, assign) uint32_t closeTraceNativeRows;
@@ -55,10 +54,15 @@
 // The data-transfer table is staged and promoted with the immutable scene.
 // It retains only declared bounded UTF-8 values, never an owner callback,
 // Cangjie pointer or AppKit pasteboard/drag object.
+@property(nonatomic, strong, readonly) CjguiMacTransferOwner *transfers;
+#if defined(CJGUI_INTERNAL_TESTING) || defined(CJGUI_MACOS_DIRECT_RENDERER_FIXTURE)
 @property(nonatomic, strong) NSMutableArray<CJGuiInternalComposableDataTransferItem *> *composableDataTransferItems;
 @property(nonatomic, strong) NSMutableArray<CJGuiInternalComposableDataTransferItem *> *stagedComposableDataTransferItems;
 @property(nonatomic, assign) uint64_t composableDataTransferVersion;
 @property(nonatomic, assign) uint64_t stagedComposableDataTransferVersion;
+#else
+@property(nonatomic, readonly) uint64_t composableDataTransferVersion;
+#endif
 // Native menu objects are rebuilt only from this scalar projection. They do
 // not retain a controller or an action callback; selection re-enters the
 // bounded Cangjie FIFO by stable command id.
@@ -366,12 +370,6 @@
 #endif
 @property(nonatomic, copy) NSString *pumpedFormText;
 @property(nonatomic, copy) NSData *pumpedFormTextUtf8;
-@property(nonatomic, copy) NSString *pumpedDataTransferFormat;
-@property(nonatomic, copy) NSData *pumpedDataTransferBytes;
-@property(nonatomic, assign) uint64_t pumpedDataTransferBindingEpoch;
-@property(nonatomic, assign) uint64_t pumpedDataTransferNodeId;
-@property(nonatomic, assign) uint64_t pumpedDataTransferEventId;
-@property(nonatomic, assign) uint64_t nextDataTransferEventId;
 @property(nonatomic, assign) uint64_t nextPointerGestureEpoch;
 @property(nonatomic, assign) uint64_t lastPointerStreamBindingEpoch;
 @property(nonatomic, assign) uint64_t activePointerStreamBindingEpoch;
@@ -405,17 +403,6 @@
 // consume, discard, or handoff to a consumer-owned document draft holder.
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *exportedCaretRecoveryBytes;
 @property(nonatomic, assign) uint64_t nextCaretRecoveryId;
-@property(nonatomic, assign) uint64_t nextTransferDeliveryOrdinal;
-@property(nonatomic, assign) uint64_t pumpedTransferDeliveryOrdinal;
-@property(nonatomic, readonly, strong) CjguiFileTransferQueue *pendingFileTransfers;
-@property(nonatomic, strong) NSMutableArray<CJGuiInternalQueuedInteraction *> *pendingTransferTerminalFacts;
-@property(nonatomic, assign) int64_t pumpedDataTransferExpectedOwnerVersion;
-@property(nonatomic, copy) NSData *pumpedDataTransferFormatUtf8;
-@property(nonatomic, copy) NSString *pumpedDataTransferSourceKind;
-@property(nonatomic, copy) NSData *pumpedDataTransferSourceKindUtf8;
-@property(nonatomic, copy) NSString *pumpedDataTransferSourceIdentity;
-@property(nonatomic, copy) NSData *pumpedDataTransferSourceIdentityUtf8;
-@property(nonatomic, assign) int64_t pumpedDataTransferSourceId;
 @property(nonatomic, assign) BOOL pendingInputQueueFullNotice;
 #ifdef CJGUI_INTERNAL_TESTING
 @property(nonatomic, assign) BOOL testDrawablePixelPending;
@@ -457,10 +444,6 @@
 @property(nonatomic, assign) int32_t testMidworkEnqueueStatus;
 @property(nonatomic, assign) BOOL testSubmitGateArmed;
 @property(nonatomic, assign) uint32_t testSubmitGateHoldMicros;
-@property(nonatomic, assign) BOOL testHoldNextFileRead;
-@property(nonatomic, assign) BOOL testHoldNextFileAfterFirstRead;
-@property(nonatomic, strong) dispatch_semaphore_t testNextFileReadGate;
-@property(nonatomic, strong) dispatch_semaphore_t testNextFileReadEntered;
 // Last eight exact Metal submissions. Test-only scalar facts are retained
 // separately from mutable view nodes and cannot extend a GPU resource lease.
 @property(nonatomic, strong) NSMutableArray<NSValue *> *testSubmissionTimelines;
@@ -566,6 +549,39 @@ static void CjguiCancelOriginalCommandKeys(CJGuiInternalSession *ctx,
     return self.inputTransactions.retiringSourceProxyPreparations;
 }
 
+- (uint64_t)composableDataTransferVersion { return self.transfers.acceptedVersion; }
+
+- (BOOL)stagedNodeMatchesTransfer:(const CjguiInternalRendererComposableDataTransferItem *)item {
+    return CjguiComposableStagedNodeMatchesDataTransferItem(self, item);
+}
+- (BOOL)canRetainTransferBytes:(NSUInteger)bytes format:(NSString *)format {
+    return CjguiTransferQueueCanRetainForFormat(bytes, format);
+}
+- (BOOL)appendFrozenTransfer:(CJGuiInternalQueuedInteraction *)interaction {
+    if (self.destroyed || CjguiPendingInteractionOccupancy(self) >= kCjguiPendingInteractionCapacity) return NO;
+    [self.pendingInteractions addObject:interaction];
+    return YES;
+}
+- (void)noteTransferWork { CjguiOwnerPumpTicketNoteWork(self); }
+
+#if defined(CJGUI_INTERNAL_TESTING) || defined(CJGUI_MACOS_DIRECT_RENDERER_FIXTURE)
+- (NSMutableArray<CJGuiInternalComposableDataTransferItem *> *)composableDataTransferItems {
+    return self.transfers.testAcceptedItems;
+}
+- (void)setComposableDataTransferItems:(NSMutableArray<CJGuiInternalComposableDataTransferItem *> *)items {
+    self.transfers.testAcceptedItems = items;
+}
+- (NSMutableArray<CJGuiInternalComposableDataTransferItem *> *)stagedComposableDataTransferItems {
+    return self.transfers.testStagedItems;
+}
+- (void)setStagedComposableDataTransferItems:(NSMutableArray<CJGuiInternalComposableDataTransferItem *> *)items {
+    self.transfers.testStagedItems = items;
+}
+- (void)setComposableDataTransferVersion:(uint64_t)version { self.transfers.testAcceptedVersion = version; }
+- (uint64_t)stagedComposableDataTransferVersion { return self.transfers.testStagedVersion; }
+- (void)setStagedComposableDataTransferVersion:(uint64_t)version { self.transfers.testStagedVersion = version; }
+#endif
+
 - (BOOL)pendingInputQueueFullNotice { return self.pendingInteractions.fullNoticePending; }
 - (void)setPendingInputQueueFullNotice:(BOOL)pending { self.pendingInteractions.fullNoticePending = pending; }
 
@@ -579,8 +595,7 @@ static void CjguiCancelOriginalCommandKeys(CJGuiInternalSession *ctx,
     _inputTransactions = [CjguiTextInputTransactions new];
     _pendingInteractions = [CjguiInteractionQueue new];
     self.installedRangeObservedAckVersion = -1;
-    _pendingFileTransfers = [CjguiFileTransferQueue new];
-    self.pendingTransferTerminalFacts = [NSMutableArray array];
+    _transfers = [[CjguiMacTransferOwner alloc] initWithHost:self];
     self.rangeTextEditDeltaDeliveryEnabled = NO;
     self.ownedTextSessionEnabled = NO;
     self.ownedTextSessionNodeId = 0;
@@ -599,19 +614,10 @@ static void CjguiCancelOriginalCommandKeys(CJGuiInternalSession *ctx,
     self.composableNodes = [NSMutableArray array];
     self.stagedComposableNodes = [NSMutableArray array];
     self.stagedComposableGeometryIndices = [NSMutableIndexSet indexSet];
-    self.composableDataTransferItems = [NSMutableArray array];
-    self.stagedComposableDataTransferItems = [NSMutableArray array];
     self.composableCommandMenuItems = [NSMutableArray array];
     self.stagedComposableCommandMenuItems = [NSMutableArray array];
     self.pumpedFormText = @"";
     self.pumpedFormTextUtf8 = [NSData dataWithBytes:"" length:1];
-    self.pumpedDataTransferFormat = @"";
-    self.pumpedDataTransferFormatUtf8 = [NSData dataWithBytes:"" length:1];
-    self.pumpedDataTransferSourceKind = @"";
-    self.pumpedDataTransferSourceKindUtf8 = [NSData dataWithBytes:"" length:1];
-    self.pumpedDataTransferSourceIdentity = @"";
-    self.pumpedDataTransferSourceIdentityUtf8 = [NSData dataWithBytes:"" length:1];
-    self.pumpedDataTransferSourceId = -1;
     self.observedMetalGpuDurationMicros = -1;
     self.diagnosticTimingEnabled = NO;
     self.positionPrepareCount = 0;

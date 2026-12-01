@@ -51,8 +51,7 @@ static CjguiInternalRendererStatus CjguiConfigureComposableSceneOnMain(uint64_t 
     // Every scene candidate starts with an explicit empty transfer table. A
     // caller that declares transfers replaces it below; legacy consumers
     // therefore cannot accidentally retain a prior scene's paste/drop target.
-    ctx.stagedComposableDataTransferItems = [NSMutableArray array];
-    ctx.stagedComposableDataTransferVersion = projectionVersion;
+    [ctx.transfers startScene:projectionVersion];
 #ifdef CJGUI_INTERNAL_TESTING
     ctx.testComposableSceneConfigureMicros += CjguiMonotonicMicros() - started;
 #endif
@@ -168,24 +167,6 @@ CjguiInternalRendererStatus cjgui_internal_renderer_discard_composable_scene_can
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
-static const NSUInteger kCjguiComposableDataTransferItemCapacity = 128;
-static const NSUInteger kCjguiComposableDataTransferPayloadByteCapacity = 512u * 1024u;
-
-static BOOL CjguiComposableDataTransferFormatIsValid(NSString *format) {
-    if (!format || format.length == 0 || format.length > 128) return NO;
-    if ([format isEqualToString:@"text/plain"]) return YES;
-    if ([format isEqualToString:@"image/png"]) return YES;
-    if (![format hasPrefix:@"application/"] && ![format hasPrefix:@"cjgui."]) return NO;
-    for (NSUInteger index = 0; index < format.length; index++) {
-        unichar character = [format characterAtIndex:index];
-        BOOL allowed = (character >= 'a' && character <= 'z') ||
-            (character >= '0' && character <= '9') || character == '/' ||
-            character == '.' || character == '-' || character == '+';
-        if (!allowed) return NO;
-    }
-    return YES;
-}
-
 static BOOL CjguiComposableStagedNodeMatchesDataTransferItem(
     CJGuiInternalSession *ctx, const CjguiInternalRendererComposableDataTransferItem *item) {
     if (!ctx || !item) return NO;
@@ -204,26 +185,14 @@ static CjguiInternalRendererStatus CjguiConfigureComposableDataTransferOnMain(
     if (!ctx || !ctx.view || ctx.view.invalidated) {
         return ctx ? CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED : CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
     }
-    if (projectionVersion == 0 || projectionVersion != ctx.stagedComposableSceneVersion ||
-        itemCount > kCjguiComposableDataTransferItemCapacity) {
+    if (projectionVersion == 0 || projectionVersion != ctx.stagedComposableSceneVersion) {
         return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
     }
-    NSMutableArray<CJGuiInternalComposableDataTransferItem *> *items =
-        [NSMutableArray arrayWithCapacity:itemCount];
-    for (uint32_t index = 0; index < itemCount; index++) {
-        CJGuiInternalComposableDataTransferItem *placeholder =
-            [[CJGuiInternalComposableDataTransferItem alloc] init];
-        if (!placeholder) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-        placeholder.format = @"";
-        placeholder.payload = @"";
-        [items addObject:placeholder];
-    }
-    ctx.stagedComposableDataTransferItems = items;
-    ctx.stagedComposableDataTransferVersion = projectionVersion;
+    CjguiInternalRendererStatus status = [ctx.transfers configureScene:projectionVersion count:itemCount];
 #ifdef CJGUI_INTERNAL_TESTING
-    CjguiUpdateTestDataTransferRetentionPeaks(ctx);
+    if (status == CJGUI_INTERNAL_RENDERER_OK) CjguiUpdateTestDataTransferRetentionPeaks(ctx);
 #endif
-    return CJGUI_INTERNAL_RENDERER_OK;
+    return status;
 }
 
 CjguiInternalRendererStatus
@@ -247,54 +216,13 @@ static CjguiInternalRendererStatus CjguiSetComposableDataTransferItemOnMain(
     const char *sourceKindBytes, const char *sourceIdentityBytes) {
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
     if (!ctx) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    if (!item || itemIndex >= ctx.stagedComposableDataTransferItems.count ||
-        item->projectionVersion == 0 || item->projectionVersion != ctx.stagedComposableDataTransferVersion ||
-        item->projectionVersion != ctx.stagedComposableSceneVersion ||
-        (item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_SOURCE &&
-         item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET) ||
-        item->maximumPayloadBytes == 0 || item->maximumPayloadBytes > kCjguiLocalImageBatchMaximumBytes ||
-        !CjguiComposableStagedNodeMatchesDataTransferItem(ctx, item)) {
-        return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    NSString *format = formatBytes ? [NSString stringWithUTF8String:formatBytes] : nil;
-    NSString *payload = payloadBytes ? [NSString stringWithUTF8String:payloadBytes] : nil;
-    NSString *sourceKind = sourceKindBytes ? [NSString stringWithUTF8String:sourceKindBytes] : nil;
-    NSString *sourceIdentity = sourceIdentityBytes ? [NSString stringWithUTF8String:sourceIdentityBytes] : nil;
-    if (!CjguiComposableDataTransferFormatIsValid(format) || !payload || !sourceKind || !sourceIdentity) {
-        return CJGUI_INTERNAL_RENDERER_INVALID_UTF8;
-    }
-    BOOL imageBatch = [format isEqualToString:kCjguiLocalImageBatchFormat];
-    if ((imageBatch && (item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET ||
-                        item->expectedOwnerVersion < 0)) ||
-        (!imageBatch && item->maximumPayloadBytes > kCjguiComposableDataTransferPayloadByteCapacity)) {
-        return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    if (item->localPngFileAllowed > 1 ||
-        (item->localPngFileAllowed && (item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET ||
-         ![format isEqualToString:@"image/png"] || item->expectedOwnerVersion < 0))) {
-        return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    NSData *payloadData = [payload dataUsingEncoding:NSUTF8StringEncoding];
-    if (!payloadData || payloadData.length > item->maximumPayloadBytes ||
-        (item->role == CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET && (payloadData.length != 0 ||
-         sourceKind.length != 0 || sourceIdentity.length != 0 || item->sourceId >= 0)) ||
-        (item->role == CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_SOURCE && (sourceKind.length == 0 ||
-         sourceKind.length > 128 || sourceIdentity.length == 0 || sourceIdentity.length > 256 || item->sourceId < 0))) {
-        return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    CJGuiInternalComposableDataTransferItem *copy =
-        ctx.stagedComposableDataTransferItems[itemIndex];
-    copy.item = *item;
-    copy.format = [format copy];
-    copy.payload = [payload copy];
-    copy.binaryPayload = nil;
-    copy.sourceKind = [sourceKind copy];
-    copy.sourceIdentity = [sourceIdentity copy];
+    CjguiInternalRendererStatus status = [ctx.transfers setStagedItem:item atIndex:itemIndex
+        scene:ctx.stagedComposableSceneVersion format:formatBytes payload:payloadBytes
+        sourceKind:sourceKindBytes sourceIdentity:sourceIdentityBytes];
 #ifdef CJGUI_INTERNAL_TESTING
-    [copy markObservationFilled];
-    CjguiUpdateTestDataTransferRetentionPeaks(ctx);
+    if (status == CJGUI_INTERNAL_RENDERER_OK) CjguiUpdateTestDataTransferRetentionPeaks(ctx);
 #endif
-    return CJGUI_INTERNAL_RENDERER_OK;
+    return status;
 }
 
 // Only a staged PNG source uses this length-bearing setter. The borrowed FFI
@@ -304,25 +232,7 @@ static CjguiInternalRendererStatus CjguiSetComposableDataTransferItemBytesOnMain
     uint64_t session, uint32_t itemIndex, const uint8_t *bytes, uint32_t length) {
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
     if (!ctx) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    if (!bytes || length == 0 || length > kCjguiComposableDataTransferPayloadByteCapacity ||
-        itemIndex >= ctx.stagedComposableDataTransferItems.count) {
-        return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    CJGuiInternalComposableDataTransferItem *item = ctx.stagedComposableDataTransferItems[itemIndex];
-    if (item.item.role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_SOURCE ||
-        item.item.bindingEpoch == 0 || ![item.format isEqualToString:@"image/png"] ||
-        length > item.item.maximumPayloadBytes || item.payload.length != 0) {
-        return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    NSUInteger retained = 0;
-    for (CJGuiInternalComposableDataTransferItem *candidate in ctx.stagedComposableDataTransferItems) {
-        if (candidate == item) continue;
-        retained += candidate.binaryPayload.length;
-        if (retained > 2u * 1024u * 1024u) return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    if (length > 2u * 1024u * 1024u - retained) return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    item.binaryPayload = [NSData dataWithBytes:bytes length:length];
-    return item.binaryPayload ? CJGUI_INTERNAL_RENDERER_OK : CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    return [ctx.transfers setStagedBytes:bytes length:length atIndex:itemIndex];
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_set_composable_data_transfer_item_bytes(
@@ -437,31 +347,15 @@ static CjguiInternalRendererStatus CjguiSetComposableSceneNodeOnMain(
     if (copy.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_VECTOR_GRAPHIC) {
         CjguiInternalComposableVectorGeometry geometry = {0};
         if (!CjguiParseComposableVectorGeometry(copy.value, &geometry)) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-        // Local triangles are independent of paint but not of path/stroke
-        // geometry. Keep a COW-reused cache only through paint/layout/clip
-        // changes; a changed path gets exactly one new preparation on draw.
-        if (!copy.hasVectorPreparedGeometry ||
-            !CjguiComposableVectorPreparationGeometryEquals(copy.vectorPreparedGeometry, geometry)) {
-            copy.vectorPreparedTriangles = nil;
-            copy.vectorPreparedVertexBuffer = nil;
-            copy.vectorPreparedVertexCount = 0;
-            copy.vectorPreparedVertexBytes = 0;
-            copy.hasVectorPreparedGeometry = NO;
-            CjguiInternalComposableVectorGeometry emptyPreparedGeometry = {0};
-            copy.vectorPreparedGeometry = emptyPreparedGeometry;
-        }
+        // Paint, layout and clip changes keep the shared local geometry.
+        if (!CjguiComposableVectorAssetMatchesGeometry(copy.vectorAsset, geometry)) copy.vectorAsset = nil;
         copy.vectorGeometry = geometry;
         copy.hasVectorGeometry = YES;
     } else {
         copy.hasVectorGeometry = NO;
         CjguiInternalComposableVectorGeometry emptyGeometry = {0};
         copy.vectorGeometry = emptyGeometry;
-        copy.vectorPreparedTriangles = nil;
-        copy.vectorPreparedVertexBuffer = nil;
-        copy.vectorPreparedVertexCount = 0;
-        copy.vectorPreparedVertexBytes = 0;
-        copy.hasVectorPreparedGeometry = NO;
-        copy.vectorPreparedGeometry = emptyGeometry;
+        copy.vectorAsset = nil;
     }
     if (copy.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_IMAGE) {
         NSString *resolved = nil;

@@ -681,25 +681,10 @@ cjgui_internal_renderer_present_clear(uint64_t session,
             (void)submittedTextTextures;
             (void)submittedEffectTargets;
             const MTLCommandBufferStatus completionStatus = completedBuffer.status;
-            if (observeEffectResources) {
-                pthread_mutex_lock(&gCjguiEffectObservationLock);
-                for (CJGuiInternalComposableEffectTarget *target in submittedEffectTargets)
-                    atomic_fetch_sub_explicit(&target->observationInFlightReferences, 1, memory_order_acq_rel);
-                pthread_mutex_unlock(&gCjguiEffectObservationLock);
-            }
-            if (completionStatus == MTLCommandBufferStatusCompleted) {
-                for (CJGuiInternalComposableEffectTarget *target in submittedRedrawnEffects)
-                    target.gpuCompleted = YES;
-            }
+            CjguiEffectRecordFrameFinished(submittedEffectTargets, submittedRedrawnEffects,
+                observeEffectResources, completionStatus, session, submissionGeneration, submittedFrameIndex);
             NSArray<CJGuiInternalComposableEffectTarget *> *failedRedrawnEffects =
                 completionStatus == MTLCommandBufferStatusCompleted ? nil : submittedRedrawnEffects;
-            for (CJGuiInternalComposableEffectTarget *target in submittedEffectTargets) {
-                if (target.traceIdentity) fprintf(stderr,
-                    "CJGUI_EFFECT_LIFETIME event=reference_finished target=%llu session=%llu generation=%llu frame=%llu status=%ld mono_ns=%llu\n",
-                    (unsigned long long)target.traceIdentity,(unsigned long long)session,
-                    (unsigned long long)submissionGeneration,(unsigned long long)submittedFrameIndex,
-                    (long)completionStatus,(unsigned long long)CjguiDiagnosticMonotonicNanoseconds());
-            }
             submittedComposableResources = nil;
             submittedImageTextures = nil;
             submittedTextTextures = nil;
@@ -741,7 +726,7 @@ cjgui_internal_renderer_present_clear(uint64_t session,
                     for (CJGuiInternalComposableEffectTarget *target in failedRedrawnEffects)
                         target.invalidatedByGpuFailure = YES;
                 }
-                (void)CjguiEffectLiveTargetBytes(live.view);
+                (void)[live.view.effectResources liveBytes];
                 if (completionStatus == MTLCommandBufferStatusCompleted) {
                     if (submittedFrameIndex >= live.observedMetalCompletionFrameIndex) {
                         live.observedMetalCompletionFrameIndex = submittedFrameIndex;
@@ -940,25 +925,10 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         }
         if (!CjguiCandidateSelectionMaySubmitFrame(ctx)) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         uint64_t commitSpan = CjguiFrameCallBegin(ctx, 377);
-        // Observe the existing exact-generation strong references; add no new
-        // retention. A completion row precedes the original array release.
-        for (CJGuiInternalComposableEffectTarget *target in submittedEffectTargets) {
-            if (target.traceIdentity) fprintf(stderr,
-                "CJGUI_EFFECT_LIFETIME event=reference_submitting target=%llu session=%llu generation=%llu frame=%llu mono_ns=%llu\n",
-                (unsigned long long)target.traceIdentity,(unsigned long long)session,
-                (unsigned long long)submissionGeneration,(unsigned long long)submittedFrameIndex,
-                (unsigned long long)CjguiDiagnosticMonotonicNanoseconds());
-        }
-        if (observeEffectResources) {
-            pthread_mutex_lock(&gCjguiEffectObservationLock);
-            for (CJGuiInternalComposableEffectTarget *target in submittedEffectTargets) {
-                [gCjguiObservedEffectTargets addObject:target];
-                atomic_fetch_add_explicit(&target->observationInFlightReferences, 1, memory_order_acq_rel);
-            }
-            pthread_mutex_unlock(&gCjguiEffectObservationLock);
-            ctx.effectObservationCommittedPasses = CjguiSaturatingAddU64(
-                ctx.effectObservationCommittedPasses, redrawnEffectTargets.count);
-        }
+        CjguiEffectRecordFrameSubmitting(submittedEffectTargets, observeEffectResources,
+            session, submissionGeneration, submittedFrameIndex);
+        if (observeEffectResources)
+            [view.effectResources recordObservedPasses:redrawnEffectTargets.count];
         [commandBuffer commit];
         CjguiFrameCadenceEvent(ctx,"commit",submittedFrameIndex,0);
         CjguiFrameCallEnd(ctx, 377, commitSpan);

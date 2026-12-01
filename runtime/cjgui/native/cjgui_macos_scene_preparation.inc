@@ -352,15 +352,11 @@ static CjguiInternalRendererStatus CjguiPrepareComposableNodeOnMain(uint64_t ses
     if (raw->nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_VECTOR_GRAPHIC) {
         CjguiInternalComposableVectorGeometry vector = {0};
         if (!CjguiParseComposableVectorGeometry(node.value, &vector)) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-        if (!node.hasVectorPreparedGeometry || !CjguiComposableVectorPreparationGeometryEquals(node.vectorPreparedGeometry, vector)) {
-            node.vectorPreparedTriangles = nil; node.vectorPreparedVertexBuffer = nil;
-            node.vectorPreparedVertexCount = 0; node.vectorPreparedVertexBytes = 0; node.hasVectorPreparedGeometry = NO;
-        }
+        if (!CjguiComposableVectorAssetMatchesGeometry(node.vectorAsset, vector)) node.vectorAsset = nil;
         node.vectorGeometry = vector; node.hasVectorGeometry = YES;
     } else {
-        node.hasVectorGeometry = NO; node.hasVectorPreparedGeometry = NO;
-        node.vectorPreparedTriangles = nil; node.vectorPreparedVertexBuffer = nil;
-        node.vectorPreparedVertexCount = 0; node.vectorPreparedVertexBytes = 0;
+        node.hasVectorGeometry = NO;
+        node.vectorAsset = nil;
     }
     p.runs[@(raw->nodeId)] = copied[7]; p.ownedPacketBytes += bytes;
     [p.filled addIndex:index];

@@ -271,22 +271,6 @@ static NSString *CjguiEffectContentSignature(CJGuiInternalSession *ctx,
     return [NSString stringWithFormat:@"%016llx", (unsigned long long)hash];
 }
 
-static uint64_t CjguiEffectLiveTargetBytes(CJGuiInternalMetalView *view) {
-    uint64_t bytes = 0;
-    // Enumerate the weak ledger directly. allObjects creates an autoreleased
-    // strong array, which would itself keep retired targets alive for the
-    // enclosing run-loop pool and make the budget observation change lifetime.
-    for (CJGuiInternalComposableEffectTarget *target in view.effectTargetLedger) {
-        if (target.byteCount > UINT64_MAX - bytes) return UINT64_MAX;
-        bytes += target.byteCount;
-    }
-#ifdef CJGUI_INTERNAL_TESTING
-    view.testEffectTargetCurrentBytes = bytes;
-    if (bytes > view.testEffectTargetPeakBytes) view.testEffectTargetPeakBytes = bytes;
-#endif
-    return bytes;
-}
-
 static BOOL CjguiEffectPixelBounds(NSRect bounds, NSSize viewSize, CGSize drawableSize,
                                    uint32_t *outX, uint32_t *outY, uint32_t *outWidth, uint32_t *outHeight) {
     *outX = *outY = *outWidth = *outHeight = 0;
@@ -543,7 +527,7 @@ static CjguiInternalRendererStatus CjguiPrepareEffectTargets(CJGuiInternalMetalV
     NSMutableArray<NSValue *> *newRects = [NSMutableArray array];
     NSMutableArray<NSNumber *> *newLocalFlags = [NSMutableArray array];
     uint64_t neededBytes = 0;
-    uint64_t liveBytes = CjguiEffectLiveTargetBytes(view);
+    uint64_t liveBytes = [view.effectResources liveBytes];
     BOOL msaa = view.composableUsesMultisampling;
     for (NSUInteger index = 0; index < nodes.count; index++) {
         CJGuiInternalComposableSceneNode *node = nodes[index];
@@ -609,7 +593,7 @@ static CjguiInternalRendererStatus CjguiPrepareEffectTargets(CJGuiInternalMetalV
                 view.bounds.size, drawableSize));
         CJGuiInternalComposableEffectTarget *old = node.effectTarget;
         if (!old || ![old.contentSignature isEqualToString:signature] || old.invalidatedByGpuFailure)
-            old = view.effectGroupCache[@(value.nodeId)];
+            old = [view.effectResources cachedGroup:value.nodeId];
         if (old && [old.contentSignature isEqualToString:signature] && !old.invalidatedByGpuFailure &&
             old.localForeground == isLocal && old.pixelWidth == width && old.pixelHeight == height &&
             (isLocal ? old.gpuCompleted : (old.pixelX == x && old.pixelY == y))) {
@@ -618,9 +602,9 @@ static CjguiInternalRendererStatus CjguiPrepareEffectTargets(CJGuiInternalMetalV
                 "CJGUI_EFFECT_LOCAL node=%llu eligible=%d reason=%s reuse=1 gpu_ready=%d phase_equal=%d phase=%.17g,%.17g x=%u y=%u bytes=%llu live_bytes=%llu\n",
                 (unsigned long long)value.nodeId,isLocal,localReason,old.gpuCompleted,
                 isLocal && old.localPhaseX==phaseX && old.localPhaseY==phaseY,phaseX,phaseY,x,y,
-                (unsigned long long)old.byteCount,(unsigned long long)CjguiEffectLiveTargetBytes(view));
+                (unsigned long long)old.byteCount,(unsigned long long)[view.effectResources liveBytes]);
 #ifdef CJGUI_INTERNAL_TESTING
-            view.testEffectTargetReuseCount++;
+            [view.effectResources recordTargetReuse];
 #endif
             continue;
         }
@@ -630,11 +614,11 @@ static CjguiInternalRendererStatus CjguiPrepareEffectTargets(CJGuiInternalMetalV
             old && [old.contentSignature isEqualToString:signature],old.gpuCompleted,
             old.localForeground && isLocal && old.localPhaseX==phaseX && old.localPhaseY==phaseY,
             phaseX,phaseY,x,y,(unsigned long long)((uint64_t)width*height*(msaa?20u:4u)),
-            (unsigned long long)CjguiEffectLiveTargetBytes(view));
+            (unsigned long long)[view.effectResources liveBytes]);
         node.effectTarget = nil;
         uint64_t pixels = (uint64_t)width * height;
         uint64_t bytes = pixels * (msaa ? 20u : 4u);
-        if (bytes > CjguiEffectTargetByteCapacity || neededBytes > CjguiEffectTargetByteCapacity - bytes)
+        if (!CjguiEffectFitsTargetBudget(neededBytes, bytes))
             return CJGUI_INTERNAL_RENDERER_EFFECT_RESOURCE_BUDGET_EXCEEDED;
         neededBytes += bytes;
         [newIndices addObject:@(index)];
@@ -642,67 +626,35 @@ static CjguiInternalRendererStatus CjguiPrepareEffectTargets(CJGuiInternalMetalV
         [newRects addObject:[NSValue valueWithRect:NSMakeRect(x, y, width, height)]];
         [newLocalFlags addObject:@(isLocal)];
     }
-    if (liveBytes > CjguiEffectTargetByteCapacity ||
-        neededBytes > CjguiEffectTargetByteCapacity - liveBytes)
+    if (!CjguiEffectFitsTargetBudget(liveBytes, neededBytes))
         return CJGUI_INTERNAL_RENDERER_EFFECT_RESOURCE_BUDGET_EXCEEDED;
     for (NSUInteger plan = 0; plan < newIndices.count; plan++) {
         NSRect rect = newRects[plan].rectValue;
-        uint32_t width = (uint32_t)rect.size.width, height = (uint32_t)rect.size.height;
-        MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-            width:width height:height mipmapped:NO];
-        descriptor.storageMode = MTLStorageModePrivate;
-        descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        id<MTLTexture> resolved = [view.device newTextureWithDescriptor:descriptor];
-        if (!resolved) return CJGUI_INTERNAL_RENDERER_EFFECT_RESOURCE_BUDGET_EXCEEDED;
-        id<MTLTexture> multisample = nil;
-        if (msaa) {
-            descriptor.textureType = MTLTextureType2DMultisample;
-            descriptor.sampleCount = 4;
-            descriptor.usage = MTLTextureUsageRenderTarget;
-            multisample = [view.device newTextureWithDescriptor:descriptor];
-            if (!multisample) return CJGUI_INTERNAL_RENDERER_EFFECT_RESOURCE_BUDGET_EXCEEDED;
+        CJGuiInternalComposableSceneNode *node = nodes[newIndices[plan].unsignedIntegerValue];
+        CjguiEffectGroupTargetPlan targetPlan = {
+            .pixelRect = rect, .multisampled = msaa, .localForeground = newLocalFlags[plan].boolValue,
+            .session = view.sessionToken, .node = node.node.nodeId
+        };
+        if (targetPlan.localForeground) {
+            NSRect rootRect = CjguiComposableVisualNodeRect(node);
+            double px = NSMinX(rootRect) * drawableSize.width / MAX(1.0, view.bounds.size.width);
+            double py = NSMinY(rootRect) * drawableSize.height / MAX(1.0, view.bounds.size.height);
+            targetPlan.localPhaseX = px - floor(px);
+            targetPlan.localPhaseY = py - floor(py);
         }
-        CJGuiInternalComposableEffectTarget *target = [[CJGuiInternalComposableEffectTarget alloc] init];
-        target.resolvedTexture = resolved;
-        target.multisampleTexture = multisample;
-        target.contentSignature = newSignatures[plan];
-        target.localForeground = newLocalFlags[plan].boolValue;
-        if(target.localForeground) {
-            NSRect rootRect=CjguiComposableVisualNodeRect(nodes[newIndices[plan].unsignedIntegerValue]);
-            double px=NSMinX(rootRect)*drawableSize.width/MAX(1.0,view.bounds.size.width);
-            double py=NSMinY(rootRect)*drawableSize.height/MAX(1.0,view.bounds.size.height);
-            target.localPhaseX=px-floor(px); target.localPhaseY=py-floor(py);
-        }
-        target.pixelX = (uint32_t)rect.origin.x;
-        target.pixelY = (uint32_t)rect.origin.y;
-        target.pixelWidth = width;
-        target.pixelHeight = height;
-        target.byteCount = (uint64_t)width * height * (msaa ? 20u : 4u);
-        if (getenv("CJGUI_EFFECT_LOCAL_TRACE")) {
-            target.traceIdentity=atomic_fetch_add(&gCjguiEffectTraceGeneration,1)+1;
-            target.traceSession=view.sessionToken;
-            target.traceAllocatedBytes=resolved.allocatedSize+multisample.allocatedSize;
-            fprintf(stderr,"CJGUI_EFFECT_LIFETIME event=allocated target=%llu session=%llu node=%llu logical_bytes=%llu allocated_bytes=%llu mono_ns=%llu\n",
-                (unsigned long long)target.traceIdentity,(unsigned long long)view.sessionToken,
-                (unsigned long long)nodes[newIndices[plan].unsignedIntegerValue].node.nodeId,
-                (unsigned long long)target.byteCount,(unsigned long long)target.traceAllocatedBytes,
-                (unsigned long long)CjguiDiagnosticMonotonicNanoseconds());
-        }
-        target.needsRedraw = YES;
-        [view.effectTargetLedger addObject:target];
-        nodes[newIndices[plan].unsignedIntegerValue].effectTarget = target;
+        CJGuiInternalComposableEffectTarget *target = [view.effectResources newGroupTargetOnDevice:view.device
+            plan:targetPlan signature:newSignatures[plan]];
+        if (!target) return CJGUI_INTERNAL_RENDERER_EFFECT_RESOURCE_BUDGET_EXCEEDED;
+        node.effectTarget = target;
         if (getenv("CJGUI_EFFECT_LOCAL_TRACE")) fprintf(stderr,
             "CJGUI_EFFECT_TARGET event=allocated session=%llu scene=%llu node=%llu local=%d bytes=%llu live_bytes=%llu mono_ns=%llu\n",
             (unsigned long long)view.sessionToken, (unsigned long long)ctx.composableSceneVersion,
             (unsigned long long)nodes[newIndices[plan].unsignedIntegerValue].node.nodeId,
             target.localForeground, (unsigned long long)target.byteCount,
-            (unsigned long long)CjguiEffectLiveTargetBytes(view),
+            (unsigned long long)[view.effectResources liveBytes],
             (unsigned long long)CjguiDiagnosticMonotonicNanoseconds());
-#ifdef CJGUI_INTERNAL_TESTING
-        view.testEffectTargetAllocationCount++;
-#endif
     }
-    (void)CjguiEffectLiveTargetBytes(view);
+    (void)[view.effectResources liveBytes];
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -1034,50 +986,16 @@ typedef struct CjguiEffectCompositeUniform {
 // attachment only via Metal's defined blend unit, not by sampling the bound
 // render target in a fragment shader.
 static id<MTLRenderPipelineState> CjguiEffectPipeline(CJGuiInternalMetalView *view, uint32_t phase) {
-    NSString *key = [NSString stringWithFormat:@"%u-%u", view.composableUsesMultisampling ? 4u : 1u, phase];
-    id<MTLRenderPipelineState> pipeline = view.effectPipelines[key];
-    if (pipeline) return pipeline;
-    NSString *source = @"#include <metal_stdlib>\nusing namespace metal;\n"
-        "struct V { float2 position; float2 scenePoint; float2 uv; };\n"
-        "struct U { float4 maskRect; float4 endpoints; float4 positions; float4 alphas; float opacity; uint maskPresent; uint stopCount; uint reserved; float4 foregroundPixels; float4 backdropPixels; float4 scaleAndBackdrop; float4 clips[4]; float4 clipRadii; float4 clipCount; };\n"
-        "struct O { float4 position [[position]]; float2 point; float2 uv; };\n"
-        "vertex O effect_vertex(uint i [[vertex_id]], const device V *v [[buffer(0)]]) { O o; o.position=float4(v[i].position,0,1); o.point=v[i].scenePoint; o.uv=v[i].uv; return o; }\n"
-        "float roundedDistance(float2 point, float2 origin, float2 size, float radius) { float r=min(max(radius,0.0),min(size.x,size.y)*0.5); float2 q=abs((point-origin)-size*0.5)-(size*0.5-r); return length(max(q,float2(0.0)))+min(max(q.x,q.y),0.0)-r; }\n"
-        "fragment float4 effect_fragment(O in [[stage_in]], constant U &u [[buffer(1)]], texture2d<float> image [[texture(0)]], texture2d<float> backdrop [[texture(1)]]) { constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::nearest); float4 c; if(u.scaleAndBackdrop.z>0.5) { float2 px=in.point*u.scaleAndBackdrop.xy; float4 f=float4(0); if(px.x>=u.foregroundPixels.x&&px.y>=u.foregroundPixels.y&&px.x<u.foregroundPixels.x+u.foregroundPixels.z&&px.y<u.foregroundPixels.y+u.foregroundPixels.w) f=image.sample(s,(px-u.foregroundPixels.xy)/u.foregroundPixels.zw); float4 b=float4(0); if(in.point.x>=u.maskRect.x&&in.point.y>=u.maskRect.y&&in.point.x<u.maskRect.x+u.maskRect.z&&in.point.y<u.maskRect.y+u.maskRect.w&&px.x>=u.backdropPixels.x&&px.y>=u.backdropPixels.y&&px.x<u.backdropPixels.x+u.backdropPixels.z&&px.y<u.backdropPixels.y+u.backdropPixels.w) { bool inside=true; for(uint j=0;j<uint(u.clipCount.x);j++) { if(roundedDistance(in.point,u.clips[j].xy,u.clips[j].zw,u.clipRadii[j])>0.0) { inside=false; break; } } if(inside) b=backdrop.sample(s,(px-u.backdropPixels.xy)/u.backdropPixels.zw); } c=f+(1.0-f.a)*b; } else c=image.sample(s,in.uv); float q=u.opacity; if(u.maskPresent!=0u) { float2 p=in.point; float4 r=u.maskRect; if(p.x<r.x||p.y<r.y||p.x>=r.x+r.z||p.y>=r.y+r.w) q=0.0; else { float2 local=(p-r.xy)/max(r.zw,float2(1e-6)); float2 axis=u.endpoints.zw-u.endpoints.xy; float t=clamp(dot(local-u.endpoints.xy,axis)/dot(axis,axis),0.0,1.0); float a=u.alphas[0]; for(uint i=1u;i<u.stopCount;i++) { if(t<u.positions[i]) { float d=u.positions[i]-u.positions[i-1u]; if(d>0.0) a=mix(u.alphas[i-1u],u.alphas[i],clamp((t-u.positions[i-1u])/d,0.0,1.0)); break; } a=u.alphas[i]; } q*=a; } } return c*q; }\n";
-    NSError *error = nil;
-    id<MTLLibrary> library = [view.device newLibraryWithSource:source options:nil error:&error];
-    if (!library) { NSLog(@"cjgui: effect metal library failed %@", error); return nil; }
-    MTLRenderPipelineDescriptor *descriptor = [[MTLRenderPipelineDescriptor alloc] init];
-    descriptor.vertexFunction = [library newFunctionWithName:@"effect_vertex"];
-    descriptor.fragmentFunction = [library newFunctionWithName:@"effect_fragment"];
-    descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-    descriptor.sampleCount = view.composableUsesMultisampling ? 4 : 1;
-    descriptor.colorAttachments[0].blendingEnabled = YES;
-    descriptor.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
-    descriptor.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
-    if (phase == 0) {
-        descriptor.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
-        descriptor.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-        descriptor.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
-        descriptor.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-    } else if (phase == 1) {
-        descriptor.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorDestinationColor;
-        descriptor.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-        descriptor.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
-        descriptor.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
-    } else {
-        descriptor.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOneMinusDestinationAlpha;
-        descriptor.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
-        descriptor.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
-        descriptor.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-    }
-    pipeline = [view.device newRenderPipelineStateWithDescriptor:descriptor error:&error];
-    if (!pipeline) { NSLog(@"cjgui: effect pipeline failed %@", error); return nil; }
-    view.effectPipelines[key] = pipeline;
+    NSUInteger samples = view.composableUsesMultisampling ? 4 : 1;
 #ifdef CJGUI_INTERNAL_TESTING
-    view.testComposablePipelineBuildCount++;
-#endif
+    BOOL built = NO;
+    id<MTLRenderPipelineState> pipeline = [view.effectResources compositePipelineOnDevice:view.device
+        samples:samples phase:phase didBuild:&built];
+    if (built) view.testComposablePipelineBuildCount++;
     return pipeline;
+#else
+    return [view.effectResources compositePipelineOnDevice:view.device samples:samples phase:phase didBuild:NULL];
+#endif
 }
 
 static BOOL CjguiEncodeEffectGroupComposite(CJGuiInternalMetalView *view, id<MTLRenderCommandEncoder> encoder,
@@ -1196,7 +1114,7 @@ static CjguiInternalRendererStatus CjguiEncodeEffectGroupContents(
             "CJGUI_EFFECT_TARGET event=encoded session=%llu node=%llu local=%d bytes=%llu live_bytes=%llu mono_ns=%llu\n",
             (unsigned long long)view.sessionToken, (unsigned long long)value.nodeId,
             target.localForeground, (unsigned long long)target.byteCount,
-            (unsigned long long)CjguiEffectLiveTargetBytes(view),
+            (unsigned long long)[view.effectResources liveBytes],
             (unsigned long long)CjguiDiagnosticMonotonicNanoseconds());
 #ifdef CJGUI_INTERNAL_TESTING
         view.testEffectContentRedrawCount++;
@@ -1254,26 +1172,6 @@ static NSString *CjguiBackdropSignature(CJGuiInternalMetalView *view, NSUInteger
         index = next;
     }
     return [NSString stringWithFormat:@"%016llx", (unsigned long long)hash];
-}
-
-static BOOL CjguiEnsureBackdropPipelines(CJGuiInternalMetalView *view) {
-    if (view.backdropHorizontalPipeline && view.backdropVerticalPipeline) return YES;
-    NSString *source = @"#include <metal_stdlib>\nusing namespace metal;\n"
-        "kernel void backdrop_horizontal(texture2d<float,access::read> src [[texture(0)]], texture2d<float,access::write> dst [[texture(1)]], constant uint *p [[buffer(0)]], constant float *w [[buffer(1)]], uint2 id [[thread_position_in_grid]]) { if(id.x>=p[2]||id.y>=p[5]) return; int x=int(p[0]+id.x), y=int(p[4]+id.y); float4 c=float4(0); for(int k=-int(p[8]);k<=int(p[8]);k++) c+=src.read(uint2(uint(clamp(x+k,0,int(p[6])-1)),uint(y)))*w[k+int(p[8])]; dst.write(c,id); }\n"
-        "kernel void backdrop_vertical(texture2d<float,access::read> src [[texture(0)]], texture2d<float,access::write> dst [[texture(1)]], constant uint *p [[buffer(0)]], constant float *w [[buffer(1)]], uint2 id [[thread_position_in_grid]]) { if(id.x>=p[2]||id.y>=p[3]) return; int y=int(p[1]+id.y); float4 c=float4(0); for(int k=-int(p[8]);k<=int(p[8]);k++) { int sourceY=clamp(y+k,0,int(p[7])-1)-int(p[4]); c+=src.read(uint2(id.x,uint(sourceY)))*w[k+int(p[8])]; } dst.write(c,id); }\n";
-    NSError *error = nil;
-    id<MTLLibrary> library = [view.device newLibraryWithSource:source options:nil error:&error];
-    if (!library) { NSLog(@"cjgui: backdrop metal library failed %@", error); return NO; }
-    id<MTLFunction> horizontal = [library newFunctionWithName:@"backdrop_horizontal"];
-    id<MTLFunction> vertical = [library newFunctionWithName:@"backdrop_vertical"];
-    if (!horizontal || !vertical) return NO;
-    view.backdropHorizontalPipeline = [view.device newComputePipelineStateWithFunction:horizontal error:&error];
-    view.backdropVerticalPipeline = [view.device newComputePipelineStateWithFunction:vertical error:&error];
-    if (!view.backdropHorizontalPipeline || !view.backdropVerticalPipeline) {
-        NSLog(@"cjgui: backdrop compute pipeline failed %@", error);
-        return NO;
-    }
-    return YES;
 }
 
 static void CjguiBackdropWeights(uint32_t kernelRadius, float sigma, float weights[97]) {
@@ -1356,7 +1254,7 @@ static BOOL CjguiEncodeBackdrop(CJGuiInternalMetalView *view, id<MTLCommandBuffe
     NSString *signature = CjguiBackdropSignature(view, groupIndex, qx, qy, qw, qh, sy, sh,
                                                  value.effectBackdropBlurRadiusPoints,
                                                  sigmaX, sigmaY, haloX, haloY, drawableSize, clearColor);
-    CJGuiInternalComposableEffectTarget *old = view.backdropCache[@(value.nodeId)];
+    CJGuiInternalComposableEffectTarget *old = [view.effectResources cachedBackdrop:value.nodeId];
     if (old && old.gpuCompleted && !old.invalidatedByGpuFailure && !old.needsRedraw &&
         [old.contentSignature isEqualToString:signature]) {
         node.backdropTarget = old;
@@ -1369,11 +1267,10 @@ static BOOL CjguiEncodeBackdrop(CJGuiInternalMetalView *view, id<MTLCommandBuffe
     uint64_t replayBytes = pixels * (view.composableUsesMultisampling ? 20u : 4u);
     uint64_t pingBytes = (uint64_t)qw * sh * 8u;
     uint64_t resultBytes = (uint64_t)qw * qh * 4u;
-    uint64_t liveBytes = CjguiEffectLiveTargetBytes(view);
-    if (liveBytes > CjguiEffectTargetByteCapacity ||
-        replayBytes > CjguiEffectTargetByteCapacity - liveBytes ||
-        pingBytes > CjguiEffectTargetByteCapacity - liveBytes - replayBytes ||
-        resultBytes > CjguiEffectTargetByteCapacity - liveBytes - replayBytes - pingBytes) {
+    uint64_t liveBytes = [view.effectResources liveBytes];
+    if (!CjguiEffectFitsTargetBudget(liveBytes, replayBytes) ||
+        !CjguiEffectFitsTargetBudget(liveBytes + replayBytes, pingBytes) ||
+        !CjguiEffectFitsTargetBudget(liveBytes + replayBytes + pingBytes, resultBytes)) {
         outcome->mode = CJGUI_INTERNAL_BACKDROP_UNBLURRED;
         outcome->reason = CJGUI_INTERNAL_BACKDROP_REASON_RESOURCE_BUDGET;
 #ifdef CJGUI_INTERNAL_TESTING
@@ -1381,7 +1278,7 @@ static BOOL CjguiEncodeBackdrop(CJGuiInternalMetalView *view, id<MTLCommandBuffe
 #endif
         return YES;
     }
-    if (!CjguiEnsureBackdropPipelines(view)) {
+    if (![view.effectResources prepareBackdropPipelinesOnDevice:view.device]) {
         outcome->mode = CJGUI_INTERNAL_BACKDROP_UNBLURRED;
         outcome->reason = CJGUI_INTERNAL_BACKDROP_REASON_PIPELINE_UNAVAILABLE;
 #ifdef CJGUI_INTERNAL_TESTING
@@ -1389,29 +1286,15 @@ static BOOL CjguiEncodeBackdrop(CJGuiInternalMetalView *view, id<MTLCommandBuffe
 #endif
         return YES;
     }
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-        width:(NSUInteger)drawableSize.width height:(NSUInteger)drawableSize.height mipmapped:NO];
-    desc.storageMode = MTLStorageModePrivate;
-    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    id<MTLTexture> replay = [view.device newTextureWithDescriptor:desc];
-    id<MTLTexture> replayMSAA = nil;
-    if (replay && view.composableUsesMultisampling) {
-        desc.textureType = MTLTextureType2DMultisample;
-        desc.sampleCount = 4;
-        desc.usage = MTLTextureUsageRenderTarget;
-        replayMSAA = [view.device newTextureWithDescriptor:desc];
-    }
-    desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
-        width:qw height:sh mipmapped:NO];
-    desc.storageMode = MTLStorageModePrivate;
-    desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-    id<MTLTexture> ping = [view.device newTextureWithDescriptor:desc];
-    desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-        width:qw height:qh mipmapped:NO];
-    desc.storageMode = MTLStorageModePrivate;
-    desc.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
-    id<MTLTexture> blurred = [view.device newTextureWithDescriptor:desc];
-    if (!replay || (view.composableUsesMultisampling && !replayMSAA) || !ping || !blurred) {
+    uint32_t sampleX = qx > haloX ? qx - haloX : 0;
+    CjguiEffectBackdropTargetPlan targetPlan = {
+        .drawableSize = drawableSize, .multisampled = view.composableUsesMultisampling,
+        .pixelRect = NSMakeRect(qx, qy, qw, qh),
+        .sampleRect = NSMakeRect(sampleX, sy, MIN((uint32_t)drawableSize.width, qx + qw + haloX) - sampleX, sh)
+    };
+    CjguiEffectBackdropTargets *targets = [view.effectResources newBackdropTargetsOnDevice:view.device
+        plan:targetPlan signature:signature];
+    if (!targets) {
         outcome->mode = CJGUI_INTERNAL_BACKDROP_UNBLURRED;
         outcome->reason = CJGUI_INTERNAL_BACKDROP_REASON_ALLOCATION_FAILED;
 #ifdef CJGUI_INTERNAL_TESTING
@@ -1419,23 +1302,13 @@ static BOOL CjguiEncodeBackdrop(CJGuiInternalMetalView *view, id<MTLCommandBuffe
 #endif
         return YES;
     }
-    CJGuiInternalComposableEffectTarget *replayOwner = [[CJGuiInternalComposableEffectTarget alloc] init];
-    replayOwner.resolvedTexture = replay; replayOwner.multisampleTexture = replayMSAA;
-    replayOwner.byteCount = replayBytes;
-    CJGuiInternalComposableEffectTarget *pingOwner = [[CJGuiInternalComposableEffectTarget alloc] init];
-    pingOwner.resolvedTexture = ping; pingOwner.byteCount = pingBytes;
-    CJGuiInternalComposableEffectTarget *result = [[CJGuiInternalComposableEffectTarget alloc] init];
-    result.resolvedTexture = blurred; result.byteCount = resultBytes;
-    result.pixelX = qx; result.pixelY = qy; result.pixelWidth = qw; result.pixelHeight = qh;
-    result.samplePixelX = qx > haloX ? qx - haloX : 0;
-    result.samplePixelY = sy;
-    result.samplePixelWidth = MIN((uint32_t)drawableSize.width, qx + qw + haloX) - result.samplePixelX;
-    result.samplePixelHeight = sh;
-    result.contentSignature = signature; result.needsRedraw = YES;
-    [view.effectTargetLedger addObject:replayOwner];
-    [view.effectTargetLedger addObject:pingOwner];
-    [view.effectTargetLedger addObject:result];
-    [scratch addObject:replayOwner]; [scratch addObject:pingOwner];
+    CJGuiInternalComposableEffectTarget *result = targets.result;
+    id<MTLTexture> replay = targets.replay.resolvedTexture;
+    id<MTLTexture> replayMSAA = targets.replay.multisampleTexture;
+    id<MTLTexture> ping = targets.ping.resolvedTexture;
+    id<MTLTexture> blurred = result.resolvedTexture;
+    [scratch addObject:targets.replay];
+    [scratch addObject:targets.ping];
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = replayMSAA ?: replay;
     pass.colorAttachments[0].resolveTexture = replayMSAA ? replay : nil;
@@ -1457,7 +1330,7 @@ static BOOL CjguiEncodeBackdrop(CJGuiInternalMetalView *view, id<MTLCommandBuffe
     CjguiBackdropWeights(haloX, sigmaX, weights);
     id<MTLComputeCommandEncoder> compute = [commandBuffer computeCommandEncoder];
     if (!compute) return NO;
-    [compute setComputePipelineState:view.backdropHorizontalPipeline];
+    [compute setComputePipelineState:view.effectResources.horizontalPipeline];
     [compute setTexture:replay atIndex:0]; [compute setTexture:ping atIndex:1];
     [compute setBytes:params length:sizeof(params) atIndex:0];
     [compute setBytes:weights length:(2 * haloX + 1) * sizeof(float) atIndex:1];
@@ -1470,7 +1343,7 @@ static BOOL CjguiEncodeBackdrop(CJGuiInternalMetalView *view, id<MTLCommandBuffe
     CjguiBackdropWeights(haloY, sigmaY, weights);
     compute = [commandBuffer computeCommandEncoder];
     if (!compute) return NO;
-    [compute setComputePipelineState:view.backdropVerticalPipeline];
+    [compute setComputePipelineState:view.effectResources.verticalPipeline];
     [compute setTexture:ping atIndex:0]; [compute setTexture:blurred atIndex:1];
     [compute setBytes:params length:sizeof(params) atIndex:0];
     [compute setBytes:weights length:(2 * haloY + 1) * sizeof(float) atIndex:1];
@@ -1481,7 +1354,7 @@ static BOOL CjguiEncodeBackdrop(CJGuiInternalMetalView *view, id<MTLCommandBuffe
 #endif
     node.backdropTarget = result;
     [written addObject:result];
-    (void)CjguiEffectLiveTargetBytes(view);
+    (void)[view.effectResources liveBytes];
     return YES;
 }
 
@@ -1494,9 +1367,7 @@ static void CjguiPublishAcceptedEffectCache(CJGuiInternalMetalView *view) {
         if (node.node.effectBackdropBlurRadiusPoints > 0 && node.backdropTarget)
             backdrops[@(node.node.nodeId)] = node.backdropTarget;
     }
-    view.effectGroupCache = accepted;
-    view.backdropCache = backdrops;
-    (void)CjguiEffectLiveTargetBytes(view);
+    [view.effectResources publishGroups:accepted backdrops:backdrops];
 }
 
 static void CjguiReleaseFailedCandidateEffectTargets(CJGuiInternalSession *ctx) {
@@ -1510,7 +1381,7 @@ static void CjguiReleaseFailedCandidateEffectTargets(CJGuiInternalSession *ctx) 
             node.backdropTarget = nil;
         }
     }
-    (void)CjguiEffectLiveTargetBytes(ctx.view);
+    (void)[ctx.view.effectResources liveBytes];
 }
 
 static NSRect CjguiComposableRect(CJGuiInternalComposableSceneNode *node, NSView *view) {

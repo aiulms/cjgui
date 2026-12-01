@@ -1,203 +1,46 @@
-// Accepted accessibility graph publication, routing and notifications.
+// Bridge AppKit accessibility intents to the live scene, text input and FIFO.
+// Provider identity, projection, scroll adapters and notifications have their
+// own AppKit owner. They cannot install a new focus or write the editor.
 
 - (NSArray<CJGuiInternalComposableAccessibilityAction *> *)accessibilityActions {
     return self.accessibilityProjection.actions;
 }
-- (NSDictionary<NSString *, CJGuiInternalComposableAccessibilityAction *> *)accessibilityActionsByIdentity {
-    return self.accessibilityProjection.actionsByIdentity;
-}
 - (NSArray<CJGuiInternalComposableAccessibilityAction *> *)accessibilityRoots {
     return self.accessibilityProjection.roots;
 }
+- (NSArray<id<CjguiMacAccessibilityNode>> *)accessibilityAcceptedNodes {
+    return self.nodes;
+}
+- (BOOL)accessibilityProviderIsCurrent:(id)provider identityKey:(NSString *)identityKey {
+    return [self.accessibilityProjection containsProvider:provider identityKey:identityKey];
+}
+- (CjguiMacAccessibilityProjection *)ensureAccessibilityProjection {
+    // A plain NSView initializer can precede session attachment.
+    if (!self.accessibilityProjection) {
+        self.accessibilityProjection = [[CjguiMacAccessibilityProjection alloc] initWithHost:self];
+    }
+    return self.accessibilityProjection;
+}
+- (void)reconcileAccessibilityActions { [[self ensureAccessibilityProjection] reconcile]; }
 
 - (NSAccessibilityRole)accessibilityRole { return NSAccessibilityGroupRole; }
 - (NSString *)accessibilityLabel { return @"CJGUI composable scene"; }
 - (NSArray<id> *)accessibilityChildren { return self.accessibilityRoots; }
-// A client asking the application "what is focused" must receive the node the platform text adapter
-// actually owns. Node-level focus already proves the real adapter (`accessibilityNodeIsFocused:` ->
-// `CjguiInputProxyIsFirstResponder(self)`); answering the window instead was the only reason the
-// ordinary-input gate read as "the text adapter did not take real keyboard focus".
-- (id)accessibilityFocusedUIElement {
-    for (CJGuiInternalComposableAccessibilityAction *action in self.accessibilityActions) {
-        if (action.accessibilityFocused) return action;
-    }
-    return self;
+// AppKit's focused element follows the actual native responder.
+- (id)accessibilityFocusedUIElement { return [self.accessibilityProjection focusedElement] ?: self; }
+
+- (NSRange)accessibilityNativeSelectedRange { return self.inputProxy.selectedRange; }
+- (NSRect)accessibilityLocalRectForNode:(id<CjguiMacAccessibilityNode>)node {
+    return CjguiComposableRect((CJGuiInternalComposableSceneNode *)node, self);
 }
-- (void)reconcileAccessibilityActions {
-    // A plain NSView initializer can precede a session attachment. Publish
-    // the first accepted graph even when no AppKit input host was constructed.
-    if (!self.accessibilityProjection) self.accessibilityProjection = [CjguiMacAccessibilityProjection new];
-    // One accepted projection owns one bounded AX graph. The map is per
-    // window/overlay, so a wrapper cannot cross windows. Its binding key
-    // includes the Cangjie operation target; a rebind retires the old object
-    // even if nodeId/resourceId/kind happen to remain equal.
-    NSMutableDictionary<NSString *, CJGuiInternalComposableAccessibilityAction *> *nextByKey =
-        [NSMutableDictionary dictionary];
-    NSMutableArray<CJGuiInternalComposableAccessibilityAction *> *next = [NSMutableArray array];
-    NSMutableArray<CJGuiInternalComposableAccessibilityAction *> *roots = [NSMutableArray array];
-    NSMutableArray<NSNumber *> *ends = [NSMutableArray array];
-    NSMutableArray<id> *ancestors = [NSMutableArray array];
-    NSMutableDictionary<NSString *, CJGuiInternalComposableAccessibilityAction *> *rows = [NSMutableDictionary dictionary];
-    NSMutableArray<CJGuiInternalComposableAccessibilityAction *> *valueChanges = [NSMutableArray array];
-    BOOL structureChanged = self.accessibilityActions.count == 0 && self.nodes.count > 0;
-    NSUInteger index = 0;
-    for (CJGuiInternalComposableSceneNode *node in self.nodes) {
-        while (ends.count > 0 && index >= ends.lastObject.unsignedIntegerValue) {
-            [ends removeLastObject]; [ancestors removeLastObject];
-        }
-        CJGuiInternalComposableAccessibilityAction *parent = nil;
-        if (ancestors.count > 0 && ancestors.lastObject != [NSNull null]) parent = ancestors.lastObject;
-        BOOL visible = node.node.width > 0 && node.node.height > 0 &&
-            node.node.clipWidth > 0 && node.node.clipHeight > 0;
-        if (visible && CjguiComposableNodeIsAccessibilityElement(node)) {
-            NSString *binding = node.semanticBindingKey.length > 0 ? node.semanticBindingKey : (node.semanticId ?: @"");
-            NSString *key = [NSString stringWithFormat:@"%llu/%lld/%u/%lld/%lu:%@",
-                (unsigned long long)node.node.nodeId, (long long)node.node.resourceId,
-                node.node.nodeKind, (long long)node.node.semanticIncarnation,
-                (unsigned long)binding.length, binding];
-            // Duplicate identities in one malformed projection must not alias
-            // one mutable AX object. The second remains a separate ephemeral
-            // element and cannot retarget an earlier reference.
-            if (nextByKey[key]) key = [key stringByAppendingFormat:@"#%lu", (unsigned long)index];
-            CJGuiInternalComposableAccessibilityAction *action = self.accessibilityActionsByIdentity[key];
-            Class actionClass = [CJGuiInternalComposableAccessibilityAction class];
-            if (node.node.semanticRole == 5) {
-                actionClass = [CJGuiInternalComposableAccessibilityRowAction class];
-            } else if (node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SCROLL_AREA ||
-                       node.node.semanticRole == 3) {
-                actionClass = [CJGuiInternalComposableAccessibilityScrollAreaView class];
-            } else if (CjguiComposableNodeIsTextInput(node.node.nodeKind)) {
-                actionClass = [CJGuiInternalComposableAccessibilityTextAction class];
-            }
-            // The cache key excludes semanticRole: a stable node identity may
-            // change role, and the optional AX getters are class capabilities.
-            if (action && ![action isMemberOfClass:actionClass]) {
-                structureChanged = YES;
-                action = nil;
-            }
-            if (!action) {
-                action = [[actionClass alloc] initWithOverlay:self node:node];
-                structureChanged = YES;
-            } else {
-                CjguiInternalRendererComposableNode prior = action.node.node;
-                CjguiInternalRendererComposableNode current = node.node;
-                if (prior.x != current.x || prior.y != current.y || prior.width != current.width ||
-                    prior.height != current.height || prior.clipX != current.clipX || prior.clipY != current.clipY ||
-                    prior.clipWidth != current.clipWidth || prior.clipHeight != current.clipHeight ||
-                    prior.semanticRole != current.semanticRole ||
-                    !CjguiAccessibilitySameText(action.node.semanticRowKey, node.semanticRowKey) ||
-                    !CjguiAccessibilitySameText(action.node.semanticParentRowKey, node.semanticParentRowKey)) {
-                    structureChanged = YES;
-                }
-                if (!CjguiAccessibilitySameText(action.node.value, node.value) ||
-                    !CjguiAccessibilitySameText(action.node.label, node.label) ||
-                    !CjguiAccessibilitySameText(action.node.semanticLabel, node.semanticLabel) ||
-                    !CjguiAccessibilitySameText(action.node.semanticHelp, node.semanticHelp) ||
-                    prior.semanticState != current.semanticState || prior.semanticLevel != current.semanticLevel ||
-                    prior.tabSelected != current.tabSelected || prior.isReadOnly != current.isReadOnly ||
-                    prior.pointerControlMinimum != current.pointerControlMinimum ||
-                    prior.pointerControlMaximum != current.pointerControlMaximum ||
-                    prior.scrollProjectionPresent != current.scrollProjectionPresent ||
-                    prior.scrollRangePresent != current.scrollRangePresent ||
-                    prior.scrollOffset != current.scrollOffset ||
-                    prior.scrollMinimum != current.scrollMinimum ||
-                    prior.scrollMaximum != current.scrollMaximum ||
-                    prior.scrollContentExtent != current.scrollContentExtent ||
-                    prior.scrollViewportExtent != current.scrollViewportExtent ||
-                    prior.isInteractive != current.isInteractive) {
-                    [valueChanges addObject:action];
-                }
-            }
-            action.identityKey = key;
-            action.node = node;
-            [action.semanticChildren removeAllObjects];
-            // Tree row parent keys are logical, not layout indices. Missing
-            // virtual ancestors remain under the outline until revealed.
-            if (node.node.semanticRole == 5 && node.semanticParentRowKey.length > 0) {
-                CJGuiInternalComposableAccessibilityAction *outline = nil;
-                for (NSInteger depth = (NSInteger)ancestors.count - 1; depth >= 0; depth--) {
-                    id candidate = ancestors[(NSUInteger)depth];
-                    if (candidate != [NSNull null] &&
-                        ((CJGuiInternalComposableAccessibilityAction *)candidate).node.node.semanticRole == 4) {
-                        outline = candidate; break;
-                    }
-                }
-                if (outline) {
-                    NSString *parentKey = [NSString stringWithFormat:@"%@/%@", outline.identityKey, node.semanticParentRowKey];
-                    parent = rows[parentKey] ?: outline;
-                }
-            }
-            if (node.node.semanticRole == 5 && node.semanticRowKey.length > 0) {
-                CJGuiInternalComposableAccessibilityAction *outline = nil;
-                for (NSInteger depth = (NSInteger)ancestors.count - 1; depth >= 0; depth--) {
-                    id candidate = ancestors[(NSUInteger)depth];
-                    if (candidate != [NSNull null] &&
-                        ((CJGuiInternalComposableAccessibilityAction *)candidate).node.node.semanticRole == 4) {
-                        outline = candidate; break;
-                    }
-                }
-                if (outline) rows[[NSString stringWithFormat:@"%@/%@", outline.identityKey, node.semanticRowKey]] = action;
-            }
-            if (action.semanticParent != parent) structureChanged = YES;
-            action.semanticParent = parent;
-            if (parent) [parent.semanticChildren addObject:action]; else [roots addObject:action];
-            nextByKey[key] = action;
-            [next addObject:action];
-        }
-        NSUInteger subtree = node.node.effectGroupSubtreeCount;
-        if (subtree > 1 && subtree <= self.nodes.count - index) {
-            [ends addObject:@(index + subtree)];
-            [ancestors addObject:next.count > 0 && next.lastObject.node == node ? next.lastObject :
-                (parent ?: (id)[NSNull null])];
-        }
-        index++;
-    }
-    if (next.count != self.accessibilityActions.count) structureChanged = YES;
-    if (!structureChanged) {
-        for (NSUInteger i = 0; i < next.count; i++) {
-            if (next[i] != self.accessibilityActions[i]) { structureChanged = YES; break; }
-        }
-    }
-    for (CJGuiInternalComposableAccessibilityAction *old in self.accessibilityActions) {
-        if (nextByKey[old.identityKey] != old) {
-            if ([old isKindOfClass:[CJGuiInternalComposableAccessibilityScrollAreaView class]]) {
-                [(CJGuiInternalComposableAccessibilityScrollAreaView *)old cancelScrollGesture];
-                [(CJGuiInternalComposableAccessibilityScrollAreaView *)old removeFromSuperview];
-            }
-            old.node = nil;
-            old.semanticParent = nil;
-            [old.semanticChildren removeAllObjects];
-        }
-    }
-    [self.accessibilityProjection publishActions:next byIdentity:nextByKey roots:roots];
-    // The scroll proxy exists only as the platform scroll surface for an
-    // accepted viewport; mouse input and drawing stay with the overlay.
-    for (id action in next) {
-        if (![action isKindOfClass:[CJGuiInternalComposableAccessibilityScrollAreaView class]]) continue;
-        CJGuiInternalComposableAccessibilityScrollAreaView *area =
-            (CJGuiInternalComposableAccessibilityScrollAreaView *)action;
-        if (area.superview != self) {
-            [self addSubview:area positioned:NSWindowBelow relativeTo:nil];
-        }
-        [area syncAcceptedScrollFacts];
-    }
-    if (structureChanged) {
-        NSAccessibilityPostNotification(self, NSAccessibilityLayoutChangedNotification);
-#ifdef CJGUI_INTERNAL_TESTING
-        self.session.testComposableAccessibilityNotificationCount += 1;
-#endif
-    }
-    for (CJGuiInternalComposableAccessibilityAction *action in valueChanges) {
-        NSAccessibilityPostNotification(action, NSAccessibilityValueChangedNotification);
-        if ([action isKindOfClass:[CJGuiInternalComposableAccessibilityScrollAreaView class]]) {
-            [(CJGuiInternalComposableAccessibilityScrollAreaView *)action notifyScrollValueChanged];
-        }
-#ifdef CJGUI_INTERNAL_TESTING
-        self.session.testComposableAccessibilityNotificationCount += 1;
-#endif
-    }
+- (NSRect)accessibilityLocalClipForNode:(id<CjguiMacAccessibilityNode>)node {
+    return CjguiComposableClipBounds((CJGuiInternalComposableSceneNode *)node);
 }
-- (CJGuiInternalComposableSceneNode *)accessibilityLiveNodeForNode:(CJGuiInternalComposableSceneNode *)node {
+- (void)accessibilityFocusNode:(id<CjguiMacAccessibilityNode>)node {
+    [self focusNode:(CJGuiInternalComposableSceneNode *)node enqueue:YES];
+}
+
+- (id<CjguiMacAccessibilityNode>)accessibilityLiveNodeForNode:(id<CjguiMacAccessibilityNode>)node {
     if (!node) return nil;
     for (CJGuiInternalComposableSceneNode *candidate in self.nodes) {
         if (candidate.node.nodeId == node.node.nodeId && candidate.node.resourceId == node.node.resourceId &&
@@ -209,14 +52,16 @@
     }
     return nil;
 }
-- (BOOL)accessibilityNodeIsInCurrentScope:(CJGuiInternalComposableSceneNode *)node {
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+- (BOOL)accessibilityNodeIsInCurrentScope:(id<CjguiMacAccessibilityNode>)node {
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     if (!live) return NO;
     CJGuiInternalComposableSceneNode *active = [self activeFocusableNode];
     return !active || active.node.inputScope == 0 || live.node.inputScope == active.node.inputScope;
 }
-- (BOOL)accessibilityNodeIsActionable:(CJGuiInternalComposableSceneNode *)node {
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+- (BOOL)accessibilityNodeIsActionable:(id<CjguiMacAccessibilityNode>)node {
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     // A disabled accepted node (semanticState bit 8) is not actionable: it must
     // neither advertise nor perform a write action, matching the owner refusal
     // and the enabled projection. Read-only text stays non-actionable here as
@@ -239,8 +84,9 @@
     // operate a covered base-layer control.
     return [self accessibilityNodeIsInCurrentScope:live];
 }
-- (BOOL)accessibilityNodeIsFocused:(CJGuiInternalComposableSceneNode *)node {
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+- (BOOL)accessibilityNodeIsFocused:(id<CjguiMacAccessibilityNode>)node {
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     if (!live) return NO;
     BOOL isActive = live.node.nodeId == self.activeNodeId && live.node.resourceId == self.activeNodeResourceId &&
         live.node.nodeKind == self.activeNodeKind && live.node.projectionVersion == self.activeProjectionVersion;
@@ -254,19 +100,21 @@
         CjguiInstalledRangeBasisMatchesActual(self.session, self)) return YES;
     return self.window.firstResponder == self;
 }
-- (NSString *)accessibilityCurrentTextForNode:(CJGuiInternalComposableSceneNode *)node {
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+- (NSString *)accessibilityCurrentTextForNode:(id<CjguiMacAccessibilityNode>)node {
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     if (!live) return @"";
     if ([self accessibilityNodeIsFocused:live]) return self.inputProxy.string ?: @"";
     return live.value ?: @"";
 }
-- (BOOL)accessibilityPerformPressForNode:(CJGuiInternalComposableSceneNode *)node {
+- (BOOL)accessibilityPerformPressForNode:(id<CjguiMacAccessibilityNode>)node {
     if (getenv("CJGUI_AX_TRACE")) {
         fprintf(stderr, "CJGUI_AX_TRACE action=press arrival requested=%s\n",
             node.semanticId.UTF8String ?: "");
     }
     if (self.session.physicalProducerDepth) self.session.physicalProducerContaminated=YES;
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     if (!live || ![self accessibilityNodeIsActionable:live]) {
         if (getenv("CJGUI_AX_TRACE")) {
             fprintf(stderr, "CJGUI_AX_TRACE action=press rejected requested=%s live=%s\n",
@@ -347,8 +195,9 @@
     return queued;
     } @finally { if (ownsInputTrace) CjguiInputTraceLeave(previousInputTrace); }
 }
-- (BOOL)accessibilityAdjustSliderForNode:(CJGuiInternalComposableSceneNode *)node increment:(BOOL)increment {
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+- (BOOL)accessibilityAdjustSliderForNode:(id<CjguiMacAccessibilityNode>)node increment:(BOOL)increment {
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     if (!live || live.node.nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_SLIDER ||
         ![self accessibilityNodeIsActionable:live]) return NO;
     // Same accepted identity, scope and FIFO as a keyboard arrow. Only the
@@ -358,15 +207,17 @@
         CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_NAVIGATE,
         live.index, increment ? @"right" : @"left", NSMakeRange(0, 0));
 }
-- (BOOL)accessibilityScrollNodeIsAdmitted:(CJGuiInternalComposableSceneNode *)node {
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+- (BOOL)accessibilityScrollNodeIsAdmitted:(id<CjguiMacAccessibilityNode>)node {
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     return self.session && !self.session.destroyed && live && live.node.isInteractive != 0 &&
         live.node.scrollProjectionPresent != 0 && live.node.scrollRangePresent != 0 &&
         live.node.scrollMaximum > live.node.scrollMinimum &&
         [self accessibilityNodeIsInCurrentScope:live];
 }
-- (BOOL)accessibilityEnqueueScrollDelta:(double)delta forNode:(CJGuiInternalComposableSceneNode *)node {
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+- (BOOL)accessibilityEnqueueScrollDelta:(double)delta forNode:(id<CjguiMacAccessibilityNode>)node {
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     if (![self accessibilityScrollNodeIsAdmitted:live] || !isfinite(delta) || delta == 0) return NO;
     if (delta > 1000000) delta = 1000000;
     if (delta < -1000000) delta = -1000000;
@@ -374,11 +225,12 @@
     return CjguiEnqueueComposableInteraction(self.session,
         CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_SCROLL, live.index, payload, NSMakeRange(0, 0));
 }
-- (BOOL)accessibilityScrollNodeByPage:(CJGuiInternalComposableSceneNode *)node direction:(NSInteger)direction {
+- (BOOL)accessibilityScrollNodeByPage:(id<CjguiMacAccessibilityNode>)node direction:(NSInteger)direction {
     return [self accessibilityScrollNode:node direction:direction page:YES];
 }
-- (BOOL)accessibilityScrollNode:(CJGuiInternalComposableSceneNode *)node direction:(NSInteger)direction page:(BOOL)page {
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+- (BOOL)accessibilityScrollNode:(id<CjguiMacAccessibilityNode>)node direction:(NSInteger)direction page:(BOOL)page {
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     if (![self accessibilityScrollNodeIsAdmitted:live]) return NO;
     int64_t step = page ? (live.node.scrollViewportExtent > 0 ? live.node.scrollViewportExtent : 40) : 40;
     int64_t current = live.node.scrollOffset;
@@ -390,8 +242,9 @@
     // (larger offset) enters the same precise-wheel FIFO as a negative delta.
     return [self accessibilityEnqueueScrollDelta:current - target forNode:live];
 }
-- (BOOL)accessibilitySetScrollBarFraction:(id)fraction forNode:(CJGuiInternalComposableSceneNode *)node {
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+- (BOOL)accessibilitySetScrollBarFraction:(id)fraction forNode:(id<CjguiMacAccessibilityNode>)node {
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     if (![self accessibilityScrollNodeIsAdmitted:live]) return NO;
     double value = 0.0;
     if ([fraction isKindOfClass:[NSNumber class]]) value = [fraction doubleValue];
@@ -419,9 +272,10 @@ static void CjguiAxTraceSetValue(NSString *semanticId, const char *reason) {
             semanticId.UTF8String ?: "");
     }
 }
-- (void)accessibilitySetValue:(id)value forNode:(CJGuiInternalComposableSceneNode *)node {
+- (void)accessibilitySetValue:(id)value forNode:(id<CjguiMacAccessibilityNode>)node {
     CjguiAxTraceSetValue(node.semanticId, "arrival");
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     if (!live || ![self accessibilityNodeIsActionable:live]) {
         CjguiAxTraceSetValue(node.semanticId, "rejected_not_actionable");
         return;
@@ -469,8 +323,9 @@ static void CjguiAxTraceSetValue(NSString *semanticId, const char *reason) {
         CjguiAxTraceSetValue(live.semanticId, "rejected_kind_or_value");
     }
 }
-- (void)accessibilitySetSelectedTextRange:(NSRange)range forNode:(CJGuiInternalComposableSceneNode *)node {
-    CJGuiInternalComposableSceneNode *live = [self accessibilityLiveNodeForNode:node];
+- (void)accessibilitySetSelectedTextRange:(NSRange)range forNode:(id<CjguiMacAccessibilityNode>)node {
+    CJGuiInternalComposableSceneNode *live =
+        (CJGuiInternalComposableSceneNode *)[self accessibilityLiveNodeForNode:node];
     if (!live || !CjguiComposableNodeIsTextInput(live.node.nodeKind) || live.node.isInteractive == 0 ||
         ![self accessibilityNodeIsInCurrentScope:live]) return;
     [self focusNode:live enqueue:NO];
@@ -481,37 +336,19 @@ static void CjguiAxTraceSetValue(NSString *semanticId, const char *reason) {
     [self postAccessibilitySelectionChangedForNode:live];
 }
 - (CJGuiInternalComposableAccessibilityAction *)accessibilityActionForNode:(CJGuiInternalComposableSceneNode *)node {
-    for (CJGuiInternalComposableAccessibilityAction *action in self.accessibilityActions) {
-        if ([self accessibilityLiveNodeForNode:action.node] == node) return action;
-    }
-    return nil;
+    return [self.accessibilityProjection actionForNode:node];
 }
 - (void)postAccessibilityValueChangedForNode:(CJGuiInternalComposableSceneNode *)node {
-    CJGuiInternalComposableAccessibilityAction *action = [self accessibilityActionForNode:node];
-    if (action) {
-        NSAccessibilityPostNotification(action, NSAccessibilityValueChangedNotification);
-        if ([action isKindOfClass:[CJGuiInternalComposableAccessibilityScrollAreaView class]]) {
-            [(CJGuiInternalComposableAccessibilityScrollAreaView *)action notifyScrollValueChanged];
-        }
-#ifdef CJGUI_INTERNAL_TESTING
-        self.session.testComposableAccessibilityNotificationCount += 1;
-#endif
-    }
+    [self.accessibilityProjection postValueChangedForNode:node];
 }
 - (void)postAccessibilitySelectionChangedForNode:(CJGuiInternalComposableSceneNode *)node {
-    CJGuiInternalComposableAccessibilityAction *action = [self accessibilityActionForNode:node];
-    if (action) {
-        NSAccessibilityPostNotification(action, NSAccessibilitySelectedTextChangedNotification);
-#ifdef CJGUI_INTERNAL_TESTING
-        self.session.testComposableAccessibilityNotificationCount += 1;
-#endif
-    }
+    [self.accessibilityProjection postSelectionChangedForNode:node];
 }
 - (void)postAccessibilityFocusChangedForNode:(CJGuiInternalComposableSceneNode *)node {
-    CJGuiInternalComposableAccessibilityAction *action = [self accessibilityActionForNode:node];
-    if (action) NSAccessibilityPostNotification(action, NSAccessibilityFocusedUIElementChangedNotification);
-    else NSAccessibilityPostNotification(self, NSAccessibilityFocusedUIElementChangedNotification);
-#ifdef CJGUI_INTERNAL_TESTING
-    self.session.testComposableAccessibilityNotificationCount += 1;
-#endif
+    [[self ensureAccessibilityProjection] postFocusChangedForNode:node];
 }
+#ifdef CJGUI_INTERNAL_TESTING
+- (void)recordAccessibilityNotification {
+    self.session.testComposableAccessibilityNotificationCount += 1;
+}
+#endif

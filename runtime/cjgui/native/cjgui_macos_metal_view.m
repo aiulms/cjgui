@@ -1,4 +1,5 @@
 #import "cjgui_macos_metal_view.h"
+#import "cjgui_macos_effect_resources.h"
 #import "cjgui_macos_owner_trace.h"
 
 #include <math.h>
@@ -27,10 +28,7 @@
     self.wantsLayer = YES;
     self.device = device;
     self.commandQueue = commandQueue;
-    self.effectGroupCache = [NSMutableDictionary dictionary];
-    self.backdropCache = [NSMutableDictionary dictionary];
-    self.effectTargetLedger = [NSHashTable weakObjectsHashTable];
-    self.effectPipelines = [NSMutableDictionary dictionary];
+    _effectResources = [[CjguiEffectResources alloc] init];
 
     self.metalLayer = [CAMetalLayer layer];
     if (!self.metalLayer) {
@@ -170,10 +168,9 @@
     self.composableMultisampleTexture = nil;
     self.composableUsesMultisampling = NO;
     CjguiTraceDestroyCallee(self.sessionToken,self.coordinateSessionGeneration,34);
-    [self.effectGroupCache removeAllObjects];
-    [self.backdropCache removeAllObjects];
+    [self.effectResources clearAcceptedTargets];
     CjguiTraceDestroyCallee(self.sessionToken,self.coordinateSessionGeneration,35);
-    self.effectPipelines = nil;
+    [self.effectResources invalidateCompositePipelines];
     CjguiTraceDestroyCallee(self.sessionToken,self.coordinateSessionGeneration,36);
 }
 

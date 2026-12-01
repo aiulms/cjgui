@@ -903,10 +903,10 @@ cjgui_internal_renderer_test_composable_effect_stats(uint64_t session,
     if (!ctx || !ctx.view || ctx.destroyed)
         return ctx ? CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED : CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
     CJGuiInternalMetalView *view = ctx.view;
-    outStats->targetAllocations = view.testEffectTargetAllocationCount;
-    outStats->targetReuses = view.testEffectTargetReuseCount;
-    outStats->targetCurrentBytes = CjguiEffectLiveTargetBytes(view);
-    outStats->targetPeakBytes = view.testEffectTargetPeakBytes;
+    outStats->targetAllocations = view.effectResources.targetAllocations;
+    outStats->targetReuses = view.effectResources.targetReuses;
+    outStats->targetCurrentBytes = [view.effectResources liveBytes];
+    outStats->targetPeakBytes = view.effectResources.targetPeakBytes;
     outStats->contentRedraws = view.testEffectContentRedrawCount;
     outStats->offscreenPasses = view.testEffectPassCount;
     outStats->compositeDraws = view.testEffectCompositeDrawCount;
@@ -1093,8 +1093,8 @@ cjgui_internal_renderer_test_composable_vector_submission_stats(uint64_t session
     *outBufferUploadBytes = ctx.view.testComposableVectorBufferUploadBytes;
     uint64_t residentBytes = 0;
     for (CJGuiInternalComposableSceneNode *node in ctx.view.composableNodes) {
-        if (!node.vectorPreparedVertexBuffer || node.vectorPreparedVertexBytes == 0) continue;
-        uint64_t bytes = node.vectorPreparedVertexBytes;
+        uint64_t bytes = node.vectorAsset.vertexByteCount;
+        if (bytes == 0) continue;
         residentBytes = bytes > UINT64_MAX - residentBytes ? UINT64_MAX : residentBytes + bytes;
     }
     *outResidentBytes = residentBytes;

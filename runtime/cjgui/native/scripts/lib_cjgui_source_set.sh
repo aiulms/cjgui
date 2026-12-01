@@ -186,6 +186,7 @@ cjgui_macos_renderer_inputs() {
       cjgui_macos_frame_cadence.m
       cjgui_macos_session_snapshots.m
       cjgui_macos_frame_pipelines.m
+      cjgui_macos_effect_resources.m
       cjgui_macos_interaction_queue.m
       cjgui_macos_selection_transfer_ledger.m
       cjgui_macos_drawable_owner.m
@@ -216,6 +217,7 @@ cjgui_macos_renderer_inputs() {
       cjgui_macos_frame_cadence.h
       cjgui_macos_session_snapshots.h
       cjgui_macos_frame_pipelines.h
+      cjgui_macos_effect_resources.h
       cjgui_macos_interaction_queue.h
       cjgui_macos_selection_transfer_ledger.h
       cjgui_macos_drawable_owner.h

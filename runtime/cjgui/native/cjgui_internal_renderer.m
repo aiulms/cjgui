@@ -7,10 +7,17 @@
 //
 // INTERNAL / UNSTABLE. Not a public C ABI.
 
+#if !defined(CJGUI_MACOS_SEPARATE_NATIVE_MODULES) && __INCLUDE_LEVEL__ > 0
+// Some existing white-box fixtures include this implementation while
+// deliberately keeping the production feature flags.
+#define CJGUI_MACOS_DIRECT_RENDERER_FIXTURE 1
+#endif
+
 #import "cjgui_internal_renderer.h"
 #import "cjgui_async_multiline_measure.h"
 #import "cjgui_macos_native_private.h"
 #import "cjgui_macos_image_domain.h"
+#import "cjgui_macos_accessibility_state.h"
 #import "cjgui_macos_text_tiles.h"
 #import "cjgui_macos_textkit_layout.h"
 #import "cjgui_macos_text_work.h"
@@ -115,19 +122,6 @@ CJGUI_MACOS_NATIVE_PRIVATE void CjguiBumpCoordinateLifetimeForIdentity(uint64_t 
 static void CjguiBumpCoordinateLifetimeForSession(CJGuiInternalSession *session);
 CJGUI_MACOS_NATIVE_PRIVATE void CjguiInvalidateCoordinateLifetimeForIdentity(uint64_t sessionToken,uint64_t sessionGeneration);
 
-// This is an operator-controlled diagnostic only. It deliberately logs before
-// destination filtering so a failed cross-window drag can distinguish "AppKit
-// never dispatched to this view" from a type/hit/identity rejection without
-// changing any drag, FIFO or owner behavior.
-static BOOL CjguiDataTransferTraceEnabled(void) {
-    static int enabled = -1;
-    if (enabled < 0) {
-        const char *value = getenv("CJGUI_DATA_TRANSFER_TRACE");
-        enabled = value && strcmp(value, "1") == 0 ? 1 : 0;
-    }
-    return enabled != 0;
-}
-
 // The caretaker clock is required by the normal renderer. Keep it separate
 // from the TESTING-only interval probes below, whose production call sites
 // deliberately compile to zero to avoid reads in hot drawing paths.
@@ -176,7 +170,7 @@ static uint64_t CjguiSaturatingAddU64(uint64_t value, uint64_t delta) {
 // Normal-build diagnostics clock. Call sites guard this read with the owning
 // session's explicit timing switch; it is intentionally independent of caret,
 // animation and scroll scheduling clocks.
-static uint64_t CjguiDiagnosticMonotonicNanoseconds(void) {
+CJGUI_MACOS_NATIVE_PRIVATE uint64_t CjguiDiagnosticMonotonicNanoseconds(void) {
     static mach_timebase_info_data_t timebase;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ mach_timebase_info(&timebase); });
@@ -197,10 +191,13 @@ enum { CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY = 4 };
 // more but still splits only at complete-triangle boundaries.
 enum {
     CJGUI_INTERNAL_METAL_SET_VERTEX_BYTES_CAPACITY = 4 * 1024,
-    CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS = 32,
 };
 
 #import "cjgui_macos_metal_view.h"
+#import "cjgui_macos_effect_resources.h"
+#ifndef CJGUI_MACOS_SEPARATE_NATIVE_MODULES
+#import "cjgui_macos_effect_resources.m"
+#endif
 
 typedef struct CJGuiInternalMetalVertex {
     vector_float2 position;
@@ -499,12 +496,6 @@ static BOOL CjguiBuildAcceptedTextSelectionGeometry(CJGuiInternalSession *ctx,
     CjguiPreparedTextNodeLayout *layout, NSTextView *proxy, NSRange selection,
     NSArray<NSValue *> **outRects, NSRect *outCaret, BOOL keepSourceCaret);
 
-@interface CJGuiInternalTransferDeliveryIdentity : NSObject
-@property(nonatomic, assign) uint64_t firstDeliveryOrdinal;
-@end
-@implementation CJGuiInternalTransferDeliveryIdentity
-@end
-
 @interface CjguiInstalledRangeState : NSObject
 @property(nonatomic, assign) CjguiInternalInstalledRangeCandidate candidate;
 @property(nonatomic, copy) NSData *sourceUtf8;
@@ -799,315 +790,6 @@ static BOOL CjguiBuildAcceptedTextSelectionGeometry(CJGuiInternalSession *ctx,
 @implementation CjguiSelectionTransferCapsule
 @end
 
-// A retained item is a native coordination record, never application state:
-// its copied scalar identity must still resolve against the current committed
-// scene before a paste/drop can enter the FIFO.
-#ifdef CJGUI_INTERNAL_TESTING
-#include <pthread.h>
-// The ARC pool push/pop entry points live in libobjc but are not declared by
-// the public SDK headers; test-only pool boundaries need them explicitly.
-extern void *objc_autoreleasePoolPush(void);
-extern void objc_autoreleasePoolPop(void *pool);
-// Transfer-object lifecycle ledger (test-only, C-style: the file is ObjC).
-// observation ids are sequential from 1, so fixed arrays indexed by id
-// represent the sets. R tracks filled-object releases only; placeholder
-// releases are tracked separately so they can never mask a filled leak.
-// Observation ids above the capacity invalidate the ledger explicitly.
-#define CJGUI_TRANSFER_LEDGER_CAPACITY 4096
-static pthread_mutex_t gTransferLedgerMutex = PTHREAD_MUTEX_INITIALIZER;
-static BOOL gTransferLedgerA[CJGUI_TRANSFER_LEDGER_CAPACITY + 1];
-static BOOL gTransferLedgerF[CJGUI_TRANSFER_LEDGER_CAPACITY + 1];
-static BOOL gTransferLedgerR[CJGUI_TRANSFER_LEDGER_CAPACITY + 1];
-static BOOL gTransferLedgerPlaceholderR[CJGUI_TRANSFER_LEDGER_CAPACITY + 1];
-static unsigned gTransferLedgerReleaseCount[CJGUI_TRANSFER_LEDGER_CAPACITY + 1];
-static BOOL gTransferLedgerOverflow = NO;
-static id gTransferLedgerRetained = nil;
-static unsigned long long gTransferLedgerRetainedId = 0;
-
-static BOOL CjguiTransferLedgerIdInRange(unsigned long long observationId) {
-    if (observationId >= 1 && observationId <= CJGUI_TRANSFER_LEDGER_CAPACITY) {
-        return YES;
-    }
-    gTransferLedgerOverflow = YES;
-    return NO;
-}
-
-void CjguiTransferLedgerMaybeRetainFilled(unsigned long long observationId, id object);
-
-void CjguiTransferLedgerRecordInit(unsigned long long observationId) {
-    pthread_mutex_lock(&gTransferLedgerMutex);
-    if (CjguiTransferLedgerIdInRange(observationId)) {
-        gTransferLedgerA[observationId] = YES;
-    }
-    pthread_mutex_unlock(&gTransferLedgerMutex);
-}
-
-void CjguiTransferLedgerRecordFill(unsigned long long observationId) {
-    pthread_mutex_lock(&gTransferLedgerMutex);
-    if (CjguiTransferLedgerIdInRange(observationId)) {
-        gTransferLedgerF[observationId] = YES;
-    }
-    pthread_mutex_unlock(&gTransferLedgerMutex);
-}
-
-void CjguiTransferLedgerRecordRelease(unsigned long long observationId) {
-    pthread_mutex_lock(&gTransferLedgerMutex);
-    if (CjguiTransferLedgerIdInRange(observationId)) {
-        gTransferLedgerReleaseCount[observationId] += 1;
-        gTransferLedgerR[observationId] = YES;
-    }
-    pthread_mutex_unlock(&gTransferLedgerMutex);
-}
-
-void CjguiTransferLedgerRecordPlaceholderRelease(unsigned long long observationId) {
-    pthread_mutex_lock(&gTransferLedgerMutex);
-    if (CjguiTransferLedgerIdInRange(observationId)) {
-        gTransferLedgerPlaceholderR[observationId] = YES;
-    }
-    pthread_mutex_unlock(&gTransferLedgerMutex);
-}
-
-// Negative-control target: parsed once from CJGUI_TRANSFER_LEAK_TEST=<N>.
-// Unset disables the hook; a set-but-invalid value is a configuration error.
-static long long gTransferLeakTarget = -2;  // -2 = unparsed
-static unsigned long long gTransferFillCounter = 0;
-static id gTransferLedgerRetainedObject = nil;  // the deliberate strong retain
-
-long long CjguiTransferLedgerPrepareLeak(void) {
-    pthread_mutex_lock(&gTransferLedgerMutex);
-    if (gTransferLeakTarget != -2) {
-        long long value = gTransferLeakTarget;
-        pthread_mutex_unlock(&gTransferLedgerMutex);
-        return value;
-    }
-    const char *raw = getenv("CJGUI_TRANSFER_LEAK_TEST");
-    if (!raw) {
-        gTransferLeakTarget = 0;
-    } else {
-        char *end = NULL;
-        long long parsed = strtoll(raw, &end, 10);
-        if (end == raw || *end != '\0' || parsed <= 0) {
-            // 0, empty and malformed values are configuration errors, not a
-            // silent disable.
-            pthread_mutex_unlock(&gTransferLedgerMutex);
-            return -1;
-        }
-        gTransferLeakTarget = parsed;
-    }
-    long long value = gTransferLeakTarget;
-    pthread_mutex_unlock(&gTransferLedgerMutex);
-    return value;
-}
-
-// Called by the item on its first fill. The Nth filled object is retained
-// strongly for the negative control; no other object is ever retained.
-void CjguiTransferLedgerMaybeRetainFilled(unsigned long long observationId, id object) {
-    long long target = CjguiTransferLedgerPrepareLeak();
-    if (target <= 0) {
-        return;
-    }
-    pthread_mutex_lock(&gTransferLedgerMutex);
-    gTransferFillCounter += 1;
-    if (gTransferFillCounter == (unsigned long long)target) {
-        gTransferLedgerRetainedObject = object;
-        gTransferLedgerRetainedId = observationId;
-    }
-    pthread_mutex_unlock(&gTransferLedgerMutex);
-}
-
-// Drops the deliberate retain outside the ledger lock: the local strong
-// reference keeps the object alive while the global is cleared, so ARC's
-// release of the global cannot run dealloc (and re-enter the lock) here.
-void CjguiTransferLedgerDropRetain(void) {
-    id local = nil;
-    pthread_mutex_lock(&gTransferLedgerMutex);
-    local = gTransferLedgerRetainedObject;
-    gTransferLedgerRetainedObject = nil;
-    gTransferLedgerRetainedId = 0;
-    pthread_mutex_unlock(&gTransferLedgerMutex);
-    local = nil;  // the retained object's dealloc runs here, outside the lock
-}
-
-unsigned long long CjguiTransferLedgerRetainedId(void) {
-    pthread_mutex_lock(&gTransferLedgerMutex);
-    unsigned long long value = gTransferLedgerRetainedId;
-    pthread_mutex_unlock(&gTransferLedgerMutex);
-    return value;
-}
-
-// Verdict: 0 = pass; 1 = filled object(s) not released; 2 = double release;
-// 3 = ledger capacity overflow (observation invalid).
-int CjguiTransferLedgerJudge(void) {
-    pthread_mutex_lock(&gTransferLedgerMutex);
-    unsigned initialized = 0;
-    unsigned filled = 0;
-    unsigned released = 0;
-    unsigned doubleReleased = 0;
-    unsigned placeholdersAlive = 0;
-    unsigned long long retainedId = gTransferLedgerRetainedId;
-    BOOL overflow = gTransferLedgerOverflow;
-    char filledNotReleased[768];
-    char placeholderNotReleased[768];
-    filledNotReleased[0] = '\0';
-    placeholderNotReleased[0] = '\0';
-    for (unsigned long long id = 1; id <= CJGUI_TRANSFER_LEDGER_CAPACITY; ++id) {
-        if (gTransferLedgerA[id]) initialized += 1;
-        if (gTransferLedgerF[id]) filled += 1;
-        if (gTransferLedgerR[id]) released += 1;
-        if (gTransferLedgerReleaseCount[id] > 1) doubleReleased += 1;
-        if (gTransferLedgerF[id] && !gTransferLedgerR[id]) {
-            char chunk[24];
-            snprintf(chunk, sizeof(chunk), "%llu ", (unsigned long long)id);
-            strncat(filledNotReleased, chunk, sizeof(filledNotReleased) - strlen(filledNotReleased) - 1);
-        }
-        if (gTransferLedgerA[id] && !gTransferLedgerF[id] && !gTransferLedgerPlaceholderR[id]) {
-            placeholdersAlive += 1;
-            char chunk[24];
-            snprintf(chunk, sizeof(chunk), "%llu ", (unsigned long long)id);
-            strncat(placeholderNotReleased, chunk,
-                    sizeof(placeholderNotReleased) - strlen(placeholderNotReleased) - 1);
-        }
-    }
-    pthread_mutex_unlock(&gTransferLedgerMutex);
-
-    int verdict = 0;
-    if (overflow) {
-        verdict = 3;
-    } else if (doubleReleased > 0) {
-        verdict = 2;
-    } else if (strlen(filledNotReleased) > 0) {
-        verdict = 1;
-    }
-    // A dropped leak target is normal after the negative control releases it;
-    // "the target was never hit" shows up as a balanced first judge in leak
-    // mode, which the probe treats as a configuration/report failure.
-    NSLog(@"cjgui: LEDGER initialized=%u filled=%u released=%u double=%u "
-          @"filledNotReleased=[%s] placeholdersAlive=%u placeholderNotReleased=[%s] "
-          @"retained=%llu leakTarget=%lld verdict=%d",
-          initialized, filled, released, doubleReleased, filledNotReleased,
-          placeholdersAlive, placeholderNotReleased,
-          (unsigned long long)retainedId, gTransferLeakTarget, verdict);
-    return verdict;
-}
-
-// Real autorelease-pool boundaries for the test probe. Push/pop must run on
-// the same thread; popping from another thread is a test error, not a silent
-// drain of an unknown pool.
-static void *gTransferTestPool = NULL;
-static pthread_t gTransferTestPoolThread;
-
-int cjgui_internal_renderer_test_pool_begin(void) {
-    if (gTransferTestPool != NULL) {
-        return -1;  // already inside a test pool
-    }
-    gTransferTestPoolThread = pthread_self();
-    gTransferTestPool = objc_autoreleasePoolPush();
-    return 0;
-}
-
-int cjgui_internal_renderer_test_pool_end(void) {
-    if (gTransferTestPool == NULL) {
-        return -1;
-    }
-    if (!pthread_equal(gTransferTestPoolThread, pthread_self())) {
-        return -2;  // wrong thread: never drain another thread's pool
-    }
-    void *pool = gTransferTestPool;
-    gTransferTestPool = NULL;
-    objc_autoreleasePoolPop(pool);
-    return 0;
-}
-
-int cjgui_internal_renderer_test_transfer_lifecycle_prepare(void) {
-    return (int)CjguiTransferLedgerPrepareLeak();
-}
-
-int cjgui_internal_renderer_test_transfer_lifecycle_verify(void) {
-    return CjguiTransferLedgerJudge();
-}
-
-void cjgui_internal_renderer_test_transfer_lifecycle_release_leak(void) {
-    CjguiTransferLedgerDropRetain();
-}
-
-// Test-only ledger boundary driver. It feeds the real ledger/judge with one
-// observation at a time so the capacity edge, the placeholder-release case and
-// double release can be judged by the same CjguiTransferLedgerJudge the
-// production lifecycle uses. Returns 0 when the id was in range, 3 when the
-// observation was out of range (the ledger marks the whole judge invalid).
-void cjgui_internal_renderer_test_transfer_ledger_reset(void) {
-    pthread_mutex_lock(&gTransferLedgerMutex);
-    memset(gTransferLedgerA, 0, sizeof(gTransferLedgerA));
-    memset(gTransferLedgerF, 0, sizeof(gTransferLedgerF));
-    memset(gTransferLedgerR, 0, sizeof(gTransferLedgerR));
-    memset(gTransferLedgerPlaceholderR, 0, sizeof(gTransferLedgerPlaceholderR));
-    memset(gTransferLedgerReleaseCount, 0, sizeof(gTransferLedgerReleaseCount));
-    gTransferLedgerOverflow = NO;
-    gTransferLedgerRetainedObject = nil;
-    gTransferLedgerRetainedId = 0;
-    gTransferFillCounter = 0;
-    pthread_mutex_unlock(&gTransferLedgerMutex);
-}
-
-int cjgui_internal_renderer_test_transfer_ledger_record(unsigned long long observationId, int operation) {
-    int inRange = (observationId >= 1 && observationId <= CJGUI_TRANSFER_LEDGER_CAPACITY) ? 0 : 3;
-    switch (operation) {
-        case 0: CjguiTransferLedgerRecordInit(observationId); break;
-        case 1: CjguiTransferLedgerRecordFill(observationId); break;
-        case 2: CjguiTransferLedgerRecordRelease(observationId); break;
-        case 3: CjguiTransferLedgerRecordPlaceholderRelease(observationId); break;
-        default: return 2;
-    }
-    return inRange;
-}
-
-#endif  // CJGUI_INTERNAL_TESTING
-
-@interface CJGuiInternalComposableDataTransferItem : NSObject
-@property(nonatomic, assign) CjguiInternalRendererComposableDataTransferItem item;
-#ifdef CJGUI_INTERNAL_TESTING
-@property(nonatomic, assign) unsigned long long observationId;
-@property(nonatomic, assign) BOOL observationFilled;
-#endif
-@property(nonatomic, copy) NSString *format;
-@property(nonatomic, copy) NSString *payload;
-@property(nonatomic, copy) NSData *binaryPayload;
-@property(nonatomic, copy) NSString *sourceKind;
-@property(nonatomic, copy) NSString *sourceIdentity;
-@end
-
-@implementation CJGuiInternalComposableDataTransferItem
-#ifdef CJGUI_INTERNAL_TESTING
-- (instancetype)init {
-    self = [super init];
-    if (self) {
-        static atomic_ullong observationSeq;
-        _observationId = atomic_fetch_add(&observationSeq, 1) + 1;
-        CjguiTransferLedgerRecordInit(_observationId);
-    }
-    return self;
-}
-
-// First fill of a placeholder: the tracked object now carries a real
-// declaration and enters the filled set. The negative-control env may retain
-// exactly this object; the strong reference is released on demand.
-- (void)markObservationFilled {
-    if (_observationFilled) return;
-    _observationFilled = YES;
-    CjguiTransferLedgerRecordFill(_observationId);
-    CjguiTransferLedgerMaybeRetainFilled(_observationId, self);
-}
-
-- (void)dealloc {
-    if (_observationFilled) {
-        CjguiTransferLedgerRecordRelease(_observationId);
-    } else {
-        CjguiTransferLedgerRecordPlaceholderRelease(_observationId);
-    }
-}
-#endif
-@end
-
 // A command menu is a native projection of one accepted Cangjie command
 // declaration.  It intentionally owns only copied presentation scalars; the
 // semantic target, availability recheck and controller event remain in the
@@ -1325,6 +1007,11 @@ typedef NS_ENUM(uint8_t,CjguiOriginalKeyDependency) {
 @implementation CjguiCandidateModalReturn
 @end
 @class CjguiSourceProxyPreparation;
+static BOOL CjguiComposableStagedNodeMatchesDataTransferItem(CJGuiInternalSession *session,
+    const CjguiInternalRendererComposableDataTransferItem *item);
+static BOOL CjguiTransferQueueCanRetainForFormat(NSUInteger incoming, NSString *format);
+static NSUInteger CjguiPendingInteractionOccupancy(CJGuiInternalSession *session);
+
 #include "cjgui_macos_window_session.inc"
 
 // The fixed session table is also the only application-domain membership
@@ -2546,67 +2233,11 @@ static CjguiInternalRendererStatus CjguiTextPreparationBudgetRefusal(
     return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
 }
 
-// A group target is an immutable content generation once submitted. Its
-// resolved texture holds premultiplied BGRA8Unorm pixels; a 4x attachment is
-// retained only when the scene contains vectors. No pool is used in P4: reuse
-// means the accepted content target was proven unchanged, never that a retired
-// in-flight allocation was recycled for different pixels.
-static _Atomic(uint64_t) gCjguiEffectTraceGeneration;
-// Only explicitly observed submissions enter this weak ledger. The lock also
-// gives a snapshot one coherent view of their in-flight reference counts.
-static pthread_mutex_t gCjguiEffectObservationLock = PTHREAD_MUTEX_INITIALIZER;
-static NSHashTable<CJGuiInternalComposableEffectTarget *> *gCjguiObservedEffectTargets;
-@interface CJGuiInternalComposableEffectTarget : NSObject {
-@public
-    _Atomic(uint32_t) observationInFlightReferences;
-}
-@property(nonatomic, strong) id<MTLTexture> resolvedTexture;
-@property(nonatomic, strong) id<MTLTexture> multisampleTexture;
-@property(nonatomic, copy) NSString *contentSignature;
-@property(nonatomic, assign) uint32_t pixelX;
-@property(nonatomic, assign) uint32_t pixelY;
-@property(nonatomic, assign) uint32_t pixelWidth;
-@property(nonatomic, assign) uint32_t pixelHeight;
-// Exact backdrop dependency halo used when this target was allocated. A
-// cache hit retains these facts rather than recomputing them at read time.
-@property(nonatomic, assign) uint32_t samplePixelX;
-@property(nonatomic, assign) uint32_t samplePixelY;
-@property(nonatomic, assign) uint32_t samplePixelWidth;
-@property(nonatomic, assign) uint32_t samplePixelHeight;
-@property(nonatomic, assign) uint64_t lastRedrawnFrameIndex;
-@property(nonatomic, assign) uint64_t byteCount;
-// Private opt-in observation identity, never used for cache or lifetime decisions.
-@property(nonatomic, assign) uint64_t traceIdentity;
-@property(nonatomic, assign) uint64_t traceSession;
-@property(nonatomic, assign) uint64_t traceAllocatedBytes;
-@property(nonatomic, assign) BOOL needsRedraw;
-@property(nonatomic, assign) BOOL invalidatedByGpuFailure;
-// A completion callback can run off the main thread before its main-queue
-// bookkeeping turn. The atomic one-way success bit admits safe cache hits
-// without blocking a following main-thread frame on that bookkeeping turn.
-@property(atomic, assign) BOOL gpuCompleted;
-// Local foreground content never carries a later scene's placement. The
-// allocation origin remains immutable for the generation's original write.
-@property(nonatomic, assign) BOOL localForeground;
-@property(nonatomic, assign) double localPhaseX;
-@property(nonatomic, assign) double localPhaseY;
-@end
-
-@implementation CJGuiInternalComposableEffectTarget
-- (void)dealloc {
-    if (_traceIdentity) fprintf(stderr,
-        "CJGUI_EFFECT_LIFETIME event=retired target=%llu session=%llu allocated_bytes=%llu completed=%d mono_ns=%llu\n",
-        (unsigned long long)_traceIdentity,(unsigned long long)_traceSession,
-        (unsigned long long)_traceAllocatedBytes,self.gpuCompleted,
-        (unsigned long long)CjguiDiagnosticMonotonicNanoseconds());
-}
-@end
-
 @class CjguiPreparedTextNodeLayout;   // 2026-09-26 B2:accepted 文本几何索引(前置声明)
 
 @class CjguiPreparedStaticRasterValidation;
 
-@interface CJGuiInternalComposableSceneNode : NSObject
+@interface CJGuiInternalComposableSceneNode : NSObject <CjguiMacAccessibilityNode>
 @property(nonatomic, strong) CjguiPreparedStaticRasterValidation *preparedStaticRasterValidation;
 @property(nonatomic,strong) id baseFontLease;
 @property(nonatomic,copy) NSArray *runFontLeases;
@@ -2716,25 +2347,13 @@ static NSHashTable<CJGuiInternalComposableEffectTarget *> *gCjguiObservedEffectT
 // pure scalar geometry, not a Cangjie pointer, Metal buffer or AppKit object.
 @property(nonatomic, assign) BOOL hasVectorGeometry;
 @property(nonatomic, assign) CjguiInternalComposableVectorGeometry vectorGeometry;
-// Accepted-node cache: local fill/stroke triangles only. It intentionally
-// excludes paint, layout, clip and backing scale so a color/local projection
-// update can reuse preparation while the normal encoder reapplies its current
-// transform and clip chain.
-@property(nonatomic, copy) NSData *vectorPreparedTriangles;
-@property(nonatomic, assign) BOOL hasVectorPreparedGeometry;
-@property(nonatomic, assign) CjguiInternalComposableVectorGeometry vectorPreparedGeometry;
+// Shared by unchanged COW nodes. Creating GPU residency or replacing topology
+// creates a new private asset, so a submitted node retains exactly what it encoded.
+@property(nonatomic, strong) CJGuiInternalVectorAsset *vectorAsset;
 
 // 2026-09-26(B2):把**候选准备期的排版产物**持留在节点上,使其在 accept 后仍可被**只读查询**
 // (契约 implementation order 1–2:随 accept 发布不可变几何索引;查询不得新建临时布局)。
-// 与既有 vectorPreparedTriangles(:1427)同法,纯附加、不改既有函数体。
 @property(nonatomic, strong) CjguiPreparedTextNodeLayout *preparedTextLayout;
-// The buffer is native-only and COW-shared with an unchanged accepted node.
-// `present_clear` retains its submitted node array through command-buffer
-// completion, so a later geometry replacement cannot release an in-flight
-// buffer generation.
-@property(nonatomic, strong) id<MTLBuffer> vectorPreparedVertexBuffer;
-@property(nonatomic, assign) NSUInteger vectorPreparedVertexCount;
-@property(nonatomic, assign) NSUInteger vectorPreparedVertexBytes;
 @end
 
 @implementation CJGuiInternalComposableSceneNode
@@ -2860,8 +2479,6 @@ static NSRect CjguiComposableVisualClipBounds(CJGuiInternalComposableSceneNode *
     }
     return result;
 }
-
-static const double CjguiComposableVectorMiterLimit = 4.0;
 
 // Join the existing admitted FIFO identity to the product's consumed event.
 // This diagnostic neither allocates an input identity nor changes admission.
@@ -3446,12 +3063,7 @@ static CJGuiInternalComposableSceneNode *CjguiCloneComposableSceneNode(
     copy.preparedTextLayout = source.preparedTextLayout;
     copy.hasVectorGeometry = source.hasVectorGeometry;
     copy.vectorGeometry = source.vectorGeometry;
-    copy.vectorPreparedTriangles = source.vectorPreparedTriangles;
-    copy.hasVectorPreparedGeometry = source.hasVectorPreparedGeometry;
-    copy.vectorPreparedGeometry = source.vectorPreparedGeometry;
-    copy.vectorPreparedVertexBuffer = source.vectorPreparedVertexBuffer;
-    copy.vectorPreparedVertexCount = source.vectorPreparedVertexCount;
-    copy.vectorPreparedVertexBytes = source.vectorPreparedVertexBytes;
+    copy.vectorAsset = source.vectorAsset;
     copy.textSelectionRects = [source.textSelectionRects copy] ?: @[];
     copy.textSelectionTransferId = source.textSelectionTransferId;
     copy.textDeclaredSelectionDecorations = [source.textDeclaredSelectionDecorations copy] ?: @[];
@@ -3499,37 +3111,10 @@ static uint32_t CjguiComposableNodeKindAtIndex(CJGuiInternalSession *session, ui
 static CJGuiInternalComposableDataTransferItem *CjguiComposableDataTransferItemForNode(
     CJGuiInternalSession *session, uint64_t nodeId, int64_t resourceId,
     uint32_t nodeKind, uint32_t role) {
-    if (!session || session.destroyed || session.composableDataTransferVersion != session.composableSceneVersion) {
-        return nil;
-    }
-    for (CJGuiInternalComposableDataTransferItem *candidate in session.composableDataTransferItems) {
-        CjguiInternalRendererComposableDataTransferItem item = candidate.item;
-        if (item.nodeId == nodeId && item.resourceId == resourceId && item.nodeKind == nodeKind &&
-            item.projectionVersion == session.composableSceneVersion && item.role == role) {
-            return candidate;
-        }
-    }
-    return nil;
+    if (!session || session.destroyed) return nil;
+    return [session.transfers itemForNode:nodeId resource:resourceId kind:nodeKind
+                                   role:role scene:session.composableSceneVersion];
 }
-
-static NSPasteboardType CjguiPasteboardTypeForDataTransferFormat(NSString *format) {
-    if ([format isEqualToString:@"text/plain"]) return NSPasteboardTypeString;
-    if ([format isEqualToString:@"image/png"]) return NSPasteboardTypePNG;
-    NSData *bytes = [format dataUsingEncoding:NSUTF8StringEncoding];
-    if (!bytes || bytes.length == 0) return nil;
-    // NSPasteboardType is a UTI, not an RFC 2046 MIME string.  Preserve the
-    // complete declared identifier in a private, valid UTI rather than
-    // casting `application/vnd…` directly (which AppKit rejects). Hex is
-    // intentionally injective over the already bounded ASCII format value,
-    // so two declared structured formats can never alias one pasteboard type.
-    NSMutableString *type = [NSMutableString stringWithString:@"org.cangjie.cjgui.transfer.f"];
-    const uint8_t *raw = bytes.bytes;
-    for (NSUInteger index = 0; index < bytes.length; index++) {
-        [type appendFormat:@"%02x", (unsigned int)raw[index]];
-    }
-    return (NSPasteboardType)type;
-}
-
 
 // This private type carries only copied source provenance alongside the
 // declared public payload type. It is never decoded as a command, used as an
@@ -3570,32 +3155,16 @@ static void CjguiReadDataTransferSourceMetadata(NSPasteboard *pasteboard, NSStri
     if (outId) *outId = identifier.longLongValue;
 }
 
-static NSString * const kCjguiLocalImageBatchFormat = @"application/vnd.cjgui.local-image-batch";
-static const NSUInteger kCjguiLocalImageBatchMaximumBytes = 16u * 1024u * 1024u;
-static const NSUInteger kCjguiLocalImageBatchMaximumItems = 8;
-
 static BOOL CjguiTransferQueueCanRetainForFormat(NSUInteger incoming, NSString *format) {
     BOOL batch = [format isEqualToString:kCjguiLocalImageBatchFormat];
     const NSUInteger budget = batch ? 2 * kCjguiLocalImageBatchMaximumBytes : 2u * 1024u * 1024u;
     if (incoming > budget) return NO;
-    NSUInteger retained = 0;
+    NSUInteger remaining = budget - incoming;
     for (NSUInteger index = 0; index < kCjguiSessionCapacity; index++) {
         CJGuiInternalSession *live = gCjguiSessions[index];
         if (!live || live.destroyed) continue;
-        NSUInteger pumpedBytes = [live.pumpedDataTransferFormat isEqualToString:kCjguiLocalImageBatchFormat] == batch
-            ? live.pumpedDataTransferBytes.length : 0;
-        if (pumpedBytes > budget - retained) return NO;
-        retained += pumpedBytes;
-        NSUInteger reserved = [live.pendingFileTransfers reservedBytesForImageBatch:batch];
-        if (reserved > budget - retained) return NO;
-        retained += reserved;
-        for (CJGuiInternalQueuedInteraction *queued in live.pendingInteractions) {
-            if ([queued.dataTransferFormat isEqualToString:kCjguiLocalImageBatchFormat] != batch) continue;
-            NSUInteger queuedBytes = queued.dataTransferBytes.length;
-            if (queuedBytes > budget - retained) return NO;
-            retained += queuedBytes;
-        }
-        if (retained > budget - incoming) return NO;
+        if (![live.transfers chargeRetainedBytesAgainst:&remaining forImageBatch:batch
+                                                  queue:live.pendingInteractions]) return NO;
     }
     return YES;
 }
@@ -3610,9 +3179,7 @@ static BOOL CjguiEnqueueComposableDataTransferInteraction(
     NSString *sourceKind, NSString *sourceIdentity, int64_t sourceId) {
     if (!session || !item || !payload) return NO;
     if (binaryData && !CjguiTransferQueueCanRetain(binaryData.length)) return NO;
-    if (session.nextDataTransferEventId == UINT64_MAX) return NO;
-    CJGuiInternalTransferDeliveryIdentity *deliveryIdentity =
-        [[CJGuiInternalTransferDeliveryIdentity alloc] init];
+    CJGuiInternalTransferDeliveryIdentity *deliveryIdentity = [session.transfers prepareDirectDelivery];
     if (!deliveryIdentity) return NO;
     for (CJGuiInternalComposableSceneNode *node in session.composableNodes) {
         if (node.node.nodeId != item.item.nodeId || node.node.resourceId != item.item.resourceId ||
@@ -3621,15 +3188,8 @@ static BOOL CjguiEnqueueComposableDataTransferInteraction(
         CJGuiInternalQueuedInteraction *queued = session.pendingInteractions.lastObject;
         if (!queued || queued.kind != kind || queued.nodeId != item.item.nodeId ||
             queued.projectionVersion != session.composableSceneVersion) return NO;
-        queued.dataTransferFormat = [item.format copy] ?: @"";
-        queued.dataTransferBytes = [binaryData copy];
-        queued.bindingEpoch = item.item.bindingEpoch;
-        queued.dataTransferEventId = ++session.nextDataTransferEventId;
-        queued.transferDeliveryIdentity = deliveryIdentity;
-        queued.expectedOwnerVersion = item.item.expectedOwnerVersion;
-        queued.dataTransferSourceKind = [sourceKind copy] ?: @"external_pasteboard";
-        queued.dataTransferSourceIdentity = [sourceIdentity copy] ?: @"macos";
-        queued.dataTransferSourceId = sourceId >= 0 ? sourceId : 0;
+        [session.transfers stampDirectDelivery:deliveryIdentity on:queued item:item bytes:binaryData
+            sourceKind:sourceKind sourceIdentity:sourceIdentity sourceId:sourceId];
 #ifdef CJGUI_INTERNAL_TESTING
         CjguiUpdateTestDataTransferRetentionPeaks(session);
 #endif
@@ -3637,11 +3197,6 @@ static BOOL CjguiEnqueueComposableDataTransferInteraction(
     }
     return NO;
 }
-
-static BOOL CjguiEnqueueFrozenFileTransferFact(CJGuiInternalSession *session,
-    CjguiInternalRendererComposableDataTransferItem target, uint64_t eventId,
-    uint32_t kind, uint32_t originKind, NSString *reason, NSData *bytes,
-    CJGuiInternalTransferDeliveryIdentity *identity, NSString *format, uint32_t dropTextOffset16);
 
 static CjguiInternalRendererStatus CjguiCopyComposableDataTransferItem(
     CJGuiInternalSession *session, CJGuiInternalComposableDataTransferItem *item) {
@@ -3682,105 +3237,16 @@ static void CjguiReceiveFileTransfer(CJGuiInternalFileTransferOperation *operati
     BOOL batch, NSUInteger maximum, NSData *bytes, NSString *reason, uint64_t readMicros, uint64_t copyMicros) {
     CJGuiInternalSession *live = CjguiLookupSession(operation.sessionToken);
     if (!live || live.destroyed || live.sessionGeneration != operation.sessionGeneration) return;
-    if (![live.pendingFileTransfers consumeOperation:operation reservedBytes:maximum imageBatch:batch]) return;
-    NSString *terminalReason = operation.cancelled ? @"file_cancelled" : reason;
-    if (CjguiDataTransferTraceEnabled()) {
-        NSLog(@"cjgui: local png file event=%llu target=%llu epoch=%llu expected_owner=%lld bytes=%lu read_us=%llu copy_us=%llu result=%@",
-            (unsigned long long)operation.eventId,
-            (unsigned long long)operation.target.nodeId,
-            (unsigned long long)operation.target.bindingEpoch,
-            (long long)operation.target.expectedOwnerVersion,
-            (unsigned long)bytes.length,
-            (unsigned long long)readMicros,
-            (unsigned long long)copyMicros,
-            terminalReason ?: @"queued");
-    }
-    if (!terminalReason && !CjguiTransferQueueCanRetainForFormat(bytes.length, operation.transferFormat)) {
-        terminalReason = batch ? @"image_batch_queue_budget_exceeded" : @"png_queue_budget_exceeded";
-    }
-    if (terminalReason) {
-        (void)CjguiEnqueueFrozenFileTransferFact(live, operation.target, operation.eventId,
-            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED,
-            operation.eventKind, terminalReason, nil, operation.deliveryIdentity, operation.transferFormat,
-            operation.dropTextOffset16);
-    } else if (!CjguiEnqueueFrozenFileTransferFact(live, operation.target,
-        operation.eventId, operation.eventKind, operation.eventKind, @"", bytes,
-        operation.deliveryIdentity, operation.transferFormat, operation.dropTextOffset16)) {
-        (void)CjguiEnqueueFrozenFileTransferFact(live, operation.target, operation.eventId,
-            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED,
-            operation.eventKind, @"file_completion_queue_full", nil,
-            operation.deliveryIdentity, operation.transferFormat, operation.dropTextOffset16);
-    }
+    [live.transfers finishFileTransfer:operation batch:batch reservedBytes:maximum
+        bytes:bytes reason:reason readMicros:readMicros copyMicros:copyMicros];
 }
 
 static CjguiInternalRendererStatus CjguiBeginLocalFileTransfer(
     CJGuiInternalSession *session, CJGuiInternalComposableDataTransferItem *item,
     NSPasteboard *pasteboard, uint32_t kind, uint32_t dropTextOffset16) {
-    if (!session || !item || session.nextDataTransferEventId == UINT64_MAX) {
-        return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    const uint64_t eventId = ++session.nextDataTransferEventId;
-    CJGuiInternalTransferDeliveryIdentity *identity = [[CJGuiInternalTransferDeliveryIdentity alloc] init];
-    if (!identity) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    CjguiInternalRendererComposableDataTransferItem target = item.item;
-    NSString *reason = nil;
-    NSURL *url = nil;
-    BOOL batch = [item.format isEqualToString:kCjguiLocalImageBatchFormat];
-    NSUInteger reserved = MIN((NSUInteger)target.maximumPayloadBytes,
-        batch ? kCjguiLocalImageBatchMaximumBytes : 512u * 1024u);
-    NSArray<NSURL *> *imageURLs = nil;
-    NSData *clipboardImage = nil;
-    reason = CjguiCaptureFileTransferSource(pasteboard, batch, reserved,
-        batch ? kCjguiLocalImageBatchMaximumItems : 1, &url, &imageURLs, &clipboardImage);
-    if (!reason && (session.pendingFileTransfers.count >= 4 ||
-        session.pendingTransferTerminalFacts.count + session.pendingFileTransfers.count >= 64 ||
-        !CjguiTransferQueueCanRetainForFormat(reserved, item.format))) {
-        reason = @"file_read_budget_exceeded";
-    }
-    if (reason) {
-        return CjguiEnqueueFrozenFileTransferFact(session, target, eventId,
-            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED, kind, reason, nil, identity, item.format, dropTextOffset16)
-            ? CJGUI_INTERNAL_RENDERER_OK : CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    if (!CjguiEnqueueFrozenFileTransferFact(session, target, eventId,
-        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_BEGIN, kind, @"", nil, identity, item.format, dropTextOffset16)) {
-        return CjguiEnqueueFrozenFileTransferFact(session, target, eventId,
-            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED,
-            kind, @"file_begin_queue_full", nil, identity, item.format, dropTextOffset16) ? CJGUI_INTERNAL_RENDERER_OK :
-            CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    CJGuiInternalFileTransferOperation *operation = [[CJGuiInternalFileTransferOperation alloc] init];
-    if (!operation) {
-        (void)CjguiEnqueueFrozenFileTransferFact(session, target, eventId,
-            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED,
-            kind, @"file_read_allocation_failed", nil, identity, item.format, dropTextOffset16);
-        return CJGUI_INTERNAL_RENDERER_OK;
-    }
-    operation.url = url;
-    operation.imageURLs = imageURLs;
-    operation.clipboardImage = clipboardImage;
-    operation.transferFormat = item.format;
-    operation.dropTextOffset16 = dropTextOffset16;
-    operation.sessionToken = session.rendererSessionToken;
-    operation.sessionGeneration = session.sessionGeneration;
-    operation.eventId = eventId;
-    operation.deliveryIdentity = identity;
-    operation.eventKind = kind;
-    operation.target = target;
-#ifdef CJGUI_INTERNAL_TESTING
-    if (session.testHoldNextFileRead) {
-        session.testHoldNextFileRead = NO;
-        operation.testReadGate = session.testNextFileReadGate;
-        operation.testReadEntered = session.testNextFileReadEntered;
-        operation.testPauseAfterFirstRead = session.testHoldNextFileAfterFirstRead;
-        session.testHoldNextFileAfterFirstRead = NO;
-        session.testNextFileReadGate = nil;
-        session.testNextFileReadEntered = nil;
-    }
-#endif
-    [session.pendingFileTransfers startOperation:operation reservedBytes:reserved imageBatch:batch
-        completion:CjguiReceiveFileTransfer];
-    return CJGUI_INTERNAL_RENDERER_OK;
+    if (!session || session.destroyed) return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
+    return [session.transfers beginFileTransfer:item pasteboard:pasteboard kind:kind dropOffset:dropTextOffset16
+        session:session.rendererSessionToken generation:session.sessionGeneration completion:CjguiReceiveFileTransfer];
 }
 
 static NSPasteboardType CjguiLocalImagePasteboardType(NSPasteboard *pasteboard) {
@@ -4206,81 +3672,6 @@ static BOOL CjguiComposableShadowOutputIntersectsDrawable(NSRect shadowOutput,
     return right > left && bottom > top;
 }
 
-static CjguiInternalComposableVectorPoint CjguiComposableVectorPoint(double x, double y) {
-    return (CjguiInternalComposableVectorPoint){ x, y };
-}
-
-static CjguiInternalComposableVectorPoint CjguiComposableVectorAdd(CjguiInternalComposableVectorPoint left,
-                                                                    CjguiInternalComposableVectorPoint right) {
-    return CjguiComposableVectorPoint(left.x + right.x, left.y + right.y);
-}
-
-static CjguiInternalComposableVectorPoint CjguiComposableVectorSubtract(CjguiInternalComposableVectorPoint left,
-                                                                         CjguiInternalComposableVectorPoint right) {
-    return CjguiComposableVectorPoint(left.x - right.x, left.y - right.y);
-}
-
-static CjguiInternalComposableVectorPoint CjguiComposableVectorScale(CjguiInternalComposableVectorPoint point,
-                                                                      double scalar) {
-    return CjguiComposableVectorPoint(point.x * scalar, point.y * scalar);
-}
-
-static double CjguiComposableVectorLength(CjguiInternalComposableVectorPoint point) {
-    return hypot(point.x, point.y);
-}
-
-static BOOL CjguiComposableVectorUnitDirection(CjguiInternalComposableVectorPoint start,
-                                               CjguiInternalComposableVectorPoint end,
-                                               CjguiInternalComposableVectorPoint *outDirection) {
-    if (!outDirection) return NO;
-    CjguiInternalComposableVectorPoint delta = CjguiComposableVectorSubtract(end, start);
-    double length = CjguiComposableVectorLength(delta);
-    if (!isfinite(length) || length <= CjguiComposableVectorEpsilon) return NO;
-    *outDirection = CjguiComposableVectorScale(delta, 1.0 / length);
-    return YES;
-}
-
-// The asynchronous reader never holds a scene node. Its immutable completion
-// uses the identity captured at the AppKit callback, even if the accepted
-// scene has since removed the target; Cangjie settles that stale receipt.
-static BOOL CjguiEnqueueFrozenFileTransferFact(CJGuiInternalSession *session,
-    CjguiInternalRendererComposableDataTransferItem target, uint64_t eventId,
-    uint32_t kind, uint32_t originKind, NSString *reason, NSData *bytes,
-    CJGuiInternalTransferDeliveryIdentity *identity, NSString *format, uint32_t dropTextOffset16) {
-    if (!session || session.destroyed || eventId == 0) return NO;
-    if (bytes && !CjguiTransferQueueCanRetainForFormat(bytes.length, format)) return NO;
-    CJGuiInternalQueuedInteraction *queued = [[CJGuiInternalQueuedInteraction alloc]
-        initWithKind:kind recordIndex:originKind selectionStart:dropTextOffset16 selectionEnd:dropTextOffset16
-        formText:reason ?: @"" nodeId:target.nodeId projectionVersion:target.projectionVersion
-        resourceId:target.resourceId nodeKind:target.nodeKind];
-    if (!queued) return NO;
-    queued.bindingEpoch = target.bindingEpoch;
-    queued.expectedOwnerVersion = target.expectedOwnerVersion;
-    queued.dataTransferEventId = eventId;
-    queued.transferDeliveryIdentity = identity;
-    queued.dataTransferFormat = format;
-    queued.dataTransferBytes = bytes;
-    queued.dataTransferSourceKind = @"local_file_url";
-    queued.dataTransferSourceIdentity = @"macos";
-    queued.dataTransferSourceId = 0;
-    if (CjguiPendingInteractionOccupancy(session) < kCjguiPendingInteractionCapacity) {
-        [session.pendingInteractions addObject:queued];
-        CjguiOwnerPumpTicketNoteWork(session);
-        return YES;
-    }
-    // Keep a fallback terminal slot for every admitted asynchronous read.
-    // Immediate rejections may only consume the remaining slots, otherwise
-    // a full interaction FIFO could strand a public reading receipt.
-    NSUInteger reserved = MIN((NSUInteger)64, session.pendingFileTransfers.count);
-    if (kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED &&
-        session.pendingTransferTerminalFacts.count < 64 - reserved) {
-        [session.pendingTransferTerminalFacts addObject:queued];
-        CjguiOwnerPumpTicketNoteWork(session);
-        return YES;
-    }
-    return NO;
-}
-
 static void CjguiAppendMetalVectorTriangle(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
                                            CjguiInternalRendererComposableNode value,
                                            CjguiInternalComposableVectorGeometry geometry,
@@ -4338,20 +3729,6 @@ static void CjguiAppendMetalVectorStrokeSegment(NSMutableData *batch, CGFloat po
     CjguiAppendMetalVectorQuad(batch, pointWidth, pointHeight, value, geometry,
         CjguiComposableVectorAdd(start, normal), CjguiComposableVectorSubtract(start, normal),
         CjguiComposableVectorAdd(end, normal), CjguiComposableVectorSubtract(end, normal), stroke);
-}
-
-static BOOL CjguiComposableVectorLineIntersection(CjguiInternalComposableVectorPoint point,
-                                                  CjguiInternalComposableVectorPoint direction,
-                                                  CjguiInternalComposableVectorPoint otherPoint,
-                                                  CjguiInternalComposableVectorPoint otherDirection,
-                                                  CjguiInternalComposableVectorPoint *outIntersection) {
-    if (!outIntersection) return NO;
-    double denominator = direction.x * otherDirection.y - direction.y * otherDirection.x;
-    if (fabs(denominator) <= CjguiComposableVectorEpsilon) return NO;
-    CjguiInternalComposableVectorPoint difference = CjguiComposableVectorSubtract(otherPoint, point);
-    double ratio = (difference.x * otherDirection.y - difference.y * otherDirection.x) / denominator;
-    *outIntersection = CjguiComposableVectorAdd(point, CjguiComposableVectorScale(direction, ratio));
-    return isfinite(outIntersection->x) && isfinite(outIntersection->y);
 }
 
 static void CjguiAppendMetalVectorJoin(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
@@ -4483,25 +3860,6 @@ static void CjguiAppendMetalVectorClosedStroke(NSMutableData *batch, CGFloat poi
     }
 }
 
-enum { CjguiPreparedVectorPaintFill = 1, CjguiPreparedVectorPaintStroke = 2 };
-
-typedef struct CjguiInternalPreparedVectorTriangle {
-    CjguiInternalComposableVectorPoint first;
-    CjguiInternalComposableVectorPoint second;
-    CjguiInternalComposableVectorPoint third;
-    uint8_t paint;
-} CjguiInternalPreparedVectorTriangle;
-
-// Local vector topology is immutable between geometry changes. Store only a
-// point and paint selector in the resident GPU buffer; layout, clip and paint
-// values stay in a small per-draw uniform so a local paint/layout update does
-// not rewrite every expanded triangle vertex.
-typedef struct CJGuiInternalMetalVectorVertex {
-    vector_float2 localPoint;
-    uint32_t paint;
-    uint32_t padding;
-} CJGuiInternalMetalVectorVertex;
-
 typedef struct CJGuiInternalMetalVectorUniform {
     vector_float4 nodeRect;
     // x/y are the declared vector viewBox; z/w are the current point extent.
@@ -4518,255 +3876,38 @@ typedef struct CJGuiInternalMetalVectorUniform {
     vector_float4 scale;
 } CJGuiInternalMetalVectorUniform;
 
-static void CjguiAppendPreparedVectorTriangle(NSMutableData *triangles,
-                                              CjguiInternalComposableVectorPoint first,
-                                              CjguiInternalComposableVectorPoint second,
-                                              CjguiInternalComposableVectorPoint third,
-                                              uint8_t paint) {
-    if (!triangles) return;
-    CjguiInternalPreparedVectorTriangle triangle = { first, second, third, paint };
-    [triangles appendBytes:&triangle length:sizeof(triangle)];
-}
-
-static void CjguiAppendPreparedVectorQuad(NSMutableData *triangles,
-                                          CjguiInternalComposableVectorPoint first,
-                                          CjguiInternalComposableVectorPoint second,
-                                          CjguiInternalComposableVectorPoint third,
-                                          CjguiInternalComposableVectorPoint fourth,
-                                          uint8_t paint) {
-    CjguiAppendPreparedVectorTriangle(triangles, first, second, third, paint);
-    CjguiAppendPreparedVectorTriangle(triangles, third, second, fourth, paint);
-}
-
-static void CjguiAppendPreparedVectorStrokeSegment(NSMutableData *triangles,
-                                                    CjguiInternalComposableVectorPoint start,
-                                                    CjguiInternalComposableVectorPoint end,
-                                                    double halfWidth) {
-    CjguiInternalComposableVectorPoint direction = {0};
-    if (halfWidth <= 0.0 || !CjguiComposableVectorUnitDirection(start, end, &direction)) return;
-    CjguiInternalComposableVectorPoint normal = CjguiComposableVectorPoint(-direction.y * halfWidth,
-                                                                             direction.x * halfWidth);
-    CjguiAppendPreparedVectorQuad(triangles, CjguiComposableVectorAdd(start, normal),
-                                  CjguiComposableVectorSubtract(start, normal),
-                                  CjguiComposableVectorAdd(end, normal),
-                                  CjguiComposableVectorSubtract(end, normal), CjguiPreparedVectorPaintStroke);
-}
-
-static void CjguiAppendPreparedVectorJoin(NSMutableData *triangles,
-                                          CjguiInternalComposableVectorGeometry geometry,
-                                          CjguiInternalComposableVectorPoint previous,
-                                          CjguiInternalComposableVectorPoint current,
-                                          CjguiInternalComposableVectorPoint next,
-                                          double halfWidth) {
-    CjguiInternalComposableVectorPoint beforeDirection = {0}, afterDirection = {0};
-    if (halfWidth <= 0.0 || !CjguiComposableVectorUnitDirection(previous, current, &beforeDirection) ||
-        !CjguiComposableVectorUnitDirection(current, next, &afterDirection)) return;
-    double turn = beforeDirection.x * afterDirection.y - beforeDirection.y * afterDirection.x;
-    if (fabs(turn) <= CjguiComposableVectorEpsilon) return;
-    CjguiInternalComposableVectorPoint beforeNormal = CjguiComposableVectorPoint(-beforeDirection.y * halfWidth,
-                                                                                   beforeDirection.x * halfWidth);
-    CjguiInternalComposableVectorPoint afterNormal = CjguiComposableVectorPoint(-afterDirection.y * halfWidth,
-                                                                                  afterDirection.x * halfWidth);
-    CjguiInternalComposableVectorPoint outerBefore = turn > 0.0
-        ? CjguiComposableVectorSubtract(current, beforeNormal) : CjguiComposableVectorAdd(current, beforeNormal);
-    CjguiInternalComposableVectorPoint outerAfter = turn > 0.0
-        ? CjguiComposableVectorSubtract(current, afterNormal) : CjguiComposableVectorAdd(current, afterNormal);
-    if (geometry.join == CJGUI_INTERNAL_VECTOR_JOIN_ROUND) {
-        double startAngle = atan2(outerBefore.y - current.y, outerBefore.x - current.x);
-        double endAngle = atan2(outerAfter.y - current.y, outerAfter.x - current.x);
-        double delta = endAngle - startAngle;
-        if (turn > 0.0) while (delta < 0.0) delta += 2.0 * M_PI;
-        else while (delta > 0.0) delta -= 2.0 * M_PI;
-        uint32_t segments = (uint32_t)MIN(8.0, MAX(1.0, ceil(fabs(delta) / (M_PI / 6.0))));
-        CjguiInternalComposableVectorPoint previousArc = outerBefore;
-        for (uint32_t index = 1; index <= segments; index++) {
-            double angle = startAngle + delta * (double)index / (double)segments;
-            CjguiInternalComposableVectorPoint currentArc = CjguiComposableVectorPoint(
-                current.x + cos(angle) * halfWidth, current.y + sin(angle) * halfWidth);
-            CjguiAppendPreparedVectorTriangle(triangles, current, previousArc, currentArc, CjguiPreparedVectorPaintStroke);
-            previousArc = currentArc;
-        }
-        return;
-    }
-    if (geometry.join == CJGUI_INTERNAL_VECTOR_JOIN_MITER) {
-        CjguiInternalComposableVectorPoint miter = {0};
-        if (CjguiComposableVectorLineIntersection(outerBefore, beforeDirection, outerAfter, afterDirection, &miter) &&
-            CjguiComposableVectorLength(CjguiComposableVectorSubtract(miter, current)) <= halfWidth * CjguiComposableVectorMiterLimit) {
-            CjguiAppendPreparedVectorTriangle(triangles, outerBefore, miter, outerAfter, CjguiPreparedVectorPaintStroke);
-            return;
-        }
-    }
-    CjguiAppendPreparedVectorTriangle(triangles, current, outerBefore, outerAfter, CjguiPreparedVectorPaintStroke);
-}
-
-static void CjguiAppendPreparedVectorCap(NSMutableData *triangles,
-                                         CjguiInternalComposableVectorGeometry geometry,
-                                         CjguiInternalComposableVectorPoint center,
-                                         CjguiInternalComposableVectorPoint direction,
-                                         BOOL startCap, double halfWidth) {
-    if (halfWidth <= 0.0 || geometry.cap == CJGUI_INTERNAL_VECTOR_CAP_BUTT) return;
-    CjguiInternalComposableVectorPoint outward = startCap ? CjguiComposableVectorScale(direction, -1.0) : direction;
-    if (geometry.cap == CJGUI_INTERNAL_VECTOR_CAP_SQUARE) {
-        CjguiAppendPreparedVectorStrokeSegment(triangles,
-            CjguiComposableVectorAdd(center, CjguiComposableVectorScale(outward, halfWidth)), center, halfWidth);
-        return;
-    }
-    double base = atan2(outward.y, outward.x);
-    CjguiInternalComposableVectorPoint prior = CjguiComposableVectorPoint(
-        center.x + cos(base - M_PI / 2.0) * halfWidth, center.y + sin(base - M_PI / 2.0) * halfWidth);
-    for (uint32_t index = 1; index <= 8; index++) {
-        double angle = base - M_PI / 2.0 + M_PI * (double)index / 8.0;
-        CjguiInternalComposableVectorPoint next = CjguiComposableVectorPoint(
-            center.x + cos(angle) * halfWidth, center.y + sin(angle) * halfWidth);
-        CjguiAppendPreparedVectorTriangle(triangles, center, prior, next, CjguiPreparedVectorPaintStroke);
-        prior = next;
-    }
-}
-
-static void CjguiAppendPreparedVectorOpenStroke(NSMutableData *triangles,
-                                                CjguiInternalComposableVectorGeometry geometry) {
-    if (geometry.pointCount < 2 || geometry.strokeWidth <= 0.0) return;
-    double halfWidth = geometry.strokeWidth / 2.0;
-    for (uint32_t index = 0; index + 1 < geometry.pointCount; index++)
-        CjguiAppendPreparedVectorStrokeSegment(triangles, geometry.points[index], geometry.points[index + 1], halfWidth);
-    for (uint32_t index = 1; index + 1 < geometry.pointCount; index++)
-        CjguiAppendPreparedVectorJoin(triangles, geometry, geometry.points[index - 1], geometry.points[index], geometry.points[index + 1], halfWidth);
-    CjguiInternalComposableVectorPoint firstDirection = {0}, lastDirection = {0};
-    if (CjguiComposableVectorUnitDirection(geometry.points[0], geometry.points[1], &firstDirection))
-        CjguiAppendPreparedVectorCap(triangles, geometry, geometry.points[0], firstDirection, YES, halfWidth);
-    if (CjguiComposableVectorUnitDirection(geometry.points[geometry.pointCount - 2], geometry.points[geometry.pointCount - 1], &lastDirection))
-        CjguiAppendPreparedVectorCap(triangles, geometry, geometry.points[geometry.pointCount - 1], lastDirection, NO, halfWidth);
-}
-
-static void CjguiAppendPreparedVectorClosedStroke(NSMutableData *triangles,
-                                                  CjguiInternalComposableVectorGeometry geometry,
-                                                  const CjguiInternalComposableVectorPoint *points,
-                                                  uint32_t pointCount) {
-    if (!points || pointCount < 3 || geometry.strokeWidth <= 0.0) return;
-    double halfWidth = geometry.strokeWidth / 2.0;
-    for (uint32_t index = 0; index < pointCount; index++) {
-        uint32_t next = index + 1 == pointCount ? 0 : index + 1;
-        CjguiAppendPreparedVectorStrokeSegment(triangles, points[index], points[next], halfWidth);
-    }
-    for (uint32_t index = 0; index < pointCount; index++) {
-        uint32_t previous = index == 0 ? pointCount - 1 : index - 1;
-        uint32_t next = index + 1 == pointCount ? 0 : index + 1;
-        CjguiAppendPreparedVectorJoin(triangles, geometry, points[previous], points[index], points[next], halfWidth);
-    }
-}
-
-static BOOL CjguiComposableVectorPreparationGeometryEquals(CjguiInternalComposableVectorGeometry first,
-                                                            CjguiInternalComposableVectorGeometry second) {
-    if (first.kind != second.kind || first.pointCount != second.pointCount || first.cap != second.cap || first.join != second.join ||
-        first.viewBoxWidth != second.viewBoxWidth || first.viewBoxHeight != second.viewBoxHeight ||
-        first.strokeWidth != second.strokeWidth || first.center.x != second.center.x || first.center.y != second.center.y ||
-        first.radiusX != second.radiusX || first.radiusY != second.radiusY ||
-        first.triangleIndexCount != second.triangleIndexCount) return NO;
-    return memcmp(first.points, second.points, sizeof(CjguiInternalComposableVectorPoint) * first.pointCount) == 0 &&
-        memcmp(first.triangleIndices, second.triangleIndices, first.triangleIndexCount) == 0;
-}
-
-static NSData *CjguiComposablePreparedVectorTrianglesForNode(CJGuiInternalMetalView *metalView,
-                                                              CJGuiInternalComposableSceneNode *node) {
-    if (!node || !node.hasVectorGeometry) return nil;
-    CjguiInternalComposableVectorGeometry geometry = node.vectorGeometry;
-    if (node.vectorPreparedTriangles && node.hasVectorPreparedGeometry &&
-        CjguiComposableVectorPreparationGeometryEquals(node.vectorPreparedGeometry, geometry)) return node.vectorPreparedTriangles;
-    NSMutableData *triangles = [NSMutableData data];
-    if (!triangles) return nil;
-    if (geometry.kind == CJGUI_INTERNAL_VECTOR_SIMPLE_POLYGON) {
-        for (uint32_t index = 0; index + 2 < geometry.triangleIndexCount; index += 3) {
-            uint8_t first = geometry.triangleIndices[index], second = geometry.triangleIndices[index + 1], third = geometry.triangleIndices[index + 2];
-            if (first < geometry.pointCount && second < geometry.pointCount && third < geometry.pointCount)
-                CjguiAppendPreparedVectorTriangle(triangles, geometry.points[first], geometry.points[second], geometry.points[third], CjguiPreparedVectorPaintFill);
-        }
-    } else if (geometry.kind == CJGUI_INTERNAL_VECTOR_ELLIPSE) {
-        CjguiInternalComposableVectorPoint ring[CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS] = {0};
-        for (uint32_t index = 0; index < CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS; index++) {
-            double angle = 2.0 * M_PI * (double)index / (double)CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS;
-            ring[index] = CjguiComposableVectorPoint(geometry.center.x + cos(angle) * geometry.radiusX,
-                                                      geometry.center.y + sin(angle) * geometry.radiusY);
-        }
-        for (uint32_t index = 0; index < CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS; index++) {
-            uint32_t next = index + 1 == CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS ? 0 : index + 1;
-            CjguiAppendPreparedVectorTriangle(triangles, geometry.center, ring[index], ring[next], CjguiPreparedVectorPaintFill);
-        }
-        CjguiAppendPreparedVectorClosedStroke(triangles, geometry, ring, CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS);
-    }
-    if (geometry.kind == CJGUI_INTERNAL_VECTOR_LINE || geometry.kind == CJGUI_INTERNAL_VECTOR_POLYLINE)
-        CjguiAppendPreparedVectorOpenStroke(triangles, geometry);
-    else if (geometry.kind == CJGUI_INTERNAL_VECTOR_SIMPLE_POLYGON)
-        CjguiAppendPreparedVectorClosedStroke(triangles, geometry, geometry.points, geometry.pointCount);
-    node.vectorPreparedTriangles = triangles;
-    // A new topology must never retain the prior topology's GPU allocation.
-    // The old COW node is retained by an in-flight command buffer if needed.
-    node.vectorPreparedVertexBuffer = nil;
-    node.vectorPreparedVertexCount = 0;
-    node.vectorPreparedVertexBytes = 0;
-    node.vectorPreparedGeometry = geometry;
-    node.hasVectorPreparedGeometry = YES;
+// Scene-node publication and per-view counters stay on the renderer's owner.
+static CJGuiInternalVectorAsset *CjguiResidentVectorAssetForNode(CJGuiInternalMetalView *metalView,
+                                                                CJGuiInternalComposableSceneNode *node) {
+    if (!metalView.device || !node.hasVectorGeometry) return nil;
+    CJGuiInternalVectorAsset *prepared = node.vectorAsset;
+    if (!CjguiComposableVectorAssetMatchesGeometry(prepared, node.vectorGeometry)) {
+        prepared = CjguiPrepareComposableVectorAsset(node.vectorGeometry);
+        if (!prepared) return nil;
+        node.vectorAsset = prepared;
 #ifdef CJGUI_INTERNAL_TESTING
-    if (metalView && metalView.testComposableVectorGeometryPreparationCount < UINT64_MAX)
-        metalView.testComposableVectorGeometryPreparationCount += 1;
-    if (metalView && triangles.length <= UINT64_MAX - metalView.testComposableVectorGeometryPreparedBytes)
-        metalView.testComposableVectorGeometryPreparedBytes += triangles.length;
+        if (metalView.testComposableVectorGeometryPreparationCount < UINT64_MAX)
+            metalView.testComposableVectorGeometryPreparationCount += 1;
+        if (prepared.triangleByteCount <= UINT64_MAX - metalView.testComposableVectorGeometryPreparedBytes)
+            metalView.testComposableVectorGeometryPreparedBytes += prepared.triangleByteCount;
 #endif
-    return triangles;
-}
-
-static id<MTLBuffer> CjguiComposableVectorVertexBufferForNode(CJGuiInternalMetalView *metalView,
-                                                               CJGuiInternalComposableSceneNode *node,
-                                                               BOOL *outUploaded) {
-    if (outUploaded) *outUploaded = NO;
-    if (!metalView || !metalView.device || !node || !node.hasVectorGeometry) return nil;
-    NSData *prepared = CjguiComposablePreparedVectorTrianglesForNode(metalView, node);
-    if (!prepared || prepared.length % sizeof(CjguiInternalPreparedVectorTriangle) != 0) return nil;
-    NSUInteger triangleCount = prepared.length / sizeof(CjguiInternalPreparedVectorTriangle);
-    if (triangleCount == 0 || triangleCount > NSUIntegerMax / 3u) return nil;
-    NSUInteger vertexCount = triangleCount * 3u;
-    if (vertexCount > NSUIntegerMax / sizeof(CJGuiInternalMetalVectorVertex)) return nil;
-    NSUInteger byteCount = vertexCount * sizeof(CJGuiInternalMetalVectorVertex);
-    // Every currently supported geometry is bounded to twelve logical points
-    // and 32 ellipse segments. Keep the native allocation cap explicit even
-    // if future parser limits drift; the 1,024-node scene limit then bounds a
-    // whole accepted scene to at most 16 MiB of resident vector buffers.
-    if (byteCount == 0 || byteCount > 16u * 1024u) return nil;
-    if (node.vectorPreparedVertexBuffer && node.vectorPreparedVertexCount == vertexCount &&
-        node.vectorPreparedVertexBytes == byteCount) {
+    }
+    CJGuiInternalVectorAsset *resident = CjguiUploadComposableVectorAsset(prepared, metalView.device);
+    if (!resident) return nil;
+    if (resident != prepared) node.vectorAsset = resident;
 #ifdef CJGUI_INTERNAL_TESTING
+    if (resident == prepared) {
         if (metalView.testComposableVectorBufferReuseCount < UINT32_MAX)
             metalView.testComposableVectorBufferReuseCount += 1;
-#endif
-        return node.vectorPreparedVertexBuffer;
+    } else {
+        if (metalView.testComposableVectorBufferUploadCount < UINT32_MAX)
+            metalView.testComposableVectorBufferUploadCount += 1;
+        NSUInteger bytes = resident.vertexByteCount;
+        metalView.testComposableVectorBufferUploadBytes = bytes > UINT64_MAX - metalView.testComposableVectorBufferUploadBytes
+            ? UINT64_MAX : metalView.testComposableVectorBufferUploadBytes + bytes;
     }
-    NSMutableData *vertices = [NSMutableData dataWithLength:byteCount];
-    if (!vertices) return nil;
-    const CjguiInternalPreparedVectorTriangle *triangles = prepared.bytes;
-    CJGuiInternalMetalVectorVertex *target = vertices.mutableBytes;
-    for (NSUInteger index = 0; index < triangleCount; index++) {
-        const CjguiInternalPreparedVectorTriangle triangle = triangles[index];
-        const NSUInteger base = index * 3u;
-        target[base] = (CJGuiInternalMetalVectorVertex){
-            { (float)triangle.first.x, (float)triangle.first.y }, triangle.paint, 0 };
-        target[base + 1u] = (CJGuiInternalMetalVectorVertex){
-            { (float)triangle.second.x, (float)triangle.second.y }, triangle.paint, 0 };
-        target[base + 2u] = (CJGuiInternalMetalVectorVertex){
-            { (float)triangle.third.x, (float)triangle.third.y }, triangle.paint, 0 };
-    }
-    id<MTLBuffer> buffer = [metalView.device newBufferWithBytes:vertices.bytes length:byteCount
-                                                         options:MTLResourceStorageModeShared];
-    if (!buffer) return nil;
-    node.vectorPreparedVertexBuffer = buffer;
-    node.vectorPreparedVertexCount = vertexCount;
-    node.vectorPreparedVertexBytes = byteCount;
-#ifdef CJGUI_INTERNAL_TESTING
-    if (metalView.testComposableVectorBufferUploadCount < UINT32_MAX)
-        metalView.testComposableVectorBufferUploadCount += 1;
-    metalView.testComposableVectorBufferUploadBytes = byteCount > UINT64_MAX - metalView.testComposableVectorBufferUploadBytes
-        ? UINT64_MAX : metalView.testComposableVectorBufferUploadBytes + byteCount;
 #endif
-    if (outUploaded) *outUploaded = YES;
-    return buffer;
+    return resident;
 }
 
 // Decorations are regular scene rectangles with the text node's resolved
@@ -4813,9 +3954,8 @@ static BOOL CjguiEncodeMetalVectorShape(id<MTLRenderCommandEncoder> encoder,
     if (geometry.viewBoxWidth <= 0.0 || geometry.viewBoxHeight <= 0.0) return NO;
     if (geometry.fillAlpha <= 0.0 && geometry.strokeAlpha <= 0.0) return YES;
     if (!CjguiEnsureComposableVectorPipeline(metalView)) return NO;
-    BOOL uploaded = NO;
-    id<MTLBuffer> buffer = CjguiComposableVectorVertexBufferForNode(metalView, node, &uploaded);
-    if (!buffer || node.vectorPreparedVertexCount == 0) return NO;
+    CJGuiInternalVectorAsset *asset = CjguiResidentVectorAssetForNode(metalView, node);
+    if (!asset.vertexBuffer || asset.vertexCount == 0) return NO;
     CjguiInternalRendererComposableNode value = node.node;
     CJGuiInternalMetalVectorUniform uniform = {0};
     NSRect visualRect = CjguiComposableVisualNodeRect(node);
@@ -4836,14 +3976,13 @@ static BOOL CjguiEncodeMetalVectorShape(id<MTLRenderCommandEncoder> encoder,
         ? metalView.composableMultisampleVectorPipeline : metalView.composableVectorPipeline;
     if (!pipeline) return NO;
     [encoder setRenderPipelineState:pipeline];
-    [encoder setVertexBuffer:buffer offset:0 atIndex:0];
+    [encoder setVertexBuffer:asset.vertexBuffer offset:0 atIndex:0];
     [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1];
-    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:node.vectorPreparedVertexCount];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:asset.vertexCount];
 #ifdef CJGUI_INTERNAL_TESTING
     if (metalView.testComposableVectorDrawCount < UINT32_MAX)
         metalView.testComposableVectorDrawCount += 1;
 #endif
-    (void)uploaded;
     return YES;
 }
 
@@ -7231,7 +6370,6 @@ static const uint32_t CjguiEffectGroupCapacity = 16;
 enum { CjguiEffectGroupDepthCapacity = 4 };
 static const uint32_t CjguiEffectTargetDimensionCapacity = 4096;
 static const uint64_t CjguiEffectTargetPixelCapacity = 4u * 1024u * 1024u;
-static const uint64_t CjguiEffectTargetByteCapacity = 96u * 1024u * 1024u;
 
 #include "cjgui_macos_effects.inc"
 
@@ -7421,63 +6559,6 @@ static BOOL CjguiComposableNodeIsPressable(uint32_t kind) {
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_VECTOR_GRAPHIC;
 }
 
-static BOOL CjguiComposableNodeIsAccessibilityElement(CJGuiInternalComposableSceneNode *node) {
-    if (!node) return NO;
-    // Disabled controls remain discoverable so an assistive client can tell
-    // why the visible action cannot run. Static text is likewise a first
-    // class semantic object even though it never receives pointer input.
-    uint32_t kind = node.node.nodeKind;
-    return node.node.isInteractive != 0 || kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT ||
-        CjguiComposableNodeIsTextInput(kind) || kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON ||
-        kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SLIDER ||
-        kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BOOLEAN_INPUT ||
-        kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TAB_TITLE ||
-        kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TABS ||
-        kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SCROLL_AREA ||
-        node.node.semanticRole == 4 || node.node.semanticRole == 5;
-}
-
-@interface CJGuiInternalComposableAccessibilityAction : NSAccessibilityElement
-@property(nonatomic, weak) CJGuiInternalComposableSceneOverlay *overlay;
-@property(nonatomic, strong) CJGuiInternalComposableSceneNode *node;
-@property(nonatomic, copy) NSString *identityKey;
-@property(nonatomic, weak) id semanticParent;
-@property(nonatomic, strong) NSMutableArray<CJGuiInternalComposableAccessibilityAction *> *semanticChildren;
-- (instancetype)initWithOverlay:(CJGuiInternalComposableSceneOverlay *)overlay node:(CJGuiInternalComposableSceneNode *)node;
-- (CJGuiInternalComposableSceneNode *)currentNode;
-@end
-
-// In this machine's VoiceOver probes, NSScrollView received page scrolling
-// through its clip view while the attempted custom AX elements did not.
-// Use that narrow AppKit adapter here; this is not a universal restriction on
-// custom NSAccessibilityElement controls. Accepted viewport facts remain the
-// authority, and native changes only enqueue the existing bounded wheel intent.
-@class CJGuiInternalComposableAccessibilityProxyScroller;
-@interface CJGuiInternalComposableAccessibilityScrollAreaView : NSScrollView
-@property(nonatomic, weak) CJGuiInternalComposableSceneOverlay *overlay;
-@property(nonatomic, strong) CJGuiInternalComposableSceneNode *node;
-@property(nonatomic, copy) NSString *identityKey;
-@property(nonatomic, weak) id semanticParent;
-@property(nonatomic, strong) NSMutableArray<CJGuiInternalComposableAccessibilityAction *> *semanticChildren;
-@property(nonatomic, strong) NSView *acceptedDocumentView;
-@property(nonatomic, assign) BOOL syncingAcceptedScroll;
-@property(nonatomic, assign) BOOL scrollGestureActive;
-@property(nonatomic, assign) uint64_t scrollGestureGeneration;
-@property(nonatomic, assign) CGFloat lastProxyOffset;
-- (instancetype)initWithOverlay:(CJGuiInternalComposableSceneOverlay *)overlay
-                           node:(CJGuiInternalComposableSceneNode *)node;
-- (CJGuiInternalComposableSceneNode *)currentNode;
-- (void)cancelScrollGesture;
-- (void)syncAcceptedScrollFacts;
-- (void)notifyScrollValueChanged;
-@end
-
-// The standard NSScroller of the proxy. Its AX value is the accepted fraction
-// (never a second native offset) and writes enter the accepted wheel FIFO.
-@interface CJGuiInternalComposableAccessibilityProxyScroller : NSScroller
-@property(nonatomic, weak) CJGuiInternalComposableAccessibilityScrollAreaView *area;
-@end
-
 #ifdef CJGUI_INTERNAL_TESTING
 // This test-only accumulator keeps scalar timings on the existing TextKit
 // graph. It never becomes a text-system delegate or content owner.
@@ -7636,12 +6717,12 @@ static void CjguiAdvanceDragEdgeDemand(CjguiDragEdgeDemand *d,uint64_t now,
 }
 @end
 
-#import "cjgui_macos_accessibility_state.h"
 #ifndef CJGUI_MACOS_SEPARATE_NATIVE_MODULES
 #import "cjgui_macos_accessibility_state.m"
 #endif
 
-@interface CJGuiInternalComposableSceneOverlay : NSView <NSTextViewDelegate, NSDraggingSource, NSDraggingDestination>
+@interface CJGuiInternalComposableSceneOverlay : NSView
+    <NSTextViewDelegate, NSDraggingSource, NSDraggingDestination, CjguiMacAccessibilityHost>
 // B4(2026-09-26, Sol consult): YES when the ACTIVE composable target is a
 // read-only interactive presentation TEXT node (the visual body). The hidden
 // input proxy forwards navigation keys to the overlay only in that state, so
@@ -7677,7 +6758,6 @@ static void CjguiAdvanceDragEdgeDemand(CjguiDragEdgeDemand *d,uint64_t now,
 #endif
 @property(nonatomic, strong) CjguiMacAccessibilityProjection *accessibilityProjection;
 @property(nonatomic, readonly) NSArray<CJGuiInternalComposableAccessibilityAction *> *accessibilityActions;
-@property(nonatomic, readonly) NSDictionary<NSString *, CJGuiInternalComposableAccessibilityAction *> *accessibilityActionsByIdentity;
 @property(nonatomic, readonly) NSArray<CJGuiInternalComposableAccessibilityAction *> *accessibilityRoots;
 // Owns the mouse-moved tracking area. A tracking area delivers `mouseMoved:`
 // directly to its owner, independent of hitTest/first-responder state, which
@@ -8120,21 +7200,9 @@ static void CjguiAdvanceDragEdgeDemand(CjguiDragEdgeDemand *d,uint64_t now,
 - (NSRect)candidateRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange answered:(BOOL *)answered;
 - (BOOL)handleWindowCommandKeyDown:(NSEvent *)event;
 - (void)cancelActiveComposition;
-- (CJGuiInternalComposableSceneNode *)accessibilityLiveNodeForNode:(CJGuiInternalComposableSceneNode *)node;
 - (void)reconcileAccessibilityActions;
-- (BOOL)accessibilityNodeIsActionable:(CJGuiInternalComposableSceneNode *)node;
-- (BOOL)accessibilityNodeIsInCurrentScope:(CJGuiInternalComposableSceneNode *)node;
-- (BOOL)accessibilityNodeIsFocused:(CJGuiInternalComposableSceneNode *)node;
-- (NSString *)accessibilityCurrentTextForNode:(CJGuiInternalComposableSceneNode *)node;
-- (BOOL)accessibilityPerformPressForNode:(CJGuiInternalComposableSceneNode *)node;
-- (BOOL)accessibilityAdjustSliderForNode:(CJGuiInternalComposableSceneNode *)node increment:(BOOL)increment;
-- (BOOL)accessibilityScrollNodeByPage:(CJGuiInternalComposableSceneNode *)node direction:(NSInteger)direction;
-- (BOOL)accessibilityScrollNode:(CJGuiInternalComposableSceneNode *)node direction:(NSInteger)direction page:(BOOL)page;
-- (BOOL)accessibilitySetScrollBarFraction:(id)fraction forNode:(CJGuiInternalComposableSceneNode *)node;
-- (BOOL)accessibilityScrollNodeIsAdmitted:(CJGuiInternalComposableSceneNode *)node;
-- (BOOL)accessibilityEnqueueScrollDelta:(double)delta forNode:(CJGuiInternalComposableSceneNode *)node;
-- (void)accessibilitySetValue:(id)value forNode:(CJGuiInternalComposableSceneNode *)node;
-- (void)accessibilitySetSelectedTextRange:(NSRange)range forNode:(CJGuiInternalComposableSceneNode *)node;
+- (BOOL)accessibilityScrollNode:(id<CjguiMacAccessibilityNode>)node direction:(NSInteger)direction page:(BOOL)page;
+- (CJGuiInternalComposableAccessibilityAction *)accessibilityActionForNode:(CJGuiInternalComposableSceneNode *)node;
 - (void)postAccessibilityValueChangedForNode:(CJGuiInternalComposableSceneNode *)node;
 - (void)postAccessibilitySelectionChangedForNode:(CJGuiInternalComposableSceneNode *)node;
 - (void)postAccessibilityFocusChangedForNode:(CJGuiInternalComposableSceneNode *)node;
@@ -9732,8 +8800,6 @@ static void CjguiTraceSingleLinePlacement(CJGuiInternalSession *ctx,
     fprintf(stderr,"CJGUI_SINGLE_LINE_PLACEMENT phase=%u %s\n",phase,facts.UTF8String);
 }
 
-#include "cjgui_macos_ax_elements.inc"
-
 // Resolve the CURRENT scene index of one node identity. The composition
 // snapshot stores identity, never an index: a reconfigured scene may reorder
 // nodes, and a stale index would silently address a different control.
@@ -9817,10 +8883,6 @@ static BOOL CjguiEmitProxyCompositionPhase(CJGuiInternalComposableInputProxy *pr
         proxy.compositionSessionId, proxy.compositionSessionEpoch);
     if(phase==CJGUI_INTERNAL_RENDERER_TEXT_COMPOSITION_COMMIT)CjguiRecordSourceCompositionCommit(proxy,terminal);
     return terminal!=nil;
-}
-
-static BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
-    return left == right || (left != nil && right != nil && [left isEqualToString:right]);
 }
 
 // Opt-in scalar input observations, bounded per process. They never fetch an
@@ -11926,7 +10988,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_unchanged_capture_receipt(
     typingAttributes:(NSDictionary *)typingAttributes {
     self = [super initWithFrame:frame]; if (!self) return nil;
     self.session = session; self.nodes = @[];
-    self.accessibilityProjection = [CjguiMacAccessibilityProjection new];
+    self.accessibilityProjection = [[CjguiMacAccessibilityProjection alloc] initWithHost:self];
     self.activeNodeIndex = NSNotFound; self.activeNodeId = 0; self.activeProjectionVersion = 0;
     self.activeNodeResourceId = -1; self.activeNodeKind = 0; self.wantsLayer = NO;
     if (source) {
@@ -12056,7 +11118,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_unchanged_capture_receipt(
         ctx.composableSceneOverlay == self && self.window == ctx.window &&
         ctx.composableSceneVersion != 0;
 }
-#include "cjgui_macos_ax_projection.inc"
+#include "cjgui_macos_ax_input_routing.inc"
 - (NSString *)multilineLayoutIdentityForNode:(CJGuiInternalComposableSceneNode *)node {
     return [NSString stringWithFormat:@"%llu:%lld:%u",
             node.node.nodeId, node.node.resourceId, node.node.nodeKind];
@@ -15120,9 +14182,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_set_effect_observation(uint6
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
     if (!ctx || ctx.destroyed || !ctx.view)
         return ctx ? CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED : CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    if (enabled && !gCjguiObservedEffectTargets)
-        gCjguiObservedEffectTargets = [NSHashTable weakObjectsHashTable];
-    if (enabled && !gCjguiObservedEffectTargets) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    if (enabled && !CjguiEffectEnableObservation()) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
     if (enabled && !ctx.effectObservationEnabled)
         ctx.effectObservationBarrierFrame = ctx.view.frameIndex;
     ctx.effectObservationEnabled = enabled != 0;
@@ -15149,14 +14209,9 @@ CjguiInternalRendererStatus cjgui_internal_renderer_effect_observation(
     if (!ctx.effectObservationEnabled) return CJGUI_INTERNAL_RENDERER_OK;
     if ([ctx.submittedTextLedger hasUnfinishedFrameThrough:ctx.effectObservationBarrierFrame])
         return CJGUI_INTERNAL_RENDERER_OK;
-    uint64_t bytes = 0;
-    pthread_mutex_lock(&gCjguiEffectObservationLock);
-    for (CJGuiInternalComposableEffectTarget *target in ctx.view.effectTargetLedger) {
-        if (atomic_load_explicit(&target->observationInFlightReferences, memory_order_acquire) != 0)
-            bytes = CjguiSaturatingAddU64(bytes, target.byteCount);
-    }
-    pthread_mutex_unlock(&gCjguiEffectObservationLock);
-    values[0] = 1; values[1] = bytes; values[2] = ctx.effectObservationCommittedPasses;
+    values[0] = 1;
+    values[1] = [ctx.view.effectResources observedInFlightBytes];
+    values[2] = ctx.view.effectResources.observationCommittedPasses;
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -15204,15 +14259,7 @@ cjgui_internal_renderer_application_image_lifecycle_snapshot(uint64_t *values, u
             values[12] += observed.liveAllocations;
             values[13] += observed.liveBytes;
         }
-        if (capacity >= 16) {
-            pthread_mutex_lock(&gCjguiEffectObservationLock);
-            for (CJGuiInternalComposableEffectTarget *target in gCjguiObservedEffectTargets) {
-                if (atomic_load_explicit(&target->observationInFlightReferences, memory_order_acquire) == 0) continue;
-                values[14] = CjguiSaturatingAddU64(values[14], 1);
-                values[15] = CjguiSaturatingAddU64(values[15], target.byteCount);
-            }
-            pthread_mutex_unlock(&gCjguiEffectObservationLock);
-        }
+        if (capacity >= 16) CjguiEffectReadApplicationObservation(&values[14], &values[15]);
     }
     return CJGUI_INTERNAL_RENDERER_OK;
 }
@@ -15235,12 +14282,8 @@ cjgui_internal_renderer_diagnostic_resources(
         return ctx ? CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED : CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
     outResources->sceneVersion = ctx.composableSceneVersion;
     outResources->frameIndex = ctx.view.frameIndex;
-    outResources->liveEffectBytes = CjguiEffectLiveTargetBytes(ctx.view);
-    NSMutableSet<CJGuiInternalComposableEffectTarget *> *cached = [NSMutableSet set];
-    for (CJGuiInternalComposableEffectTarget *target in ctx.view.effectGroupCache.allValues) [cached addObject:target];
-    for (CJGuiInternalComposableEffectTarget *target in ctx.view.backdropCache.allValues) [cached addObject:target];
-    for (CJGuiInternalComposableEffectTarget *target in cached)
-        outResources->cachedEffectBytes += target.byteCount;
+    outResources->liveEffectBytes = [ctx.view.effectResources liveBytes];
+    outResources->cachedEffectBytes = [ctx.view.effectResources cachedBytes];
     outResources->overlayDrawCount = ctx.diagnosticOverlay ? ctx.diagnosticOverlay.drawCount : 0;
     return CJGUI_INTERNAL_RENDERER_OK;
 }
@@ -15355,10 +14398,8 @@ cjgui_internal_renderer_diagnostic_workload(
     for (CJGuiInternalComposableSceneNode *node in ctx.view.composableNodes) {
         uint64_t bytes = node.textTextureByteCount;
         textLiveBytes = bytes > UINT64_MAX - textLiveBytes ? UINT64_MAX : textLiveBytes + bytes;
-        if (node.vectorPreparedVertexBuffer && node.vectorPreparedVertexBytes > 0) {
-            bytes = node.vectorPreparedVertexBytes > UINT64_MAX - bytes
-                ? UINT64_MAX : bytes + node.vectorPreparedVertexBytes;
-        }
+        uint64_t vectorBytes = node.vectorAsset.vertexByteCount;
+        bytes = vectorBytes > UINT64_MAX - bytes ? UINT64_MAX : bytes + vectorBytes;
         reusableBytes = bytes > UINT64_MAX - reusableBytes ? UINT64_MAX : reusableBytes + bytes;
     }
     outWorkload->textTextureLiveBytes = textLiveBytes;
@@ -16845,8 +15886,7 @@ const char *cjgui_internal_renderer_data_transfer_event_format(uint64_t session)
         return format;
     }
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
-    NSData *stable = ctx.pumpedDataTransferFormatUtf8;
-    return stable.length > 0 ? stable.bytes : "";
+    return ctx ? ctx.transfers.pumpedFormat : "";
 }
 
 const char *cjgui_internal_renderer_data_transfer_event_source_kind(uint64_t session) {
@@ -16859,8 +15899,7 @@ const char *cjgui_internal_renderer_data_transfer_event_source_kind(uint64_t ses
         return kind;
     }
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
-    NSData *stable = ctx.pumpedDataTransferSourceKindUtf8;
-    return stable.length > 0 ? stable.bytes : "";
+    return ctx ? ctx.transfers.pumpedSourceKind : "";
 }
 
 const char *cjgui_internal_renderer_data_transfer_event_source_identity(uint64_t session) {
@@ -16873,8 +15912,7 @@ const char *cjgui_internal_renderer_data_transfer_event_source_identity(uint64_t
         return identity;
     }
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
-    NSData *stable = ctx.pumpedDataTransferSourceIdentityUtf8;
-    return stable.length > 0 ? stable.bytes : "";
+    return ctx ? ctx.transfers.pumpedSourceIdentity : "";
 }
 
 int64_t cjgui_internal_renderer_data_transfer_event_source_id(uint64_t session) {
@@ -16887,7 +15925,7 @@ int64_t cjgui_internal_renderer_data_transfer_event_source_id(uint64_t session) 
         return sourceId;
     }
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
-    return ctx ? ctx.pumpedDataTransferSourceId : -1;
+    return ctx ? ctx.transfers.pumpedSourceId : -1;
 }
 
 int64_t cjgui_internal_renderer_data_transfer_event_expected_owner_version(uint64_t session) {
@@ -16900,7 +15938,7 @@ int64_t cjgui_internal_renderer_data_transfer_event_expected_owner_version(uint6
         return version;
     }
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
-    return ctx ? ctx.pumpedDataTransferExpectedOwnerVersion : -1;
+    return ctx ? ctx.transfers.pumpedExpectedOwnerVersion : -1;
 }
 
 uint64_t cjgui_internal_renderer_data_transfer_event_delivery_ordinal(uint64_t session) {
@@ -16913,7 +15951,7 @@ uint64_t cjgui_internal_renderer_data_transfer_event_delivery_ordinal(uint64_t s
         return ordinal;
     }
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
-    return ctx ? ctx.pumpedTransferDeliveryOrdinal : 0;
+    return ctx ? ctx.transfers.pumpedDeliveryOrdinal : 0;
 }
 
 uint32_t cjgui_internal_renderer_data_transfer_event_binary_size(uint64_t session, uint64_t eventId) {
@@ -16926,10 +15964,7 @@ uint32_t cjgui_internal_renderer_data_transfer_event_binary_size(uint64_t sessio
         return length;
     }
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
-    if (!ctx || eventId == 0 || ctx.pumpedDataTransferEventId != eventId ||
-        ctx.pumpedDataTransferBytes.length > ([ctx.pumpedDataTransferFormat isEqualToString:kCjguiLocalImageBatchFormat]
-            ? kCjguiLocalImageBatchMaximumBytes : kCjguiComposableDataTransferPayloadByteCapacity)) return 0;
-    return (uint32_t)ctx.pumpedDataTransferBytes.length;
+    return [ctx.transfers pumpedLengthForEvent:eventId];
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_copy_data_transfer_event_binary(
@@ -16944,15 +15979,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_copy_data_transfer_event_bin
     }
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
     if (!ctx) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    NSData *data = ctx.pumpedDataTransferBytes;
-    if (!outBytes || eventId == 0 || ctx.pumpedDataTransferEventId != eventId || !data ||
-        data.length == 0 || data.length != capacity ||
-        data.length > ([ctx.pumpedDataTransferFormat isEqualToString:kCjguiLocalImageBatchFormat]
-            ? kCjguiLocalImageBatchMaximumBytes : kCjguiComposableDataTransferPayloadByteCapacity)) {
-        return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    memcpy(outBytes, data.bytes, data.length);
-    return CJGUI_INTERNAL_RENDERER_OK;
+    return [ctx.transfers copyPumpedEvent:eventId bytes:outBytes capacity:capacity];
 }
 
 #ifdef CJGUI_INTERNAL_TESTING
@@ -17543,43 +16570,25 @@ static CJGuiInternalComposableDataTransferItem *CjguiTestDataTransferItem(
 CjguiInternalRendererStatus cjgui_internal_renderer_test_hold_next_file_read(uint64_t session) {
     if (!CjguiIsMainThread()) return CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD;
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
-    if (!ctx || ctx.testHoldNextFileRead || ctx.pendingFileTransfers.count > 0) {
-        return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    ctx.testNextFileReadGate = dispatch_semaphore_create(0);
-    ctx.testNextFileReadEntered = dispatch_semaphore_create(0);
-    ctx.testHoldNextFileRead = YES;
-    return CJGUI_INTERNAL_RENDERER_OK;
+    return ctx ? [ctx.transfers holdNextReadAfterFirstChunk:NO] : CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_test_hold_next_file_after_first_read(uint64_t session) {
-    CjguiInternalRendererStatus status = cjgui_internal_renderer_test_hold_next_file_read(session);
-    if (status == CJGUI_INTERNAL_RENDERER_OK) {
-        CJGuiInternalSession *ctx = CjguiLookupSession(session);
-        ctx.testHoldNextFileAfterFirstRead = YES;
-    }
-    return status;
+    if (!CjguiIsMainThread()) return CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD;
+    CJGuiInternalSession *ctx = CjguiLookupSession(session);
+    return ctx ? [ctx.transfers holdNextReadAfterFirstChunk:YES] : CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_test_wait_file_read_entered(uint64_t session) {
     if (!CjguiIsMainThread()) return CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD;
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
-    if (!ctx || ctx.pendingFileTransfers.count != 1) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    CJGuiInternalFileTransferOperation *operation = ctx.pendingFileTransfers[0];
-    if (!operation.testReadEntered) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    return dispatch_semaphore_wait(operation.testReadEntered,
-        dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0 ?
-        CJGUI_INTERNAL_RENDERER_OK : CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    return ctx ? [ctx.transfers waitForHeldRead] : CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_test_release_file_read(uint64_t session) {
     if (!CjguiIsMainThread()) return CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD;
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
-    if (!ctx || ctx.pendingFileTransfers.count != 1) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    CJGuiInternalFileTransferOperation *operation = ctx.pendingFileTransfers[0];
-    if (!operation.testReadGate) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    dispatch_semaphore_signal(operation.testReadGate);
-    return CJGUI_INTERNAL_RENDERER_OK;
+    return ctx ? [ctx.transfers releaseHeldRead] : CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_test_composable_file_transfer(
@@ -17950,8 +16959,8 @@ static void CjguiTraceCloseNativeMask(CJGuiInternalSession *ctx, uint64_t mask) 
 
 static CjguiInternalRendererStatus CjguiPreflightSessionDestroy(CJGuiInternalSession *ctx) {
     if (!ctx || ctx.destroyed) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    if (ctx.pendingInteractions.count || ctx.pendingTransferTerminalFacts.count ||
-        ctx.pendingFileTransfers.count || ctx.pendingInputQueueFullNotice ||
+    if (ctx.pendingInteractions.count || ctx.transfers.pendingTerminalCount ||
+        ctx.transfers.pendingFileReadCount || ctx.pendingInputQueueFullNotice ||
         ctx.installedRangeSlotsReserved || ctx.rejectedAfterCaretInputs.count ||
         ctx.exportedCaretRecoveryBytes.count ||
         ctx.installedRangeLocalTailSequence != ctx.installedRangeObservedAckSequence ||
@@ -17965,8 +16974,8 @@ static CjguiInternalRendererStatus CjguiPreflightSessionDestroy(CJGuiInternalSes
         ctx.composableSceneOverlay.compositionTerminalInFlight) {
         if (CjguiCloseLifecycleTraceEnabled()) {
             uint64_t mask = (ctx.pendingInteractions.count ? 1ull << 0 : 0) |
-                (ctx.pendingTransferTerminalFacts.count ? 1ull << 1 : 0) |
-                (ctx.pendingFileTransfers.count ? 1ull << 2 : 0) | (ctx.pendingInputQueueFullNotice ? 1ull << 3 : 0) |
+                (ctx.transfers.pendingTerminalCount ? 1ull << 1 : 0) |
+                (ctx.transfers.pendingFileReadCount ? 1ull << 2 : 0) | (ctx.pendingInputQueueFullNotice ? 1ull << 3 : 0) |
                 (ctx.installedRangeSlotsReserved ? 1ull << 4 : 0) | (ctx.rejectedAfterCaretInputs.count ? 1ull << 5 : 0) |
                 (ctx.exportedCaretRecoveryBytes.count ? 1ull << 6 : 0) |
                 (ctx.installedRangeLocalTailSequence != ctx.installedRangeObservedAckSequence ? 1ull << 7 : 0) |
@@ -18052,8 +17061,7 @@ static CjguiInternalRendererStatus CjguiDestroyCommittedSession(uint64_t session
     ctx.composablePreparation = nil;
     [ctx.retiringComposablePreparations removeAllObjects];
     [ctx.inputTransactions releaseAllSourceProxyPreparations];
-    [ctx.pendingFileTransfers cancelAll];
-    [ctx.pendingTransferTerminalFacts removeAllObjects];
+    [ctx.transfers cancelPendingTransfers];
 #ifdef CJGUI_INTERNAL_TESTING
     // The retained-item seam is process-test-only. Clearing it as any native
     // session retires guarantees a later probe cannot call an item from a
@@ -18131,9 +17139,7 @@ static CjguiInternalRendererStatus CjguiDestroyCommittedSession(uint64_t session
     // accepted/staged arrays are the only strong owners of those items; a
     // closed window must not keep its last accepted declarations alive, and a
     // late callback must not find them under a destroyed session.
-    [ctx.composableDataTransferItems removeAllObjects];
-    [ctx.stagedComposableDataTransferItems removeAllObjects];
-    ctx.stagedComposableDataTransferVersion = 0;
+    [ctx.transfers retireDeclarations];
     // Other windows keep the shared domain, but no candidate or accepted
     // image in this retired session can own its transfer bytes or texture.
     // Leases held by this session end with it, before the orphan prune decides.

@@ -30,21 +30,7 @@
     // stable node may accept it. Replacing this list at the same committed
     // scene boundary prevents a retired target from accepting a later drop.
     [self unregisterDraggedTypes];
-    NSMutableArray<NSPasteboardType> *dragTypes = [NSMutableArray array];
-    for (CJGuiInternalComposableDataTransferItem *item in self.session.composableDataTransferItems) {
-        if (item.item.role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET) continue;
-        NSPasteboardType type = CjguiPasteboardTypeForDataTransferFormat(item.format);
-        if (type && ![dragTypes containsObject:type]) [dragTypes addObject:type];
-        if ([item.format isEqualToString:kCjguiLocalImageBatchFormat]) {
-            for (NSPasteboardType imageType in @[NSPasteboardTypeFileURL, NSPasteboardTypePNG,
-                                                @"public.jpeg", NSPasteboardTypeTIFF]) {
-                if (![dragTypes containsObject:imageType]) [dragTypes addObject:imageType];
-            }
-        }
-        if (item.item.localPngFileAllowed && [item.format isEqualToString:@"image/png"] &&
-            ![dragTypes containsObject:NSPasteboardTypeFileURL]) [dragTypes addObject:NSPasteboardTypeFileURL];
-    }
-    if (dragTypes.count == 0) [dragTypes addObject:NSPasteboardTypeString];
+    NSArray<NSPasteboardType> *dragTypes = self.session.transfers.acceptedDragTypes ?: @[NSPasteboardTypeString];
     [self registerForDraggedTypes:dragTypes];
     if (CjguiDataTransferTraceEnabled()) {
         NSRect frame = self.window ? self.window.frame : NSZeroRect;

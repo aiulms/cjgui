@@ -103,8 +103,8 @@ static BOOL checkDrawable(uint64_t session, uint64_t version, double y, BOOL eff
         (unsigned long)targetGreen,target.contentSignature.UTF8String ?: "none",
         group.geometry.translateY,ctx.view.composableNodes[2].geometry.translateY,
         ctx.view.composableNodes[3].geometry.translateY,ctx.view.testComposableShapeNodeCount,
-        (unsigned long long)ctx.view.testEffectTargetAllocationCount,
-        (unsigned long long)ctx.view.testEffectTargetReuseCount,
+        (unsigned long long)ctx.view.effectResources.targetAllocations,
+        (unsigned long long)ctx.view.effectResources.targetReuses,
         (unsigned long long)ctx.view.testEffectContentRedrawCount);
     NSUInteger barcodeX=(NSUInteger)(52*sx),greenRows=0,ghostRows=0,whiteOutside=0,whiteInside=0;
     for(NSUInteger py=0;py<height;py++) {

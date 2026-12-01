@@ -371,29 +371,8 @@ static CjguiInternalRendererStatus CjguiCommitComposableSceneOnMain(uint64_t ses
         return CjguiCandidateFailure(ctx, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
             "commit_menu_incomplete", ctx.stagedComposableCommandMenuVersion, ctx.stagedComposableSceneVersion);
     }
-    if (ctx.stagedComposableDataTransferVersion != ctx.stagedComposableSceneVersion) {
+    if (![ctx.transfers stagingIsCompleteForScene:ctx.stagedComposableSceneVersion]) {
         return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-    }
-    for (CJGuiInternalComposableDataTransferItem *item in ctx.stagedComposableDataTransferItems) {
-        CjguiInternalRendererComposableDataTransferItem itemValue = item.item;
-        if (!CjguiComposableDataTransferFormatIsValid(item.format) ||
-            itemValue.projectionVersion != ctx.stagedComposableSceneVersion ||
-            !CjguiComposableStagedNodeMatchesDataTransferItem(ctx, &itemValue)) {
-            return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-        }
-        NSData *payload = [item.payload dataUsingEncoding:NSUTF8StringEncoding];
-        BOOL png = [item.format isEqualToString:@"image/png"];
-        if (!payload || payload.length > item.item.maximumPayloadBytes ||
-            (png && item.item.bindingEpoch == 0) ||
-            (png && item.item.role == CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_SOURCE &&
-             (item.binaryPayload.length == 0 || item.binaryPayload.length > item.item.maximumPayloadBytes)) ||
-            (png && item.item.role == CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET && item.binaryPayload.length != 0) ||
-            (item.item.role == CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET && (payload.length != 0 ||
-             item.sourceKind.length != 0 || item.sourceIdentity.length != 0 || item.item.sourceId >= 0)) ||
-            (item.item.role == CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_SOURCE && (item.sourceKind.length == 0 ||
-             item.sourceIdentity.length == 0 || item.item.sourceId < 0))) {
-            return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
-        }
     }
     // Text resources are prepared while admitting the immutable scene, never
     // from the Metal encoder.  This keeps AppKit text shaping out of the
@@ -417,8 +396,7 @@ static CjguiInternalRendererStatus CjguiCommitComposableSceneOnMain(uint64_t ses
     BOOL menuProjectionChanged = NO;
     ctx.composableSceneVersion = ctx.stagedComposableSceneVersion;
     ctx.composableNodes = [ctx.stagedComposableNodes mutableCopy];
-    ctx.composableDataTransferItems = [ctx.stagedComposableDataTransferItems mutableCopy];
-    ctx.composableDataTransferVersion = ctx.stagedComposableDataTransferVersion;
+    [ctx.transfers acceptStagedDeclarations];
 #ifdef CJGUI_INTERNAL_TESTING
     CjguiUpdateTestDataTransferRetentionPeaks(ctx);
 #endif
@@ -598,9 +576,7 @@ CjguiPresentComposableSceneOnMain(uint64_t session, CjguiInternalRendererFrameOb
     CjguiPreparedFrameResourceProof *previousFrameResourceProof = beforeCommit.view.preparedFrameResourceProof;
     NSArray<CJGuiInternalComposableSceneNode *> *previousNodes = [beforeCommit.composableNodes copy];
     uint64_t previousSceneVersion = beforeCommit.composableSceneVersion;
-    NSArray<CJGuiInternalComposableDataTransferItem *> *previousDataTransferItems =
-        [beforeCommit.composableDataTransferItems copy];
-    uint64_t previousDataTransferVersion = beforeCommit.composableDataTransferVersion;
+    CjguiTransferDeclarations *previousTransfers = [beforeCommit.transfers snapshotAcceptedDeclarations];
     NSArray<CJGuiInternalComposableCommandMenuItem *> *previousCommandMenuItems =
         [beforeCommit.composableCommandMenuItems copy];
     uint64_t previousCommandMenuVersion = beforeCommit.composableCommandMenuVersion;
@@ -839,8 +815,7 @@ CjguiPresentComposableSceneOnMain(uint64_t session, CjguiInternalRendererFrameOb
             CjguiPublishWindowBackgroundSnapshot(ctx);
             ctx.composableSceneVersion = previousSceneVersion;
             ctx.composableNodes = [previousNodes mutableCopy] ?: [NSMutableArray array];
-            ctx.composableDataTransferItems = [previousDataTransferItems mutableCopy] ?: [NSMutableArray array];
-            ctx.composableDataTransferVersion = previousDataTransferVersion;
+            [ctx.transfers restoreAcceptedDeclarations:previousTransfers];
             ctx.composableCommandMenuItems = [previousCommandMenuItems mutableCopy] ?: [NSMutableArray array];
             ctx.composableCommandMenuVersion = previousCommandMenuVersion;
             ctx.view.preparedFrameResourceProof = previousFrameResourceProof;

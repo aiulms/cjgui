@@ -7,7 +7,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 
 @class CJGuiInternalComposableSceneNode;
-@class CJGuiInternalComposableEffectTarget;
+@class CjguiEffectResources;
 
 #ifdef CJGUI_INTERNAL_TESTING
 // Bounded attribution for real text bitmap/texture work. Unknown is retained
@@ -77,18 +77,10 @@ typedef struct CjguiInternalTextWorkReasonCounters {
 @property(nonatomic, strong) id<MTLTexture> composableMultisampleTexture;
 @property(nonatomic, assign) BOOL composableUsesMultisampling;
 @property(nonatomic, strong) NSArray<CJGuiInternalComposableSceneNode *> *composableNodes;
-// Only accepted groups are cached here. Candidate targets live on their
-// staged node until presentation succeeds; in-flight command buffers retain
-// their exact generation independently of later accepted replacements.
-@property(nonatomic, strong) NSMutableDictionary<NSNumber *, CJGuiInternalComposableEffectTarget *> *effectGroupCache;
-@property(nonatomic, strong) NSMutableDictionary<NSNumber *, CJGuiInternalComposableEffectTarget *> *backdropCache;
-@property(nonatomic, strong) NSHashTable<CJGuiInternalComposableEffectTarget *> *effectTargetLedger;
+@property(nonatomic, readonly, strong) CjguiEffectResources *effectResources;
 // Transient collector for the current command buffer. The submitted callback
 // takes an immutable copy of exactly the image textures encoded into it.
 @property(nonatomic, strong) NSMutableArray<id<MTLTexture>> *encodedImageTextures;
-@property(nonatomic, strong) NSMutableDictionary<NSString *, id<MTLRenderPipelineState>> *effectPipelines;
-@property(nonatomic, strong) id<MTLComputePipelineState> backdropHorizontalPipeline;
-@property(nonatomic, strong) id<MTLComputePipelineState> backdropVerticalPipeline;
 // Always-on scalar work totals for normal app diagnostics. They count actual
 // successful text tile raster/upload points, independently of test tracing.
 @property(nonatomic, assign) uint64_t textRasterCount;
@@ -167,10 +159,6 @@ typedef struct CjguiInternalTextWorkReasonCounters {
 @property(nonatomic, assign) uint64_t testComposableTextStaticDrawWithLayoutMicros;
 @property(nonatomic, assign) uint64_t testComposableTextNormalizeMicros;
 @property(nonatomic, assign) uint64_t testComposableTextTextureCreateMicros;
-@property(nonatomic, assign) uint64_t testEffectTargetAllocationCount;
-@property(nonatomic, assign) uint64_t testEffectTargetReuseCount;
-@property(nonatomic, assign) uint64_t testEffectTargetCurrentBytes;
-@property(nonatomic, assign) uint64_t testEffectTargetPeakBytes;
 @property(nonatomic, assign) uint64_t testEffectContentRedrawCount;
 @property(nonatomic, assign) uint64_t testEffectPassCount;
 @property(nonatomic, assign) uint64_t testEffectCompositeDrawCount;

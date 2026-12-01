@@ -2,6 +2,8 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
+#import <simd/simd.h>
 
 static BOOL CjguiComposableVectorFiniteUnit(double value) {
     return isfinite(value) && value >= 0.0 && value <= 1.0;
@@ -194,4 +196,272 @@ CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiParseComposableVectorGeometry(NSString *pay
     }
     *outGeometry = geometry;
     return YES;
+}
+
+
+enum { CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS = 32 };
+
+enum { CjguiPreparedVectorPaintFill = 1, CjguiPreparedVectorPaintStroke = 2 };
+
+typedef struct CjguiInternalPreparedVectorTriangle {
+    CjguiInternalComposableVectorPoint first;
+    CjguiInternalComposableVectorPoint second;
+    CjguiInternalComposableVectorPoint third;
+    uint8_t paint;
+} CjguiInternalPreparedVectorTriangle;
+
+// Local vector topology is immutable between geometry changes. Store only a
+// point and paint selector in the resident GPU buffer; layout, clip and paint
+// values stay in a small per-draw uniform so a local paint/layout update does
+// not rewrite every expanded triangle vertex.
+typedef struct CJGuiInternalMetalVectorVertex {
+    vector_float2 localPoint;
+    uint32_t paint;
+    uint32_t padding;
+} CJGuiInternalMetalVectorVertex;
+
+@interface CJGuiInternalVectorAsset ()
+@property(nonatomic, readonly) CjguiInternalComposableVectorGeometry geometry;
+@property(nonatomic, readonly, copy) NSData *triangles;
+- (instancetype)initWithGeometry:(CjguiInternalComposableVectorGeometry)geometry
+    triangles:(NSData *)triangles vertexBuffer:(id<MTLBuffer>)vertexBuffer
+    vertexCount:(NSUInteger)vertexCount;
+@end
+
+@implementation CJGuiInternalVectorAsset
+- (instancetype)initWithGeometry:(CjguiInternalComposableVectorGeometry)geometry
+    triangles:(NSData *)triangles vertexBuffer:(id<MTLBuffer>)vertexBuffer
+    vertexCount:(NSUInteger)vertexCount {
+    self = [super init];
+    if (self) {
+        _geometry = geometry;
+        _triangles = [triangles copy];
+        _vertexBuffer = vertexBuffer;
+        _vertexCount = vertexCount;
+    }
+    return self;
+}
+- (NSUInteger)triangleByteCount { return _triangles.length; }
+- (NSUInteger)vertexByteCount { return _vertexBuffer.length; }
+@end
+
+static void CjguiAppendPreparedVectorTriangle(NSMutableData *triangles,
+                                              CjguiInternalComposableVectorPoint first,
+                                              CjguiInternalComposableVectorPoint second,
+                                              CjguiInternalComposableVectorPoint third,
+                                              uint8_t paint) {
+    if (!triangles) return;
+    CjguiInternalPreparedVectorTriangle triangle = { first, second, third, paint };
+    [triangles appendBytes:&triangle length:sizeof(triangle)];
+}
+
+static void CjguiAppendPreparedVectorQuad(NSMutableData *triangles,
+                                          CjguiInternalComposableVectorPoint first,
+                                          CjguiInternalComposableVectorPoint second,
+                                          CjguiInternalComposableVectorPoint third,
+                                          CjguiInternalComposableVectorPoint fourth,
+                                          uint8_t paint) {
+    CjguiAppendPreparedVectorTriangle(triangles, first, second, third, paint);
+    CjguiAppendPreparedVectorTriangle(triangles, third, second, fourth, paint);
+}
+
+static void CjguiAppendPreparedVectorStrokeSegment(NSMutableData *triangles,
+                                                    CjguiInternalComposableVectorPoint start,
+                                                    CjguiInternalComposableVectorPoint end,
+                                                    double halfWidth) {
+    CjguiInternalComposableVectorPoint direction = {0};
+    if (halfWidth <= 0.0 || !CjguiComposableVectorUnitDirection(start, end, &direction)) return;
+    CjguiInternalComposableVectorPoint normal = CjguiComposableVectorPoint(-direction.y * halfWidth,
+                                                                             direction.x * halfWidth);
+    CjguiAppendPreparedVectorQuad(triangles, CjguiComposableVectorAdd(start, normal),
+                                  CjguiComposableVectorSubtract(start, normal),
+                                  CjguiComposableVectorAdd(end, normal),
+                                  CjguiComposableVectorSubtract(end, normal), CjguiPreparedVectorPaintStroke);
+}
+
+static void CjguiAppendPreparedVectorJoin(NSMutableData *triangles,
+                                          CjguiInternalComposableVectorGeometry geometry,
+                                          CjguiInternalComposableVectorPoint previous,
+                                          CjguiInternalComposableVectorPoint current,
+                                          CjguiInternalComposableVectorPoint next,
+                                          double halfWidth) {
+    CjguiInternalComposableVectorPoint beforeDirection = {0}, afterDirection = {0};
+    if (halfWidth <= 0.0 || !CjguiComposableVectorUnitDirection(previous, current, &beforeDirection) ||
+        !CjguiComposableVectorUnitDirection(current, next, &afterDirection)) return;
+    double turn = beforeDirection.x * afterDirection.y - beforeDirection.y * afterDirection.x;
+    if (fabs(turn) <= CjguiComposableVectorEpsilon) return;
+    CjguiInternalComposableVectorPoint beforeNormal = CjguiComposableVectorPoint(-beforeDirection.y * halfWidth,
+                                                                                   beforeDirection.x * halfWidth);
+    CjguiInternalComposableVectorPoint afterNormal = CjguiComposableVectorPoint(-afterDirection.y * halfWidth,
+                                                                                  afterDirection.x * halfWidth);
+    CjguiInternalComposableVectorPoint outerBefore = turn > 0.0
+        ? CjguiComposableVectorSubtract(current, beforeNormal) : CjguiComposableVectorAdd(current, beforeNormal);
+    CjguiInternalComposableVectorPoint outerAfter = turn > 0.0
+        ? CjguiComposableVectorSubtract(current, afterNormal) : CjguiComposableVectorAdd(current, afterNormal);
+    if (geometry.join == CJGUI_INTERNAL_VECTOR_JOIN_ROUND) {
+        double startAngle = atan2(outerBefore.y - current.y, outerBefore.x - current.x);
+        double endAngle = atan2(outerAfter.y - current.y, outerAfter.x - current.x);
+        double delta = endAngle - startAngle;
+        if (turn > 0.0) while (delta < 0.0) delta += 2.0 * M_PI;
+        else while (delta > 0.0) delta -= 2.0 * M_PI;
+        uint32_t segments = (uint32_t)MIN(8.0, MAX(1.0, ceil(fabs(delta) / (M_PI / 6.0))));
+        CjguiInternalComposableVectorPoint previousArc = outerBefore;
+        for (uint32_t index = 1; index <= segments; index++) {
+            double angle = startAngle + delta * (double)index / (double)segments;
+            CjguiInternalComposableVectorPoint currentArc = CjguiComposableVectorPoint(
+                current.x + cos(angle) * halfWidth, current.y + sin(angle) * halfWidth);
+            CjguiAppendPreparedVectorTriangle(triangles, current, previousArc, currentArc, CjguiPreparedVectorPaintStroke);
+            previousArc = currentArc;
+        }
+        return;
+    }
+    if (geometry.join == CJGUI_INTERNAL_VECTOR_JOIN_MITER) {
+        CjguiInternalComposableVectorPoint miter = {0};
+        if (CjguiComposableVectorLineIntersection(outerBefore, beforeDirection, outerAfter, afterDirection, &miter) &&
+            CjguiComposableVectorLength(CjguiComposableVectorSubtract(miter, current)) <= halfWidth * CjguiComposableVectorMiterLimit) {
+            CjguiAppendPreparedVectorTriangle(triangles, outerBefore, miter, outerAfter, CjguiPreparedVectorPaintStroke);
+            return;
+        }
+    }
+    CjguiAppendPreparedVectorTriangle(triangles, current, outerBefore, outerAfter, CjguiPreparedVectorPaintStroke);
+}
+
+static void CjguiAppendPreparedVectorCap(NSMutableData *triangles,
+                                         CjguiInternalComposableVectorGeometry geometry,
+                                         CjguiInternalComposableVectorPoint center,
+                                         CjguiInternalComposableVectorPoint direction,
+                                         BOOL startCap, double halfWidth) {
+    if (halfWidth <= 0.0 || geometry.cap == CJGUI_INTERNAL_VECTOR_CAP_BUTT) return;
+    CjguiInternalComposableVectorPoint outward = startCap ? CjguiComposableVectorScale(direction, -1.0) : direction;
+    if (geometry.cap == CJGUI_INTERNAL_VECTOR_CAP_SQUARE) {
+        CjguiAppendPreparedVectorStrokeSegment(triangles,
+            CjguiComposableVectorAdd(center, CjguiComposableVectorScale(outward, halfWidth)), center, halfWidth);
+        return;
+    }
+    double base = atan2(outward.y, outward.x);
+    CjguiInternalComposableVectorPoint prior = CjguiComposableVectorPoint(
+        center.x + cos(base - M_PI / 2.0) * halfWidth, center.y + sin(base - M_PI / 2.0) * halfWidth);
+    for (uint32_t index = 1; index <= 8; index++) {
+        double angle = base - M_PI / 2.0 + M_PI * (double)index / 8.0;
+        CjguiInternalComposableVectorPoint next = CjguiComposableVectorPoint(
+            center.x + cos(angle) * halfWidth, center.y + sin(angle) * halfWidth);
+        CjguiAppendPreparedVectorTriangle(triangles, center, prior, next, CjguiPreparedVectorPaintStroke);
+        prior = next;
+    }
+}
+
+static void CjguiAppendPreparedVectorOpenStroke(NSMutableData *triangles,
+                                                CjguiInternalComposableVectorGeometry geometry) {
+    if (geometry.pointCount < 2 || geometry.strokeWidth <= 0.0) return;
+    double halfWidth = geometry.strokeWidth / 2.0;
+    for (uint32_t index = 0; index + 1 < geometry.pointCount; index++)
+        CjguiAppendPreparedVectorStrokeSegment(triangles, geometry.points[index], geometry.points[index + 1], halfWidth);
+    for (uint32_t index = 1; index + 1 < geometry.pointCount; index++)
+        CjguiAppendPreparedVectorJoin(triangles, geometry, geometry.points[index - 1], geometry.points[index], geometry.points[index + 1], halfWidth);
+    CjguiInternalComposableVectorPoint firstDirection = {0}, lastDirection = {0};
+    if (CjguiComposableVectorUnitDirection(geometry.points[0], geometry.points[1], &firstDirection))
+        CjguiAppendPreparedVectorCap(triangles, geometry, geometry.points[0], firstDirection, YES, halfWidth);
+    if (CjguiComposableVectorUnitDirection(geometry.points[geometry.pointCount - 2], geometry.points[geometry.pointCount - 1], &lastDirection))
+        CjguiAppendPreparedVectorCap(triangles, geometry, geometry.points[geometry.pointCount - 1], lastDirection, NO, halfWidth);
+}
+
+static void CjguiAppendPreparedVectorClosedStroke(NSMutableData *triangles,
+                                                  CjguiInternalComposableVectorGeometry geometry,
+                                                  const CjguiInternalComposableVectorPoint *points,
+                                                  uint32_t pointCount) {
+    if (!points || pointCount < 3 || geometry.strokeWidth <= 0.0) return;
+    double halfWidth = geometry.strokeWidth / 2.0;
+    for (uint32_t index = 0; index < pointCount; index++) {
+        uint32_t next = index + 1 == pointCount ? 0 : index + 1;
+        CjguiAppendPreparedVectorStrokeSegment(triangles, points[index], points[next], halfWidth);
+    }
+    for (uint32_t index = 0; index < pointCount; index++) {
+        uint32_t previous = index == 0 ? pointCount - 1 : index - 1;
+        uint32_t next = index + 1 == pointCount ? 0 : index + 1;
+        CjguiAppendPreparedVectorJoin(triangles, geometry, points[previous], points[index], points[next], halfWidth);
+    }
+}
+
+static BOOL CjguiComposableVectorPreparationGeometryEquals(CjguiInternalComposableVectorGeometry first,
+                                                            CjguiInternalComposableVectorGeometry second) {
+    if (first.kind != second.kind || first.pointCount != second.pointCount || first.cap != second.cap || first.join != second.join ||
+        first.viewBoxWidth != second.viewBoxWidth || first.viewBoxHeight != second.viewBoxHeight ||
+        first.strokeWidth != second.strokeWidth || first.center.x != second.center.x || first.center.y != second.center.y ||
+        first.radiusX != second.radiusX || first.radiusY != second.radiusY ||
+        first.triangleIndexCount != second.triangleIndexCount) return NO;
+    return memcmp(first.points, second.points, sizeof(CjguiInternalComposableVectorPoint) * first.pointCount) == 0 &&
+        memcmp(first.triangleIndices, second.triangleIndices, first.triangleIndexCount) == 0;
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiComposableVectorAssetMatchesGeometry(
+    CJGuiInternalVectorAsset *asset, CjguiInternalComposableVectorGeometry geometry) {
+    return asset && CjguiComposableVectorPreparationGeometryEquals(asset.geometry, geometry);
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE CJGuiInternalVectorAsset *CjguiPrepareComposableVectorAsset(
+    CjguiInternalComposableVectorGeometry geometry) {
+    NSMutableData *triangles = [NSMutableData data];
+    if (!triangles) return nil;
+    if (geometry.kind == CJGUI_INTERNAL_VECTOR_SIMPLE_POLYGON) {
+        for (uint32_t index = 0; index + 2 < geometry.triangleIndexCount; index += 3) {
+            uint8_t first = geometry.triangleIndices[index], second = geometry.triangleIndices[index + 1], third = geometry.triangleIndices[index + 2];
+            if (first < geometry.pointCount && second < geometry.pointCount && third < geometry.pointCount)
+                CjguiAppendPreparedVectorTriangle(triangles, geometry.points[first], geometry.points[second], geometry.points[third], CjguiPreparedVectorPaintFill);
+        }
+    } else if (geometry.kind == CJGUI_INTERNAL_VECTOR_ELLIPSE) {
+        CjguiInternalComposableVectorPoint ring[CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS] = {0};
+        for (uint32_t index = 0; index < CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS; index++) {
+            double angle = 2.0 * M_PI * (double)index / (double)CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS;
+            ring[index] = CjguiComposableVectorPoint(geometry.center.x + cos(angle) * geometry.radiusX,
+                                                      geometry.center.y + sin(angle) * geometry.radiusY);
+        }
+        for (uint32_t index = 0; index < CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS; index++) {
+            uint32_t next = index + 1 == CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS ? 0 : index + 1;
+            CjguiAppendPreparedVectorTriangle(triangles, geometry.center, ring[index], ring[next], CjguiPreparedVectorPaintFill);
+        }
+        CjguiAppendPreparedVectorClosedStroke(triangles, geometry, ring, CJGUI_INTERNAL_COMPOSABLE_VECTOR_ELLIPSE_SEGMENTS);
+    }
+    if (geometry.kind == CJGUI_INTERNAL_VECTOR_LINE || geometry.kind == CJGUI_INTERNAL_VECTOR_POLYLINE)
+        CjguiAppendPreparedVectorOpenStroke(triangles, geometry);
+    else if (geometry.kind == CJGUI_INTERNAL_VECTOR_SIMPLE_POLYGON)
+        CjguiAppendPreparedVectorClosedStroke(triangles, geometry, geometry.points, geometry.pointCount);
+    return [[CJGuiInternalVectorAsset alloc] initWithGeometry:geometry triangles:triangles
+        vertexBuffer:nil vertexCount:0];
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE CJGuiInternalVectorAsset *CjguiUploadComposableVectorAsset(
+    CJGuiInternalVectorAsset *asset, id<MTLDevice> device) {
+    if (!asset || !device) return nil;
+    NSData *prepared = asset.triangles;
+    if (!prepared || prepared.length % sizeof(CjguiInternalPreparedVectorTriangle) != 0) return nil;
+    NSUInteger triangleCount = prepared.length / sizeof(CjguiInternalPreparedVectorTriangle);
+    if (triangleCount == 0 || triangleCount > NSUIntegerMax / 3u) return nil;
+    NSUInteger vertexCount = triangleCount * 3u;
+    if (vertexCount > NSUIntegerMax / sizeof(CJGuiInternalMetalVectorVertex)) return nil;
+    NSUInteger byteCount = vertexCount * sizeof(CJGuiInternalMetalVectorVertex);
+    // Every currently supported geometry is bounded to twelve logical points
+    // and 32 ellipse segments. Keep the native allocation cap explicit even
+    // if future parser limits drift; the 1,024-node scene limit then bounds a
+    // whole accepted scene to at most 16 MiB of resident vector buffers.
+    if (byteCount == 0 || byteCount > 16u * 1024u) return nil;
+    if (asset.vertexBuffer && asset.vertexCount == vertexCount && asset.vertexByteCount == byteCount) return asset;
+    NSMutableData *vertices = [NSMutableData dataWithLength:byteCount];
+    if (!vertices) return nil;
+    const CjguiInternalPreparedVectorTriangle *triangles = prepared.bytes;
+    CJGuiInternalMetalVectorVertex *target = vertices.mutableBytes;
+    for (NSUInteger index = 0; index < triangleCount; index++) {
+        const CjguiInternalPreparedVectorTriangle triangle = triangles[index];
+        const NSUInteger base = index * 3u;
+        target[base] = (CJGuiInternalMetalVectorVertex){
+            { (float)triangle.first.x, (float)triangle.first.y }, triangle.paint, 0 };
+        target[base + 1u] = (CJGuiInternalMetalVectorVertex){
+            { (float)triangle.second.x, (float)triangle.second.y }, triangle.paint, 0 };
+        target[base + 2u] = (CJGuiInternalMetalVectorVertex){
+            { (float)triangle.third.x, (float)triangle.third.y }, triangle.paint, 0 };
+    }
+    id<MTLBuffer> buffer = [device newBufferWithBytes:vertices.bytes length:byteCount
+                                                         options:MTLResourceStorageModeShared];
+    if (!buffer) return nil;
+    return [[CJGuiInternalVectorAsset alloc] initWithGeometry:asset.geometry triangles:prepared
+        vertexBuffer:buffer vertexCount:vertexCount];
 }

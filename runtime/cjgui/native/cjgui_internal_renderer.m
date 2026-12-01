@@ -8690,7 +8690,10 @@ typedef struct {
     BOOL ellipsized;
 } CjguiReadonlyTextPaintFacts;
 
+@class CjguiPreparedStaticRasterValidation;
+
 @interface CJGuiInternalComposableSceneNode : NSObject
+@property(nonatomic, strong) CjguiPreparedStaticRasterValidation *preparedStaticRasterValidation;
 @property(nonatomic,strong) id baseFontLease;
 @property(nonatomic,copy) NSArray *runFontLeases;
 // The style-run string this node was last staged with. It belongs in the text
@@ -13983,12 +13986,49 @@ static NSArray<NSDictionary *> *CjguiFreezeTemporaryAttributeRuns(
     return [runs copy];
 }
 
+// Reuse only the already immutable attributed payload. Observe the current
+// storage and temporary ranges on the layout's thread, including the exact
+// effective range boundaries. The enclosing credential still describes the
+// candidate's own container, appearance, clipping, scale and tile geometry.
+static BOOL CjguiFrozenRasterAttributesMatch(NSTextStorage *storage,
+    NSLayoutManager *manager, CjguiTextRasterSourceCredential *source) {
+    if (!storage || !manager || !source.frozenAttributedBody ||
+        ![storage.string isEqualToString:source.body]) return NO;
+    NSRange body = NSMakeRange(0,storage.length);
+    for (NSDictionary *run in source.attributeRuns) {
+        NSRange expected = [run[@"range"] rangeValue], actual = {0};
+        if (expected.location >= body.length) return NO;
+        NSDictionary *attributes = [storage attributesAtIndex:expected.location effectiveRange:&actual];
+        if (!NSEqualRanges(expected,NSIntersectionRange(body,actual)) ||
+            ![(attributes ?: @{}) isEqualToDictionary:run[@"attributes"]]) return NO;
+    }
+    for (NSDictionary *run in source.temporaryAttributeRuns) {
+        NSRange expected = [run[@"range"] rangeValue], actual = {0};
+        if (expected.location >= body.length) return NO;
+        NSDictionary *attributes = [manager temporaryAttributesAtCharacterIndex:expected.location effectiveRange:&actual];
+        if (!NSEqualRanges(expected,NSIntersectionRange(body,actual)) ||
+            ![(attributes ?: @{}) isEqualToDictionary:run[@"attributes"]]) return NO;
+    }
+    return YES;
+}
+
+static BOOL CjguiReuseFrozenStaticRasterAttributes(void) {
+    static dispatch_once_t once;
+    static BOOL enabled;
+    dispatch_once(&once, ^{
+        const char *setting = getenv("CJGUI_REUSE_FROZEN_STATIC_RASTER_ATTRIBUTES");
+        enabled = !setting || strcmp(setting,"0")!=0;
+    });
+    return enabled;
+}
+
 static CjguiTextRasterSourceCredential *CjguiCreateTextRasterSourceCredentialWithAppearanceReason(
     CJGuiInternalComposableSceneNode *node, NSTextStorage *storage, NSLayoutManager *layoutManager,
     NSTextContainer *container, NSTextView *textView, NSString *expectedBody,
     CGFloat scale, NSRect coverage,
     NSArray<NSValue *> *tiles, NSPoint origin, CGFloat scroll,
-    uint64_t bodyGeneration, uint64_t attributedGeneration, NSString *appearanceName, const char **refusal) {
+    uint64_t bodyGeneration, uint64_t attributedGeneration, NSString *appearanceName,
+    const char **refusal, CjguiTextRasterSourceCredential *retainedAttributes) {
     if (!node || !storage || !layoutManager || !container) { if (refusal) *refusal="textkit_missing"; return nil; }
     if (!isfinite(scale) || scale <= 0.0) { if (refusal) *refusal="scale"; return nil; }
     if (tiles.count == 0) { if (refusal) *refusal="tiles_empty"; return nil; }
@@ -13997,8 +14037,16 @@ static CjguiTextRasterSourceCredential *CjguiCreateTextRasterSourceCredentialWit
     // a reusable credential while either callback can affect rasterization.
     if (layoutManager.delegate || storage.delegate) { if (refusal) *refusal="delegate"; return nil; }
     NSAttributedString *frozenBody = nil;
-    NSArray<NSDictionary *> *attributeRuns = CjguiFreezeRasterAttributeRuns(storage, &frozenBody);
-    NSArray<NSDictionary *> *temporaryRuns = CjguiFreezeTemporaryAttributeRuns(layoutManager, storage.length);
+    NSArray<NSDictionary *> *attributeRuns = nil, *temporaryRuns = nil;
+    if (retainedAttributes && !textView &&
+        CjguiFrozenRasterAttributesMatch(storage,layoutManager,retainedAttributes)) {
+        attributeRuns = retainedAttributes.attributeRuns;
+        temporaryRuns = retainedAttributes.temporaryAttributeRuns;
+        frozenBody = retainedAttributes.frozenAttributedBody;
+    } else {
+        attributeRuns = CjguiFreezeRasterAttributeRuns(storage, &frozenBody);
+        temporaryRuns = CjguiFreezeTemporaryAttributeRuns(layoutManager, storage.length);
+    }
     NSString *body = expectedBody ?: node.value ?: @"";
     if (!attributeRuns || !frozenBody) { if (refusal) *refusal="attributes"; return nil; }
     if (!temporaryRuns) { if (refusal) *refusal="temporary_attributes"; return nil; }
@@ -14079,7 +14127,7 @@ static CjguiTextRasterSourceCredential *CjguiCreateTextRasterSourceCredentialWit
     NSArray<NSValue *> *tiles, NSPoint origin, CGFloat scroll, uint64_t bodyGeneration,
     uint64_t attributedGeneration, NSString *appearanceName) {
     return CjguiCreateTextRasterSourceCredentialWithAppearanceReason(node,storage,layoutManager,container,
-        textView,expectedBody,scale,coverage,tiles,origin,scroll,bodyGeneration,attributedGeneration,appearanceName,NULL);
+        textView,expectedBody,scale,coverage,tiles,origin,scroll,bodyGeneration,attributedGeneration,appearanceName,NULL,nil);
 }
 
 static CjguiTextRasterSourceCredential *CjguiCreateTextRasterSourceCredential(
@@ -14115,7 +14163,7 @@ static BOOL CjguiComposableHasImmutableTextPixels(uint32_t kind) {
     return kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT || kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON;
 }
 
-static BOOL CjguiStaticTextRasterPixelsEqual(CjguiTextRasterSourceCredential *left,
+static BOOL CjguiStaticTextRasterBasisEqual(CjguiTextRasterSourceCredential *left,
     CjguiTextRasterSourceCredential *right) {
     uint32_t kind = [left.layoutDescription[@"kind"] unsignedIntValue];
     if (!left || !right ||
@@ -14126,17 +14174,9 @@ static BOOL CjguiStaticTextRasterPixelsEqual(CjguiTextRasterSourceCredential *le
     if (![left.body isEqualToString:right.body] ||
         ![left.attributeRuns isEqualToArray:right.attributeRuns] ||
         ![left.temporaryAttributeRuns isEqualToArray:right.temporaryAttributeRuns] ||
-        left.scale != right.scale || left.tiles.count != right.tiles.count ||
-        left.layoutDescription.count != right.layoutDescription.count) return NO;
-    // Static glyph tiles are rasterized over their entire local rectangles;
-    // viewport coverage and ancestor clips are applied by the visual shader.
-    // The SAME local tile may therefore cover a different visible subset.
-    // Keep complete source credentials strict; only this pixel proof omits
-    // shader-only geometry, and still checks every tile, layout and attribute.
-    for (NSUInteger i = 0; i < left.tiles.count; i++) {
-        if (!NSEqualRects(NSOffsetRect(left.tiles[i].rectValue, -left.origin.x, -left.origin.y),
-                         NSOffsetRect(right.tiles[i].rectValue, -right.origin.x, -right.origin.y))) return NO;
-    }
+        left.scale != right.scale || left.layoutDescription.count != right.layoutDescription.count) return NO;
+    // The complete credentials still describe the current clip and tile set.
+    // Check tile coordinates separately for each texture that will be drawn.
     for (NSString *key in left.layoutDescription) {
         id before = left.layoutDescription[key], after = right.layoutDescription[key];
         // These duplicate the local-coordinate proof above, not a new source
@@ -14156,6 +14196,16 @@ static BOOL CjguiStaticTextRasterPixelsEqual(CjguiTextRasterSourceCredential *le
         } else if (![before isEqual:after]) {
             return NO;
         }
+    }
+    return YES;
+}
+
+static BOOL CjguiStaticTextRasterPixelsEqual(CjguiTextRasterSourceCredential *left,
+    CjguiTextRasterSourceCredential *right) {
+    if (left.tiles.count != right.tiles.count || !CjguiStaticTextRasterBasisEqual(left, right)) return NO;
+    for (NSUInteger i = 0; i < left.tiles.count; i++) {
+        if (!NSEqualRects(NSOffsetRect(left.tiles[i].rectValue, -left.origin.x, -left.origin.y),
+                         NSOffsetRect(right.tiles[i].rectValue, -right.origin.x, -right.origin.y))) return NO;
     }
     return YES;
 }
@@ -14186,8 +14236,16 @@ static CjguiTextRasterSourceCredential *CjguiRetainedLayoutRasterSource(
         fabs(layout.textRect.size.height - expectedTextRect.size.height) >= 0.001) return nil;
     CGFloat scroll = node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT &&
         isfinite(node.multilineTextureScroll) ? MAX(0.0, node.multilineTextureScroll) : 0.0;
-    return CjguiCreateTextRasterSourceCredential(node, layout.storage, layout.layoutManager, layout.container,
-        nil, text, scale, coverage, tiles, NSMakePoint(node.node.x, node.node.y), scroll, 0, 0);
+    CjguiTextRasterSourceCredential *retained = nil;
+    if (CjguiReuseFrozenStaticRasterAttributes() && !layout.paintOverlay &&
+        CjguiComposableHasImmutableTextPixels(node.node.nodeKind)) {
+        CjguiTextRasterSourceCredential *cached = node.textTextureSourceCredential;
+        if ([cached.layoutDescription[@"container"] unsignedLongLongValue] ==
+            (uintptr_t)(__bridge void *)layout.container) retained = cached;
+    }
+    return CjguiCreateTextRasterSourceCredentialWithAppearanceReason(node, layout.storage, layout.layoutManager,
+        layout.container, nil, text, scale, coverage, tiles, NSMakePoint(node.node.x, node.node.y),
+        scroll, 0, 0, nil, NULL, retained);
 }
 
 static void CjguiAdoptRetainedTextRasterSource(CJGuiInternalComposableSceneNode *candidate,
@@ -14196,6 +14254,39 @@ static void CjguiAdoptRetainedTextRasterSource(CJGuiInternalComposableSceneNode 
     candidate.textTextureRect = tiles.count == 1 ? tiles.firstObject.rectValue : CjguiComposableTextTileUnion(tiles);
     candidate.textTileLayoutOrigin = NSMakePoint(candidate.node.x, candidate.node.y);
     candidate.textTextureSourceCredential = source;
+}
+
+static BOOL CjguiAdoptCoveredStaticTextSubset(CJGuiInternalComposableSceneNode *node,
+    CjguiTextRasterSourceCredential *current, NSString *key, uint64_t plannedBytes) {
+    CjguiTextRasterSourceCredential *previous = node.textTextureSourceCredential;
+    NSArray<NSValue *> *tiles = current.tiles;
+    if (!tiles.count || tiles.count >= previous.tiles.count ||
+        previous.tiles.count > 64 || previous.tiles.count != node.textTileTextures.count) return NO;
+    static dispatch_once_t once;
+    static BOOL enabled = YES;
+    dispatch_once(&once, ^{
+        const char *setting = getenv("CJGUI_STATIC_TEXT_SUBSET_REUSE");
+        enabled = !setting || strcmp(setting, "0") != 0;
+    });
+    if (!enabled || ![previous.tiles isEqualToArray:node.textTileRects] ||
+        !NSEqualPoints(previous.origin, node.textTileLayoutOrigin) || node.preparedTextLayout.paintOverlay ||
+        !CjguiStaticTextRasterBasisEqual(previous, current)) return NO;
+    NSMutableArray<id<MTLTexture>> *textures = [NSMutableArray arrayWithCapacity:tiles.count];
+    uint64_t bytes = 0;
+    for (NSValue *tile in tiles) {
+        id<MTLTexture> texture = CjguiComposableRetainedTextTile(node, key, tile.rectValue, current.scale);
+        if (!texture) return NO;
+        bytes += (uint64_t)texture.width * (uint64_t)texture.height * 4u;
+        [textures addObject:texture];
+    }
+    if (bytes != plannedBytes) return NO;
+    // The candidate drops its extra holds. The previous accepted scene and
+    // already submitted GPU frames retain all their own textures.
+    node.textTexture = textures.count == 1 ? textures.firstObject : nil;
+    node.textTileTextures = textures.count > 1 ? [textures copy] : nil;
+    node.textTextureByteCount = bytes;
+    CjguiAdoptRetainedTextRasterSource(node, current, tiles);
+    return YES;
 }
 
 static BOOL CjguiTextRasterSourceCanSeal(CjguiTextRasterSourceCredential *source) {
@@ -16837,6 +16928,108 @@ static CGFloat CjguiStagedReadingScrollForNode(CJGuiInternalSession *ctx,
     return overlay ? [overlay multilineScrollOffsetForNode:node] : 0.0;
 }
 
+// A warm static tile can be recognized twice before the same candidate
+// reaches the screen. The first check proves that the private node already
+// holds complete pixels for its current declarations and detached TextKit
+// layout. Carry that fact only to this preparation's own commit.
+@interface CjguiPreparedStaticRasterValidation : NSObject {
+@public
+    CjguiInternalRendererComposableNode declaration;
+    CjguiInternalRendererComposableGeometry geometry;
+}
+@property(nonatomic, assign) uint64_t preparation;
+@property(nonatomic, assign) uint64_t generation;
+@property(nonatomic, assign) uint64_t scene;
+@property(nonatomic, strong) CjguiPreparedTextNodeLayout *layout;
+@property(nonatomic, strong) CjguiTextRasterSourceCredential *source;
+@property(nonatomic, copy) NSString *styleRuns;
+@end
+@implementation CjguiPreparedStaticRasterValidation
+@end
+
+static BOOL CjguiUsePreparedStaticRasterValidation(void) {
+    static dispatch_once_t once;
+    static BOOL enabled;
+    dispatch_once(&once, ^{
+        const char *setting = getenv("CJGUI_PREPARED_STATIC_RASTER_VALIDATION");
+        enabled = !setting || strcmp(setting, "0") != 0;
+    });
+    return enabled;
+}
+
+static void CjguiRememberPreparedStaticRaster(CjguiComposablePreparation *p,
+    CJGuiInternalComposableSceneNode *node, CjguiTextRasterSourceCredential *source) {
+    CjguiPreparedTextNodeLayout *layout = node.preparedTextLayout;
+    // Paint overlays may borrow a layout with scoped temporary attributes.
+    // A live or paint-overlaid TextKit graph still uses the full check.
+    if (!CjguiUsePreparedStaticRasterValidation() || !source ||
+        !CjguiComposableHasImmutableTextPixels(node.node.nodeKind) ||
+        !layout || layout.paintOverlay || layout.layoutManager.delegate ||
+        layout.storage.delegate) return;
+    for (NSDictionary *run in source.temporaryAttributeRuns)
+        if ([run[@"attributes"] count]) return;
+    CjguiPreparedStaticRasterValidation *validation = [CjguiPreparedStaticRasterValidation new];
+    validation->declaration = node.node;
+    validation->geometry = node.geometry;
+    validation.preparation = p.preparationId;
+    validation.generation = p.sessionGeneration;
+    validation.scene = p.projectionVersion;
+    validation.layout = layout;
+    validation.source = source;
+    validation.styleRuns = node.styleRunsSignature;
+    node.preparedStaticRasterValidation = validation;
+}
+
+static BOOL CjguiReadStaticRasterAttributesMatch(CjguiPreparedTextNodeLayout *layout,
+    CjguiTextRasterSourceCredential *source) {
+    NSTextStorage *storage = layout.storage;
+    NSLayoutManager *manager = layout.layoutManager;
+    NSTextContainer *container = layout.container;
+    NSDictionary *frozen = source.layoutDescription;
+    if (!storage || !manager || !container || ![storage.string isEqualToString:source.body] ||
+        [frozen[@"container"] unsignedLongLongValue] != (uintptr_t)(__bridge void *)container ||
+        !NSEqualSizes(container.containerSize,[frozen[@"container_size"] sizeValue]) ||
+        !NSEqualRects(layout.textRect,[frozen[@"text_rect"] rectValue]) ||
+        container.lineBreakMode != [frozen[@"container_line_break"] integerValue] ||
+        container.lineFragmentPadding != [frozen[@"container_padding"] doubleValue] ||
+        container.maximumNumberOfLines != [frozen[@"container_max_lines"] unsignedIntegerValue] ||
+        container.widthTracksTextView != [frozen[@"container_tracks_width"] boolValue] ||
+        container.heightTracksTextView != [frozen[@"container_tracks_height"] boolValue] ||
+        manager.allowsNonContiguousLayout != [frozen[@"lm_noncontiguous"] boolValue] ||
+        manager.backgroundLayoutEnabled != [frozen[@"lm_background"] boolValue] ||
+        manager.usesFontLeading != [frozen[@"lm_font_leading"] boolValue] ||
+        manager.showsInvisibleCharacters != [frozen[@"lm_invisible"] boolValue] ||
+        manager.showsControlCharacters != [frozen[@"lm_controls"] boolValue]) return NO;
+    return CjguiFrozenRasterAttributesMatch(storage,manager,source);
+}
+
+static BOOL CjguiPreparedStaticRasterMatches(CJGuiInternalSession *ctx,
+    CJGuiInternalComposableSceneNode *node, CjguiPreparedStaticRasterValidation *validation,
+    CGFloat scale, NSString *text, NSRect coverage, NSArray<NSValue *> *tiles, NSString *appearanceName) {
+    if (!validation) return NO;
+    CjguiPreparedFrameResourceProof *proof = ctx.stagedFrameResourceProof;
+    CjguiPreparedTextNodeLayout *layout = node.preparedTextLayout;
+    CjguiTextRasterSourceCredential *source = validation.source;
+    if (!proof || proof.preparationId != validation.preparation ||
+        proof.sessionGeneration != validation.generation ||
+        proof.sceneVersion != validation.scene ||
+        ctx.stagedComposableSceneVersion != validation.scene ||
+        layout != validation.layout || layout.paintOverlay ||
+        layout.contentAlignX != node.node.contentAlignX || layout.contentAlignY != node.node.contentAlignY ||
+        layout.layoutManager.delegate || layout.storage.delegate ||
+        node.textTextureSourceCredential != source || scale != source.scale ||
+        ![node.styleRunsSignature isEqualToString:validation.styleRuns] ||
+        ![text isEqualToString:source.body] ||
+        ![appearanceName isEqualToString:source.layoutDescription[@"appearance"]] ||
+        !NSEqualRects(coverage,source.coverage) || ![tiles isEqualToArray:source.tiles] ||
+        CjguiStagedNodeIsFocusedInput(ctx,node)) return NO;
+    CjguiInternalRendererComposableNode declaration = node.node;
+    CjguiInternalRendererComposableGeometry geometry = node.geometry;
+    return memcmp(&declaration,&validation->declaration,sizeof(declaration)) == 0 &&
+        memcmp(&geometry,&validation->geometry,sizeof(geometry)) == 0 &&
+        CjguiReadStaticRasterAttributesMatch(layout,source);
+}
+
 static CjguiInternalRendererStatus CjguiAdvanceComposablePreparationUnit(
     CJGuiInternalSession *ctx, CjguiComposablePreparation *p) {
     if (p.ready) return CJGUI_INTERNAL_RENDERER_OK;
@@ -16904,9 +17097,11 @@ static CjguiInternalRendererStatus CjguiAdvanceComposablePreparationUnit(
             return CjguiTextPreparationBudgetRefusal(__func__, __LINE__);
         CjguiTextRasterSourceCredential *retained =
             CjguiRetainedLayoutRasterSource(node, p.scale, text, coverage, p.tiles);
-        if (CjguiTextRasterPixelsEqual(node.textTextureSourceCredential, retained) &&
-            CjguiComposableTextTilesAlreadyCovered(node, p.key, p.tiles, p.scale)) {
-            CjguiAdoptRetainedTextRasterSource(node, retained, p.tiles);
+        BOOL wholeTileSetRetained = CjguiTextRasterPixelsEqual(node.textTextureSourceCredential, retained) &&
+            CjguiComposableTextTilesAlreadyCovered(node, p.key, p.tiles, p.scale);
+        if (wholeTileSetRetained || CjguiAdoptCoveredStaticTextSubset(node, retained, p.key, plannedBytes)) {
+            if (wholeTileSetRetained) CjguiAdoptRetainedTextRasterSource(node, retained, p.tiles);
+            CjguiRememberPreparedStaticRaster(p, node, retained);
             CjguiResetPreparationNodeCursor(p); p.nodeCursor++; return CJGUI_INTERNAL_RENDERER_OK;
         }
         if (longColdText) {
@@ -17024,9 +17219,20 @@ static CjguiInternalRendererStatus CjguiPrepareComposableTextResources(CJGuiInte
             retainedAcceptedBytes, CjguiComposableTextTextureByteCapacity);
         return CjguiTextPreparationBudgetRefusal(__func__, __LINE__);
     }
+    static NSUInteger tracePreparedRasterRows = 0;
+    const BOOL tracePreparedRaster = tracePreparedRasterRows < 512 &&
+        getenv("CJGUI_PRIVATE_RASTER_COMMIT_TRACE") != NULL;
+    uint64_t preparedRasterStart = tracePreparedRaster ? cjgui_internal_renderer_owner_clock_ns() : 0;
+    NSUInteger preparedRasterReused = 0, preparedRasterFullCheck = 0, preparedRasterMismatch = 0;
+    const BOOL shadowPreparedRaster = tracePreparedRaster &&
+        getenv("CJGUI_PRIVATE_RASTER_COMMIT_SHADOW") != NULL;
+    NSString *currentAppearance = CjguiUsePreparedStaticRasterValidation()
+        ? (NSApp.effectiveAppearance.name ?: @"") : nil;
     for (NSUInteger index = 0; index < ctx.stagedComposableNodes.count; index++) {
         CJGuiInternalComposableSceneNode *node = ctx.stagedComposableNodes[index];
         CJGuiInternalComposableSceneNode *live = index < ctx.composableNodes.count ? ctx.composableNodes[index] : nil;
+        CjguiPreparedStaticRasterValidation *readyRaster = node.preparedStaticRasterValidation;
+        if (readyRaster) node.preparedStaticRasterValidation = nil;
         if (CjguiComposableTextResourceAcknowledgesActiveLocalInput(node, live)) {
             // The empty value acknowledges the native draft, not the old
             // texture coverage. Admit any newly visible multiline cells from
@@ -17281,8 +17487,22 @@ static CjguiInternalRendererStatus CjguiPrepareComposableTextResources(CJGuiInte
         // private declaration, including a reordered clone, must qualify and
         // publish a proof for THIS geometry even when every tile is covered.
         CjguiTextRasterSourceCredential *currentSource = nil;
-        BOOL pixelsMatch = covered && node == live;
-        if (node != live || !covered) {
+        BOOL alreadyValidated = covered && node != live &&
+            CjguiPreparedStaticRasterMatches(ctx,node,readyRaster,scale,text,textureRect,plannedTiles,currentAppearance);
+        if (alreadyValidated && shadowPreparedRaster) {
+            CjguiTextRasterSourceCredential *shadow = CjguiRetainedLayoutRasterSource(node,
+                scale,text,textureRect,plannedTiles);
+            if (!CjguiTextRasterSourceCredentialsEqual(node.textTextureSourceCredential,shadow)) {
+                alreadyValidated = NO;
+                preparedRasterMismatch++;
+            }
+        }
+        BOOL pixelsMatch = covered && (node == live || alreadyValidated);
+        if (alreadyValidated) {
+            currentSource = readyRaster.source;
+            preparedRasterReused++;
+        } else if (node != live || !covered) {
+            preparedRasterFullCheck++;
             currentSource = CjguiRetainedLayoutRasterSource(node, scale, text, textureRect, plannedTiles);
             pixelsMatch = CjguiTextRasterPixelsEqual(node.textTextureSourceCredential, currentSource);
         }
@@ -17437,6 +17657,16 @@ static CjguiInternalRendererStatus CjguiPrepareComposableTextResources(CJGuiInte
         if (ctx.composableTextLayoutPreparationCount < UINT64_MAX) {
             ctx.composableTextLayoutPreparationCount += 1;
         }
+    }
+    if (tracePreparedRaster) {
+        tracePreparedRasterRows++;
+        fprintf(stderr,"CJGUI_PRIVATE_RASTER_COMMIT session=%llu generation=%llu scene=%llu "
+            "reused=%lu checked=%lu mismatch=%lu started=%llu ended=%llu\n",
+            (unsigned long long)ctx.rendererSessionToken, (unsigned long long)ctx.sessionGeneration,
+            (unsigned long long)ctx.stagedComposableSceneVersion, (unsigned long)preparedRasterReused,
+            (unsigned long)preparedRasterFullCheck, (unsigned long)preparedRasterMismatch,
+            (unsigned long long)preparedRasterStart,
+            (unsigned long long)cjgui_internal_renderer_owner_clock_ns());
     }
     // A selection-only candidate reuses body tiles and the accepted TextKit
     // layout. Derive paint rectangles only after every node has passed resource
@@ -28974,7 +29204,8 @@ static void CjguiEarlyKeyTrace(CJGuiInternalSession *ctx, NSEvent *event,
 // Default-off own synthetic pointer observations; 40 renderer +24 host =64.
 static uint32_t gCjguiOwnedPointerCount;
 static void CjguiOwnedPointerTrace(CJGuiInternalSession *ctx,NSEvent *event,const char *phase,BOOL deferred) {
-    if (!getenv("CJGUI_OWNED_POINTER_TRACE") || !ctx || !event ||
+    const char *mode = getenv("CJGUI_OWNED_POINTER_TRACE");
+    if (!mode || (strcmp(mode,"receive_only")==0 && strcmp(phase,"window_receive")!=0) || !ctx || !event ||
         (event.type!=NSEventTypeLeftMouseDown && event.type!=NSEventTypeLeftMouseDragged && event.type!=NSEventTypeLeftMouseUp) ||
         gCjguiOwnedPointerCount>=40) return;
     CGEventRef cg=event.CGEvent;
@@ -42496,7 +42727,7 @@ static CjguiTextRasterSourceCredential *CjguiPreparationCurrentActiveSource(CJGu
     return CjguiCreateTextRasterSourceCredentialWithAppearanceReason(node, o.inputProxy.textStorage, o.inputProxy.layoutManager,
         o.inputProxy.textContainer, o.inputProxy, text, scale, coverage, tiles,
         NSMakePoint(node.node.x, node.node.y), [o multilineScrollOffsetForNode:node],
-        o.activeTextBodyGeneration, o.activeTextAttributedGeneration, nil, refusal);
+        o.activeTextBodyGeneration, o.activeTextAttributedGeneration, nil, refusal, nil);
 }
 
 static CJGuiInternalComposableSceneNode *CjguiPreparationLiveActiveNode(CJGuiInternalSession *ctx) {

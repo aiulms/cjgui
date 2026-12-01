@@ -63,12 +63,149 @@ func cjguiWindowViewportNodeForIdentity(scene: CjguiComposableUiScene,
     return None
 }
 
+func cjguiWindowDeclaredNodeForId(root: CjguiComposableUiNode, nodeId: Int64): ?CjguiComposableUiNode {
+    if (root.nodeId == nodeId) { return Some(root) }
+    for (child in root.children()) {
+        if (let Some(found) <- cjguiWindowDeclaredNodeForId(child, nodeId)) { return Some(found) }
+    }
+    return None
+}
+
+/// Observations from one native FIFO drain. The batch keeps requests in their
+/// original order so candidate preparation can verify the exact generation chain.
+class CjguiWindowWheelBatch <: Iterable<CjguiWheelViewportRequest> {
+    private let requests = ArrayList<CjguiWheelViewportRequest>()
+    private let endGate: (Int64, Int64, UInt64, Int64)
+    private var onlyOrdinaryWheel = true
+    private var wheelCount: Int64 = 0
+    private var terminalCount: Int64 = 0
+    private var reachedBoundary = false
+
+    init(endGate: (Int64, Int64, UInt64, Int64)) {
+        this.endGate = endGate
+    }
+
+    func recordInput(event: InternalRendererPumpResult): Unit {
+        if (event.eventKind == 30u32 && event.gestureEpoch == 0u64) {
+            wheelCount += 1
+        } else {
+            includeOtherWork()
+        }
+    }
+
+    func includeOtherWork(): Unit { onlyOrdinaryWheel = false }
+    func reachedInputBoundary(): Unit { reachedBoundary = true }
+
+    func recordRequest(request: CjguiWheelViewportRequest): Unit { requests.add(request) }
+
+    func recordLifecycle(viewport: CjguiComposableUiScrollViewport,
+        event: InternalRendererPumpResult, wheel: CjguiComposableUiWheelDelta): Bool {
+        recordRequest(CjguiWheelViewportRequest(viewport,
+            viewport.requestGeneration(), viewport.offset(), viewport.requestGeneration(), viewport.offset()))
+        // A finger end packaged with a momentum start belongs to the next phase.
+        if (endGate[0] < 0 || event.bindingEpoch != 0u64 || wheel.hasDelta() ||
+            (wheel.phase | wheel.momentumPhase) != 8) { return false }
+        terminalCount += 1
+        return true
+    }
+
+    func usesViewportRefresh(interactionPaint: Bool): Bool {
+        return onlyOrdinaryWheel && wheelCount > 0 && requests.size == wheelCount && !interactionPaint
+    }
+
+    func mayResumeWheelEnd(projection: Bool, interactionPaint: Bool): Bool {
+        return reachedBoundary && terminalCount > 0 && terminalCount == wheelCount && !projection &&
+            usesViewportRefresh(interactionPaint)
+    }
+
+    func matchesEndGate(turn: Int64, epoch: Int64, session: UInt64, acceptedScene: Int64): Bool {
+        return endGate == (turn, epoch, session, acceptedScene)
+    }
+
+    func requestCount(): Int64 { return requests.size }
+    func inputCount(): Int64 { return wheelCount }
+    func isWheelOnly(): Bool { return onlyOrdinaryWheel }
+    func requestAt(index: Int64): CjguiWheelViewportRequest { return requests[index] }
+    public func iterator(): Iterator<CjguiWheelViewportRequest> { return requests.iterator() }
+}
+
+/// Decodes the private carrier before either framework or controller dispatch.
+/// The controller still receives its legacy text alongside the precise delta.
+struct CjguiWindowWheelPayload {
+    let isWheel: Bool
+    let ordinary: Bool
+    let delta: ?CjguiComposableUiWheelDelta
+    let text: String
+    private let rawText: String
+
+    init(event: InternalRendererPumpResult, rawText: String) {
+        let isWheel = event.eventKind == 30u32
+        let delta: ?CjguiComposableUiWheelDelta = if (isWheel) { cjguiParseWheelDelta(rawText) } else { None }
+        this.isWheel = isWheel
+        this.ordinary = isWheel && event.gestureEpoch == 0u64
+        this.delta = delta
+        this.text = if (let Some(wheel) <- delta) { wheel.legacyText() } else { rawText }
+        this.rawText = rawText
+    }
+
+    func malformed(): Bool { return isWheel && rawText.startsWith("cjgui-wheel-v1|") && delta.isNone() }
+}
+
+struct CjguiWindowWheelPosition {
+    let requested: Int64
+    let generation: Int64
+    let accepted: Int64
+
+    init(viewport: ?CjguiComposableUiScrollViewport) {
+        let (requested, generation, accepted) = if (let Some(value) <- viewport) {
+            (value.offset(), value.requestGeneration(), value.acceptedOffset())
+        } else { (0, 0, 0) }
+        this.requested = requested
+        this.generation = generation
+        this.accepted = accepted
+    }
+}
+
+struct CjguiWindowWheelDispatch {
+    let viewport: ?CjguiComposableUiScrollViewport
+    let before: CjguiWindowWheelPosition
+    let after: CjguiWindowWheelPosition
+    let applied: Bool
+    let dragEdgeFractionConsumed: Bool
+    private let virtualState: ?CjguiComposableUiVirtualListState
+    private let virtualOffsetBefore: Int64
+
+    init(viewport: ?CjguiComposableUiScrollViewport, before: CjguiWindowWheelPosition,
+        after: CjguiWindowWheelPosition, applied: Bool, dragEdgeFractionConsumed: Bool,
+        virtualState: ?CjguiComposableUiVirtualListState, virtualOffsetBefore: Int64) {
+        this.viewport = viewport
+        this.before = before
+        this.after = after
+        this.applied = applied
+        this.dragEdgeFractionConsumed = dragEdgeFractionConsumed
+        this.virtualState = virtualState
+        this.virtualOffsetBefore = virtualOffsetBefore
+    }
+
+    func virtualWheelUnconsumed(): Bool {
+        return if (let Some(state) <- virtualState) { state.boundedWheelOffset() == virtualOffsetBefore } else { false }
+    }
+
+    func recordRequest(batch: CjguiWindowWheelBatch): Unit {
+        if (let Some(value) <- viewport) {
+            batch.recordRequest(CjguiWheelViewportRequest(value, before.generation, before.requested,
+                after.generation, after.requested))
+        }
+    }
+}
+
 /// Routes accepted wheel intents and owns the precise remainder and activity
 /// registration for each accepted binding. Scene versions are supplied by the
 /// window at the point of each admission or publication.
 class CjguiWindowScrollState {
     private var acceptedWheelBindings = HashMap<Int64, CjguiAcceptedWheelBinding>()
     private var wheelBindingTraceCount: Int64 = 0
+    private var wheelObservationSerial: Int64 = 0
     // H2：窗口拥有的滚动活动。注册表只是「当前 **accepted 布局**里真实的
     // scroll 绑定」——所有权遍历会递归声明树（隐藏 Tab 页的子树仍在），
     // 直接遍历所有权会让隐藏页的视口继续推进，所以活动登记依据 accepted
@@ -86,18 +223,25 @@ class CjguiWindowScrollState {
     private var wheelEndInputGate: (Int64, Int64, UInt64, Int64) = (-1, -1, 0u64, -1)
     private let wheelEndRefreshTrace = getVariable("CJGUI_WHEEL_TAIL_TRACE") == Some("1")
     private let wheelEndRefreshEnabled = getVariable("CJGUI_WHEEL_TAIL_CONTINUATION") != Some("0")
-    func tracesWheelEnd(): Bool { return wheelEndRefreshTrace }
     func wheelEndContinuationEnabled(): Bool { return wheelEndRefreshEnabled }
 
-    func takeWheelEndInputGate(): (Int64, Int64, UInt64, Int64) {
+    func beginWheelBatch(): CjguiWindowWheelBatch {
         let previous = wheelEndInputGate
         wheelEndInputGate = (-1, -1, 0u64, -1)
-        return previous
+        return CjguiWindowWheelBatch(previous)
     }
 
-    func rememberWheelEndRefreshBasis(requests: ArrayList<CjguiWheelViewportRequest>, refreshRequestEpoch: Int64,
+    func recordDispatch(payload: CjguiWindowWheelPayload): Unit {
+        if (payload.isWheel) { wheelObservationSerial += 1 }
+    }
+
+    func observationSerial(payload: CjguiWindowWheelPayload): Int64 {
+        return if (payload.isWheel) { wheelObservationSerial } else { 0 }
+    }
+
+    func rememberWheelEndRefreshBasis(requests: CjguiWindowWheelBatch, refreshRequestEpoch: Int64,
         declarationVersion: () -> Int64, businessRevision: () -> Int64, textSessionBindingEpoch: UInt64): Unit {
-        let viewportId = requests[0].after.viewport.viewStateIdentity()
+        let viewportId = requests.requestAt(0).after.viewport.viewStateIdentity()
         var changed = false
         for (request in requests) {
             if (request.after.viewport.viewStateIdentity() != viewportId) { return }
@@ -105,7 +249,7 @@ class CjguiWindowScrollState {
         }
         if (changed) {
             wheelEndRefreshBasis = Some((refreshRequestEpoch, declarationVersion(),
-                businessRevision(), textSessionBindingEpoch, requests[requests.size - 1].after))
+                businessRevision(), textSessionBindingEpoch, requests.requestAt(requests.requestCount() - 1).after))
         }
     }
 
@@ -122,7 +266,7 @@ class CjguiWindowScrollState {
         }
     }
 
-    func resumeWheelEndRefresh(inputGate: (Int64, Int64, UInt64, Int64), requests: ArrayList<CjguiWheelViewportRequest>,
+    func resumeWheelEndRefresh(requests: CjguiWindowWheelBatch,
         refreshRequestEpoch: Int64, declarationVersion: () -> Int64, businessRevision: () -> Int64,
         textSessionBindingEpoch: UInt64, instanceToken: Int64, sessionToken: UInt64, acceptedScene: Int64,
         ownerTurnBudget: ?CjguiOwnerTurnBudget, traceInputLink: (String, String) -> Unit): Unit {
@@ -140,8 +284,7 @@ class CjguiWindowScrollState {
                 request.after.generation != basis.generation || request.after.offset != basis.offset) { return }
         }
         if (let Some(budget) <- ownerTurnBudget) {
-            if (!budget.isActive() || inputGate !=
-                (budget.turnIdentity(), epoch, sessionToken, acceptedScene)) { return }
+            if (!budget.isActive() || !requests.matchesEndGate(budget.turnIdentity(), epoch, sessionToken, acceptedScene)) { return }
             wheelEndRefreshBasis = None
             // An empty completion can wake the demand once. Any real input
             // retains its normal FIFO turn and precedes the pending refresh.
@@ -155,7 +298,7 @@ class CjguiWindowScrollState {
     }
 
     func continueViewportDemand(previousBases: ArrayList<CjguiStaticLayoutViewportBasis>,
-        requests: ArrayList<CjguiWheelViewportRequest>, instanceToken: Int64): ?ArrayList<CjguiStaticLayoutViewportBasis> {
+        requests: Iterable<CjguiWheelViewportRequest>, instanceToken: Int64): ?ArrayList<CjguiStaticLayoutViewportBasis> {
         let nextBases = ArrayList<CjguiStaticLayoutViewportBasis>(previousBases)
         var valid = true
         for (request in requests) {
@@ -332,6 +475,76 @@ class CjguiWindowScrollState {
         return if (reason == "accepted") { node } else { CjguiComposableUiLayoutNode.missing() }
     }
 
+    func consumeWheelLifecycle(event: InternalRendererPumpResult, target: CjguiComposableUiLayoutNode,
+        payload: CjguiWindowWheelPayload, wantsWheelDelta: Bool, requests: CjguiWindowWheelBatch,
+        refreshRequestEpoch: Int64, traceInputLink: (String, String) -> Unit): Bool {
+        // Zero-y lifecycle packets are observable only by an opted-in
+        // consumer. They cannot activate the legacy next/previous step.
+        if (!payload.isWheel || target.nodeId != Int64(event.nodeId) || payload.text.size != 0 || wantsWheelDelta) {
+            return false
+        }
+        let wheel = match (payload.delta) { case Some(value) => value; case None => return false }
+        if (wheel.beginsGesture() || wheel.isTerminal()) { clearPreciseRemainder(target.nodeId) }
+        if (payload.ordinary) {
+            if (let Some(viewport) <- target.scrollViewport) {
+                if (requests.recordLifecycle(viewport, event, wheel) && wheelEndRefreshTrace) {
+                    traceInputLink("wheel_end", "raw=${event.traceRawId} " +
+                        "epoch=${refreshRequestEpoch} viewport=${viewport.viewStateIdentity()} " +
+                        "phase=${wheel.phase} momentum=${wheel.momentumPhase}")
+                }
+            }
+        }
+        return true
+    }
+
+    func beginWheelDispatch(event: InternalRendererPumpResult, scene: CjguiComposableUiScene,
+        root: CjguiComposableUiNode, target: CjguiComposableUiLayoutNode, payload: CjguiWindowWheelPayload,
+        gestureBindingReady: Bool, wantsWheelDelta: Bool, requests: CjguiWindowWheelBatch): CjguiWindowWheelDispatch {
+        let viewport: ?CjguiComposableUiScrollViewport = if (payload.isWheel) { target.scrollViewport } else { None }
+        let before = CjguiWindowWheelPosition(viewport)
+        let canScroll = gestureBindingReady && payload.isWheel && !wantsWheelDelta && target.nodeId == Int64(event.nodeId)
+        // A virtual list owns its wheel until its callback has a chance to
+        // consume it. Sending it to an ancestor first moves both containers.
+        let virtualState: ?CjguiComposableUiVirtualListState = if (canScroll && viewport.isNone()) {
+            if (let Some(declaration) <- cjguiWindowDeclaredNodeForId(root, target.nodeId)) {
+                declaration.virtualListState()
+            } else { None }
+        } else { None }
+        let virtualOffsetBefore = if (let Some(state) <- virtualState) { state.boundedWheelOffset() } else { 0 }
+        let applied = canScroll && virtualState.isNone() &&
+            applyViewportScrollStep(scene, target, payload.text, payload.delta, requests)
+        let after = CjguiWindowWheelPosition(viewport)
+        let consumedDragFraction = if (let Some(value) <- viewport) {
+            if (event.bindingEpoch != 0u64 && canScroll && hasWheelBinding(target.nodeId)) {
+                if (let Some(delta) <- payload.delta) {
+                    delta.isPrecise && before.requested == after.requested && before.generation == after.generation &&
+                        after.requested == after.accepted &&
+                        ((delta.deltaY < 0.0 && after.requested < value.maximumOffset()) ||
+                         (delta.deltaY > 0.0 && after.requested > value.minimumOffset()))
+                } else { false }
+            } else { false }
+        } else { false }
+        return CjguiWindowWheelDispatch(viewport, before, after, applied, consumedDragFraction,
+            virtualState, virtualOffsetBefore)
+    }
+
+    func finishWheelDispatch(scene: CjguiComposableUiScene, target: CjguiComposableUiLayoutNode,
+        payload: CjguiWindowWheelPayload, dispatch: CjguiWindowWheelDispatch, requests: CjguiWindowWheelBatch): Bool {
+        if (dispatch.virtualWheelUnconsumed()) {
+            return applyViewportScrollStep(scene, target, payload.text, payload.delta, requests)
+        }
+        return dispatch.applied
+    }
+
+    func applyScrollbarKeyboardStep(viewport: CjguiComposableUiScrollViewport, key: String): Bool {
+        let page = if (viewport.viewportExtent() > 0) { viewport.viewportExtent() } else { 40 }
+        if (key == "up" || key == "left") { return viewport.scrollBy(-40) }
+        if (key == "down" || key == "right") { return viewport.scrollBy(40) }
+        if (key == "pageUp") { return viewport.scrollBy(-page) }
+        if (key == "pageDown") { return viewport.scrollBy(page) }
+        return false
+    }
+
     /// One real wheel displacement, or one continuous touch displacement,
     /// against the shared viewport. Precise wheel deltas retain logical pixels;
     /// coarse/legacy wheel intents retain their half-viewport step. "by:<delta>" carries a
@@ -344,8 +557,8 @@ class CjguiWindowScrollState {
     /// once that list is at its edge, without the same delta being applied
     /// twice. The ancestor order comes from the accepted clip chain that reveal
     /// already uses, so this adds no parallel tree.
-    func applyViewportScrollStep(nativeInputScene: CjguiComposableUiScene, node: CjguiComposableUiLayoutNode, direction: String,
-        wheel: ?CjguiComposableUiWheelDelta, fallbackRequests: ArrayList<CjguiWheelViewportRequest>): Bool {
+    private func applyViewportScrollStep(nativeInputScene: CjguiComposableUiScene, node: CjguiComposableUiLayoutNode,
+        direction: String, wheel: ?CjguiComposableUiWheelDelta, fallbackRequests: CjguiWindowWheelBatch): Bool {
         if (let Some(viewport) <- node.scrollViewport) {
             let preciseState: ?CjguiPreciseWheelState = match (acceptedWheelBindings.get(node.nodeId)) {
                 case Some(binding) => Some(binding.preciseState())
@@ -398,7 +611,7 @@ class CjguiWindowScrollState {
     /// twice.
     private func applyWheelRemainderToAncestors(nativeInputScene: CjguiComposableUiScene, node: CjguiComposableUiLayoutNode,
         coarseDirection: String, remainingPrecise: Float64, remainingPixels: Int64,
-        fallbackRequests: ArrayList<CjguiWheelViewportRequest>): Bool {
+        fallbackRequests: CjguiWindowWheelBatch): Bool {
         let ancestors = ArrayList<CjguiComposableUiScrollViewport>()
         let ancestorIds = ArrayList<Int64>()
         let offsetsBefore = ArrayList<Int64>()
@@ -428,7 +641,7 @@ class CjguiWindowScrollState {
         while (ancestorIndex < ancestors.size) {
             let ancestorViewport = ancestors[ancestorIndex]
             if (ancestorViewport.requestGeneration() != generationsBefore[ancestorIndex]) {
-                fallbackRequests.add(CjguiWheelViewportRequest(ancestorViewport,
+                fallbackRequests.recordRequest(CjguiWheelViewportRequest(ancestorViewport,
                     generationsBefore[ancestorIndex], offsetsBefore[ancestorIndex],
                     ancestorViewport.requestGeneration(), ancestorViewport.offset()))
             }

@@ -538,7 +538,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let pageFocus = CjguiWindowPageFocus()
     // mac TEXT owns one original target certificate. It never changes the
     // native event's scene, binding epoch, or coordinates.
-    private var wheelObservationSerial: Int64 = 0
     // Explicit package-test injection. Production only reads the consumed
     // ticket sideband copied from the actual native FIFO item.
 
@@ -1346,10 +1345,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // For continued motion, finish A and keep B scheduled. If the wheel has
     // reversed, publishing A can go farther in the old direction after B
     // is already known. Retire that unsubmitted solve; B's request survives.
-    private func requestViewportRefresh(requests: ArrayList<CjguiWheelViewportRequest>): Unit {
+    private func requestViewportRefresh(requests: CjguiWindowWheelBatch): Unit {
         if (let Some(candidate) <- preparation.nativeCandidate()) {
-            if (scrollPrivateStageTrace && requests.size == 1) {
-                let latest = requests[0].after
+            if (scrollPrivateStageTrace && requests.requestCount() == 1) {
+                let latest = requests.requestAt(0).after
                 let viewport = latest.viewport
                 traceInputLink("scroll_candidate_stage", "preparation=${candidate.preparationId} " +
                     "scene=${candidate.paintScene.version} base=${candidate.previousScene.version} " +
@@ -1371,7 +1370,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     "focus=${candidate.focus == (focusedNodeId, focusedResourceId, focusedNodeKind)} " +
                     "selection=${staticLayoutSelectionMatches(candidate.selectionBasis)} " +
                     "session=${ownedTextSession.isSome()} ticket=${candidate.selectionBasis.isSome()} " +
-                    "idle=${staticLayoutMovementIdle()} deferred_paint=${deferredInteractionPaint} requests=${requests.size}")
+                    "idle=${staticLayoutMovementIdle()} deferred_paint=${deferredInteractionPaint} requests=${requests.requestCount()}")
             }
             if (candidate.session == sessionToken && candidate.previousScene.version == nativeInputScene.version &&
                 this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, controller.uiSceneVersion()) &&
@@ -1381,7 +1380,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 candidate.focus == (focusedNodeId, focusedResourceId, focusedNodeKind) &&
                 (ownedTextSession.isNone() || candidate.selectionBasis.isSome()) &&
                 staticLayoutSelectionMatches(candidate.selectionBasis) && staticLayoutMovementIdle() &&
-                !deferredInteractionPaint && requests.size > 0) {
+                !deferredInteractionPaint && requests.requestCount() > 0) {
                 if (let Some(nextBases) <- scrollState.continueViewportDemand(candidate.viewportDemandBases,
                     requests, instanceToken)) {
                     for (request in requests) {
@@ -2544,12 +2543,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         var didApply = false
         var requiresProjection = false
-        var ordinaryWheelOnlyBatch = true
-        var ordinaryWheelCount: Int64 = 0
-        var ordinaryWheelEndCount: Int64 = 0
-        var reachedInputBoundary = false
-        let queuedWheelEndGate = scrollState.takeWheelEndInputGate()
-        let wheelViewportRequests = ArrayList<CjguiWheelViewportRequest>()
+        let wheelBatch = scrollState.beginWheelBatch()
         var requiresInteractionPaint = deferredInteractionPaint
         deferredInteractionPaint = false
         var waitMs = timeoutMs
@@ -2678,7 +2672,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 return result(true, didApply)
             }
             if (nativeEvent.eventKind == 0u32) {
-                reachedInputBoundary = true
+                wheelBatch.reachedInputBoundary()
                 traceActivationPrefixMarker(34u32, activationPrefixGate.snapshot())
                 break
             }
@@ -2712,11 +2706,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     "node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
                     "scene=${nativeEvent.projectionVersion} installedOwned=${nativeEvent.installedRangeOwned}")
             }
-            if (nativeEvent.eventKind == 30u32 && nativeEvent.gestureEpoch == 0u64) {
-                ordinaryWheelCount += 1
-            } else {
-                ordinaryWheelOnlyBatch = false
-            }
+            wheelBatch.recordInput(nativeEvent)
             // Windows keyboard edits carry the binding that owned their value
             // and UTF-16 range at capture time. Binding retirement can happen
             // before this queued event is consumed, so retire it here rather
@@ -2829,7 +2819,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let deferOwnerDisplayRetirement = nativeEvent.eventKind == 34u32 &&
                 internalRendererOwnerCommandReceiptSupported() &&
                 consumedCommandPolicy == 1u32
-            if (!deferOwnerDisplayRetirement && !canRetainPreparationForFrameworkWheel(nativeEvent, wheelViewportRequests)) {
+            if (!deferOwnerDisplayRetirement && !canRetainPreparationForFrameworkWheel(nativeEvent, wheelBatch)) {
                 cancelPreparedCandidate("accepted_input")
             }
             if (nativeEvent.eventKind == 51u32 && nativeEvent.installedRangeOwned) {
@@ -2884,14 +2874,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     requiresProjection = true
                 }
             } else if (nativeEvent.eventKind >= 37u32 && nativeEvent.eventKind <= 40u32) {
-                let controllerBefore = controller.uiSceneVersion()
-                let ownerBefore = currentBusinessOwnerRevision()
-                pointerInput.beginSelectionPaintTracking()
-                let dispatch = pointerInput.dispatchPointerEvent(pointerContext(), nativeEvent)
-                let paintedOnAcceptedLayout = nativeEvent.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE) &&
-                    dispatch.didApply && pointerInput.didHandleSelectionPaint() &&
-                    controller.uiSceneVersion() == controllerBefore && currentBusinessOwnerRevision() == ownerBefore
-                pointerInput.beginSelectionPaintTracking()
+                let (dispatch, paintedOnAcceptedLayout) = pointerInput.dispatchPumpPointerEvent(pointerContext(),
+                    nativeEvent, { => this.currentBusinessOwnerRevision() })
                 didApply = didApply || dispatch.didApply
                 if (dispatch.shouldClose) {
                     close()
@@ -3570,7 +3554,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     scrollbarKeyboardText == "pageUp" || scrollbarKeyboardText == "pageDown")
                 let scrollbarStepApplied = if (scrollbarOwnsKeyboard) {
                     match (scrollbarKeyboardViewport) {
-                        case Some(viewport) => applyScrollbarKeyboardStep(resolved, viewport, scrollbarKeyboardText)
+                        case Some(viewport) => scrollState.applyScrollbarKeyboardStep(viewport, scrollbarKeyboardText)
                         case None => false
                     }
                 } else { false }
@@ -3694,37 +3678,29 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             } else if ((nativeEvent.eventKind >= 27u32 && nativeEvent.eventKind <= 31u32) || nativeEvent.eventKind ==
                 36u32 || nativeEvent.eventKind == 51u32) {
                 let nodeId = Int64(nativeEvent.nodeId)
-                let rawEventText = internalRendererFormEventText(sessionToken)
-                let nativeWheel: ?CjguiComposableUiWheelDelta = if (nativeEvent.eventKind == 30u32) {
-                    cjguiParseWheelDelta(rawEventText)
-                } else { None }
-                // Decode the private wheel carrier before any viewport or
-                // controller dispatch. Legacy consumers never see its syntax.
-                let eventText = if (let Some(wheel) <- nativeWheel) {
-                    wheel.legacyText()
-                } else { rawEventText }
+                let wheel = CjguiWindowWheelPayload(nativeEvent, internalRendererFormEventText(sessionToken))
+                let eventText = wheel.text
                 if (nativeEvent.eventKind == 36u32) {
                     if (let Some(request) <- contextMenu.currentRequest()) {
                         if (eventText == "escape:${request.requestId}") { contextMenu.setDismissReason("escape") }
                     }
                 }
-                let ordinaryWheel = nativeEvent.eventKind == 30u32 && nativeEvent.gestureEpoch == 0u64
-                var resolved = if (ordinaryWheel) {
-                    scrollState.resolveAcceptedWheelTarget(nativeEvent, nativeWheel.isSome(), nativeInputScene, sceneWriteTraceEnabled)
+                var resolved = if (wheel.ordinary) {
+                    scrollState.resolveAcceptedWheelTarget(nativeEvent, wheel.delta.isSome(), nativeInputScene, sceneWriteTraceEnabled)
                 } else if (nativeEvent.nodeId == 0u64) {
                     CjguiComposableUiLayoutNode.missing()
                 } else {
                     nativeInputScene.resolveInput(nodeId, nativeEvent.resourceId, Int64(nativeEvent.nodeKind),
                         Int64(nativeEvent.projectionVersion))
                 }
-                if (!ordinaryWheel && resolved.nodeId != nodeId && nativeEvent.nodeId != 0u64) {
+                if (!wheel.ordinary && resolved.nodeId != nodeId && nativeEvent.nodeId != 0u64) {
                     // A pointer-reporting, non-input node (a read-only
                     // presentation fragment) resolves through the pointer-target
                     // path with the same identity checks.
                     resolved = nativeInputScene.resolvePointerTarget(nodeId, nativeEvent.resourceId,
                         Int64(nativeEvent.nodeKind), Int64(nativeEvent.projectionVersion))
                 }
-                if (!ordinaryWheel && resolved.nodeId != nodeId && nativeEvent.eventKind == 30u32 && nativeEvent.nodeId != 0u64) {
+                if (!wheel.ordinary && resolved.nodeId != nodeId && wheel.isWheel && nativeEvent.nodeId != 0u64) {
                     // A wheel gesture resolves by DECLARATION, not by node kind:
                     // native routing already admits a plain container that
                     // declared wheelScrollable, and this is the other half of
@@ -3735,7 +3711,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     resolved = nativeInputScene.resolveWheelTarget(nodeId, nativeEvent.resourceId,
                         Int64(nativeEvent.nodeKind), Int64(nativeEvent.projectionVersion))
                 }
-                var continuation = if (resolved.nodeId == nodeId || ordinaryWheel) {
+                var continuation = if (resolved.nodeId == nodeId || wheel.ordinary) {
                     resolved
                 } else {
                     resolveLocalTextContinuation(
@@ -3766,96 +3742,23 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     nativeEvent.gestureSurfaceGeneration != 0u64 && nativeEvent.gesturePointerId >= 0 &&
                     nativeEvent.acceptedBindingEpoch != 0u64 &&
                     currentAcceptedBindingEpoch(continuation) == nativeEvent.acceptedBindingEpoch)
-                let wantsWheelDelta = nativeEvent.eventKind == 30u32 &&
+                let wantsWheelDelta = wheel.isWheel &&
                     if (let Some(consumer) <- (controller as CjguiComposableUiWheelDeltaConsumer)) {
                         consumer.consumesWheelDelta(continuation)
                     } else { false }
-                if (nativeEvent.eventKind == 30u32 && rawEventText.startsWith("cjgui-wheel-v1|") &&
-                    nativeWheel.isNone()) {
+                if (wheel.malformed()) {
                     let refusal = controller.rejectUiEvent(30, nodeId)
                     didApply = didApply || refusal.didApply
                     if (refusal.shouldClose) { close(); return result(isWindowOpen, didApply) }
                     continue
                 }
-                // Zero-y lifecycle packets are observable only by an opted-in
-                // consumer. They cannot activate the old "else -> next" step.
-                if (nativeEvent.eventKind == 30u32 && nativeWheel.isSome() &&
-                    continuation.nodeId == nodeId && eventText.size == 0 && !wantsWheelDelta) {
-                    let wheel = nativeWheel.getOrThrow()
-                    if (wheel.beginsGesture() || wheel.isTerminal()) {
-                        scrollState.clearPreciseRemainder(nodeId)
-                    }
-                    if (ordinaryWheel) {
-                        if (let Some(viewport) <- continuation.scrollViewport) {
-                            wheelViewportRequests.add(CjguiWheelViewportRequest(viewport,
-                                viewport.requestGeneration(), viewport.offset(),
-                                viewport.requestGeneration(), viewport.offset()))
-                            // A finger end packaged with a momentum start
-                            // belongs to the next gesture phase, not this wake.
-                            if (queuedWheelEndGate[0] >= 0 && nativeEvent.bindingEpoch == 0u64 &&
-                                !wheel.hasDelta() && (wheel.phase | wheel.momentumPhase) == 8) {
-                                ordinaryWheelEndCount += 1
-                                if (scrollState.tracesWheelEnd()) {
-                                    traceInputLink("wheel_end", "raw=${nativeEvent.traceRawId} " +
-                                        "epoch=${refreshRequestEpoch} viewport=${viewport.viewStateIdentity()} " +
-                                        "phase=${wheel.phase} momentum=${wheel.momentumPhase}")
-                                }
-                            }
-                        }
-                    }
+                if (wheel.isWheel && scrollState.consumeWheelLifecycle(nativeEvent, continuation, wheel,
+                    wantsWheelDelta, wheelBatch, refreshRequestEpoch, { stage, detail => this.traceInputLink(stage, detail) })) {
                     continue
                 }
-                // A viewport-bound scroll area is owned by the framework: the
-                // real wheel gesture changes the shared viewport request and the
-                // next commit presents the new offset. The business version,
-                // drafts and selection are untouched, and no field write is
-                // invented to drive the viewport.
-                let wheelViewport: ?CjguiComposableUiScrollViewport = if (nativeEvent.eventKind == 30u32) {
-                    continuation.scrollViewport
-                } else { None }
-                var scrollRequestedBefore: Int64 = 0
-                var scrollGenerationBefore: Int64 = 0
-                var scrollAcceptedBefore: Int64 = 0
-                if (let Some(viewport) <- wheelViewport) {
-                    scrollRequestedBefore = viewport.offset()
-                    scrollGenerationBefore = viewport.requestGeneration()
-                    scrollAcceptedBefore = viewport.acceptedOffset()
-                }
-                // A virtual list without a framework ScrollViewport owns its
-                // own wheel in the controller. Let that actual state consume
-                // first; routing to an ancestor before the callback applies the
-                // same physical gesture to both scroll containers.
-                let virtualWheelState: ?CjguiComposableUiVirtualListState = if (gestureBindingReady &&
-                    nativeEvent.eventKind == 30u32 && !wantsWheelDelta && continuation.nodeId == nodeId &&
-                    wheelViewport.isNone()) {
-                    if (let Some(declaration) <- declaredNodeForId(renderedRoot, nodeId)) {
-                        declaration.virtualListState()
-                    } else { None }
-                } else { None }
-                let virtualWheelBefore = if (let Some(state) <- virtualWheelState) { state.boundedWheelOffset() } else { 0 }
-                var viewportScrollApplied = gestureBindingReady && nativeEvent.eventKind == 30u32 && !wantsWheelDelta && continuation.nodeId == nodeId &&
-                    virtualWheelState.isNone() &&
-                    scrollState.applyViewportScrollStep(nativeInputScene, continuation, eventText, nativeWheel, wheelViewportRequests)
-                var scrollRequestedAfter: Int64 = 0
-                var scrollGenerationAfter: Int64 = 0
-                var scrollAcceptedAfter: Int64 = 0
-                if (let Some(viewport) <- wheelViewport) {
-                    scrollRequestedAfter = viewport.offset()
-                    scrollGenerationAfter = viewport.requestGeneration()
-                    scrollAcceptedAfter = viewport.acceptedOffset()
-                    if (nativeEvent.bindingEpoch != 0u64 && gestureBindingReady &&
-                        !wantsWheelDelta && continuation.nodeId == nodeId &&
-                        scrollState.hasWheelBinding(nodeId)) {
-                        if (let Some(delta) <- nativeWheel) {
-                            dragEdgeFractionConsumed = delta.isPrecise &&
-                                scrollRequestedBefore == scrollRequestedAfter &&
-                                scrollGenerationBefore == scrollGenerationAfter &&
-                                scrollRequestedAfter == scrollAcceptedAfter &&
-                                ((delta.deltaY < 0.0 && scrollRequestedAfter < viewport.maximumOffset()) ||
-                                 (delta.deltaY > 0.0 && scrollRequestedAfter > viewport.minimumOffset()))
-                        }
-                    }
-                }
+                let wheelDispatch = scrollState.beginWheelDispatch(nativeEvent, nativeInputScene, renderedRoot,
+                    continuation, wheel, gestureBindingReady, wantsWheelDelta, wheelBatch)
+                dragEdgeFractionConsumed = wheelDispatch.dragEdgeFractionConsumed
                 // Tab can land on a legal control that is currently clipped out of
                 // its viewport. Reveal it and let this commit present the new
                 // offset: the focused identity does not change, so the keyboard
@@ -3876,7 +3779,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 let rejectsReboundPressActivation = !isPressActivation && gestureBindingReady && nativeEvent.eventKind == 27u32 && consumeSuppressedPressActivation(
                     continuation)
                 if (gestureBindingReady && continuation.nodeId == nodeId && !rejectsReboundPressActivation && !tabsIntentConsumed) {
-                    if (nativeEvent.eventKind == 30u32) { this.wheelObservationSerial += 1 }
+                    scrollState.recordDispatch(wheel)
                     let controllerVersionBefore = controller.uiSceneVersion()
                     let businessVersionBefore = currentBusinessOwnerRevision()
                     let positionRevisionBefore = animationDriver.positionRevision()
@@ -3935,13 +3838,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                                 // in the native bridge and therefore never inherit
                                 // a previous mouse gesture's Command/Shift.
                                 modifierFlags: Int64(nativeEvent.modifierFlags),
-                                wheelDelta: nativeWheel,
-                                wheelEventSerial: if (nativeEvent.eventKind == 30u32) { this.wheelObservationSerial } else { 0 },
-                                frameworkScrollApplied: viewportScrollApplied,
-                                scrollRequestedBefore: scrollRequestedBefore,
-                                scrollRequestedAfter: scrollRequestedAfter,
-                                scrollAcceptedBefore: scrollAcceptedBefore,
-                                scrollAcceptedAfter: scrollAcceptedAfter
+                                wheelDelta: wheel.delta,
+                                wheelEventSerial: scrollState.observationSerial(wheel),
+                                frameworkScrollApplied: wheelDispatch.applied,
+                                scrollRequestedBefore: wheelDispatch.before.requested,
+                                scrollRequestedAfter: wheelDispatch.after.requested,
+                                scrollAcceptedBefore: wheelDispatch.before.accepted,
+                                scrollAcceptedAfter: wheelDispatch.after.accepted
                                 )
                                 if (inputLinkTraceEnabled) {
                                     inputDispatchScope = cjguiInputLinkBeginDispatch(dispatchEvent, windowSessionIdentity,
@@ -3976,12 +3879,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                                 dispatchAdmittedTextCommandSerial = 0u64
                             }
                     }
-                    if (let Some(state) <- virtualWheelState) {
-                        if (state.boundedWheelOffset() == virtualWheelBefore) {
-                            viewportScrollApplied = scrollState.applyViewportScrollStep(nativeInputScene, continuation, eventText, nativeWheel,
-                                wheelViewportRequests)
-                        }
-                    }
+                    let viewportScrollApplied = scrollState.finishWheelDispatch(nativeInputScene, continuation, wheel,
+                        wheelDispatch, wheelBatch)
                     if (ownerTraceChosenRaw != 0u64 && nativeEvent.traceRawId == ownerTraceChosenRaw &&
                         sessionToken == ownerTraceTargetSession && dispatch.didApply) {
                         ownerTraceTargetApplied = true
@@ -4000,25 +3899,21 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                             "applied=${dispatch.didApply} scroll_applied=${viewportScrollApplied} " +
                             "controller_after=${controllerVersionAfter} owner_after=${businessVersionAfter} " +
                             "request_after=${requestEpochAfter} request_phase=pre_batch_tail " +
-                            "scroll_viewport=${wheelViewport.isSome()} " +
-                            "scroll_requested_before=${scrollRequestedBefore} scroll_requested_after=${scrollRequestedAfter} " +
-                            "scroll_generation_before=${scrollGenerationBefore} scroll_generation_after=${scrollGenerationAfter} " +
-                            "scroll_accepted_before=${scrollAcceptedBefore} scroll_accepted_after=${scrollAcceptedAfter}")
+                            "scroll_viewport=${wheelDispatch.viewport.isSome()} " +
+                            "scroll_requested_before=${wheelDispatch.before.requested} scroll_requested_after=${wheelDispatch.after.requested} " +
+                            "scroll_generation_before=${wheelDispatch.before.generation} scroll_generation_after=${wheelDispatch.after.generation} " +
+                            "scroll_accepted_before=${wheelDispatch.before.accepted} scroll_accepted_after=${wheelDispatch.after.accepted}")
                     }
                     if (modalReturns.traceEnabled()) { this.traceModalReturn("event_settled",
                         "kind=${nativeEvent.eventKind} node=${continuation.nodeId} " +
                         "event_scene=${nativeEvent.projectionVersion} captured_binding=${nativeEvent.bindingEpoch} " +
                         "applied=${dispatch.didApply} text_hex=${CjguiSharedOperationFrame.encodeUtf8Hex(eventText)}") }
-                    if (ordinaryWheel && !wantsWheelDelta &&
+                    if (wheel.ordinary && !wantsWheelDelta &&
                         (viewportScrollApplied || !dispatch.didApply) &&
                         controller.uiSceneVersion() == controllerVersionBefore &&
                         currentBusinessOwnerRevision() == businessVersionBefore &&
                         animationDriver.positionRevision() == positionRevisionBefore) {
-                        if (let Some(viewport) <- wheelViewport) {
-                            wheelViewportRequests.add(CjguiWheelViewportRequest(viewport,
-                                scrollGenerationBefore, scrollRequestedBefore,
-                                scrollGenerationAfter, scrollRequestedAfter))
-                        }
+                        wheelDispatch.recordRequest(wheelBatch)
                     }
                     if (viewportScrollApplied || viewportFocusRevealed) {
                         requiresProjection = true
@@ -4094,23 +3989,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 throw error
             } finally {
                 if (nativeEvent.eventKind == 30u32 && nativeEvent.bindingEpoch != 0u64) {
-                    if (let Some(facts) <- pointerInput.activeTextCapture()) {
-                        if (let Some(scroll) <- facts.scroll) {
-                            if (facts.revokedReason.size == 0 && nativeEvent.bindingEpoch == facts.gestureEpoch &&
-                                Int64(nativeEvent.nodeId) == scroll.binding.nodeId &&
-                                nativeEvent.resourceId == scroll.binding.resourceId) {
-                                let awaited = CjguiMacDragEdgeAwaitedViewport(sessionToken, facts.gestureEpoch,
-                                    scroll.binding, nativeInputScene.version)
-                                let ackStatus = internalRendererAckDragEdgeViewport(sessionToken, facts.gestureEpoch,
-                                    scroll.binding, nativeInputScene.version,
-                                    if (dragEdgeFractionConsumed) { 4u32 } else { 1u32 })
-                                if (ackStatus == CJGUI_INTERNAL_RENDERER_OK && !dragEdgeFractionConsumed &&
-                                    awaited.requested != awaited.accepted) {
-                                    pointerInput.rememberDragViewport(awaited)
-                                }
-                            }
-                        }
-                        }
+                    pointerInput.settleDragEdgeWheel(nativeEvent, sessionToken, nativeInputScene.version, dragEdgeFractionConsumed)
                     }
                     if (caretInput.isDispatching()) {
                         let _ = this.recordMacCaretOwnerEditIfApplied()
@@ -4167,20 +4046,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (!isWindowOpen) { return result(false, didApply) }
             didApply = true
             requiresProjection = true
-            ordinaryWheelOnlyBatch = false
+            wheelBatch.includeOtherWork()
         }
         if (requiresProjection) {
             if (getVariable("CJGUI_VIEWPORT_HANDOFF_TRACE").isSome()) {
-                println("CJGUI_VIEWPORT_HANDOFF phase=batch only_wheel=${ordinaryWheelOnlyBatch} " +
-                    "wheel_count=${ordinaryWheelCount} requests=${wheelViewportRequests.size} " +
+                println("CJGUI_VIEWPORT_HANDOFF phase=batch only_wheel=${wheelBatch.isWheelOnly()} " +
+                    "wheel_count=${wheelBatch.inputCount()} requests=${wheelBatch.requestCount()} " +
                     "paint=${requiresInteractionPaint} prepared=${preparation.nativeCandidate().isSome()} " +
                     "static=${layoutPreparation.staticLayout().isSome()}")
             }
-            if (ordinaryWheelOnlyBatch && ordinaryWheelCount > 0 &&
-                wheelViewportRequests.size == ordinaryWheelCount && !requiresInteractionPaint) {
-                requestViewportRefresh(wheelViewportRequests)
+            if (wheelBatch.usesViewportRefresh(requiresInteractionPaint)) {
+                requestViewportRefresh(wheelBatch)
                 if (scrollState.wheelEndContinuationEnabled() && isWindowOpen) {
-                    rememberWheelEndRefreshBasis(wheelViewportRequests)
+                    rememberWheelEndRefreshBasis(wheelBatch)
                 }
             } else {
                 requestRefresh()
@@ -4193,8 +4071,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (inputLinkBatchTraceActive && inputLinkTraceRows < 4096u64 && inputLinkBatchEventCount > 0u64) {
                 let requestEpochAfter = refreshRequestEpoch
                 let projectionRequestIssued = requestEpochAfter > inputLinkBatchRequestEpochBefore
-                let requestRoute = if (ordinaryWheelOnlyBatch && ordinaryWheelCount > 0 &&
-                    wheelViewportRequests.size == ordinaryWheelCount && !requiresInteractionPaint) {
+                let requestRoute = if (wheelBatch.usesViewportRefresh(requiresInteractionPaint)) {
                     "viewport"
                 } else { "refresh" }
                 this.traceInputLink("batch_tail", "first_ordinal=${inputLinkBatchFirstOrdinal} " +
@@ -4202,8 +4079,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     "request_before=${inputLinkBatchRequestEpochBefore} request_after=${requestEpochAfter} " +
                     "projection_required=true projection_requested=${projectionRequestIssued} route=${requestRoute} " +
                     "interaction_paint=${requiresInteractionPaint} refresh_now=${refreshNow} " +
-                    "refresh_requested=${refreshRequested} wheel_count=${ordinaryWheelCount} " +
-                    "viewport_requests=${wheelViewportRequests.size}")
+                    "refresh_requested=${refreshRequested} wheel_count=${wheelBatch.inputCount()} " +
+                    "viewport_requests=${wheelBatch.requestCount()}")
             }
             if (!refreshNow) {
                 deferredEventWork = true
@@ -4262,15 +4139,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         // A rejected key still makes this a mixed batch. Leave further work to
         // normal FIFO scheduling when the drain stopped before its boundary.
-        if (reachedInputBoundary && ordinaryWheelOnlyBatch && ordinaryWheelEndCount > 0 &&
-            ordinaryWheelEndCount == ordinaryWheelCount && wheelViewportRequests.size == ordinaryWheelCount &&
-            !requiresProjection && !requiresInteractionPaint) {
-            resumeWheelEndRefresh(queuedWheelEndGate, wheelViewportRequests)
+        if (wheelBatch.mayResumeWheelEnd(requiresProjection, requiresInteractionPaint)) {
+            resumeWheelEndRefresh(wheelBatch)
         }
         return result(isWindowOpen, didApply)
     }
 
-    private func rememberWheelEndRefreshBasis(requests: ArrayList<CjguiWheelViewportRequest>): Unit {
+    private func rememberWheelEndRefreshBasis(requests: CjguiWindowWheelBatch): Unit {
         scrollState.rememberWheelEndRefreshBasis(requests, refreshRequestEpoch,
             { => controller.uiSceneVersion() }, { => this.currentBusinessOwnerRevision() }, textSessionBindingEpoch)
     }
@@ -4281,12 +4156,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             ownerTurnBudget, { stage, detail => this.traceInputLink(stage, detail) })
     }
 
-    private func resumeWheelEndRefresh(inputGate: (Int64, Int64, UInt64, Int64),
-        requests: ArrayList<CjguiWheelViewportRequest>): Unit {
+    private func resumeWheelEndRefresh(requests: CjguiWindowWheelBatch): Unit {
         if (!isWindowOpen || !refreshRequested || activationPrefixPending() || closeStopsNewOwnerWork() ||
             deferredSafeClose || hostCloseDecisionRequested || hasRetainedSceneContinuation() ||
             textSelectionTransfer.installedRangeSettlement().isSome() || deferredInteractionPaint) { return }
-        scrollState.resumeWheelEndRefresh(inputGate, requests, refreshRequestEpoch,
+        scrollState.resumeWheelEndRefresh(requests, refreshRequestEpoch,
             { => controller.uiSceneVersion() }, { => this.currentBusinessOwnerRevision() }, textSessionBindingEpoch,
             instanceToken, sessionToken, nativeInputScene.version, ownerTurnBudget,
             { stage, detail => this.traceInputLink(stage, detail) })
@@ -6919,7 +6793,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func preparedSelectionAndViewportBasisMatches(candidate: CjguiComposableUiPreparedCandidate,
-        pendingWheels!: ?ArrayList<CjguiWheelViewportRequest> = None): Bool {
+        pendingWheels!: ?Iterable<CjguiWheelViewportRequest> = None): Bool {
         if (let Some(ticket) <- candidate.selectionBasis) {
             if (!staticLayoutSelectionMatches(Some(ticket))) { return false }
         }
@@ -6927,7 +6801,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func canRetainPreparationForFrameworkWheel(event: InternalRendererPumpResult,
-        requests: ArrayList<CjguiWheelViewportRequest>): Bool {
+        requests: Iterable<CjguiWheelViewportRequest>): Bool {
         if (event.eventKind != 30u32 || event.gestureEpoch != 0u64 || layoutPreparation.staticLayout().isSome()) { return false }
         let candidate = match (preparation.nativeCandidate()) { case Some(value) => value; case None => return false }
         if (candidate.session != sessionToken || candidate.previousScene.version != nativeInputScene.version ||
@@ -9345,20 +9219,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return false
     }
 
-    /// The pointer rule for a state-bound divider: the REAL pointer position is
-    /// mapped through the framework's ONE size rule onto the accepted track, so
-    /// no sample width and no application split owner is involved. Returns true
-    /// when the size moved.
-    private func applyScrollbarKeyboardStep(node: CjguiComposableUiLayoutNode,
-        viewport: CjguiComposableUiScrollViewport, key: String): Bool {
-        let page = if (viewport.viewportExtent() > 0) { viewport.viewportExtent() } else { 40 }
-        if (key == "up" || key == "left") { return viewport.scrollBy(-40) }
-        if (key == "down" || key == "right") { return viewport.scrollBy(40) }
-        if (key == "pageUp") { return viewport.scrollBy(-page) }
-        if (key == "pageDown") { return viewport.scrollBy(page) }
-        return false
-    }
-
     /// ONE tab view intent, shared by pointer activation and the keyboard: a
     /// title whose container bound shared tab view state is owned by the
     /// framework, so switching a page never invents a business write and never
@@ -9492,14 +9352,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return focusProjectedNode(titles[next].nodeId)
     }
 
-    private func declaredNodeForId(root: CjguiComposableUiNode, nodeId: Int64): ?CjguiComposableUiNode {
-        if (root.nodeId == nodeId) { return Some(root) }
-        for (child in root.children()) {
-            if (let Some(found) <- declaredNodeForId(child, nodeId)) { return Some(found) }
-        }
-        return None
-    }
-
     /// Experimental stable-key reveal for an accepted virtual list. Uses its
     /// existing measured/sparse index and viewport; it never builds every row.
     /// True means the view request was accepted, not that a frame has presented.
@@ -9518,7 +9370,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 break
             }
         }
-        let declaration = match (declaredNodeForId(renderedRoot, targetId)) {
+        let declaration = match (cjguiWindowDeclaredNodeForId(renderedRoot, targetId)) {
             case Some(value) => value
             case None => lastNativeFailure = "virtual_reveal_target_missing"; return false
         }
@@ -10074,7 +9926,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             clipIndex += 1
         }
-        if (let Some(declaration) <- declaredNodeForId(root, focusScrollTraceNode)) {
+        if (let Some(declaration) <- cjguiWindowDeclaredNodeForId(root, focusScrollTraceNode)) {
             if (let Some(state) <- declaration.virtualListState()) {
                 this.traceFocusScrollLine(stage, "virtual_node=${focusScrollTraceNode} " +
                     "virtual_current=${state.scrollOffset()} virtual_accepted=unknown " +

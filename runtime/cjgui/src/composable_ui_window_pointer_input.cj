@@ -101,18 +101,28 @@ class CjguiWindowPointerInput {
     func dispatchSequence(): UInt64 { return macTextPointerDispatchSequence }
     func completedDispatch(): UInt64 { return macTextPointerCompletedDispatch }
     func textContinuation(): ?CjguiMacTextPointerContinuation { return macTextPointerContinuation }
-    func didHandleSelectionPaint(): Bool { return pointerUpdateSelectionPaintHandled }
-    func beginSelectionPaintTracking(): Unit { pointerUpdateSelectionPaintHandled = false }
     func selectionPaintHandled(): Unit { pointerUpdateSelectionPaintHandled = true }
     func completeDispatch(identity: UInt64): Unit { macTextPointerCompletedDispatch = identity }
-    func rememberDragViewport(value: CjguiMacDragEdgeAwaitedViewport): Unit { macDragEdgeAwaitedViewport = Some(value) }
-    func clearDragViewport(): Unit { macDragEdgeAwaitedViewport = None }
+
+    func settleDragEdgeWheel(event: InternalRendererPumpResult, session: UInt64, scene: Int64,
+        fractionConsumed: Bool): Unit {
+        let facts = match (macTextCapture) { case Some(value) => value; case None => return }
+        let scroll = match (facts.scroll) { case Some(value) => value; case None => return }
+        if (facts.revokedReason.size != 0 || event.bindingEpoch != facts.gestureEpoch ||
+            Int64(event.nodeId) != scroll.binding.nodeId || event.resourceId != scroll.binding.resourceId) { return }
+        let awaited = CjguiMacDragEdgeAwaitedViewport(session, facts.gestureEpoch, scroll.binding, scene)
+        let ackStatus = internalRendererAckDragEdgeViewport(session, facts.gestureEpoch,
+            scroll.binding, scene, if (fractionConsumed) { 4u32 } else { 1u32 })
+        if (ackStatus == CJGUI_INTERNAL_RENDERER_OK && !fractionConsumed && awaited.requested != awaited.accepted) {
+            macDragEdgeAwaitedViewport = Some(awaited)
+        }
+    }
 
     func retireAcceptedDragViewport(): Unit {
         if (let Some(ticket) <- macDragEdgeAwaitedViewport) {
             if (ticket.record.viewport.acceptedRequestGeneration() == ticket.generation &&
                 ticket.record.viewport.acceptedOffset() == ticket.requested) {
-                clearDragViewport()
+                macDragEdgeAwaitedViewport = None
             }
         }
     }
@@ -1283,6 +1293,19 @@ class CjguiWindowPointerInput {
             )
         )
     }
+    func dispatchPumpPointerEvent(context: CjguiWindowPointerContext, event: InternalRendererPumpResult,
+        businessRevision: () -> Int64): (CjguiComposableUiDispatchResult, Bool) {
+        let declarationBefore = context.controller.uiSceneVersion()
+        let ownerBefore = businessRevision()
+        pointerUpdateSelectionPaintHandled = false
+        let dispatch = dispatchPointerEvent(context, event)
+        let paintedOnAcceptedLayout = event.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE) &&
+            dispatch.didApply && pointerUpdateSelectionPaintHandled &&
+            context.controller.uiSceneVersion() == declarationBefore && businessRevision() == ownerBefore
+        pointerUpdateSelectionPaintHandled = false
+        return (dispatch, paintedOnAcceptedLayout)
+    }
+
     func dispatchPointerEvent(context: CjguiWindowPointerContext, nativeEvent: InternalRendererPumpResult): CjguiComposableUiDispatchResult {
         let result = this.dispatchPointerEventWithCapture(context, nativeEvent)
         if (nativeEvent.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_END) && !result.didApply) {

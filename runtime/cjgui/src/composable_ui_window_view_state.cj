@@ -266,7 +266,7 @@ class CjguiWindowViewState {
 
 
     func preparedViewportBasisMatches(candidate: CjguiComposableUiPreparedCandidate,
-        pendingWheels: ?ArrayList<CjguiWheelViewportRequest>): Bool {
+        pendingWheels: ?Iterable<CjguiWheelViewportRequest>): Bool {
         // A's immutable layout basis remains untouched. Only the separate
         // demand record can cross request generations, through admitted wheels.
         // Once live demand matches that chain, check the frozen tree against

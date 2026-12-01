@@ -171,6 +171,7 @@ cjgui_macos_renderer_inputs() {
     unit_names+=(
       cjgui_macos_owner_trace.m
       cjgui_macos_vector_geometry.m
+      cjgui_macos_scene_geometry.m
       cjgui_macos_text_style_wire.m
       cjgui_macos_text_tiles.m
       cjgui_macos_textkit_layout.m
@@ -202,6 +203,7 @@ cjgui_macos_renderer_inputs() {
       cjgui_macos_native_private.h
       cjgui_macos_owner_trace.h
       cjgui_macos_vector_geometry.h
+      cjgui_macos_scene_geometry.h
       cjgui_macos_text_style_wire.h
       cjgui_macos_text_tiles.h
       cjgui_macos_textkit_layout.h

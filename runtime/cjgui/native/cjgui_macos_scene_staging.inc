@@ -69,10 +69,6 @@ cjgui_internal_renderer_configure_composable_scene(uint64_t session, uint64_t pr
     return CjguiConfigureComposableSceneOnMain(session, projectionVersion, nodeCount);
 }
 
-static BOOL CjguiComposableGeometryScalarValid(double value) {
-    return isfinite(value) && value >= -4096.0 && value <= 4096.0;
-}
-
 // One bounded counter, not a per-call trace: it counts actual synchronous
 // entries into the candidate-transfer setters so an experiment can compare
 // two representations of the same candidate and payload without relying on

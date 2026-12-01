@@ -79,6 +79,7 @@ static uint64_t CjguiDragEdgeScrollPeriodMicros(void) {
 #include <pthread.h>
 
 #import "cjgui_macos_vector_geometry.h"
+#import "cjgui_macos_scene_geometry.h"
 #import "cjgui_macos_text_style_wire.h"
 #import "cjgui_macos_window_placement.h"
 #import "cjgui_macos_pasteboard.h"
@@ -97,6 +98,7 @@ static uint64_t CjguiDragEdgeScrollPeriodMicros(void) {
 
 #ifndef CJGUI_MACOS_SEPARATE_NATIVE_MODULES
 #import "cjgui_macos_vector_geometry.m"
+#import "cjgui_macos_scene_geometry.m"
 #import "cjgui_macos_text_style_wire.m"
 #import "cjgui_macos_window_placement.m"
 #import "cjgui_macos_pasteboard.m"
@@ -182,7 +184,6 @@ CJGUI_MACOS_NATIVE_PRIVATE uint64_t CjguiDiagnosticMonotonicNanoseconds(void) {
 
 @class CJGuiInternalComposableSceneNode;
 
-enum { CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY = 4 };
 // Apple documents a 4 KiB upper bound for setVertexBytes. This renderer uses
 // it only for short-lived shape data, so split consecutive shape commands at
 // that byte boundary rather than retaining a Metal buffer across frames. A
@@ -198,46 +199,6 @@ enum {
 #ifndef CJGUI_MACOS_SEPARATE_NATIVE_MODULES
 #import "cjgui_macos_effect_resources.m"
 #endif
-
-typedef struct CJGuiInternalMetalVertex {
-    vector_float2 position;
-    vector_float2 scenePoint;
-    vector_float2 localPoint;
-    vector_float2 size;
-    vector_float4 clips[CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY];
-    vector_float4 clipRadii;
-    // Keep the count vector-aligned so the C and Metal layouts stay identical.
-    vector_float4 clipCount;
-    float cornerRadius;
-    float borderWidth;
-    // Shapes emitted for vector geometry already have exact triangle bounds;
-    // the fragment still applies the shared rounded clip chain, but bypasses
-    // the rectangle signed-distance/border calculation below.
-    float isVectorShape;
-    float vectorPadding;
-    vector_float4 fill;
-    vector_float4 border;
-    // ---- P1 shape effects (vertex payload) ----
-    // `passKind` selects the fragment path: 0 = ordinary fill/border quad,
-    // 1 = outer shadow quad. A shadow vertex carries no gradient; it reuses
-    // localPoint/size as the expanded shadow-shape SDF space and reads only
-    // shadowBlurRadius/shadowColor. Gradient vertices carry the normalized
-    // endpoints plus up to four stops (xyz = sRGB color, w of the parallel
-    // alphas vector = stop alpha). Field order is mirrored verbatim in the
-    // Metal struct inside `CjguiEncodeComposableNodes`.
-    float passKind;
-    float shadowBlurRadius;
-    float gradientPresent;
-    float gradientStopCount;
-    vector_float2 gradientStart;
-    vector_float2 gradientEnd;
-    vector_float4 shadowColor;
-    vector_float4 gradientStop0;
-    vector_float4 gradientStop1;
-    vector_float4 gradientStop2;
-    vector_float4 gradientStop3;
-    vector_float4 gradientStopAlphas;
-} CJGuiInternalMetalVertex;
 
 typedef struct CJGuiInternalMetalTextureVertex {
     vector_float2 position;
@@ -267,9 +228,6 @@ typedef struct CJGuiInternalMetalTextureVertex {
 @class CJGuiInternalComposableEffectTarget;
 
 CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiEncodeComposableNodes(id view, id<MTLRenderCommandEncoder> encoder, CGSize drawableSize);
-static uint32_t CjguiComposableClipConstraintCount(CjguiInternalRendererComposableNode value);
-static void CjguiComposableClipConstraintAt(CjguiInternalRendererComposableNode value, uint32_t index,
-                                             CGFloat *x, CGFloat *y, CGFloat *width, CGFloat *height, CGFloat *radius);
 
 static uint8_t CjguiColorChannelToByte(double value) {
     if (value <= 0.0) return 0;
@@ -2237,7 +2195,7 @@ static CjguiInternalRendererStatus CjguiTextPreparationBudgetRefusal(
 
 @class CjguiPreparedStaticRasterValidation;
 
-@interface CJGuiInternalComposableSceneNode : NSObject <CjguiMacAccessibilityNode>
+@interface CJGuiInternalComposableSceneNode : NSObject <CjguiMacAccessibilityNode, CjguiMacSceneGeometryNode>
 @property(nonatomic, strong) CjguiPreparedStaticRasterValidation *preparedStaticRasterValidation;
 @property(nonatomic,strong) id baseFontLease;
 @property(nonatomic,copy) NSArray *runFontLeases;
@@ -2443,41 +2401,6 @@ static void CjguiCapturePrecisePointer(CJGuiInternalQueuedInteraction *interacti
     interaction.pointerTranslateX = node.geometry.translateX;
     interaction.pointerTranslateY = node.geometry.translateY;
     interaction.hasPrecisePointer = YES;
-}
-
-static NSRect CjguiComposableVisualNodeRect(CJGuiInternalComposableSceneNode *node) {
-    CjguiInternalRendererComposableNode value = node.node;
-    CjguiInternalRendererComposableGeometry geometry = node.geometry;
-    return NSMakeRect((CGFloat)value.x + (CGFloat)geometry.translateX,
-                      (CGFloat)value.y + (CGFloat)geometry.translateY,
-                      MAX(0.0, (CGFloat)value.width), MAX(0.0, (CGFloat)value.height));
-}
-
-static void CjguiComposableVisualClipConstraintAt(CJGuiInternalComposableSceneNode *node,
-    uint32_t index, CGFloat *x, CGFloat *y, CGFloat *width, CGFloat *height, CGFloat *radius) {
-    CjguiComposableClipConstraintAt(node.node, index, x, y, width, height, radius);
-    CjguiInternalRendererComposableGeometry g = node.geometry;
-    if (index >= g.clipCount) return;
-    switch (index) {
-        case 0: *x += (CGFloat)g.clip0X; *y += (CGFloat)g.clip0Y; break;
-        case 1: *x += (CGFloat)g.clip1X; *y += (CGFloat)g.clip1Y; break;
-        case 2: *x += (CGFloat)g.clip2X; *y += (CGFloat)g.clip2Y; break;
-        default: *x += (CGFloat)g.clip3X; *y += (CGFloat)g.clip3Y; break;
-    }
-}
-
-static NSRect CjguiComposableVisualClipBounds(CJGuiInternalComposableSceneNode *node) {
-    if (!node) return NSZeroRect;
-    uint32_t count = CjguiComposableClipConstraintCount(node.node);
-    NSRect result = NSZeroRect;
-    for (uint32_t index = 0; index < count; index++) {
-        CGFloat x = 0, y = 0, width = 0, height = 0, radius = 0;
-        CjguiComposableVisualClipConstraintAt(node, index, &x, &y, &width, &height, &radius);
-        NSRect clip = NSMakeRect(x, y, MAX(0.0, width), MAX(0.0, height));
-        result = index == 0 ? clip : NSIntersectionRect(result, clip);
-        if (NSIsEmptyRect(result)) break;
-    }
-    return result;
 }
 
 // Join the existing admitted FIFO identity to the product's consumed event.
@@ -2812,30 +2735,6 @@ typedef struct {
 
 static BOOL CjguiComposablePointInInterval(CGFloat point, int64_t start, int64_t length) {
     return length > 0 && point >= (CGFloat)start && point < (CGFloat)start + (CGFloat)length;
-}
-
-static BOOL CjguiComposablePointInRoundedComponents(CGFloat pointX, CGFloat pointY,
-                                                     CGFloat x, CGFloat y, CGFloat width, CGFloat height,
-                                                     CGFloat cornerRadius) {
-    if (width <= 0.0 || height <= 0.0 || pointX < x || pointY < y || pointX >= x + width || pointY >= y + height) return NO;
-    CGFloat radius = MIN(MAX(0.0, cornerRadius), MIN(width, height) / 2.0);
-    if (radius <= 0.0 || (pointX >= x + radius && pointX < x + width - radius) ||
-        (pointY >= y + radius && pointY < y + height - radius)) return YES;
-    CGFloat centreX = pointX < x + radius ? x + radius : x + width - radius;
-    CGFloat centreY = pointY < y + radius ? y + radius : y + height - radius;
-    CGFloat dx = pointX - centreX, dy = pointY - centreY;
-    return dx * dx + dy * dy <= radius * radius;
-}
-
-static BOOL CjguiComposablePointInClipChain(CGFloat pointX, CGFloat pointY,
-                                             CJGuiInternalComposableSceneNode *node) {
-    uint32_t count = CjguiComposableClipConstraintCount(node.node);
-    for (uint32_t i = 0; i < count; i++) {
-        CGFloat x = 0, y = 0, width = 0, height = 0, radius = 0;
-        CjguiComposableVisualClipConstraintAt(node, i, &x, &y, &width, &height, &radius);
-        if (!CjguiComposablePointInRoundedComponents(pointX, pointY, x, y, width, height, radius)) return NO;
-    }
-    return YES;
 }
 
 static BOOL CjguiComposableNodeContainsVisiblePoint(CJGuiInternalComposableSceneNode *node,
@@ -3323,354 +3222,6 @@ static CjguiInternalRendererStatus CjguiReadComposableDataTransferItem(
 
 static NSFont *CjguiComposableFont(CJGuiInternalComposableSceneNode *node);
 static NSFont *CjguiComposableFontForStyle(double requested, uint32_t fontWeight, uint32_t fontFamily);
-
-static uint32_t CjguiComposableClipConstraintCount(CjguiInternalRendererComposableNode value) {
-    if (value.clipConstraintCount > 0 &&
-        value.clipConstraintCount <= CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY) return value.clipConstraintCount;
-    return 1;
-}
-
-static void CjguiComposableClipConstraintAt(CjguiInternalRendererComposableNode value, uint32_t index,
-                                             CGFloat *x, CGFloat *y, CGFloat *width, CGFloat *height, CGFloat *radius) {
-    if (value.clipConstraintCount == 0 || value.clipConstraintCount > CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY) {
-        *x = value.clipX; *y = value.clipY; *width = value.clipWidth; *height = value.clipHeight;
-        *radius = value.clipCornerRadius;
-        return;
-    }
-    switch (index) {
-        case 0: *x = value.clip0X; *y = value.clip0Y; *width = value.clip0Width; *height = value.clip0Height; *radius = value.clip0CornerRadius; break;
-        case 1: *x = value.clip1X; *y = value.clip1Y; *width = value.clip1Width; *height = value.clip1Height; *radius = value.clip1CornerRadius; break;
-        case 2: *x = value.clip2X; *y = value.clip2Y; *width = value.clip2Width; *height = value.clip2Height; *radius = value.clip2CornerRadius; break;
-        default: *x = value.clip3X; *y = value.clip3Y; *width = value.clip3Width; *height = value.clip3Height; *radius = value.clip3CornerRadius; break;
-    }
-}
-
-static void CjguiPopulateMetalClipChain(vector_float4 clips[CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY],
-                                        vector_float4 *radii, vector_float4 *count,
-                                        CjguiInternalRendererComposableNode value) {
-    uint32_t clipCount = CjguiComposableClipConstraintCount(value);
-    *radii = (vector_float4){ 0, 0, 0, 0 };
-    *count = (vector_float4){ (float)clipCount, 0, 0, 0 };
-    for (uint32_t i = 0; i < CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY; i++) {
-        CGFloat x = 0, y = 0, width = 0, height = 0, radius = 0;
-        if (i < clipCount) CjguiComposableClipConstraintAt(value, i, &x, &y, &width, &height, &radius);
-        clips[i] = (vector_float4){ (float)x, (float)y, (float)MAX(0.0, width), (float)MAX(0.0, height) };
-        if (i < clipCount) (*radii)[i] = (float)MIN(MAX(0.0, radius), MIN(MAX(0.0, width), MAX(0.0, height)) / 2.0);
-    }
-}
-
-static void CjguiPopulateMetalVisualClipChain(vector_float4 clips[CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY],
-                                              vector_float4 *radii, vector_float4 *count,
-                                              CJGuiInternalComposableSceneNode *node) {
-    uint32_t clipCount = CjguiComposableClipConstraintCount(node.node);
-    *radii = (vector_float4){ 0, 0, 0, 0 };
-    *count = (vector_float4){ (float)clipCount, 0, 0, 0 };
-    for (uint32_t i = 0; i < CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY; i++) {
-        CGFloat x = 0, y = 0, width = 0, height = 0, radius = 0;
-        if (i < clipCount) CjguiComposableVisualClipConstraintAt(node, i, &x, &y, &width, &height, &radius);
-        clips[i] = (vector_float4){ (float)x, (float)y, (float)MAX(0.0, width), (float)MAX(0.0, height) };
-        if (i < clipCount) (*radii)[i] = (float)MIN(MAX(0.0, radius), MIN(MAX(0.0, width), MAX(0.0, height)) / 2.0);
-    }
-}
-
-// Paint-only rotation around the node's visual centre. Layout, ancestor clip
-// geometry and hit testing stay unrotated by contract; only the submitted
-// vertices move. A zero or non-finite angle keeps the legacy axis-aligned
-// submission (and therefore the historical bytes) untouched.
-typedef struct CjguiMetalRotation {
-    BOOL active;
-    CGFloat centerX;
-    CGFloat centerY;
-    double cosValue;
-    double sinValue;
-    // Paint-only scale, applied before rotation around the same centre.
-    // Identity is 1.0/1.0; non-finite or non-positive sidecar values fall back
-    // to identity so a malformed FFI sidecar cannot erase the node.
-    double scaleX;
-    double scaleY;
-} CjguiMetalRotation;
-
-static CjguiMetalRotation CjguiComposableMetalRotation(CJGuiInternalComposableSceneNode *node) {
-    CjguiMetalRotation rotation = { NO, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0 };
-    if (!node) return rotation;
-    CjguiInternalRendererComposableNode value = node.node;
-    double scaleX = isfinite(node.geometry.scaleX) && node.geometry.scaleX > 0.0 ? node.geometry.scaleX : 1.0;
-    double scaleY = isfinite(node.geometry.scaleY) && node.geometry.scaleY > 0.0 ? node.geometry.scaleY : 1.0;
-    BOOL hasScale = scaleX != 1.0 || scaleY != 1.0;
-    BOOL hasRotation = isfinite(value.rotateDegrees) && value.rotateDegrees != 0.0;
-    if (!hasScale && !hasRotation) return rotation;
-    NSRect visual = CjguiComposableVisualNodeRect(node);
-    double radians = hasRotation ? value.rotateDegrees * 3.14159265358979323846 / 180.0 : 0.0;
-    rotation.active = YES;
-    rotation.centerX = NSMidX(visual);
-    rotation.centerY = NSMidY(visual);
-    rotation.cosValue = cos(radians);
-    rotation.sinValue = sin(radians);
-    rotation.scaleX = scaleX;
-    rotation.scaleY = scaleY;
-    return rotation;
-}
-
-static void CjguiRotateMetalPoint(const CjguiMetalRotation *rotation, CGFloat x, CGFloat y,
-                                  CGFloat *outX, CGFloat *outY) {
-    if (!rotation || !rotation->active) { *outX = x; *outY = y; return; }
-    CGFloat dx = (x - rotation->centerX) * rotation->scaleX;
-    CGFloat dy = (y - rotation->centerY) * rotation->scaleY;
-    *outX = rotation->centerX + dx * rotation->cosValue - dy * rotation->sinValue;
-    *outY = rotation->centerY + dx * rotation->sinValue + dy * rotation->cosValue;
-}
-
-// Conservative bounds of a rect after rotation/scale. Used only by paint
-// gates, so an over-estimate merely submits a quad the fragment discards.
-static NSRect CjguiComposableRotationBounds(CjguiMetalRotation rotation, NSRect rect) {
-    if (!rotation.active) return rect;
-    CGFloat dx = MAX(fabs(NSMinX(rect) - rotation.centerX), fabs(NSMaxX(rect) - rotation.centerX)) * rotation.scaleX;
-    CGFloat dy = MAX(fabs(NSMinY(rect) - rotation.centerY), fabs(NSMaxY(rect) - rotation.centerY)) * rotation.scaleY;
-    CGFloat radius = hypot(dx, dy);
-    return NSMakeRect(rotation.centerX - radius, rotation.centerY - radius, 2.0 * radius, 2.0 * radius);
-}
-
-static void CjguiAppendMetalShape(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
-                                  CJGuiInternalComposableSceneNode *node,
-                                  CjguiInternalRendererComposableNode value, NSRect visualRect,
-                                  vector_float4 fill, vector_float4 border,
-                                  CjguiMetalRotation rotation) {
-    CGFloat x = NSMinX(visualRect), y = NSMinY(visualRect);
-    CGFloat width = NSWidth(visualRect), height = NSHeight(visualRect);
-    // A linear gradient replaces the fill even when the flat fill color is
-    // fully transparent, so it participates in the emptiness test. With
-    // gradientPresent == 0 this reduces exactly to the legacy condition.
-    BOOL hasGradient = value.gradientPresent != 0 && value.gradientStopCount >= 2;
-    if (!batch || width <= 0.0 || height <= 0.0 ||
-        (fill.w <= 0.0 && border.w <= 0.0 && !hasGradient)) return;
-    float left = -1.0f + (float)(2.0 * x / pointWidth);
-    float right = -1.0f + (float)(2.0 * (x + width) / pointWidth);
-    float top = 1.0f - (float)(2.0 * y / pointHeight);
-    float bottom = 1.0f - (float)(2.0 * (y + height) / pointHeight);
-    float radius = (float)MIN(MAX(0.0, value.cornerRadius), MIN(width, height) / 2.0);
-    float stroke = (float)MIN(MAX(0.0, (CGFloat)value.borderWidth), MIN(width, height) / 2.0);
-    vector_float2 gradientStart = { (float)value.gradientStartX, (float)value.gradientStartY };
-    vector_float2 gradientEnd = { (float)value.gradientEndX, (float)value.gradientEndY };
-    // Stop xyz is the sRGB color; a parallel vector carries the four alphas so
-    // the payload stays vector-aligned with the Metal struct.
-    vector_float4 gradientStop0 = { (float)value.gradientStop0Position, (float)value.gradientStop0Red,
-        (float)value.gradientStop0Green, (float)value.gradientStop0Blue };
-    vector_float4 gradientStop1 = { (float)value.gradientStop1Position, (float)value.gradientStop1Red,
-        (float)value.gradientStop1Green, (float)value.gradientStop1Blue };
-    vector_float4 gradientStop2 = { (float)value.gradientStop2Position, (float)value.gradientStop2Red,
-        (float)value.gradientStop2Green, (float)value.gradientStop2Blue };
-    vector_float4 gradientStop3 = { (float)value.gradientStop3Position, (float)value.gradientStop3Red,
-        (float)value.gradientStop3Green, (float)value.gradientStop3Blue };
-    vector_float4 gradientStopAlphas = { (float)value.gradientStop0Alpha, (float)value.gradientStop1Alpha,
-        (float)value.gradientStop2Alpha, (float)value.gradientStop3Alpha };
-    float gradientPresent = hasGradient ? 1.0f : 0.0f;
-    float gradientStopCount = hasGradient ? (float)value.gradientStopCount : 0.0f;
-    CJGuiInternalMetalVertex vertices[6] = {0};
-    vector_float2 positions[6] = { { left, top }, { right, top }, { left, bottom }, { right, top }, { right, bottom }, { left, bottom } };
-    vector_float2 scenePoints[6] = { { (float)x, (float)y }, { (float)(x + width), (float)y }, { (float)x, (float)(y + height) }, { (float)(x + width), (float)y }, { (float)(x + width), (float)(y + height) }, { (float)x, (float)(y + height) } };
-    float localScaleX = (float)rotation.scaleX;
-    float localScaleY = (float)rotation.scaleY;
-    float localMinScale = fminf(localScaleX, localScaleY);
-    float scaledWidth = (float)width * localScaleX;
-    float scaledHeight = (float)height * localScaleY;
-    vector_float2 localPoints[6] = { { 0, 0 }, { scaledWidth, 0 }, { 0, scaledHeight },
-        { scaledWidth, 0 }, { scaledWidth, scaledHeight }, { 0, scaledHeight } };
-    for (uint32_t i = 0; i < 6; i++) {
-        if (rotation.active) {
-            CGFloat rotatedX = 0.0, rotatedY = 0.0;
-            CjguiRotateMetalPoint(&rotation, scenePoints[i].x, scenePoints[i].y, &rotatedX, &rotatedY);
-            // scenePoint tracks the real scene position so an ancestor clip
-            // stays an axis-aligned aperture; localPoint stays unrotated so
-            // the rounded-rect SDF (and gradient) turns with the node.
-            vertices[i].position = (vector_float2){ -1.0f + (float)(2.0 * rotatedX / pointWidth),
-                1.0f - (float)(2.0 * rotatedY / pointHeight) };
-            vertices[i].scenePoint = (vector_float2){ (float)rotatedX, (float)rotatedY };
-        } else {
-            vertices[i].position = positions[i]; vertices[i].scenePoint = scenePoints[i];
-        }
-        vertices[i].localPoint = localPoints[i];
-        vertices[i].size = (vector_float2){ scaledWidth, scaledHeight };
-        CjguiPopulateMetalVisualClipChain(vertices[i].clips, &vertices[i].clipRadii, &vertices[i].clipCount, node);
-        vertices[i].cornerRadius = fminf(radius * localMinScale, fminf(scaledWidth, scaledHeight) / 2.0f);
-        vertices[i].borderWidth = fminf(stroke * localMinScale, fminf(scaledWidth, scaledHeight) / 2.0f);
-        vertices[i].fill = fill; vertices[i].border = border;
-        vertices[i].passKind = 0.0f;
-        vertices[i].gradientPresent = gradientPresent;
-        vertices[i].gradientStopCount = gradientStopCount;
-        vertices[i].gradientStart = gradientStart;
-        vertices[i].gradientEnd = gradientEnd;
-        vertices[i].gradientStop0 = gradientStop0;
-        vertices[i].gradientStop1 = gradientStop1;
-        vertices[i].gradientStop2 = gradientStop2;
-        vertices[i].gradientStop3 = gradientStop3;
-        vertices[i].gradientStopAlphas = gradientStopAlphas;
-    }
-    [batch appendBytes:vertices length:sizeof(vertices)];
-}
-
-// Appends one outer-shadow quad for a node that requested `shadowPresent`.
-// The quad spans the union of the node bounds and the offset/expanded shadow
-// shape pushed out by three blur radii, so the soft falloff is never clipped
-// by the node's own rectangle. Only the inherited ancestor clip chain is
-// applied: the fragment evaluates the clip SDF against `scenePoint` exactly
-// like an ordinary shape. The shadow shape itself is expressed in local SDF
-// space (`localPoint` relative to the expanded shape origin, `size` its
-// extent), which keeps the fragment free of an extra origin uniform.
-static void CjguiAppendMetalShadow(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
-                                   CJGuiInternalComposableSceneNode *node,
-                                   CjguiInternalRendererComposableNode value,
-                                   CjguiMetalRotation rotation) {
-    if (!batch || value.shadowPresent == 0 || !(value.shadowAlpha > 0.0)) return;
-    CGFloat width = value.width, height = value.height;
-    if (width <= 0.0 || height <= 0.0) return;
-    // A paint-only scale shrinks/grows the shadow with the node. The quad is
-    // built in already-scaled scene space and then only rotated, so the vertex
-    // extent and the local SDF agree; the point transform must therefore not
-    // scale a second time.
-    CjguiMetalRotation shadowRotation = rotation;
-    shadowRotation.scaleX = 1.0;
-    shadowRotation.scaleY = 1.0;
-    CGFloat scaleX = rotation.active ? (CGFloat)rotation.scaleX : 1.0;
-    CGFloat scaleY = rotation.active ? (CGFloat)rotation.scaleY : 1.0;
-    CGFloat shapeScale = MIN(scaleX, scaleY);
-    NSRect visualRect = CjguiComposableVisualNodeRect(node);
-    NSRect scaledRect = visualRect;
-    if (rotation.active) {
-        scaledRect = NSMakeRect(rotation.centerX + (NSMinX(visualRect) - rotation.centerX) * scaleX,
-                                rotation.centerY + (NSMinY(visualRect) - rotation.centerY) * scaleY,
-                                NSWidth(visualRect) * scaleX, NSHeight(visualRect) * scaleY);
-    }
-    CGFloat blur = MIN(MAX(0.0, (CGFloat)value.shadowBlurRadius), 256.0) * shapeScale;
-    CGFloat spread = MIN(MAX(0.0, (CGFloat)value.shadowSpread), 128.0) * shapeScale;
-    // Shadow shape = scaled node bounds translated by the scaled offset,
-    // expanded by spread. All in the node's local (pre-rotation) space.
-    CGFloat shapeX = NSMinX(scaledRect) + (CGFloat)value.shadowOffsetX * scaleX - spread;
-    CGFloat shapeY = NSMinY(scaledRect) + (CGFloat)value.shadowOffsetY * scaleY - spread;
-    CGFloat shapeW = NSWidth(scaledRect) + 2.0 * spread;
-    CGFloat shapeH = NSHeight(scaledRect) + 2.0 * spread;
-    // Output range = shadow shape expanded by 3*blur, unioned with the node
-    // bounds so the node's own pixels are always covered by the shadow quad
-    // and the following fill can overwrite the shadow center.
-    CGFloat expand = 3.0 * blur;
-    CGFloat outX = MIN(NSMinX(scaledRect), shapeX - expand);
-    CGFloat outY = MIN(NSMinY(scaledRect), shapeY - expand);
-    CGFloat outRight = MAX(NSMaxX(scaledRect), shapeX + shapeW + expand);
-    CGFloat outBottom = MAX(NSMaxY(scaledRect), shapeY + shapeH + expand);
-    CGFloat outW = outRight - outX;
-    CGFloat outH = outBottom - outY;
-    if (outW <= 0.0 || outH <= 0.0) return;
-    float radius = (float)MIN(MAX(0.0, (CGFloat)value.cornerRadius * shapeScale), MIN(shapeW, shapeH) / 2.0);
-    float left = -1.0f + (float)(2.0 * outX / pointWidth);
-    float right = -1.0f + (float)(2.0 * (outX + outW) / pointWidth);
-    float top = 1.0f - (float)(2.0 * outY / pointHeight);
-    float bottom = 1.0f - (float)(2.0 * (outY + outH) / pointHeight);
-    vector_float4 shadowColor = { (float)value.shadowRed, (float)value.shadowGreen,
-        (float)value.shadowBlue, (float)value.shadowAlpha };
-    CJGuiInternalMetalVertex vertices[6] = {0};
-    vector_float2 positions[6] = { { left, top }, { right, top }, { left, bottom }, { right, top }, { right, bottom }, { left, bottom } };
-    vector_float2 scenePoints[6] = { { (float)outX, (float)outY }, { (float)(outX + outW), (float)outY }, { (float)outX, (float)(outY + outH) },
-        { (float)(outX + outW), (float)outY }, { (float)(outX + outW), (float)(outY + outH) }, { (float)outX, (float)(outY + outH) } };
-    for (uint32_t i = 0; i < 6; i++) {
-        if (rotation.active) {
-            CGFloat rotatedX = 0.0, rotatedY = 0.0;
-            CjguiRotateMetalPoint(&shadowRotation, scenePoints[i].x, scenePoints[i].y, &rotatedX, &rotatedY);
-            vertices[i].position = (vector_float2){ -1.0f + (float)(2.0 * rotatedX / pointWidth),
-                1.0f - (float)(2.0 * rotatedY / pointHeight) };
-            vertices[i].scenePoint = (vector_float2){ (float)rotatedX, (float)rotatedY };
-        } else {
-            vertices[i].position = positions[i]; vertices[i].scenePoint = scenePoints[i];
-        }
-        // localPoint is relative to the shadow shape origin and size spans the
-        // expanded (already scaled) shape, so the fragment SDF has no separate
-        // origin field. It stays in unrotated shape space so the shadow turns
-        // with the node.
-        vertices[i].localPoint = (vector_float2){ scenePoints[i].x - (float)shapeX, scenePoints[i].y - (float)shapeY };
-        vertices[i].size = (vector_float2){ (float)shapeW, (float)shapeH };
-        CjguiPopulateMetalVisualClipChain(vertices[i].clips, &vertices[i].clipRadii, &vertices[i].clipCount, node);
-        vertices[i].cornerRadius = radius;
-        vertices[i].borderWidth = 0.0f;
-        vertices[i].passKind = 1.0f;
-        vertices[i].shadowBlurRadius = (float)blur;
-        vertices[i].shadowColor = shadowColor;
-    }
-    [batch appendBytes:vertices length:sizeof(vertices)];
-}
-
-// Output range of one node's outer shadow in scene (flipped, top-left origin)
-// coordinates: the node bounds unioned with the offset/spread shadow shape
-// pushed out by three blur radii. This mirrors the quad extent built inside
-// CjguiAppendMetalShadow so the paint gate below can never disagree with the
-// geometry actually submitted. A shadow may extend past the node's own bounds;
-// only the inherited ancestor clip chain limits it.
-static NSRect CjguiComposableShadowOutputRect(CJGuiInternalComposableSceneNode *node) {
-    CjguiInternalRendererComposableNode value = node.node;
-    CjguiMetalRotation rotation = CjguiComposableMetalRotation(node);
-    CGFloat scaleX = rotation.active ? (CGFloat)rotation.scaleX : 1.0;
-    CGFloat scaleY = rotation.active ? (CGFloat)rotation.scaleY : 1.0;
-    CGFloat shapeScale = MIN(scaleX, scaleY);
-    NSRect visualRect = CjguiComposableVisualNodeRect(node);
-    if (rotation.active) {
-        visualRect = NSMakeRect(rotation.centerX + (NSMinX(visualRect) - rotation.centerX) * scaleX,
-                                rotation.centerY + (NSMinY(visualRect) - rotation.centerY) * scaleY,
-                                NSWidth(visualRect) * scaleX, NSHeight(visualRect) * scaleY);
-    }
-    CGFloat blur = MIN(MAX(0.0, (CGFloat)value.shadowBlurRadius), 256.0) * shapeScale;
-    CGFloat spread = MIN(MAX(0.0, (CGFloat)value.shadowSpread), 128.0) * shapeScale;
-    CGFloat shapeX = NSMinX(visualRect) + (CGFloat)value.shadowOffsetX * scaleX - spread;
-    CGFloat shapeY = NSMinY(visualRect) + (CGFloat)value.shadowOffsetY * scaleY - spread;
-    CGFloat shapeW = NSWidth(visualRect) + 2.0 * spread;
-    CGFloat shapeH = NSHeight(visualRect) + 2.0 * spread;
-    CGFloat expand = 3.0 * blur;
-    CGFloat outX = MIN(NSMinX(visualRect), shapeX - expand);
-    CGFloat outY = MIN(NSMinY(visualRect), shapeY - expand);
-    CGFloat outRight = MAX(NSMaxX(visualRect), shapeX + shapeW + expand);
-    CGFloat outBottom = MAX(NSMaxY(visualRect), shapeY + shapeH + expand);
-    return NSMakeRect(outX, outY, MAX(0.0, outRight - outX), MAX(0.0, outBottom - outY));
-}
-
-// Decides whether the shadow output range can survive the inherited ancestor
-// clip chain. The chain INTERSECTS, so the visible region is the common
-// intersection of every non-empty constraint and the shadow is submitted only
-// when its range meets that common region. Requiring each constraint to meet
-// the range individually is NOT equivalent: two disjoint clips can both meet a
-// wide output while their common region does not, which would submit a quad the
-// fragment then discards for every pixel. Rounded corners are ignored on
-// purpose - this only decides whether to submit the quad, so a false positive
-// merely adds a quad the fragment SDF discards, while a false negative would
-// drop a genuinely visible shadow. The node's own bounds are never consulted,
-// which is what lets a fully clipped-out body still paint its shadow.
-static BOOL CjguiComposableShadowOutputIntersectsAncestorClip(CJGuiInternalComposableSceneNode *node,
-                                                              NSRect shadowOutput) {
-    if (NSIsEmptyRect(shadowOutput)) return NO;
-    uint32_t clipCount = CjguiComposableClipConstraintCount(node.node);
-    if (clipCount == 0) return NO;
-    NSRect visibleRegion = NSMakeRect(0.0, 0.0, 0.0, 0.0);
-    BOOL haveRegion = NO;
-    for (uint32_t index = 0; index < clipCount; index++) {
-        CGFloat x = 0, y = 0, width = 0, height = 0, radius = 0;
-        CjguiComposableVisualClipConstraintAt(node, index, &x, &y, &width, &height, &radius);
-        NSRect clipRect = NSMakeRect(x, y, MAX(0.0, width), MAX(0.0, height));
-        if (NSIsEmptyRect(clipRect)) return NO;
-        visibleRegion = haveRegion ? NSIntersectionRect(visibleRegion, clipRect) : clipRect;
-        haveRegion = YES;
-        if (NSIsEmptyRect(visibleRegion)) return NO;
-    }
-    return NSIntersectsRect(visibleRegion, shadowOutput);
-}
-
-// Final drawable cull for the shadow-only path: map the logical output range
-// into drawable pixels with the same scale used by the body path and require a
-// non-empty intersection with the render target.
-static BOOL CjguiComposableShadowOutputIntersectsDrawable(NSRect shadowOutput,
-                                                          CGFloat scaleX, CGFloat scaleY,
-                                                          CGSize drawableSize) {
-    if (NSIsEmptyRect(shadowOutput) || scaleX <= 0.0 || scaleY <= 0.0) return NO;
-    CGFloat left = MAX(0.0, NSMinX(shadowOutput) * scaleX);
-    CGFloat top = MAX(0.0, NSMinY(shadowOutput) * scaleY);
-    CGFloat right = MIN((CGFloat)drawableSize.width, NSMaxX(shadowOutput) * scaleX);
-    CGFloat bottom = MIN((CGFloat)drawableSize.height, NSMaxY(shadowOutput) * scaleY);
-    return right > left && bottom > top;
-}
 
 static void CjguiAppendMetalVectorTriangle(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
                                            CjguiInternalRendererComposableNode value,
@@ -6371,15 +5922,33 @@ enum { CjguiEffectGroupDepthCapacity = 4 };
 static const uint32_t CjguiEffectTargetDimensionCapacity = 4096;
 static const uint64_t CjguiEffectTargetPixelCapacity = 4u * 1024u * 1024u;
 
-#include "cjgui_macos_effects.inc"
-
-static BOOL CjguiComposableNodeContainsPoint(CJGuiInternalComposableSceneNode *node, NSPoint point, NSView *view) {
-    if (!node || !NSPointInRect(point, CjguiComposableRect(node, view))) return NO;
-    if (node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_VECTOR_GRAPHIC) {
-        return CjguiComposableVectorContainsPoint(node, point);
-    }
-    return YES;
+static NSRect CjguiComposableRect(CJGuiInternalComposableSceneNode *node, NSView *view) {
+    (void)view;
+    // The composable overlay is flipped, as is the Cangjie layout space: both
+    // start at the window's top-left.  Do not invert here; doing so made text,
+    // hit testing and AX frames disagree with the Metal scene.
+    return CjguiComposableVisualNodeRect(node);
 }
+
+static NSRect CjguiComposableClipConstraintRect(CJGuiInternalComposableSceneNode *node, uint32_t index) {
+    CGFloat x = 0, y = 0, width = 0, height = 0, radius = 0;
+    CjguiComposableVisualClipConstraintAt(node, index, &x, &y, &width, &height, &radius);
+    return NSMakeRect(x, y, MAX(0.0, width), MAX(0.0, height));
+}
+
+// The layout projection also supplies this rectangle intersection for cheap
+// culling and AX bounds.  It is never used as the final rounded clip: every
+// draw and hit test below evaluates the complete ancestor chain.
+static NSRect CjguiComposableClipBounds(CJGuiInternalComposableSceneNode *node) {
+    return CjguiComposableVisualClipBounds(node);
+}
+
+static BOOL CjguiPointInComposableNodeClip(NSPoint point, CJGuiInternalComposableSceneNode *node, NSView *view) {
+    (void)view;
+    return node && CjguiComposablePointInClipChain(point.x, point.y, node);
+}
+
+#include "cjgui_macos_effects.inc"
 
 static void CjguiClipComposableNode(CJGuiInternalComposableSceneNode *node, NSView *view) {
     if (!node) return;
@@ -6531,25 +6100,6 @@ static BOOL CjguiComposableNodeIsTextInput(uint32_t kind) {
     return kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT ||
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_INTEGER_INPUT ||
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT;
-}
-
-static BOOL CjguiComposableNodeAcceptsPointerCapture(uint32_t kind) {
-    // 2026-09-26: TEXT 必须能开始指针捕获。此前白名单只有分隔条/滑块,文本节点在
-    // beginPointerCaptureForNode 的第三条件被拒 ⇒ 从不产出 POINTER_* ⇒ 点击不落光标、
-    // 无法拖选(用户实机反馈 + tools/check-hit-routing.sh FAIL:caretNode=-1)。
-    // 文本输入类(MULTILINE/INTEGER)已有各自的输入处理,不在此纳入,避免双重捕获。
-    return kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SPLIT_DIVIDER ||
-        kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SLIDER ||
-        kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_IMAGE ||
-        kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT;
-}
-
-// Selection/focus may survive a temporary write restriction. Controls still
-// require write permission for captured activation/value changes.
-static BOOL CjguiComposableNodeCanCapturePointer(CJGuiInternalComposableSceneNode *node) {
-    return node && node.node.isInteractive != 0 &&
-        CjguiComposableNodeAcceptsPointerCapture(node.node.nodeKind) &&
-        (node.node.isReadOnly == 0 || node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT);
 }
 
 static BOOL CjguiComposableNodeIsPressable(uint32_t kind) {
@@ -11357,95 +10907,15 @@ CjguiInstallCompositionReanchor(CJGuiInternalComposableSceneOverlay *overlay,
 }
 
 - (CJGuiInternalComposableSceneNode *)nodeAtPoint:(NSPoint)point {
-    // Prefer the INNERMOST interactive node under the point instead of the last one in node order. A
-    // scroll area that CONTAINS interactive text is itself interactive and used to win this loop, so a
-    // click on body text was routed to the container (measured 2026-09-25: the app received the event
-    // with node 311 -- the visual scroll area -- and the caret never moved even though the text node was
-    // interactive). The smallest containing rect is the innermost target; ties keep the previous
-    // topmost preference, so existing single-node behaviour is unchanged.
-    CJGuiInternalComposableSceneNode *best = nil;
-    CGFloat bestArea = 0.0;
-    if (getenv("CJGUI_HIT_TRACE")) {
-        fprintf(stderr, "CJGUI_HIT point=(%.1f,%.1f) nodes=%lu\n", point.x, point.y,
-            (unsigned long)self.nodes.count);
-        for (CJGuiInternalComposableSceneNode *any in self.nodes) {
-            NSRect anyRect = CjguiComposableRect(any, self);
-            fprintf(stderr, "CJGUI_HIT node=%llu kind=%u interactive=%u readonly=%u contains=%d clip=%d rect=(%.1f,%.1f,%.1f,%.1f)\n",
-                (unsigned long long)any.node.nodeId, (unsigned)any.node.nodeKind,
-                (unsigned)any.node.isInteractive, (unsigned)any.node.isReadOnly,
-                (int)CjguiComposableNodeContainsPoint(any, point, self),
-                (int)CjguiPointInComposableNodeClip(point, any, self),
-                anyRect.origin.x, anyRect.origin.y, anyRect.size.width, anyRect.size.height);
-        }
-    }
-    for (CJGuiInternalComposableSceneNode *node in [self.nodes reverseObjectEnumerator]) {
-        if (node.node.isInteractive && CjguiComposableNodeContainsPoint(node, point, self) &&
-            CjguiPointInComposableNodeClip(point, node, self)) {
-            // The accepted backdrop is a barrier even when a higher modal
-            // child already matched. Otherwise a smaller background control
-            // contained by that child's rect can steal the hit below it.
-            if (node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_LAYER_BACKDROP) {
-                if (!best) best = node;
-                break;
-            }
-            NSRect nodeRect = CjguiComposableRect(node, self);
-            // Topmost wins; a later (lower) node may take over ONLY when it lies strictly inside the current
-            // best. Comparing AREA alone let a small sibling in a LOWER layer beat a large upper layer that
-            // also contained the point, while containment still keeps the 2026-09-25 fix: the interactive text
-            // node inside the scroll area still wins over the container.
-            BOOL insideBest = NO;
-            if (best != nil) {
-                NSRect bestRect = CjguiComposableRect(best, self);
-                insideBest = nodeRect.origin.x >= bestRect.origin.x && nodeRect.origin.y >= bestRect.origin.y &&
-                    NSMaxX(nodeRect) <= NSMaxX(bestRect) && NSMaxY(nodeRect) <= NSMaxY(bestRect);
-            }
-            if (getenv("CJGUI_HIT_TRACE"))
-                fprintf(stderr, "CJGUI_HIT candidate node=%llu kind=%u rect=(%.1f,%.1f,%.1f,%.1f) insideBest=%d best=%llu\n",
-                    (unsigned long long)node.node.nodeId, (unsigned)node.node.nodeKind,
-                    nodeRect.origin.x, nodeRect.origin.y, nodeRect.size.width, nodeRect.size.height,
-                    (int)insideBest, (unsigned long long)(best ? best.node.nodeId : 0));
-            if (best == nil || insideBest) {
-                best = node;
-                bestArea = nodeRect.size.width * nodeRect.size.height;
-            }
-        }
-    }
-    if (getenv("CJGUI_HIT_TRACE"))
-        fprintf(stderr, "CJGUI_HIT result node=%llu kind=%u\n",
-            (unsigned long long)(best ? best.node.nodeId : 0), (unsigned)(best ? best.node.nodeKind : 0));
-    return best;
+    return (CJGuiInternalComposableSceneNode *)CjguiMacSceneNodeAtPoint(self.nodes, point);
 }
-- (CJGuiInternalComposableSceneNode *)primaryDownNodeAtPoint:(NSPoint)point {
-    CJGuiInternalComposableSceneNode *hit = [self nodeAtPoint:point];
-    if (!hit || !(hit.node.semanticState & CJGUI_INTERNAL_COMPOSABLE_TEXT_POINTER_BACKGROUND) ||
-        !self.session.ownedTextSessionEnabled || !self.window.isKeyWindow) return hit;
 
-    // Only an actual background hit opts into the owner's accepted text
-    // targets. A button, image, scrollbar or another input scope keeps the
-    // hit it already won. Keep the original point for the ordinary gesture.
-    CJGuiInternalComposableSceneNode *nearest = nil;
-    CGFloat bestDistance = CGFLOAT_MAX;
-    for (CJGuiInternalComposableSceneNode *node in self.nodes) {
-        if (!(node.node.semanticState & CJGUI_INTERNAL_COMPOSABLE_TEXT_POINTER_TARGET) ||
-            node.node.nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT ||
-            node.node.inputScope != hit.node.inputScope || node.node.isReadOnly ||
-            !CjguiComposableNodeCanCapturePointer(node)) continue;
-        NSRect visible = NSIntersectionRect(CjguiComposableRect(node, self), CjguiComposableVisualClipBounds(node));
-        if (NSIsEmptyRect(visible)) continue;
-        NSPoint clamped = NSMakePoint(MAX(NSMinX(visible), MIN(point.x, NSMaxX(visible) - 0.000001)),
-                                     MAX(NSMinY(visible), MIN(point.y, NSMaxY(visible) - 0.000001)));
-        if (!CjguiPointInComposableNodeClip(clamped, node, self)) continue;
-        CGFloat dx = clamped.x - point.x, dy = clamped.y - point.y;
-        CGFloat distance = dx * dx + dy * dy;
-        if (distance < bestDistance) { nearest = node; bestDistance = distance; }
-    }
-    if (nearest && getenv("CJGUI_DRAG_ROUTE_TRACE")) {
-        fprintf(stderr, "CJGUI_TEXT_POINTER_BACKGROUND scene=%llu node=%llu target=%llu\n",
-            (unsigned long long)self.session.composableSceneVersion,
-            (unsigned long long)hit.node.nodeId, (unsigned long long)nearest.node.nodeId);
-    }
-    return nearest ?: hit;
+- (CJGuiInternalComposableSceneNode *)primaryDownNodeAtPoint:(NSPoint)point {
+    return (CJGuiInternalComposableSceneNode *)CjguiMacScenePrimaryDownNodeAtPoint(
+        self.nodes, point, self.session.ownedTextSessionEnabled, self.window.isKeyWindow,
+        self.session.composableSceneVersion);
 }
+
 - (BOOL)focusCommittedNodeId:(uint64_t)nodeId {
     for (CJGuiInternalComposableSceneNode *node in self.nodes) {
         if (node.node.nodeId == nodeId && node.node.isInteractive != 0) {
@@ -11460,19 +10930,9 @@ CjguiInstallCompositionReanchor(CJGuiInternalComposableSceneOverlay *overlay,
     return NO;
 }
 - (CJGuiInternalComposableSceneNode *)scrollNodeContainingPoint:(NSPoint)point {
-    // A list row is normally painted above its scroll container.  Mouse
-    // target lookup may therefore find the row, while scroll ownership still
-    // belongs to the containing scroll region from the same scene snapshot.
-    // Since 2026-09-28 a plain container may declare wheelScrollable and
-    // receives the same routing without being a scroll area.
-    for (CJGuiInternalComposableSceneNode *node in [self.nodes reverseObjectEnumerator]) {
-        if ((node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SCROLL_AREA ||
-             node.node.wheelScrollable != 0) &&
-            NSPointInRect(point, CjguiComposableRect(node, self)) &&
-            CjguiPointInComposableNodeClip(point, node, self)) return node;
-    }
-    return nil;
+    return (CJGuiInternalComposableSceneNode *)CjguiMacSceneScrollNodeAtPoint(self.nodes, point);
 }
+
 - (void)routeScrollAtPoint:(NSPoint)point event:(NSEvent *)event {
     double deltaX = event.scrollingDeltaX;
     double deltaY = event.scrollingDeltaY;

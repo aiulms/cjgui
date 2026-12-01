@@ -182,29 +182,6 @@ CjguiInternalRendererStatus cjgui_internal_renderer_drain_composable_retirement(
     });
 }
 
-static BOOL CjguiComposableGeometryScalarValid(double value);
-static BOOL CjguiPreparationGeometryValid(const CjguiInternalRendererComposableNode *raw,
-    const CjguiInternalRendererComposableGeometry *geometry) {
-    if (!raw || !geometry || raw->width < 0 || raw->height < 0 || raw->clipWidth < 0 || raw->clipHeight < 0 ||
-        raw->clipConstraintCount > 4 || geometry->nodeId != raw->nodeId ||
-        geometry->clipCount != raw->clipConstraintCount || geometry->reserved) return NO;
-    // Appended scale fields must keep zero-initialized sidecars valid: paint
-    // normalizes any non-positive scale to identity, so preparation only
-    // rejects non-finite values here.
-    return CjguiComposableGeometryScalarValid(geometry->translateX) &&
-        CjguiComposableGeometryScalarValid(geometry->translateY) &&
-        CjguiComposableGeometryScalarValid(geometry->scaleX) &&
-        CjguiComposableGeometryScalarValid(geometry->scaleY) &&
-        CjguiComposableGeometryScalarValid(geometry->clip0X) &&
-        CjguiComposableGeometryScalarValid(geometry->clip0Y) &&
-        CjguiComposableGeometryScalarValid(geometry->clip1X) &&
-        CjguiComposableGeometryScalarValid(geometry->clip1Y) &&
-        CjguiComposableGeometryScalarValid(geometry->clip2X) &&
-        CjguiComposableGeometryScalarValid(geometry->clip2Y) &&
-        CjguiComposableGeometryScalarValid(geometry->clip3X) &&
-        CjguiComposableGeometryScalarValid(geometry->clip3Y);
-}
-
 // This compares the full native declaration. The scene version is the only
 // permitted difference: begin already proved baseSceneVersion against the
 // accepted scene and cloned that exact generation into this candidate.

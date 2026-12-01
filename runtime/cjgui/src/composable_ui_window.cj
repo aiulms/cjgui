@@ -74,16 +74,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// A range edit the application refused. The hidden proxy still holds the
     /// refused local text, so the next drain must roll it back to the value the
     /// owner actually accepted before any further delta is judged.
-    private var refusedRangeTextPending: Bool
-    private var refusedRangeTextNodeId: Int64
-    private var refusedRangeTextResourceId: Int64
-    private var refusedRangeTextNodeKind: Int64
-    private var refusedRangeTextBindingEpoch: UInt64 = 0u64
-    private var refusedRangeTextAttempts: Int64
-    private var refusedRangeTextRecoveries: Int64
-    private var refusedRangeTextFailures: Int64
-    private let refusedProxyTraceEnabled = getVariable("CJGUI_RESTORE_REQUEST_TRACE") == Some("1")
-    private var refusedProxyTraceCount: Int64 = 0
+    private let proxyRecovery = CjguiWindowProxyRecovery()
     /// 1b(方案 R)：窗口拥有的正文会话。绑定之后，该节点的范围意图只经会话判决，
     /// 消费方不再有第二条写入路径；拒绝后的代理回滚也由窗口把**会话签发**的恢复
     /// 回执交回会话，消费方不必在 `buildUi` 里轮询自签自认。
@@ -936,13 +927,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.isWindowOpen = false
         this.currentWindowTitle = configuration.title
         this.textRangeEditDeltaDeliveryEnabled = false
-        this.refusedRangeTextPending = false
-        this.refusedRangeTextNodeId = -1
-        this.refusedRangeTextResourceId = -1
-        this.refusedRangeTextNodeKind = -1
-        this.refusedRangeTextAttempts = 0
-        this.refusedRangeTextRecoveries = 0
-        this.refusedRangeTextFailures = 0
         this.lastNativeStatus = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
         this.applicationExitRequested = false
         this.renderedRoot = cjguiComposableVertical(-1, "inactive-window", CjguiComposableUiStyle())
@@ -7849,8 +7833,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // not proof that the speculative native body was accepted. Preserve
         // hints must retire with the refusal, including packets prepared before
         // it; recovery then installs the real owner-backed value and receipt.
-        if (refusedRangeTextPending && node.nodeId == refusedRangeTextNodeId &&
-            node.resourceId == refusedRangeTextResourceId && node.nodeKind == refusedRangeTextNodeKind) {
+        if (proxyRecovery.targets(node)) {
             return false
         }
         if (node.nodeId == ownedTextSessionNodeId && node.resourceId == ownedTextSessionResourceId &&
@@ -12192,24 +12175,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             nativeInputScene, focusedNodeId, focusedResourceId, focusedNodeKind, { => controller.uiSceneVersion() })
     }
     private func scheduleRefusedRangeTextRecovery(nodeId: Int64, resourceId: Int64, nodeKind: Int64): Unit {
-        refusedRangeTextPending = true
-        refusedRangeTextNodeId = nodeId
-        refusedRangeTextResourceId = resourceId
-        refusedRangeTextNodeKind = nodeKind
-        refusedRangeTextBindingEpoch = textSessionBindingEpoch
-        refusedRangeTextAttempts = 0
+        proxyRecovery.schedule(nodeId, resourceId, nodeKind, textSessionBindingEpoch)
     }
 
     private func traceRefusedProxyRecovery(phase: String, receiptEpoch!: Int64 = -1,
         receiptMirror!: Int64 = -1, sourceVersion!: Int64 = -1): Unit {
-        if (!refusedProxyTraceEnabled || refusedProxyTraceCount >= 64) { return }
-        refusedProxyTraceCount += 1
+        if (!proxyRecovery.beginTrace()) { return }
         let candidate = match (preparation.nativeCandidate()) { case Some(value) => value.preparationId; case None => 0u64 }
-        println("CJGUI_REFUSED_PROXY_RECOVERY phase=${phase} attempt=${refusedRangeTextAttempts} " +
+        println("CJGUI_REFUSED_PROXY_RECOVERY phase=${phase} attempt=${proxyRecovery.attemptCount()} " +
             "scene=${nativeInputScene.version} ui=${lastControllerSceneVersion}:${controller.uiSceneVersion()} " +
             "owner=${lastAcceptedBusinessOwnerRevision}:${currentBusinessOwnerRevision()} " +
-            "node=${refusedRangeTextNodeId}:${refusedRangeTextResourceId}:${refusedRangeTextNodeKind} " +
-            "binding=${refusedRangeTextBindingEpoch}:${textSessionBindingEpoch} request=${refreshRequestEpoch} " +
+            "node=${proxyRecovery.targetIdentity()[0]}:${proxyRecovery.targetIdentity()[1]}:${proxyRecovery.targetIdentity()[2]} " +
+            "binding=${proxyRecovery.bindingEpoch()}:${textSessionBindingEpoch} request=${refreshRequestEpoch} " +
             "candidate=${candidate} static=${layoutPreparation.staticLayout().isSome()} pending_present=${presentSettlement.hasPending()} " +
             "receipt=${receiptEpoch}:${receiptMirror} source=${sourceVersion}")
         getStdOut().flush()
@@ -12246,141 +12223,41 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Roll back the speculative proxy to the committed node value and adopt
     /// the exact selection native confirms for that scene.
     private func recoverRefusedRangeTextProxy(): Unit {
-        if (!refusedRangeTextPending || !isWindowOpen) {
-            return
+        if (!proxyRecovery.isPending() || !isWindowOpen) { return }
+        let attempt = proxyRecovery.beginAttempt(isWindowOpen, textSessionBindingEpoch, ownedTextSession,
+            (ownedTextSessionNodeId, ownedTextSessionResourceId, ownedTextSessionNodeKind),
+            (presentationTextSessionNodeId, presentationTextSessionResourceId), presentSettlement.hasPending(),
+            { => lastControllerSceneVersion == controller.uiSceneVersion() &&
+                lastAcceptedBusinessOwnerRevision == currentBusinessOwnerRevision() },
+            { phase => traceRefusedProxyRecovery(phase) }, { => noteOwnedTextSessionRestoreFailure() })
+        let (visualTarget, ownedTarget, ownedSingleLine) = match (attempt) {
+            case CjguiWindowProxyRecoveryAttempt.Restore(visual, owned, singleLine) => (visual, owned, singleLine)
+            case CjguiWindowProxyRecoveryAttempt.Refresh => this.requestRefreshForRefusedProxyRecovery(); return
+            case CjguiWindowProxyRecoveryAttempt.Wait => return
         }
-        if (refusedRangeTextBindingEpoch != textSessionBindingEpoch) {
-            traceRefusedProxyRecovery("binding_superseded")
-            refusedRangeTextPending = false
-            return
-        }
-        let visualTarget = refusedRangeTextNodeKind == CJGUI_COMPOSABLE_UI_TEXT &&
-            refusedRangeTextNodeId == presentationTextSessionNodeId &&
-            refusedRangeTextResourceId == presentationTextSessionResourceId
-        let ownedTarget = if (let Some(session) <- ownedTextSession) {
-            session.boundNode() == refusedRangeTextNodeId &&
-                ownedTextSessionNodeId == refusedRangeTextNodeId &&
-                ownedTextSessionResourceId == refusedRangeTextResourceId &&
-                ownedTextSessionNodeKind == refusedRangeTextNodeKind
-        } else {
-            false
-        }
-        let ownedSingleLine = ownedTarget &&
-            (refusedRangeTextNodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT ||
-                refusedRangeTextNodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT)
-        if (!visualTarget && (!ownedTarget || ownedSingleLine)) {
-            // Let the current scene transaction finish before recalibrating
-            // against its owner. Waiting never spends a native restore attempt.
-            if (presentSettlement.hasPending()) {
-                traceRefusedProxyRecovery("wait_pending_present")
-                return
-            }
-            if (lastControllerSceneVersion != controller.uiSceneVersion() ||
-                lastAcceptedBusinessOwnerRevision != currentBusinessOwnerRevision()) {
-                requestRefreshForRefusedProxyRecovery()
-                return
-            }
-        }
-        if (refusedRangeTextAttempts >= 3) {
-            // Bounded retries: report the failure instead of looping forever.
-            // Keep the recovery intent and session input lock. Dropping pending
-            // would make a dirty native proxy look like a completed restoration.
-            if (refusedRangeTextAttempts == 3) {
-                traceRefusedProxyRecovery("attempts_exhausted")
-                refusedRangeTextFailures += 1
-                noteOwnedTextSessionRestoreFailure()
-                refusedRangeTextAttempts += 1
-            }
-            return
-        }
-        refusedRangeTextAttempts += 1
-        traceRefusedProxyRecovery("attempt")
         if (visualTarget) {
-            // The accepted visual fragment, not the source mirror, is this
-            // native proxy's rollback value. Publish any newer owner scene
-            // before looking it up.
+            // The visual fragment, rather than the source mirror, is this proxy's accepted body.
             requestRefresh()
-            // refreshIfNeeded() returning false only means this call produced no new
-            // frame (a pending present was settled, or there was nothing to do). The
-            // recovery must not treat that as a failed restore: doing so leaves the
-            // calibration lock held and every later character refused.
             let _ = refreshIfNeeded()
         }
-        // Freeze the owner-backed projection BEFORE native is touched. A later
-        // owner write makes the final conditional confirmation fail; a scene
-        // that has not accepted this projection cannot reset the proxy.
-        var receiptEpoch: Int64 = -1
-        var receiptMirror: Int64 = -1
-        var frozenSourceVersion: Int64 = -1
-        var restoredSession: ?CjguiTextSession = None
-        var frozenText: String = ""
-        if (let Some(session) <- ownedTextSession) {
-            if (!visualTarget && ownedTarget && session.awaitingCalibration()) {
-                if (!session.recalibrate()) {
-                    noteOwnedTextSessionRestoreFailure()
-                    return
-                }
-                let receipt = session.restorationReceipt()
-                receiptEpoch = receipt[0]
-                receiptMirror = receipt[1]
-                let snapshot = session.mirrorSnapshot()
-                if (receiptEpoch < 0 || !snapshot.prepared) {
-                    noteOwnedTextSessionRestoreFailure()
-                    return
-                }
-                frozenText = snapshot.text
-                frozenSourceVersion = snapshot.contentVersion
-                restoredSession = Some(session)
-                if (!ownedSingleLine) {
-                    requestRefresh()
-                    let _ = refreshIfNeeded()
-                }
-            }
-            if (visualTarget && session.awaitingCalibration()) {
-                // A refused ARBITRATED presentation composition leaves the session's
-                // calibration lock held (the source mirror is stale after the owner
-                // advanced). Rebuild that mirror and take the receipt here too, so the
-                // lock is released only after THIS visual proxy restoration succeeds.
-                // The fragment's display text is not the mirror text, so no equality
-                // check applies; the receipt still binds epoch + mirror revision.
-                if (!session.recalibrate()) {
-                    noteOwnedTextSessionRestoreFailure()
-                    return
-                }
-                let receipt = session.restorationReceipt()
-                if (receipt[0] < 0) {
-                    noteOwnedTextSessionRestoreFailure()
-                    return
-                }
-                receiptEpoch = receipt[0]
-                receiptMirror = receipt[1]
-                restoredSession = Some(session)
-                requestRefresh()
-            // refreshIfNeeded() returning false only means this call produced no new
-            // frame (a pending present was settled, or there was nothing to do). The
-            // recovery must not treat that as a failed restore: doing so leaves the
-            // calibration lock held and every later character refused.
-                let _ = refreshIfNeeded()
-            }
+        let calibration = match (proxyRecovery.calibrate(ownedTextSession, visualTarget, ownedTarget, ownedSingleLine)) {
+            case Some(value) => value
+            case None => noteOwnedTextSessionRestoreFailure(); return
         }
-        let target = if (visualTarget) {
-            nativeInputScene.resolvePointerTarget(refusedRangeTextNodeId,
-                refusedRangeTextResourceId, refusedRangeTextNodeKind, nativeInputScene.version)
-        } else {
-            nativeInputScene.resolveInput(refusedRangeTextNodeId,
-                refusedRangeTextResourceId, refusedRangeTextNodeKind, nativeInputScene.version)
+        let restoredSession = calibration.session
+        if (calibration.refreshProjection) {
+            requestRefresh()
+            let _ = refreshIfNeeded()
         }
-        if (target.nodeId != refusedRangeTextNodeId || target.resourceId != refusedRangeTextResourceId ||
-            target.nodeKind != refusedRangeTextNodeKind) {
-            if (focusedNodeId != refusedRangeTextNodeId || focusedResourceId != refusedRangeTextResourceId ||
-                focusedNodeKind != refusedRangeTextNodeKind) {
-                refusedRangeTextPending = false
-            }
-            return
+        // Refresh can settle a different scene or return with no new frame.
+        // Use the live target, binding and focus at their existing read points.
+        let target = match (proxyRecovery.resolveTarget(nativeInputScene, visualTarget)) {
+            case Some(value) => value
+            case None =>
+                proxyRecovery.retireUnlessFocused(focusedNodeId, focusedResourceId, focusedNodeKind)
+                return
         }
-        if (restoredSession.isSome() && !visualTarget && target.value != frozenText) {
-            // The accepted scene still describes an older owner projection.
-            // It cannot be combined with a newly signed session receipt.
+        if (restoredSession.isSome() && !visualTarget && target.value != calibration.mirrorText) {
             textSessionRestoreFailures += 1
             if (ownedSingleLine) {
                 requestRefreshForRefusedProxyRecovery()
@@ -12389,37 +12266,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             return
         }
-        // A speculative edit may have changed the hidden proxy's caret before
-        // the owner refused it. Recovery must restore the last accepted
-        // selection, including a nonempty range, rather than leave the proxy
-        // at the end of the accepted value. Coordinates belong to the value
-        // they are measured against: an owned INPUT restores the session's
-        // rebased selection (its coordinates ARE the accepted mirror value's),
-        // while a presentation TEXT node restores its last accepted
-        // interaction selection, which is measured against the accepted visual
-        // fragment -- the session mirror's selection is a different coordinate
-        // system and must never be applied to the fragment (E2-b, 2026-09-29).
-        var restoreStart = focusedSelectionStart
-        var restoreEnd = focusedSelectionEnd
-        if (!visualTarget && ownedTarget) {
-            // Without a calibration receipt the session still owns the only
-            // selection measured against the accepted mirror. The window's
-            // focus shadow can describe a previous, longer body (an external
-            // whole-document write), so restore the proxy to the session's
-            // projected selection when it is valid.
-            let selectionAuthority = match (restoredSession) {
-                case Some(value) => Some(value)
-                case None => ownedTextSession
-            }
-            if (let Some(session) <- selectionAuthority) {
-                if (session.boundNode() == ownedTextSessionNodeId &&
-                    session.selectionCoordinatesMatchMirror()) {
-                    let selected = session.selection16()
-                    restoreStart = selected[0]
-                    restoreEnd = selected[1]
-                }
-            }
-        }
+        let (restoreStart, restoreEnd) = proxyRecovery.selectionFor(visualTarget, ownedTarget, restoredSession,
+            ownedTextSession, ownedTextSessionNodeId, focusedSelectionStart, focusedSelectionEnd)
         let acceptedUnits = cjguiUtf16Length(target.value)
         if (restoreStart < 0 || restoreEnd < restoreStart || restoreEnd > acceptedUnits) {
             textSessionRestoreFailures += 1
@@ -12437,36 +12285,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     UInt64(nativeInputScene.version), UInt64(target.nodeId), target.resourceId) != CJGUI_INTERNAL_RENDERER_OK) { return }
             }
         }
-        let outcome = internalRendererRecoverActiveTextProxy(sessionToken, refusedRangeTextNodeId,
-            refusedRangeTextResourceId, refusedRangeTextNodeKind, target.value)
-        var selectedStatus = outcome[0]
-        var selectedStart = outcome[1]
-        var selectedEnd = outcome[2]
-        if (outcome[0] == CJGUI_INTERNAL_RENDERER_OK) {
-            let restored = internalRendererRestoreComposableSelection(sessionToken,
-                refusedRangeTextNodeId, refusedRangeTextResourceId, refusedRangeTextNodeKind,
-                nativeInputScene.version, target.value, restoreStart, restoreEnd)
-            selectedStatus = restored[0]
-            selectedStart = restored[1]
-            selectedEnd = restored[2]
-        }
-        getStdOut().writeln("CJGUI_VISUAL_RECOVERY target=${refusedRangeTextNodeId} " +
-            "visual=${visualTarget} scene=${nativeInputScene.version} " +
-            "before_selection=${focusedSelectionStart}:${focusedSelectionEnd} " +
-            "requested_selection=${restoreStart}:${restoreEnd} accepted_units=${acceptedUnits} " +
-            "recover_status=${outcome[0]} selection_status=${selectedStatus} " +
-            "after_selection=${selectedStart}:${selectedEnd}")
-        if (outcome[0] == CJGUI_INTERNAL_RENDERER_OK &&
-            selectedStatus == CJGUI_INTERNAL_RENDERER_OK) {
+        let (restored, selectedStart, selectedEnd) = proxyRecovery.restoreProxy(target.value, visualTarget,
+            restoreStart, restoreEnd, acceptedUnits, { => (sessionToken, nativeInputScene.version) },
+            { => (focusedSelectionStart, focusedSelectionEnd) })
+        if (restored) {
             if (let Some(session) <- restoredSession) {
                 // A visual proxy's restored selection is fragment-local UTF-16, not
                 // mirror coordinates; the session keeps its own rebased selection.
                 let confirmStart = if (visualTarget) { -1 } else { selectedStart }
                 let confirmEnd = if (visualTarget) { -1 } else { selectedEnd }
-                if (!session.confirmProxyRestored(receiptEpoch, receiptMirror,
+                if (!session.confirmProxyRestored(calibration.receiptEpoch, calibration.receiptMirror,
                     selectionStart16: confirmStart, selectionEnd16: confirmEnd)) {
-                    traceRefusedProxyRecovery("receipt_refused", receiptEpoch: receiptEpoch,
-                        receiptMirror: receiptMirror, sourceVersion: frozenSourceVersion)
+                    traceRefusedProxyRecovery("receipt_refused", receiptEpoch: calibration.receiptEpoch,
+                        receiptMirror: calibration.receiptMirror, sourceVersion: calibration.sourceVersion)
                     textSessionRestoreFailures += 1
                     if (ownedSingleLine) {
                         requestRefreshForRefusedProxyRecovery()
@@ -12484,12 +12315,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         return
                     }
                 }
-                traceRefusedProxyRecovery("receipt_accepted", receiptEpoch: receiptEpoch,
-                    receiptMirror: receiptMirror, sourceVersion: frozenSourceVersion)
+                traceRefusedProxyRecovery("receipt_accepted", receiptEpoch: calibration.receiptEpoch,
+                    receiptMirror: calibration.receiptMirror, sourceVersion: calibration.sourceVersion)
                 textSessionRestores += 1
             }
-            refusedRangeTextPending = false
-            refusedRangeTextRecoveries += 1
+            proxyRecovery.complete()
             focusedSelectionStart = selectedStart
             focusedSelectionEnd = selectedEnd
             interactionVersion += 1
@@ -12499,27 +12329,24 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // bounded attempt. Otherwise the dirty proxy no longer belongs to this
         // target and the normal staging path is authoritative.
         if (let Some(basis) <- recoveredBasis) { internalRendererCancelInstalledRange(sessionToken, basis.nonce) }
-        if (focusedNodeId != refusedRangeTextNodeId || focusedResourceId != refusedRangeTextResourceId ||
-            focusedNodeKind != refusedRangeTextNodeKind) {
-            refusedRangeTextPending = false
-        }
+        proxyRecovery.retireUnlessFocused(focusedNodeId, focusedResourceId, focusedNodeKind)
     }
 
     /// Number of successful proxy rollbacks after refused range edits.
     public func refusedRangeTextRecoveryCount(): Int64 {
-        return refusedRangeTextRecoveries
+        return proxyRecovery.recoveryCount()
     }
 
     /// Number of refused range edits whose bounded rollback retries were spent
     /// without restoring the proxy. A non-zero value means the platform adapter
     /// stayed dirty, which must be reported rather than called recovered.
     public func refusedRangeTextFailureCount(): Int64 {
-        return refusedRangeTextFailures
+        return proxyRecovery.failureCount()
     }
 
     /// True while a refused range edit still needs its proxy rolled back.
     public func isRefusedRangeTextRecoveryPending(): Bool {
-        return refusedRangeTextPending
+        return proxyRecovery.isPending()
     }
 
     // ---- 1b：窗口拥有的正文会话 ----

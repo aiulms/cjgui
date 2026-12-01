@@ -704,12 +704,7 @@ CjguiPresentComposableSceneOnMain(uint64_t session, CjguiInternalRendererFrameOb
                 ctx.selectionPaintOwnerRevision=sceneTransfer.ownerSelectionRevision;
                 ctx.selectionReceiptOwnerRevision=sceneTransfer.ownerSelectionRevision;
                 ctx.candidateSelectionReceipt=sceneTransfer.candidateReceipt;
-                CjguiSelectionTransferCell *cell=&gCjguiSelectionTransferCells[session-1];
-                CjguiLockSelectionTransferCell(cell);
-                cell->installedProof=YES;
-                cell->candidateSceneReceipt=sceneTransfer.candidateReceipt;
-                atomic_store_explicit(&cell->decision,CJGUI_SELECTION_TRANSFER_COMMITTED,memory_order_release);
-                CjguiUnlockSelectionTransferCell(cell);
+                CjguiCommitPresentedSelectionTransfer(session, sceneTransfer.candidateReceipt);
                 CjguiRecordOwnerHandoffInstalledCommit(ctx,sceneTransfer);
                 CjguiRecordCaretProjectionInstalledCommit(ctx,sceneTransfer);
                 CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
@@ -817,10 +812,7 @@ CjguiPresentComposableSceneOnMain(uint64_t session, CjguiInternalRendererFrameOb
         }
     }
     if (!accepted && sceneTransfer && selectionCommitRight) {
-        CjguiSelectionTransferCell *cell=&gCjguiSelectionTransferCells[session-1];
-        CjguiLockSelectionTransferCell(cell); cell->restoredProof=YES;
-        atomic_store_explicit(&cell->decision,CJGUI_SELECTION_TRANSFER_ABORTED,memory_order_release);
-        CjguiUnlockSelectionTransferCell(cell);
+        CjguiAbortPresentedSelectionTransfer(session);
     }
     // A missing drawable/encoder means there was no usable replacement
     // frame. Restore the old native input and overlay snapshot before the

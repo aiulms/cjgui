@@ -168,7 +168,7 @@ int main(int argc, const char *argv[]) {
         CJGuiInternalSession *session = [[CJGuiInternalSession alloc] init];
         NSApplication *app = [NSApplication sharedApplication];
         CJGuiInternalComposableImageResourceDomain *domain =
-            [[CJGuiInternalComposableImageResourceDomain alloc] initWithDevice:device];
+            CjguiImageDomainCreate(device, kCjguiSessionCapacity, gCjguiImageSceneHooks);
         if (!session || !app || !domain) return fail("native session/domain initialization failed", 5);
         session.app = app;
         session.device = device;

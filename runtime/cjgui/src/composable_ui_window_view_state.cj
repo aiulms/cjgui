@@ -244,4 +244,66 @@ class CjguiWindowViewState {
         }
         stagedSceneViewports = ArrayList<CjguiComposableUiScrollViewport>()
     }
+
+    func publishAcceptedLayout(root: CjguiComposableUiNode, retireAcceptedDragViewport: () -> Unit): Unit {
+        commitStagedSceneViewports()
+        retireAcceptedDragViewport()
+        commitStagedSceneSplitTracks()
+        root.acceptPreparedLayoutInputs()
+        commitCandidateViewStateOwnership()
+        reconcileOwnedViewStateAfterAcceptance(root)
+    }
+
+    func discardStagedLayoutFacts(): Unit {
+        discardStagedSceneViewports()
+        discardStagedSceneSplitTracks()
+    }
+
+    func discardCandidateLayout(): Unit {
+        discardStagedLayoutFacts()
+        discardStagedViewStateOwnership()
+    }
+
+
+    func preparedViewportBasisMatches(candidate: CjguiComposableUiPreparedCandidate,
+        pendingWheels: ?ArrayList<CjguiWheelViewportRequest>): Bool {
+        // A's immutable layout basis remains untouched. Only the separate
+        // demand record can cross request generations, through admitted wheels.
+        // Once live demand matches that chain, check the frozen tree against
+        // A's exact origin for each advanced viewport. All other inputs stay strict.
+        let admittedViewportOrigins = ArrayList<CjguiStaticLayoutViewportBasis>()
+        for (index in 0..candidate.viewportDemandBases.size) {
+            let basis = candidate.viewportDemandBases[index]
+            var expected = basis
+            if (let Some(requests) <- pendingWheels) {
+                for (request in requests) {
+                    if (request.before.viewport.viewStateIdentity() == basis.viewport.viewStateIdentity()) {
+                        if (request.before.generation != expected.generation || request.before.offset != expected.offset) {
+                            return false
+                        }
+                        expected = request.after
+                    }
+                }
+            }
+            if (basis.viewport.requestGeneration() != expected.generation || basis.viewport.offset() != expected.offset ||
+                (basis.viewport.ownerWindowToken() != instanceToken &&
+                    !(basis.viewport.ownerWindowToken() == 0 && CjguiCandidateViewportReservations.matches(
+                        basis.viewport.viewStateIdentity(), instanceToken)))) {
+                return false
+            }
+            let origin = candidate.viewportBases[index]
+            if (origin.generation != expected.generation || origin.offset != expected.offset) {
+                admittedViewportOrigins.add(origin)
+            }
+        }
+        return candidate.root.preparedLayoutInputsMatch(admittedViewportOrigins: admittedViewportOrigins)
+    }
+
+
+    func collectStaticLayoutViewportBases(node: CjguiComposableUiNode,
+        values: ArrayList<CjguiStaticLayoutViewportBasis>): Unit {
+        if (let Some(viewport) <- node.scrollViewport) { values.add(CjguiStaticLayoutViewportBasis(viewport)) }
+        for (child in node.children()) { collectStaticLayoutViewportBases(child, values) }
+    }
+
 }

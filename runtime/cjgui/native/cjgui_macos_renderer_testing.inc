@@ -53,18 +53,14 @@ cjgui_internal_renderer_test_composable_image_pipeline_stats(
     if (!ctx) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
     CJGuiInternalComposableImageResourceDomain *domain = CjguiComposableImageDomainForSession(ctx);
     if (!domain) return CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED;
-    uint64_t cacheBytes = 0;
-    for (id<MTLTexture> texture in domain.textureCache.allValues) {
-        NSUInteger bytes = CjguiComposableImageTextureBytes(texture);
-        cacheBytes = bytes > UINT64_MAX - cacheBytes ? UINT64_MAX : cacheBytes + bytes;
-    }
-    *outPathResolveMicros = domain.testPathResolveMicros;
-    *outCacheHitCount = domain.testCacheHitCount;
-    *outAsyncLaunchCount = domain.testActualLoadCount;
-    *outAsyncTotalMicros = domain.testAsyncTotalMicros;
-    *outPeakInFlight = domain.testPeakInFlight;
-    *outPeakPending = domain.testPeakPending;
-    *outCacheBytes = cacheBytes;
+    CjguiImageDomainTestingObservation observed = CjguiImageDomainObserveTesting(domain, NO);
+    *outPathResolveMicros = observed.pathResolveMicros;
+    *outCacheHitCount = observed.cacheHits;
+    *outAsyncLaunchCount = observed.asyncLaunches;
+    *outAsyncTotalMicros = observed.asyncMicros;
+    *outPeakInFlight = (uint32_t)observed.peakInFlight;
+    *outPeakPending = (uint32_t)observed.peakPending;
+    *outCacheBytes = observed.cacheBytes;
     *outResourceCompletionVersion = ctx.composableImageResourceCompletionVersion;
     return CJGUI_INTERNAL_RENDERER_OK;
 }
@@ -83,7 +79,7 @@ cjgui_internal_renderer_test_composable_image_stats(uint64_t session, uint32_t *
         if (node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_IMAGE && node.imageTexture) loaded += 1;
     }
     *outLoadedTextureCount = loaded;
-    *outCacheEntryCount = (uint32_t)MIN(UINT32_MAX, domain.textureCache.count);
+    *outCacheEntryCount = (uint32_t)MIN(UINT32_MAX, CjguiImageDomainObserveTesting(domain, NO).cacheEntries);
     *outDecodeCount = ctx.composableImageDecodeCount;
     return CJGUI_INTERNAL_RENDERER_OK;
 }
@@ -98,7 +94,7 @@ cjgui_internal_renderer_test_composable_image_decode_start_count(
     CJGuiInternalComposableImageResourceDomain *domain = CjguiComposableImageDomainForSession(ctx);
     if (!domain) return CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED;
     *outSessionStarts = ctx.composableImageDecodeStartCount;
-    *outDomainStarts = domain.imageDecodeStartCount;
+    *outDomainStarts = CjguiImageDomainObserveTesting(domain, NO).decodeStarts;
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -118,40 +114,23 @@ cjgui_internal_renderer_test_composable_application_image_domain_stats(
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
     CJGuiInternalComposableImageResourceDomain *domain = CjguiComposableImageDomainForSession(ctx);
     if (!ctx || !domain) return ctx ? CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED : CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    uint64_t cacheBytes = 0;
-    for (id<MTLTexture> texture in domain.textureCache.allValues) {
-        NSUInteger bytes = CjguiComposableImageTextureBytes(texture);
-        cacheBytes = bytes > UINT64_MAX - cacheBytes ? UINT64_MAX : cacheBytes + bytes;
-    }
     uint32_t committedRefs = 0;
     for (CJGuiInternalComposableSceneNode *node in ctx.composableNodes) {
         if (node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_IMAGE && node.imageTexture) {
             committedRefs = committedRefs == UINT32_MAX ? UINT32_MAX : committedRefs + 1;
         }
     }
-    uint32_t subscribers = 0;
-    for (CJGuiInternalComposableImageResource *resource in domain.resources.allValues) {
-        for (NSInteger index = (NSInteger)resource.subscribers.count - 1; index >= 0; index--) {
-            CJGuiInternalComposableImageSubscription *subscriber = resource.subscribers[(NSUInteger)index];
-            CJGuiInternalSession *live = CjguiLookupSession(subscriber.sessionToken);
-            if (!live || live.destroyed || live.composableImageDomain != domain ||
-                live.sessionGeneration != subscriber.sessionGeneration) {
-                [resource.subscribers removeObjectAtIndex:(NSUInteger)index];
-            } else if (subscribers < UINT32_MAX) {
-                subscribers += 1;
-            }
-        }
-    }
-    *outReusableCacheEntries = (uint32_t)MIN(UINT32_MAX, domain.textureCache.count);
-    *outReusableCacheBytes = cacheBytes;
-    *outInFlight = (uint32_t)MIN(UINT32_MAX, domain.loaders.count);
-    *outPending = (uint32_t)MIN(UINT32_MAX, domain.pendingKeys.count);
-    *outActualLoadCount = domain.testActualLoadCount;
-    *outActualDecodeCount = domain.testActualDecodeCount;
+    CjguiImageDomainTestingObservation observed = CjguiImageDomainObserveTesting(domain, YES);
+    *outReusableCacheEntries = (uint32_t)MIN(UINT32_MAX, observed.cacheEntries);
+    *outReusableCacheBytes = observed.cacheBytes;
+    *outInFlight = (uint32_t)MIN(UINT32_MAX, observed.inFlight);
+    *outPending = (uint32_t)MIN(UINT32_MAX, observed.pending);
+    *outActualLoadCount = observed.asyncLaunches;
+    *outActualDecodeCount = observed.decodes;
     *outCommittedTextureRefs = committedRefs;
-    *outSubscriberCount = subscribers;
-    *outActiveSessionCount = (uint32_t)MIN(UINT32_MAX, domain.sessionCount);
-    *outResourceRecordCount = (uint32_t)MIN(UINT32_MAX, domain.resources.count);
+    *outSubscriberCount = (uint32_t)MIN(UINT32_MAX, observed.subscribers);
+    *outActiveSessionCount = (uint32_t)MIN(UINT32_MAX, observed.sessionCount);
+    *outResourceRecordCount = (uint32_t)MIN(UINT32_MAX, observed.resourceRecords);
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 

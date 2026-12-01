@@ -8,6 +8,14 @@ import std.sync.*
 // sibling while native preparation is pending. This private reservation is
 // separate from accepted ownership and is released by the existing candidate
 // ownership cleanup on accept/reject/cancel/close.
+class CjguiWindowPreparationState {
+    private var candidate: ?CjguiComposableUiPreparedCandidate = None
+
+    func nativeCandidate(): ?CjguiComposableUiPreparedCandidate { return candidate }
+    func retainNativeCandidate(value: CjguiComposableUiPreparedCandidate): Unit { candidate = Some(value) }
+    func releaseNativeCandidate(): Unit { candidate = None }
+}
+
 class CjguiCandidateViewportReservations {
     private static let lock = Mutex()
     private static let owners = HashMap<Int64, Int64>()
@@ -133,6 +141,65 @@ struct CjguiPreparedNativeNodeRequest {
     }
 }
 
+struct CjguiPreparedCommandEffects {
+    let commandIdentity: (CjguiComposableUiCommand, UInt64) -> ?CjguiComposableUiCommandOriginIdentity
+    let commandToken: (CjguiComposableUiCommandOriginIdentity) -> UInt64
+    let reportStatus: (Int32) -> Unit
+    let cancel: (String) -> Unit
+
+    init(commandIdentity: (CjguiComposableUiCommand, UInt64) -> ?CjguiComposableUiCommandOriginIdentity,
+        commandToken: (CjguiComposableUiCommandOriginIdentity) -> UInt64,
+        reportStatus: (Int32) -> Unit, cancel: (String) -> Unit) {
+        this.commandIdentity = commandIdentity
+        this.commandToken = commandToken
+        this.reportStatus = reportStatus
+        this.cancel = cancel
+    }
+}
+
+struct CjguiNativePreparationEffects {
+    let commands: CjguiPreparedCommandEffects
+    let instanceToken: Int64
+    let lastResourceCompletionVersion: UInt64
+    let hasOwnerRevision: Bool
+    let traceFirstNative: Bool
+    let freezeNode: (Int64, Bool, Bool) -> CjguiComposableUiPreparedNodePacket
+    let residentSource: () -> ?CjguiResidentInstalledSelectionSource
+    let caretOrigin: (CjguiComposableUiCandidateSelectionProjection) -> Array<Int64>
+    let budgetAdmits: (Int64, String) -> Bool
+    let recordFailure: (String, String) -> Unit
+    let noteRefreshFailure: (Int32) -> Bool
+    let beginTrace: (UInt32) -> UInt64
+    let endTrace: (UInt32, UInt64) -> Unit
+    let traceInput: (String, String) -> Unit
+    let traceFallback: (UInt32, Int32) -> Unit
+
+    init(commands: CjguiPreparedCommandEffects, instanceToken: Int64, lastResourceCompletionVersion: UInt64,
+        hasOwnerRevision: Bool, traceFirstNative: Bool,
+        freezeNode: (Int64, Bool, Bool) -> CjguiComposableUiPreparedNodePacket,
+        residentSource: () -> ?CjguiResidentInstalledSelectionSource,
+        caretOrigin: (CjguiComposableUiCandidateSelectionProjection) -> Array<Int64>,
+        budgetAdmits: (Int64, String) -> Bool, recordFailure: (String, String) -> Unit,
+        noteRefreshFailure: (Int32) -> Bool, beginTrace: (UInt32) -> UInt64, endTrace: (UInt32, UInt64) -> Unit,
+        traceInput: (String, String) -> Unit, traceFallback: (UInt32, Int32) -> Unit) {
+        this.commands = commands
+        this.instanceToken = instanceToken
+        this.lastResourceCompletionVersion = lastResourceCompletionVersion
+        this.hasOwnerRevision = hasOwnerRevision
+        this.traceFirstNative = traceFirstNative
+        this.freezeNode = freezeNode
+        this.residentSource = residentSource
+        this.caretOrigin = caretOrigin
+        this.budgetAdmits = budgetAdmits
+        this.recordFailure = recordFailure
+        this.noteRefreshFailure = noteRefreshFailure
+        this.beginTrace = beginTrace
+        this.endTrace = endTrace
+        this.traceInput = traceInput
+        this.traceFallback = traceFallback
+    }
+}
+
 /// A candidate's bounded, copied payload and its native prefix acknowledgments.
 class CjguiComposableUiPreparedScenePacket {
     let sceneNodes: ArrayList<CjguiComposableUiLayoutNode>
@@ -145,25 +212,33 @@ class CjguiComposableUiPreparedScenePacket {
     private let runsByNodeId = HashMap<Int64, String>()
     private var packetCursor: Int64 = 0
     private var nativeCursor: Int64 = 0
-    var imageCursor: Int64 = 0
-    var previousScopeCursor: Int64 = 0
+    private var imageCursorValue: Int64 = 0
+    prop imageCursor: Int64 { get() { return imageCursorValue } }
+    private var previousScopeCursor: Int64 = 0
     private var runSourcesInitialized: Bool = false
-    var nativeBegun: Bool = false
-    var nativePreludeCursor: Int64 = 0
+    private var nativeBegunValue: Bool = false
+    prop nativeBegun: Bool { get() { return nativeBegunValue } }
+    private var nativePreludeCursor: Int64 = 0
     private var forceFullCursor: Int64 = -1
     private var narrowNextMixedPacket: Bool = false
-    var ownedProtocolUsed = false
-    let operationState = CjguiPreparationOperationState()
-    var commandBindingsFrozen = false
-    var commandMenuConfigured = false
-    var commandBindingEpoch: UInt64 = 0u64
-    var commandMenuReady = false
-    var commandMenuCursor: Int64 = 0
-    var commandMenuBatchLimit: Int64 = CJGUI_OWNED_COMMAND_BATCH_CAPACITY
-    let commandBindings = ArrayList<CjguiComposableUiWindowCommandBinding>()
-    var ready: Bool = false
-    var syncFallback: Bool = false
-    var unsupportedReason: String = "none"
+    private var ownedProtocolUsedValue = false
+    prop ownedProtocolUsed: Bool { get() { return ownedProtocolUsedValue } }
+    private let operationState = CjguiPreparationOperationState()
+    private var commandBindingsFrozen = false
+    private var commandMenuConfigured = false
+    private var commandBindingEpochValue: UInt64 = 0u64
+    prop commandBindingEpoch: UInt64 { get() { return commandBindingEpochValue } }
+    private var commandMenuReadyValue = false
+    prop commandMenuReady: Bool { get() { return commandMenuReadyValue } }
+    private var commandMenuCursor: Int64 = 0
+    private var commandMenuBatchLimit: Int64 = CJGUI_OWNED_COMMAND_BATCH_CAPACITY
+    private let commandBindings = ArrayList<CjguiComposableUiWindowCommandBinding>()
+    private var readyValue: Bool = false
+    prop ready: Bool { get() { return readyValue } }
+    private var syncFallbackValue: Bool = false
+    prop syncFallback: Bool { get() { return syncFallbackValue } }
+    private var unsupportedReasonValue: String = "none"
+    prop unsupportedReason: String { get() { return unsupportedReasonValue } }
     func startRunDeclarations(root: CjguiComposableUiNode): Unit {
         if (!runSourcesInitialized) {
             runSources.add(root)
@@ -198,6 +273,20 @@ class CjguiComposableUiPreparedScenePacket {
     func preparedNodeCount(): Int64 { return nodes.size }
     func preparedNode(index: Int64): CjguiComposableUiPreparedNodePacket { return nodes[index] }
     func nextLocalNode(): Int64 { return packetCursor }
+    func scopesForNode(index: Int64, node: CjguiComposableUiLayoutNode): (UInt64, UInt64) {
+        while (previousScopeCursor <= index &&
+            previousScopeCursor < previousNodes.size) {
+            let previous = previousNodes[previousScopeCursor]
+            let _ = previousInputScopes.codeFor(previous.inputScopeId)
+            previousScopeCursor += 1
+        }
+        let scope = inputScopes.codeFor(node.inputScopeId)
+        let previousScope = if (index < previousNodes.size) {
+            previousInputScopes.codeFor(previousNodes[index].inputScopeId)
+        } else { 0u64 }
+        return (scope, previousScope)
+    }
+
     func nextNativeNode(): Int64 { return nativeCursor }
 
     func admitNode(node: CjguiComposableUiPreparedNodePacket): CjguiPreparedNodeAdmission {
@@ -208,8 +297,8 @@ class CjguiComposableUiPreparedScenePacket {
         if (node.node.nodeKind == CJGUI_COMPOSABLE_UI_IMAGE &&
             (!internalRendererPreparedImagesSupported() || node.node.imageTransferOffer.isSome() ||
              node.node.imageResourcePath.startsWith("cjgui-transfer:"))) {
-            syncFallback = true
-            unsupportedReason = "image_preparation_unsupported"
+            syncFallbackValue = true
+            unsupportedReasonValue = "image_preparation_unsupported"
             return CjguiPreparedNodeAdmission.Fallback
         }
         packetCursor += 1
@@ -294,6 +383,407 @@ class CjguiComposableUiPreparedScenePacket {
         return CjguiPreparedNodeReceipt.Accepted
     }
 
+    func retireNativeAdmission(): Unit { nativeBegunValue = false }
+    func operationNonce(): UInt64 { return operationState.nonce }
+    func operationKind(): UInt32 { return operationState.kind }
+    func preludeProgress(): Int64 { return nativePreludeCursor }
+    func waitsForOperationCapacity(): Bool { return operationState.capacity }
+
+    func stagePendingMenuBindings(authority: CjguiWindowCommandState): Unit {
+        authority.stagePreparedBindings(commandBindings)
+    }
+
+    func cancelNative(candidate: CjguiComposableUiPreparedCandidate, reportStatus: (Int32) -> Unit): Unit {
+        if (ownedProtocolUsed) {
+            internalRendererRetirePreparationOperation(candidate.session, candidate.preparationId)
+            operationState.clear()
+            nativeBegunValue = false
+            readyValue = false
+            return
+        }
+        if (!nativeBegun) { return }
+        let status = internalRendererCancelComposablePreparation(candidate.session, candidate.preparationId)
+        if (status != CJGUI_INTERNAL_RENDERER_OK) { reportStatus(status) }
+        nativeBegunValue = false
+        readyValue = false
+    }
+
+    func stepOperation(candidate: CjguiComposableUiPreparedCandidate,
+        budget: CjguiOwnerTurnBudget, data: CjguiPreparationOperationData): CjguiPreparationOperationResult {
+        ownedProtocolUsedValue = internalRendererUsesOwnedPreparationOperations()
+        var result = internalRendererStepPreparationOperation(candidate.session, candidate.preparationId,
+            budget.deadlineNs(), operationState, data)
+        if (result.state == 4u32) { result.state = 2u32; result.status = CJGUI_INTERNAL_RENDERER_SCENE_STALE }
+        if (result.state == 2u32 && result.stop == 2u32) { budget.needsReadyContinuation() }
+        return result
+    }
+
+    func advanceCommandMenu(candidate: CjguiComposableUiPreparedCandidate, budget: CjguiOwnerTurnBudget,
+        selectionBinding: ?UInt64, effects: CjguiPreparedCommandEffects): Int64 {
+        let menuBinding = match (selectionBinding) { case Some(value) => value; case None => candidate.bindingEpoch }
+        if (commandMenuReady && commandBindingEpoch == menuBinding) { return 1 }
+        if (commandBindingsFrozen && commandBindingEpoch != menuBinding) {
+            if (operationState.nonce != 0u64) {
+                effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                effects.cancel("prepared_command_binding_pending"); return 3
+            }
+            commandBindings.clear(); commandBindingsFrozen = false
+            commandMenuConfigured = false; commandMenuReadyValue = false; commandMenuCursor = 0
+            commandMenuBatchLimit = CJGUI_OWNED_COMMAND_BATCH_CAPACITY
+        }
+        if (!commandBindingsFrozen) {
+            commandBindingEpochValue = menuBinding
+            if (candidate.commands.size > 128) {
+                effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                effects.cancel("prepared_command_count_invalid"); return 3
+            }
+            for (command in candidate.commands) {
+                let identity = match (effects.commandIdentity(command, menuBinding)) {
+                    case Some(value) => value
+                    case None =>
+                        effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                        effects.cancel("prepared_command_identity_invalid"); return 3
+                }
+                let token = effects.commandToken(identity)
+                if (token == 0u64) {
+                    effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                    effects.cancel("prepared_command_token_invalid"); return 3
+                }
+                commandBindings.add(CjguiComposableUiWindowCommandBinding(command,
+                    originToken: token, identity: Some(identity)))
+            }
+            commandBindingsFrozen = true
+        }
+        if (!commandMenuConfigured) {
+            let data = CjguiPreparationOperationData(7u32)
+            data.values[0] = UInt64(candidate.paintScene.version)
+            data.values[1] = UInt64(candidate.commands.size)
+            data.values[16] = UInt64(candidate.previousScene.version)
+            data.values[17] = UInt64(candidate.paintScene.version)
+            let result = stepOperation(candidate, budget, data)
+            if (result.state != 2u32 || result.stop == 2u32) { return 0 }
+            if (result.status != CJGUI_INTERNAL_RENDERER_OK) {
+                effects.reportStatus(result.status)
+                effects.cancel("prepared_command_configure_failed"); return 3
+            }
+            commandMenuConfigured = true
+        }
+        while (commandMenuCursor < commandBindings.size && budget.remainingMicroseconds() > 2000) {
+            let first = commandMenuCursor
+            let count = min(commandMenuBatchLimit, commandBindings.size - first)
+            let admitting = operationState.nonce == 0u64
+            let data = CjguiPreparationOperationData(11u32)
+            data.firstIndex = UInt32(first)
+            if (admitting) {
+                let rows = Array<CjguiPreparedCommandRow>(count, repeat: CjguiPreparedCommandRow())
+                let strings = ArrayList<String>()
+                for (row in 0..count) {
+                    let binding = commandBindings[first + row]
+                    let command = binding.declaration
+                    let identity = match (binding.identity) {
+                        case Some(value) => value
+                        case None =>
+                            effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                            effects.cancel("prepared_command_identity_missing"); return 3
+                    }
+                    strings.add(command.id)
+                    strings.add(command.displayName)
+                    strings.add(command.menuGroup)
+                    strings.add(if (command.hasShortcut()) { command.shortcut.encoded() } else { "" })
+                    var facts = CjguiPreparedCommandRow()
+                    facts.menuSection = cjguiWindowNonnegativeUInt32(command.menuSection)
+                    facts.focusScope = inputScopes.codeFor(command.focusScopeId)
+                    facts.declarationToken = binding.originToken
+                    facts.targetNodeId = UInt64(identity.targetNodeId)
+                    facts.targetNodeKind = UInt32(identity.targetNodeKind)
+                    facts.targetResourceId = identity.targetResourceId
+                    facts.enabled = if (command.isEnabled) { 1u32 } else { 0u32 }
+                    facts.checked = if (command.isChecked) { 1u32 } else { 0u32 }
+                    facts.presentationOnly = if (command.presentationOnly) { 1u32 } else { 0u32 }
+                    facts.completionPolicy = cjguiCommandCompletionPolicyCode(command.completionPolicy)
+                    rows[row] = facts
+                }
+                data.commandRows = rows
+                data.strings = strings.toArray()
+                data.values[30] = UInt64(candidate.previousScene.version)
+                data.values[31] = UInt64(candidate.paintScene.version)
+            }
+            let result = stepOperation(candidate, budget, data)
+            if (result.state != 2u32) { return 0 }
+            if (admitting && count > 1 && result.prefix == 0u32 &&
+                result.status == CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED) {
+                // A large group may exceed the transport cap even though its
+                // members fit individually. No staging occurred on admission.
+                commandMenuBatchLimit = 1
+                continue
+            }
+            if (result.status != CJGUI_INTERNAL_RENDERER_OK || result.prefix > UInt32(count)) {
+                effects.reportStatus(if (result.status != CJGUI_INTERNAL_RENDERER_OK) { result.status }
+                    else { CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR })
+                effects.cancel("prepared_command_item_failed"); return 3
+            }
+            // Only acknowledged declarations have reached the private menu.
+            // An expired allowance resumes at the next item on a later turn.
+            commandMenuCursor += Int64(result.prefix)
+            if (result.stop == 2u32) { return 0 }
+            if (result.prefix != UInt32(count)) {
+                effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                effects.cancel("prepared_command_prefix_invalid"); return 3
+            }
+            commandMenuBatchLimit = CJGUI_OWNED_COMMAND_BATCH_CAPACITY
+        }
+        if (commandMenuCursor < commandBindings.size) {
+            budget.needsReadyContinuation(); return 0
+        }
+        commandMenuReadyValue = true
+        return 1
+    }
+
+    private func advanceFallbackResources(candidate: CjguiComposableUiPreparedCandidate,
+        budget: CjguiOwnerTurnBudget, effects: CjguiNativePreparationEffects): Int64 {
+        if (budget.remainingMicroseconds() < 2000) { return 0 }
+        if (internalRendererUsesOwnedPreparationOperations()) {
+            if (operationState.nonce == 0u64 &&
+                internalRendererPreparationOperationWaiting(candidate.session)) { return 0 }
+            let menuProgress = advanceCommandMenu(candidate, budget, None, effects.commands)
+            effects.traceFallback(3u32, Int32(menuProgress))
+            if (menuProgress != 1) { return menuProgress }
+        }
+        let (frameStatus, frameReady) = internalRendererPrepareFrameResources(candidate.session,
+            candidate.preparationId, budget.deadlineNs())
+        effects.traceFallback(if (frameReady) { 16u32 } else { 17u32 }, frameStatus)
+        if (frameStatus != CJGUI_INTERNAL_RENDERER_OK) {
+            effects.commands.reportStatus(frameStatus)
+            effects.recordFailure("frame_prepare", "frame_resource_preparation_failed")
+            effects.commands.cancel("frame_resource_preparation_failed")
+            let _ = effects.noteRefreshFailure(frameStatus)
+            return 3
+        }
+        return if (frameReady) { 1 } else { 0 }
+    }
+
+    func advanceNative(candidate: CjguiComposableUiPreparedCandidate, budget: CjguiOwnerTurnBudget,
+        effects: CjguiNativePreparationEffects): Int64 {
+        let packetSpan = effects.beginTrace(64u32)
+        try {
+        // A direct refresh may have staged the complete scene before waiting
+        // for selection/drawable readiness. That continuation owes only its
+        // existing submit tail; beginning another native preparation here
+        // would leave it unpromoted when nativeStaged skips staging below.
+        if (candidate.nativeStaged) { return 1 }
+        // A real native Ready packet already owns its completed resource key.
+        // Candidate/viewport/source gates above remain mandatory on every turn.
+        if (ready) { return 1 }
+        if (!effects.budgetAdmits(2000, "prepared_advance")) { return 0 }
+        if (syncFallback) { return advanceFallbackResources(candidate, budget, effects) }
+        if (budget.remainingMicroseconds() < 2000) { budget.needsReadyContinuation(); return 0 }
+        let nodes = sceneNodes
+        startRunDeclarations(candidate.root)
+        let runSpan = effects.beginTrace(97u32)
+        try {
+        advanceRunDeclarations(budget)
+        } finally {
+            effects.endTrace(97u32, runSpan)
+        }
+        // Local packet work has no worker completion to wake the owner.
+        // Retain the original cursor and request the next legal budget turn;
+        // only actual asynchronous resource waits may sleep indefinitely.
+        if (remainingRunSources() > 0) { budget.needsReadyContinuation(); return 0 }
+        let hasOwnerRevision = effects.hasOwnerRevision
+        let resourceCompletionChanged = candidate.viewport.resourceCompletionVersion != effects.lastResourceCompletionVersion
+        let freezeSpan = effects.beginTrace(98u32)
+        try {
+        while (nextLocalNode() < nodes.size && budget.remainingMicroseconds() > 2000) {
+            let index = nextLocalNode()
+            let packetNode = effects.freezeNode(index, hasOwnerRevision, resourceCompletionChanged)
+            match (admitNode(packetNode)) {
+                case CjguiPreparedNodeAdmission.Invalid =>
+                    effects.commands.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                    effects.commands.cancel("packet_validation_failed")
+                    return 3
+                case CjguiPreparedNodeAdmission.Fallback => return advanceFallbackResources(candidate, budget, effects)
+                case CjguiPreparedNodeAdmission.Admitted => ()
+            }
+        }
+        } finally {
+            effects.endTrace(98u32, freezeSpan)
+        }
+        if (nextLocalNode() < nodes.size) { budget.needsReadyContinuation(); return 0 }
+        // Begin and its ordered metadata use the same owned-operation mailbox.
+        // A queued request is not nativeBegun, and its original deadline remains
+        // unchanged until the actual result is consumed.
+        while (nativePreludeCursor < 3) {
+            let phase = nativePreludeCursor
+            let data = CjguiPreparationOperationData(if (phase == 0) { 1u32 } else if (phase == 1) { 4u32 } else { 5u32 })
+            if (phase == 0) {
+                data.values[0] = UInt64(candidate.previousScene.version)
+                data.values[1] = UInt64(candidate.paintScene.version)
+                data.values[2] = UInt64(nodes.size)
+            } else if (phase == 1) {
+                if (operationState.nonce == 0u64) {
+                    candidate.residentSource = effects.residentSource()
+                    if (let Some(resident) <- candidate.residentSource) {
+                        candidate.residentSourceGeneration = resident.viewport.requestGeneration()
+                    }
+                }
+                if (let Some(resident) <- candidate.residentSource) {
+                    let completed = resident.completed
+                    data.values[0] = completed.transferId
+                    data.values[1] = completed.targetProxyGeneration
+                    data.values[2] = completed.windowInstanceToken
+                    data.values[3] = UInt64(completed.semantic.contextEpoch)
+                    data.values[4] = completed.targetBindingEpoch
+                    data.values[5] = completed.targetSelectionRevision
+                    data.values[6] = UInt64(completed.targetSelectionStart16)
+                    data.values[7] = UInt64(completed.targetSelectionEnd16)
+                    data.values[8] = UInt64(resident.container.nodeId)
+                    data.values[9] = UInt64(CJGUI_COMPOSABLE_UI_SCROLL_AREA)
+                    data.signedValues[0] = completed.sourceSelection.version
+                    data.signedValues[1] = resident.container.resourceId
+                } else { nativePreludeCursor += 1; continue }
+            } else {
+                let selection = match (candidate.candidateSelection) {
+                    case Some(value) => value
+                    case None => nativePreludeCursor += 1; continue
+                }
+                data.values[0] = UInt64(candidate.paintScene.version)
+                data.values[2] = 2u64; data.signedValues[0] = -1; data.signedValues[1] = -1
+                if (let Some(value) <- selection.projection) {
+                    let target = candidate.paintScene.nodeForId(value.targetNodeId)
+                    if (target.nodeId != value.targetNodeId || target.resourceId != value.targetResourceId ||
+                        target.nodeKind != value.targetNodeKind) {
+                        effects.commands.reportStatus(CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID)
+                        effects.commands.cancel("candidate_caret_target_changed"); return 3
+                    }
+                    if (target.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
+                        data.values[1] = 1u64; data.values[2] = UInt64(value.affinity)
+                        data.signedValues[0] = value.targetNodeId; data.signedValues[1] = value.localCaretByte
+                        let identity = cjguiCandidateCaretIdentity(value, UInt64(effects.instanceToken), candidate.bindingEpoch)
+                        let origin = effects.caretOrigin(value)
+                        for (i in 0..12) { data.values[8 + i] = identity[i] }
+                        for (i in 0..16) { data.signedValues[8 + i] = origin[i] }
+                    } else if (target.nodeKind != CJGUI_COMPOSABLE_UI_TEXT_INPUT &&
+                        target.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) {
+                        effects.commands.reportStatus(CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID)
+                        effects.commands.cancel("candidate_caret_kind_changed"); return 3
+                    }
+                }
+            }
+            let traceFirstNative = effects.traceFirstNative && phase == 0 && !ownedProtocolUsed
+            let traceStart = if (traceFirstNative) { unsafe { cjgui_internal_renderer_owner_clock_ns() } } else { 0u64 }
+            let result = stepOperation(candidate, budget, data)
+            if (traceFirstNative) {
+                effects.traceInput("scroll_candidate_first_native", "preparation=${candidate.preparationId} " +
+                    "scene=${candidate.paintScene.version} base=${candidate.previousScene.version} " +
+                    "request_epoch=${candidate.requestEpoch} start_ns=${traceStart} " +
+                    "state=${result.state} nonce=${result.nonce} status=${result.status}")
+            }
+            if (result.state != 2u32 || result.stop == 2u32) { return 0 }
+            effects.commands.reportStatus(result.status)
+            if (result.status == CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED && phase == 0) {
+                cancelNative(candidate, effects.commands.reportStatus)
+                syncFallbackValue = true
+                unsupportedReasonValue = "native_begin_unsupported"
+                return advanceFallbackResources(candidate, budget, effects)
+            }
+            if (result.status != CJGUI_INTERNAL_RENDERER_OK) {
+                effects.recordFailure("native_prelude", "native_prepare_prelude_failed")
+                effects.commands.cancel("native_prepare_prelude_failed"); return 3
+            }
+            if (phase == 0) { nativeBegunValue = true }
+            nativePreludeCursor += 1
+        }
+        while (nextNativeNode() < preparedNodeCount() &&
+            budget.remainingMicroseconds() > 2000) {
+            let request = buildNativeNodeRequest()
+            let result = stepOperation(candidate, budget, request.data)
+            if (result.state != 2u32) { return 0 }
+            effects.commands.reportStatus(result.status)
+            match (acceptNativeNodeResult(request, result)) {
+                case CjguiPreparedNodeReceipt.Retry => continue
+                case CjguiPreparedNodeReceipt.Fallback =>
+                    cancelNative(candidate, effects.commands.reportStatus)
+                    syncFallbackValue = true
+                    unsupportedReasonValue = "native_node_unsupported"
+                    return advanceFallbackResources(candidate, budget, effects)
+                case CjguiPreparedNodeReceipt.Failed =>
+                    effects.recordFailure("native_node", "native_prepare_node_failed")
+                    effects.commands.cancel("native_prepare_node_failed")
+                    return 3
+                case CjguiPreparedNodeReceipt.InvalidPrefix =>
+                    effects.commands.cancel("native_prepare_prefix_invalid")
+                    return 3
+                case CjguiPreparedNodeReceipt.Pending => budget.needsReadyContinuation(); return 0
+                case CjguiPreparedNodeReceipt.Accepted => ()
+            }
+        }
+        if (nextNativeNode() < preparedNodeCount()) { budget.needsReadyContinuation(); return 0 }
+        // Keep resource declaration progress separate from the bounded POD
+        // upload prefix. No native advance can observe an undeclared image.
+        while (imageCursor < preparedNodeCount() && budget.remainingMicroseconds() > 2000) {
+            let index = imageCursor
+            let node = preparedNode(index).node
+            if (node.nodeKind == CJGUI_COMPOSABLE_UI_IMAGE) {
+                let data = CjguiPreparationOperationData(6u32)
+                data.firstIndex = UInt32(index); data.values[0] = UInt64(node.imageResourceVersion)
+                data.strings = [node.imageResourcePath, node.imageResourceId]
+                let result = stepOperation(candidate, budget, data)
+                if (result.state != 2u32 || result.stop == 2u32) { return 0 }
+                effects.commands.reportStatus(result.status)
+                if (result.status != CJGUI_INTERNAL_RENDERER_OK) {
+                    effects.commands.cancel("image_resource_declaration_failed")
+                    let _ = effects.noteRefreshFailure(result.status)
+                    return 3
+                }
+            }
+            imageCursorValue += 1
+        }
+        if (imageCursor < preparedNodeCount()) { budget.needsReadyContinuation(); return 0 }
+        if (internalRendererUsesOwnedPreparationOperations()) {
+            let menuProgress = advanceCommandMenu(candidate, budget, None, effects.commands)
+            if (menuProgress != 1) { return menuProgress }
+        }
+        // Natural trace: one real tile used 8.275ms and subsequent owner work
+        // used 3.515ms. Admit that indivisible unit with the existing 12ms
+        // refresh allowance; native repeats the check on actual main entry.
+        // Native already batches actual progress inside this absolute allowance.
+        // A pending result yields, rather than polling the same async resource
+        // repeatedly through synchronous main dispatch in one owner round.
+        if (effects.budgetAdmits(12000, "prepared_advance")) {
+            let (status, ready) = internalRendererAdvanceComposablePreparation(candidate.session,
+                candidate.preparationId, budget.deadlineNs())
+            effects.commands.reportStatus(status)
+            if (status == CJGUI_INTERNAL_RENDERER_SCENE_STALE) {
+                // The native preparation froze the actual TextKit source. A
+                // later input or choice supersedes it without rejecting the
+                // accepted scene. Cancellation keeps that input and FIFO;
+                // refreshRequested carries the new candidate to a legal turn.
+                effects.commands.cancel("native_source_superseded")
+                return 3
+            }
+            if (status == CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED) {
+                cancelNative(candidate, effects.commands.reportStatus)
+                syncFallbackValue = true
+                unsupportedReasonValue = "native_advance_unsupported"
+                return advanceFallbackResources(candidate, budget, effects)
+            }
+            if (status != CJGUI_INTERNAL_RENDERER_OK) {
+                effects.recordFailure("native_advance", "native_prepare_advance_failed")
+                effects.commands.cancel("native_prepare_advance_failed")
+                let _ = effects.noteRefreshFailure(status)
+                return 3
+            }
+            if (ready) {
+                readyValue = true
+                return 1
+            }
+        }
+        return 0
+        } finally {
+            effects.endTrace(64u32, packetSpan)
+        }
+    }
+
     init(sceneNodes: ArrayList<CjguiComposableUiLayoutNode>,
         previousNodes: ArrayList<CjguiComposableUiLayoutNode>,
         inputScopes: CjguiComposableUiNativeInputScopeTable) {
@@ -329,18 +819,25 @@ class CjguiComposableUiPreparedCandidate {
     let packet: CjguiComposableUiPreparedScenePacket
     // Later, proven wheel demand is separate from immutable layout A. Neither
     // requestEpoch nor viewportBases/paintScene/packet is relabelled as B.
-    var viewportDemandEpoch: Int64
-    var viewportDemandBases: ArrayList<CjguiStaticLayoutViewportBasis>
-    var nativeStaged: Bool = false
-    // The native generation is configured once; later owner turns continue
-    // the bounded scene transfer at this index instead of restarting it.
-    var sceneBatchConfigured: Bool = false
-    var sceneBatchCursor: Int64 = 0
+    private var viewportDemandEpochValue: Int64
+    prop viewportDemandEpoch: Int64 { get() { return viewportDemandEpochValue } }
+    private var viewportDemandBasesValue: ArrayList<CjguiStaticLayoutViewportBasis>
+    prop viewportDemandBases: ArrayList<CjguiStaticLayoutViewportBasis> { get() { return viewportDemandBasesValue } }
+    let staging = CjguiWindowCandidateSceneStaging()
+    prop nativeStaged: Bool { get() { return staging.isStaged() } }
+    prop sceneBatchConfigured: Bool { get() { return staging.isConfigured() } }
     var residentSource: ?CjguiResidentInstalledSelectionSource = None
     var residentSourceGeneration: Int64 = -1
-    var selectionTransfer: ?CjguiCandidateSelectionTransfer = None
+    private var capturedSelection: ?CjguiCandidateSelectionTransfer = None
+    prop selectionTransfer: ?CjguiCandidateSelectionTransfer { get() { return capturedSelection } }
+    func attachSelectionTransfer(value: CjguiCandidateSelectionTransfer): Unit { capturedSelection = Some(value) }
     var preparedTurn: Int64 = -1
     var modalReturn: ?CjguiCandidateModalReturn = None
+    func adoptViewportDemand(epoch: Int64, bases: ArrayList<CjguiStaticLayoutViewportBasis>): Unit {
+        viewportDemandEpochValue = epoch
+        viewportDemandBasesValue = bases
+    }
+
     init(participant: ?CjguiComposableUiSceneRefreshParticipant, root: CjguiComposableUiNode,
         scene: CjguiComposableUiScene, previousScene: CjguiComposableUiScene,
         declaredVersion: Int64, businessOwnerRevision: Int64, viewport: InternalRendererViewportResult,
@@ -377,77 +874,9 @@ class CjguiComposableUiPreparedCandidate {
         this.selectionObservation = selectionObservation
         this.preparationDependency = preparationDependency
         this.viewportBases = viewportBases
-        this.viewportDemandEpoch = requestEpoch
-        this.viewportDemandBases = ArrayList<CjguiStaticLayoutViewportBasis>(viewportBases)
+        this.viewportDemandEpochValue = requestEpoch
+        this.viewportDemandBasesValue = ArrayList<CjguiStaticLayoutViewportBasis>(viewportBases)
         this.packet = CjguiComposableUiPreparedScenePacket(sceneNodes, previousNodes, inputScopes)
-    }
-}
-
-class CjguiComposableUiStaticLayoutPreparation {
-    let attemptId: UInt64 = CjguiComposableUiPreparationIdAllocator.allocate()
-    let participant: ?CjguiComposableUiSceneRefreshParticipant
-    let frozenRoot: CjguiComposableUiNode
-    let previousNativeSceneVersion: Int64
-    let declaredVersion: Int64
-    let businessOwnerRevision: Int64
-    let viewport: InternalRendererViewportResult
-    let candidateVersion: Int64
-    let backgroundToken: String
-    let backgroundScheme: UInt32
-    let commands: ArrayList<CjguiComposableUiCommand>
-    let requestEpoch: Int64
-    let session: UInt64
-    let bindingEpoch: UInt64
-    let focus: (Int64, Int64, Int64)
-    let selection: ?CjguiTextSelectionTicket
-    let selectionPaint: ?CjguiInstalledSelectionCompletion
-    let candidateSelection: ?CjguiCandidateSelectionDeclaration
-    let selectionObservation: ?CjguiSelectionGeometryRequest
-    let preparationDependency: ?Int64
-    let scrollLayout: ?(Int64, Int64)
-    let viewports: ArrayList<CjguiStaticLayoutViewportBasis>
-    let measurer: CjguiPreparedStaticTextMeasurer
-    var advancedTurn: Int64 = -1
-    var layoutNanoseconds: Int64 = -1
-    var nativeCallCount: Int64 = 0
-    var nativeMeasurementMs: Int64 = 0
-    var noProgressSlices: Int64 = 0
-    var workingRoot: ?CjguiComposableUiNode = None
-    var readyRoot: ?CjguiComposableUiNode = None
-    var readyResult: ?CjguiComposableUiLayoutResult = None
-    init(participant: ?CjguiComposableUiSceneRefreshParticipant, root: CjguiComposableUiNode,
-        previousNativeSceneVersion: Int64, declaredVersion: Int64, businessOwnerRevision: Int64,
-        viewport: InternalRendererViewportResult, candidateVersion: Int64,
-        backgroundToken: String, backgroundScheme: UInt32, commands: ArrayList<CjguiComposableUiCommand>,
-        requestEpoch: Int64, session: UInt64, bindingEpoch: UInt64, focus: (Int64, Int64, Int64),
-        selection: ?CjguiTextSelectionTicket, viewports: ArrayList<CjguiStaticLayoutViewportBasis>,
-        measurer: CjguiPreparedStaticTextMeasurer,
-        selectionPaint!: ?CjguiInstalledSelectionCompletion = None,
-        candidateSelection!: ?CjguiCandidateSelectionDeclaration = None,
-        selectionObservation!: ?CjguiSelectionGeometryRequest = None,
-        preparationDependency!: ?Int64 = None, scrollLayout!: ?(Int64, Int64) = None) {
-        this.participant = participant
-        this.frozenRoot = root
-        this.previousNativeSceneVersion = previousNativeSceneVersion
-        this.declaredVersion = declaredVersion
-        this.businessOwnerRevision = businessOwnerRevision
-        this.viewport = viewport
-        this.candidateVersion = candidateVersion
-        this.backgroundToken = backgroundToken
-        this.backgroundScheme = backgroundScheme
-        this.commands = commands
-        this.requestEpoch = requestEpoch
-        this.session = session
-        this.bindingEpoch = bindingEpoch
-        this.focus = focus
-        this.selection = selection
-        this.selectionPaint = selectionPaint
-        this.candidateSelection = candidateSelection
-        this.selectionObservation = selectionObservation
-        this.preparationDependency = preparationDependency
-        this.scrollLayout = scrollLayout
-        this.viewports = viewports
-        this.measurer = measurer
     }
 }
 

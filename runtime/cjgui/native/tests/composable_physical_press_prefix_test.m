@@ -11,7 +11,7 @@ static CJGuiInternalSession *fixture(NSUInteger count) {
     ctx.sessionGeneration=7; ctx.composableSceneVersion=3;
     ctx.ownedTextSessionBindingEpoch=9; ctx.inputDequeueSerial=4;
     ctx.physicalProducerDepth=1; ctx.physicalProducerNonce=12;
-    ctx.pendingInteractions=[NSMutableArray array];
+    [ctx.pendingInteractions removeAllObjects];
     ctx.composableNodes=[NSMutableArray array];
     for (uint32_t i=0;i<2;i++) {
         CJGuiInternalComposableSceneNode *node=[CJGuiInternalComposableSceneNode new];

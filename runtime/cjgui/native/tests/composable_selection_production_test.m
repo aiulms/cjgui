@@ -272,7 +272,7 @@ static void SelectionBSpareChangedIdentityColdPrepares(CJGuiInternalSession *ctx
             cjgui_internal_renderer_owner_clock_ns()+UINT64_C(16000000),&ready);
     }
     CjguiSelectionTransferBPreparation *b=ctx.selectionTransferCapsule.bPreparation;
-    CjguiTextPreparationWorkerJob *job=b.admission.textLayoutJob;
+    CjguiTextPreparationWorkerJob *job=b.admission.textWork.job;
     BOOL cold=staged && status==CJGUI_INTERNAL_RENDERER_OK && ready && !b.reusedSpare && job &&
         !ctx.selectionBSpare && !job.workerLive && job.workerCompletedMicros>0;
     fprintf(stderr,"selection_production B_SPARE_NEGATIVE name=%s staged=%u status=%u ready=%u reused=%u job=%u spare=%u worker_completed=%llu result=%s\n",
@@ -722,7 +722,7 @@ static void LongBUsesPrivateWorkerGraph(id<MTLDevice> device, NSString *body, co
         status=cjgui_internal_renderer_selection_transfer_prepare_b(token,transfer,deadline,&ready);
     }
     CjguiSelectionTransferBPreparation *b=ctx.selectionTransferCapsule.bPreparation;
-    if (!b || !b.admission.textLayoutJob) {
+    if (!b || !b.admission.textWork.job) {
         CHECK(NO,label);
         uint32_t transferState=0; uint8_t transferCancelled=0; uint32_t refs=0;
         cjgui_internal_renderer_selection_transfer_state(token,transfer,&transferState,&transferCancelled,&refs);
@@ -733,7 +733,7 @@ static void LongBUsesPrivateWorkerGraph(id<MTLDevice> device, NSString *body, co
         gSelectionProductionTargetBody=nil;
         return;
     }
-    job=b.admission.textLayoutJob;
+    job=b.admission.textWork.job;
     if (strstr(label,"16KiB_ASCII")!=NULL) {
         SelectionLogLongLineInsertionGeometry("worker",b.sourceLayout);
         SelectionLogLongLineInsertionGeometry("sync_oracle",syncOracle);
@@ -870,7 +870,7 @@ static void LongBUsesPrivateWorkerGraph(id<MTLDevice> device, NSString *body, co
             token,repeated,cjgui_internal_renderer_owner_clock_ns()+UINT64_C(16000000),&repeatedReady);
         CjguiSelectionTransferBPreparation *repeatedB=ctx.selectionTransferCapsule.bPreparation;
         CHECK(repeatedStatus==CJGUI_INTERNAL_RENDERER_OK && repeatedReady && repeatedB.reusedSpare==ctx.selectionBSpare &&
-            !repeatedB.admission.textLayoutJob,"same_node_same_body_selection_reuses_detached_spare_without_worker");
+            !repeatedB.admission.textWork.job,"same_node_same_body_selection_reuses_detached_spare_without_worker");
         CjguiInternalSelectionTransferReceipt repeatedReceipt={0};
         CHECK(cjgui_internal_renderer_selection_transfer_install_b(token,repeated,&repeatedReceipt)==CJGUI_INTERNAL_RENDERER_OK,
             "same_node_spare_selection_commits");
@@ -892,7 +892,7 @@ static void LongBUsesPrivateWorkerGraph(id<MTLDevice> device, NSString *body, co
                 : CJGUI_INTERNAL_RENDERER_SCENE_STALE;
             CjguiSelectionTransferBPreparation *nextB=ctx.selectionTransferCapsule.bPreparation;
             BOOL crossSceneReuse=changedScene && nextStatus==CJGUI_INTERNAL_RENDERER_OK && nextReady &&
-                nextB.reusedSpare==ctx.selectionBSpare && !nextB.admission.textLayoutJob;
+                nextB.reusedSpare==ctx.selectionBSpare && !nextB.admission.textWork.job;
             CHECK(crossSceneReuse,"new_scene_coordinate_and_selection_change_reuses_layout_spare");
             CjguiInternalSelectionTransferReceipt nextReceipt={0};
             BOOL crossSceneCommit=nextTransfer && cjgui_internal_renderer_selection_transfer_install_b(
@@ -930,7 +930,7 @@ static void CancelledBWorkerKeepsChargeUntilExit(id<MTLDevice> device) {
     CjguiInternalRendererStatus started=cjgui_internal_renderer_selection_transfer_prepare_b(
         token,transfer,cjgui_internal_renderer_owner_clock_ns()+UINT64_C(16000000),&ready);
     CjguiSelectionTransferBPreparation *b=ctx.selectionTransferCapsule.bPreparation;
-    CjguiTextPreparationWorkerJob *job=b.admission.textLayoutJob;
+    CjguiTextPreparationWorkerJob *job=b.admission.textWork.job;
     BOOL atGate=CjguiTextPreparationTestWaitForWorkerGate(3000);
     uint64_t chargedBefore=job.reservedBytes;
     id<NSTextInputClient> responder=(id<NSTextInputClient>)ctx.window.firstResponder;
@@ -984,7 +984,7 @@ static void WarmSelectionPreservesScrolledGeometry(id<MTLDevice> device) {
         CjguiSelectionTransferBPreparation *b=ctx.selectionTransferCapsule.bPreparation;
         if(i==0)coldExtent=b.measuredExtent;
         fprintf(stderr,"WARM_EXTENT pass=%lu ready=%u reused=%u job=%u extent=%.3f:%.3f cold=%.3f:%.3f\n",
-            (unsigned long)i,ready,b.reusedSpare!=nil,b.admission.textLayoutJob!=nil,
+            (unsigned long)i,ready,b.reusedSpare!=nil,b.admission.textWork.job!=nil,
             b.measuredExtent.width,b.measuredExtent.height,coldExtent.width,coldExtent.height);
         CHECK(status==0 && ready,"prepare_ready");
         CHECK(coldExtent.width>0 && coldExtent.height>1000 && NSEqualSizes(coldExtent,b.measuredExtent),

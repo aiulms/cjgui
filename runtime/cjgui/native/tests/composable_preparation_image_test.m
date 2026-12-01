@@ -10,7 +10,7 @@ int main(void) { @autoreleasepool {
     // The shared text fixture deliberately omits the normal image domain.
     // Install the same real device/domain association as renderer create.
     ctx.device=ctx.view.device;
-    ctx.composableImageDomain=[[CJGuiInternalComposableImageResourceDomain alloc] initWithDevice:ctx.device];
+    ctx.composableImageDomain=CjguiImageDomainCreate(ctx.device, kCjguiSessionCapacity, gCjguiImageSceneHooks);
     NSArray *accepted = ctx.composableNodes;
     CHECK(cjgui_internal_renderer_begin_composable_preparation(token, 40, 1, 2, 1) == 0,
         "ordinary_image_uses_existing_private_candidate");

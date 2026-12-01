@@ -72,8 +72,8 @@ func ownerHandoffMatchesOriginalChoiceAndActualAdoptionFromSameCommit(): Unit {
     let original = CjguiTextSelectionTicket(2, 3, 3, 3, 5)
     let handoff = CjguiOwnerSelectionHandoff(1u64,
         CjguiSourceSelectionSnapshot(2, 4, 1, 1, documentId: "completion-owner", sessionEpoch: 9), 2)
-    handoff.target = Some(CjguiSourceSelectionSnapshot(3, 5, 2, 1,
-        documentId: "completion-owner", sessionEpoch: 9, viewGeneration: 4))
+    handoff.rememberSeal(CjguiSourceSelectionSnapshot(3, 5, 2, 1,
+        documentId: "completion-owner", sessionEpoch: 9, viewGeneration: 4), true)
     @Assert(handoff.matchesCompletion(completed, original), true)
     @Assert(handoff.matchesRequestedChoice(original, 2, 1), true)
     @Assert(handoff.matchesRequestedChoice(original, 1, 2), false)
@@ -130,7 +130,7 @@ func ownerHandoffPrivateActualASurvivesPublicCurrentExpirationForSealedB(): Unit
     let after = CjguiSourceSelectionSnapshot(4, 5, 2, 2,
         documentId: "completion-owner", sessionEpoch: 9, viewGeneration: 4)
     let requested = CjguiTextSelectionTicket(2, 4, 4, 4, 5)
-    handoff.target = Some(after)
+    handoff.rememberSeal(after, true)
     @Assert(publication.current(after, requested, 7u64, 20u64).isNone(), true)
     let kept = handoff.sourceForCandidate(after, requested, 20u64).getOrThrow()
     @Assert(kept.transferId, 6u64)
@@ -151,16 +151,16 @@ func ownerHandoffCandidateRequiresActualABeforeSealedResultAndExactDirection(): 
     let unsealed = CjguiOwnerSelectionHandoff(1u64, before, 2, sourceCompletion: Some(a))
     @Assert(unsealed.sourceForCandidate(after, requested, 20u64).isNone(), true)
     let absent = CjguiOwnerSelectionHandoff(1u64, before, 2)
-    absent.target = Some(after)
+    absent.rememberSeal(after, true)
     @Assert(absent.sourceForCandidate(after, requested, 20u64).isNone(), true)
-    unsealed.target = Some(after)
+    unsealed.rememberSeal(after, true)
     let reversed = CjguiSourceSelectionSnapshot(4, 5, 1, 2,
         documentId: "completion-owner", sessionEpoch: 9, viewGeneration: 4)
     @Assert(unsealed.sourceForCandidate(reversed, requested, 20u64).isNone(), true)
     let wrongBefore = CjguiOwnerSelectionHandoff(1u64,
         CjguiSourceSelectionSnapshot(2, 3, 2, 1, documentId: "completion-owner", sessionEpoch: 9),
         2, sourceCompletion: Some(a))
-    wrongBefore.target = Some(after)
+    wrongBefore.rememberSeal(after, true)
     @Assert(wrongBefore.sourceForCandidate(after, requested, 20u64).isNone(), true)
 }
 

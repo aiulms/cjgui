@@ -713,9 +713,9 @@ int main(void) {
         id<MTLTexture> retainedNextRow = ctx.composableNodes[0].textTileTextures[1];
         uint64_t initialSubmittedFrame = ctx.view.frameIndex;
         NSArray<id<MTLTexture>> *initialSubmission =
-            ctx.submittedTextTextures[@(initialSubmittedFrame)];
+            [ctx.submittedTextLedger texturesForFrame:initialSubmittedFrame];
         CjguiTextSubmissionCompletion *initialCompletion =
-            ctx.submittedTextCompletionFlags[@(initialSubmittedFrame)];
+            [ctx.submittedTextLedger fenceForFrame:initialSubmittedFrame];
         if (require([initialSubmission containsObject:initialTile],
             "submitted_frame_holds_exact_text_tile_generation")) return 40;
         if (require(submitLongText(session, 13, 0.25, 0.0) == CJGUI_INTERNAL_RENDERER_OK &&
@@ -749,8 +749,7 @@ int main(void) {
         (void)CjguiComposableRetainedTextTextureBytes(ctx);
         NSNumber *heldFrame = @(UINT64_MAX - 1u);
         CjguiTextSubmissionCompletion *heldFence = [[CjguiTextSubmissionCompletion alloc] init];
-        ctx.submittedTextTextures[heldFrame] = initialSubmission;
-        ctx.submittedTextCompletionFlags[heldFrame] = heldFence;
+        [ctx.submittedTextLedger recordTextures:initialSubmission fence:heldFence frame:heldFrame.unsignedLongLongValue];
         uint64_t pendingBytes = CjguiComposableRetainedTextTextureBytes(ctx);
         if (require(pendingBytes > currentAcceptedBytes &&
             pendingBytes <= CjguiComposableTextTextureByteCapacity,
@@ -758,8 +757,8 @@ int main(void) {
         heldFence.resourcesReleased = YES;
         uint64_t completedBytes = CjguiComposableRetainedTextTextureBytes(ctx);
         if (require(completedBytes < pendingBytes &&
-            !ctx.submittedTextTextures[heldFrame] &&
-            !ctx.submittedTextCompletionFlags[heldFrame],
+            ![ctx.submittedTextLedger texturesForFrame:heldFrame.unsignedLongLongValue] &&
+            ![ctx.submittedTextLedger fenceForFrame:heldFrame.unsignedLongLongValue],
             "completed_text_tile_retires_before_next_admission")) return 52;
         uint64_t translatedRaster = ctx.view.testComposableTextRasterCount;
         if (require(submitLongText(session, 15, -258.25, 0.5) == CJGUI_INTERNAL_RENDERER_OK &&
@@ -961,15 +960,15 @@ int main(void) {
                 "single_line_covered_subpoint_reuses_tile")) return 57;
         uint64_t finalFrame = ctx.view.frameIndex;
         NSNumber *finalKey = @(finalFrame);
-        CjguiTextSubmissionCompletion *finalFence = ctx.submittedTextCompletionFlags[finalKey];
+        CjguiTextSubmissionCompletion *finalFence = [ctx.submittedTextLedger fenceForFrame:finalKey.unsignedLongLongValue];
         for (NSUInteger retry = 0; retry < 1000 && !finalFence.resourcesReleased; retry++)
             usleep(1000);
         if (require(finalFence && finalFence.resourcesReleased &&
-            ctx.submittedTextTextures[finalKey] != nil,
+            [ctx.submittedTextLedger texturesForFrame:finalKey.unsignedLongLongValue] != nil,
             "actual_gpu_completion_precedes_main_queue_text_retirement")) return 53;
         (void)CjguiComposableRetainedTextTextureBytes(ctx);
-        if (require(ctx.submittedTextTextures[finalKey] == nil &&
-            ctx.submittedTextCompletionFlags[finalKey] == nil,
+        if (require([ctx.submittedTextLedger texturesForFrame:finalKey.unsignedLongLongValue] == nil &&
+            [ctx.submittedTextLedger fenceForFrame:finalKey.unsignedLongLongValue] == nil,
             "next_owner_admission_prunes_completed_gpu_generation")) return 54;
         // M2（视觉导航）系统对照：同一文字/字体/宽度/段落属性下，CJGUI
         // text_visual_neighbor 与 NSTextView moveLeft:/moveRight: 的落点逐簇

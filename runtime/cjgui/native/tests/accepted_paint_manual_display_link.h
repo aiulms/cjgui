@@ -3,7 +3,7 @@
 @interface CjguiTestManualDisplayLink : NSObject
 @property(nonatomic, strong) id target;
 @property(nonatomic, assign) SEL selector;
-@property(nonatomic, assign) BOOL paused;
+@property(nonatomic, assign, getter=isPaused) BOOL paused;
 @property(nonatomic, assign) BOOL invalidated;
 @property(nonatomic, assign) BOOL registered;
 - (void)addToRunLoop:(NSRunLoop *)loop forMode:(NSRunLoopMode)mode;

@@ -67,7 +67,7 @@ int main(void) {
         gCjguiSessions[0] = session;
         gCjguiSessionOccupied[0] = YES;
         session.composableNodes = [NSMutableArray arrayWithObject:node];
-        session.pendingInteractions = [NSMutableArray array];
+        [session.pendingInteractions removeAllObjects];
         session.composableDataTransferItems = [NSMutableArray arrayWithObject:transfer];
         CjguiInternalRendererComposableDataTransferItem rawTransfer = {0};
         rawTransfer.nodeId = rawNode.nodeId;

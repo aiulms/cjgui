@@ -171,3 +171,59 @@ class CjguiCandidateModalReturn {
             UInt64(target.semanticIncarnation), preparation]
     }
 }
+
+
+/// Owns the one focus proof reserved for an accepted reading-layout update.
+class CjguiWindowReadingLayoutFocus {
+    private var readingLayoutFocus: ?CjguiReadingLayoutFocus = None
+
+    func preserve(viewport: CjguiComposableUiScrollViewport, instanceToken: Int64,
+        nativeInputScene: CjguiComposableUiScene, focus: (Int64, Int64, Int64), ownedTextSession: ?CjguiTextSession,
+        textSessionBindingEpoch: UInt64, isWindowOpen: Bool, closeIntentPending: Bool,
+        layerFocus: CjguiWindowLayerFocus, focusRequests: CjguiWindowFocusRequests,
+        declarationVersion: () -> Int64): Unit {
+        let (focusedNodeId, focusedResourceId, focusedNodeKind) = focus
+        readingLayoutFocus = None
+        if (!isWindowOpen || closeIntentPending || viewport.ownerWindowToken() != instanceToken ||
+            layerFocus.modalLayerId() != "" || focusRequests.hasPendingSemanticFocus() || focusRequests.hasPendingScopedFocus()) { return }
+        let session = match (ownedTextSession) { case Some(value) => value; case None => return }
+        if (!session.isBound() || session.hasComposition()) { return }
+        let node = nativeInputScene.nodeForId(focusedNodeId)
+        if (node.nodeId != focusedNodeId || node.resourceId != focusedResourceId || node.nodeKind != focusedNodeKind ||
+            node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT || !node.canReceiveFocus() ||
+            !cjguiWindowViewportAncestorsInScene(nativeInputScene, node).any({parent =>
+                parent.scrollViewport.getOrThrow().viewStateIdentity() == viewport.viewStateIdentity()})) { return }
+        readingLayoutFocus = Some(CjguiReadingLayoutFocus(viewport, declarationVersion(), nativeInputScene.version,
+            textSessionBindingEpoch, node, session.freezeSelectionTicket()))
+    }
+
+    func consume(declaredVersion: Int64, instanceToken: Int64, nativeInputScene: CjguiComposableUiScene,
+        focus: (Int64, Int64, Int64), ownedTextSession: ?CjguiTextSession,
+        textSessionBindingEpoch: UInt64, layerFocus: CjguiWindowLayerFocus,
+        focusRequests: CjguiWindowFocusRequests): Bool {
+        let (focusedNodeId, focusedResourceId, focusedNodeKind) = focus
+        let intent = match (readingLayoutFocus) { case Some(value) => value; case None => return false }
+        let session = match (ownedTextSession) {
+            case Some(value) => value
+            case None => readingLayoutFocus = None; return false
+        }
+        let node = nativeInputScene.nodeForId(focusedNodeId)
+        let viewport = intent.viewport
+        if (viewport.requestGeneration() != intent.generation || textSessionBindingEpoch != intent.binding ||
+            focusedNodeId != intent.node.nodeId || focusedResourceId != intent.node.resourceId ||
+            focusedNodeKind != intent.node.nodeKind || layerFocus.modalLayerId() != "" ||
+            focusRequests.hasPendingSemanticFocus() || focusRequests.hasPendingScopedFocus() ||
+            !session.selectionTicketMatches(intent.selection)) {
+            readingLayoutFocus = None
+            return false
+        }
+        if (declaredVersion < intent.declaration || nativeInputScene.version <= intent.scene ||
+            viewport.acceptedRequestGeneration() != intent.generation) { return false }
+        readingLayoutFocus = None
+        return viewport.ownerWindowToken() == instanceToken && node.nodeId == focusedNodeId &&
+            node.identityKey == intent.node.identityKey && node.value == intent.node.value &&
+            node.inputScopeId == intent.node.inputScopeId && node.canReceiveFocus() &&
+            cjguiWindowViewportAncestorsInScene(nativeInputScene, node).any({parent =>
+                parent.scrollViewport.getOrThrow().viewStateIdentity() == viewport.viewStateIdentity()})
+    }
+}

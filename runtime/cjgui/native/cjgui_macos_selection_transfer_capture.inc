@@ -51,8 +51,7 @@ static CjguiInternalRendererStatus CjguiSelectionTransferBeginFinalizingWithPrec
         // The cell transition is the total-order point against producer and
         // owner-writer admission. This runs on main so no already-enqueued
         // AppKit selection/range intent can slip between the FIFO proof and it.
-        return CjguiSelectionTransferTransition(session, transferId,
-            CJGUI_SELECTION_TRANSFER_PENDING, CJGUI_SELECTION_TRANSFER_FINALIZING, YES);
+        return CjguiEnterSelectionTransferFinalizing(session, transferId);
     });
 }
 

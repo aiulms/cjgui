@@ -45,10 +45,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_accepted_caret_value(
         value.byte!=(uint64_t)byte || value.affinity!=affinity ||
         (semantic && (!value.hasSemantic || memcmp(value.semantic,semantic,sizeof(value.semantic)))))
         return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-    pthread_mutex_lock(&gCjguiViewportSnapshotLock);
-    CjguiViewportSnapshotEntry viewport=gCjguiViewportSnapshots[session-1];
-    pthread_mutex_unlock(&gCjguiViewportSnapshotLock);
-    if (viewport.valid && viewport.sessionGeneration==generation && viewport.value.resizeVersion!=value.resize)
+    if (CjguiStoredViewportHasDifferentResize((NSUInteger)(session - 1), generation, value.resize))
         return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
     if (atomic_load_explicit(&gCjguiCoordinateSessionGeneration[session-1],memory_order_acquire)!=generation)
         return CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED;

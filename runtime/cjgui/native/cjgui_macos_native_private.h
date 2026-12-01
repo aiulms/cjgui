@@ -7,3 +7,5 @@
 #else
 #define CJGUI_MACOS_NATIVE_PRIVATE static
 #endif
+
+enum { CjguiMacNativeSessionCapacity = 4 };

@@ -110,12 +110,13 @@ int main(void) { @autoreleasepool {
     CHECK(atomic_load(&gCjguiPreparationOwnedBytes)==0,"wide_deadline_payload_released");
 
     CjguiInternalRendererPreparationOperation tooWide=wide;
-    tooWide.count=17;tooWide.stringCount=153;
+    tooWide.count=CjguiOwnedMixedNodeCapacity+1;
+    tooWide.stringCount=tooWide.count*9;
     CjguiInternalRendererPreparationOperationResult rejected={0};
     CjguiInternalRendererStatus rejectedStatus=cjgui_internal_renderer_preparation_operation_admit(
         token,302,nowNs()+1000000000u,&tooWide,&rejected);
     CHECK(rejectedStatus!=CJGUI_INTERNAL_RENDERER_OK && atomic_load(&gCjguiPreparationOwnedBytes)==0,
-        "seventeen_nodes_rejected_without_lease");
+        "over_capacity_nodes_rejected_without_lease");
 
     // The unchanged owned-byte ceiling rejects an oversized wide request
     // before it acquires a lease or changes the preparation.

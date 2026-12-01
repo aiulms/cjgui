@@ -1,115 +1,6 @@
 // Immutable layout and resource credentials attached to text preparations.
 
-@interface CjguiPreparedTextNodeLayout : NSObject
-@property(nonatomic, strong) NSTextStorage *storage;
-@property(nonatomic, strong) NSLayoutManager *layoutManager;
-@property(nonatomic, strong) NSTextContainer *container;
-@property(nonatomic, assign) NSRect textRect;
-@property(nonatomic, assign) CjguiReadonlyTextPaintFacts readonlyTextPaintFacts;
-// Content alignment is part of the layout identity: the same text/size with a
-// different horizontal or vertical alignment is a different immutable layout.
-@property(nonatomic, assign) int64_t contentAlignX;
-@property(nonatomic, assign) int64_t contentAlignY;
-// TextKit does not supply a truncation token when the last visible paragraph
-// ends in a hard break. Shape that entire terminal paint line together, so
-// contextual fallback, kerning and fractional glyph positions remain coherent.
-// The original storage remains the full source; this is only a paint layout.
-@property(nonatomic, strong) CjguiPreparedTextNodeLayout *terminalEllipsis;
-@property(nonatomic, assign) NSPoint terminalEllipsisOrigin;
-@property(nonatomic, assign) NSRange overflowPaintGlyphs;
-@property(nonatomic, assign) NSRange terminalSourceCharacters;
-// Geometry is immutable after publication. A paint-only candidate may borrow it,
-// with scoped temporary colours restored before returning to the owner.
-@property(nonatomic, copy) NSString *metricSignature;
-@property(nonatomic, copy) NSAttributedString *paintOverlay;
-// Captured at prepare time because an empty value has no glyph to measure, and
-// asking the storage for the attribute at index 0 throws on zero length.
-@property(nonatomic, assign) CGFloat defaultLineHeight;
-@property(nonatomic, assign) CGFloat sourceScroll;
-// The lease follows the retained layout, not the scene or a borrowed pointer.
-@property(nonatomic, assign) uint64_t positionLease;
-@property(nonatomic, strong) NSMutableDictionary<NSNumber *, id> *positionLines;
-@property(nonatomic, weak) CJGuiInternalSession *diagnosticSession;
-@end
-@implementation CjguiPreparedTextNodeLayout
-@end
-static uint64_t gCjguiNextPreparedTextPositionLease = 0;
-
 @class CjguiTextRasterSourceCredential;
-
-// The background owner receives only closed immutable inputs. In particular,
-// it never sees a session, view, accepted node, or live NSTextView.
-@interface CjguiTextPreparationWorkerInput : NSObject
-@property(nonatomic,copy) NSArray *fontResourceLeases;
-@property(nonatomic,copy) NSString *styleRunsSignature;
-@property(nonatomic,copy) NSString *metricSignature;
-@property(nonatomic, assign) uint64_t sessionToken;
-@property(nonatomic, assign) uint64_t sessionGeneration;
-@property(nonatomic, assign) uint64_t preparationId;
-@property(nonatomic, assign) uint64_t baseSceneVersion;
-@property(nonatomic, assign) uint64_t projectionVersion;
-@property(nonatomic, assign) uint64_t bindingEpoch;
-@property(nonatomic, assign) int64_t nodeId;
-@property(nonatomic, assign) uint32_t nodeKind;
-@property(nonatomic, assign) CjguiInternalRendererComposableNode node;
-@property(nonatomic, assign) CjguiInternalRendererComposableGeometry geometry;
-@property(nonatomic, copy) NSString *body;
-@property(nonatomic, strong) NSFont *baseFont;
-@property(nonatomic, copy) NSDictionary *extentAttributes;
-@property(nonatomic, copy) NSAttributedString *sourceAttributedBody;
-@property(nonatomic, copy) NSArray<NSDictionary *> *sourceTemporaryAttributeRuns;
-@property(nonatomic, copy) NSArray<NSDictionary *> *sourceAttributeRuns;
-@property(nonatomic, assign) NSRect textRect;
-@property(nonatomic, assign) NSSize containerSize;
-@property(nonatomic, assign) CGFloat containerPadding;
-@property(nonatomic, assign) NSLineBreakMode containerLineBreakMode;
-@property(nonatomic, assign) NSUInteger containerMaximumNumberOfLines;
-@property(nonatomic, assign) BOOL containerHeightTracksTextView;
-@property(nonatomic, assign) BOOL sourceGraphConfigurationPresent;
-@property(nonatomic, assign) BOOL layoutAllowsNonContiguous;
-@property(nonatomic, assign) BOOL layoutUsesFontLeading;
-@property(nonatomic, assign) BOOL layoutShowsInvisibleCharacters;
-@property(nonatomic, assign) BOOL layoutShowsControlCharacters;
-@property(nonatomic, assign) CGFloat scale;
-@property(nonatomic, copy) NSString *appearanceName;
-@end
-@implementation CjguiTextPreparationWorkerInput
-@end
-
-typedef NS_ENUM(uint32_t, CjguiTextPreparationWorkerState) {
-    CjguiTextPreparationWorkerStateQueued = 0,
-    CjguiTextPreparationWorkerStateRunning = 1,
-    CjguiTextPreparationWorkerStateReady = 2,
-    CjguiTextPreparationWorkerStateFailed = 3,
-    CjguiTextPreparationWorkerStateCancelled = 4
-};
-
-@interface CjguiTextPreparationWorkerJob : NSObject
-@property(nonatomic, assign) uint64_t generation;
-@property(nonatomic, assign) uint64_t reservedBytes;
-@property(nonatomic, assign) NSUInteger slotIndex;
-@property(nonatomic, strong) CjguiTextPreparationWorkerInput *input;
-@property(nonatomic, strong) CjguiPreparedTextNodeLayout *sourceLayout;
-@property(nonatomic, strong) CjguiPreparedTextNodeLayout *painter;
-@property(nonatomic, strong) CjguiTextRasterSourceCredential *sourceCredential;
-@property(nonatomic, assign) NSRect coverage;
-@property(nonatomic, copy) NSArray<NSValue *> *tiles;
-@property(nonatomic, assign) NSSize measuredExtent;
-@property(nonatomic, assign) uint64_t plannedBytes;
-@property(nonatomic, assign) uint64_t workerStartedMicros;
-@property(nonatomic, assign) uint64_t workerCompletedMicros;
-// Diagnostic identity is copied at the actual B submission, never guessed
-// from whichever candidate happens to be current when its worker completes.
-@property(nonatomic, assign) uint64_t traceTransferId;
-@property(nonatomic, assign) uint64_t traceOwnerTurn;
-@property(nonatomic, assign) CjguiTextPreparationWorkerState state;
-@property(nonatomic, assign) BOOL workerLive;
-@property(nonatomic, assign) BOOL consumerLive;
-@property(nonatomic, assign) BOOL cancelled;
-@property(nonatomic, copy) NSString *failure;
-@end
-@implementation CjguiTextPreparationWorkerJob
-@end
 
 // A value owned by one candidate. Legacy pixel declarations are copied once;
 // source-aware consumers supply a local byte and resolve it on B's own layout.
@@ -192,12 +83,7 @@ static CjguiInternalRendererStatus CjguiCandidateCaretRect(
 @property(nonatomic, strong) CjguiPreparedTextNodeLayout *sourceLayout;
 @property(nonatomic, strong) CjguiPreparedTextNodeLayout *painter;
 @property(nonatomic, strong) id sourceCredential;
-@property(nonatomic, strong) CjguiTextPreparationWorkerJob *textLayoutJob;
-@property(nonatomic, strong) CjguiTextPreparationWorkerInput *textLayoutPendingInput;
-@property(nonatomic, assign) uint64_t textLayoutWaitTicket;
-@property(nonatomic, assign) uint64_t textLayoutPendingBytes;
-@property(nonatomic, assign) uint64_t textLayoutReservedBytes;
-@property(nonatomic, assign) uint32_t textLayoutAdmissionState;
+@property(nonatomic, strong) CjguiTextWorkReservation *textWork;
 @property(nonatomic, assign) uint64_t plannedBytes;
 @property(nonatomic, assign) uint64_t producedBytes;
 @end
@@ -207,44 +93,6 @@ static NSArray<CJGuiInternalComposableSceneNode *> *CjguiPreparationImageNodes(C
     CjguiComposablePreparation *p=session.composablePreparation;
     return p && !p.retiring && p.sessionGeneration==session.sessionGeneration ? p.nodes : nil;
 }
-
-enum {
-    CjguiTextPreparationWorkerSlotCount = 2,
-    CjguiTextPreparationWorkerWaiterCapacity = 4,
-    CjguiTextPreparationWorkerMaxUtf16Length = 32768,
-    CjguiTextPreparationWorkerMaxBytesPerJob = 16 * 1024 * 1024,
-    CjguiTextPreparationWorkerMaxReservedBytes = 32 * 1024 * 1024
-};
-static pthread_mutex_t gCjguiTextPreparationWorkerLock = PTHREAD_MUTEX_INITIALIZER;
-static __strong CjguiTextPreparationWorkerJob *gCjguiTextPreparationWorkerSlots[
-    CjguiTextPreparationWorkerSlotCount];
-typedef struct {
-    uint64_t sessionToken;
-    uint64_t sessionGeneration;
-    uint64_t preparationId;
-    uint64_t ticket;
-    uint64_t reservedBytes;
-} CjguiTextPreparationWaiter;
-static CjguiTextPreparationWaiter gCjguiTextPreparationWaiters[
-    CjguiTextPreparationWorkerWaiterCapacity];
-static NSUInteger gCjguiTextPreparationWaiterCount = 0;
-static uint64_t gCjguiTextPreparationNextTicket = 1;
-static uint64_t gCjguiTextPreparationNextGeneration = 1;
-static uint64_t gCjguiTextPreparationReservedBytes = 0;
-static dispatch_queue_t gCjguiTextPreparationQueue;
-static dispatch_once_t gCjguiTextPreparationQueueOnce;
-#ifdef CJGUI_INTERNAL_TESTING
-static pthread_cond_t gCjguiTextPreparationTestGateCondition = PTHREAD_COND_INITIALIZER;
-static BOOL gCjguiTextPreparationTestGateClosed = NO;
-static BOOL gCjguiTextPreparationTestWorkerAtGate = NO;
-static BOOL gCjguiTextPreparationTestPublicationGateClosed = NO;
-static BOOL gCjguiTextPreparationTestWorkerAtPublicationGate = NO;
-static __weak CjguiPreparedTextNodeLayout *gCjguiTextPreparationTestWeakSourceLayout;
-static __weak CjguiPreparedTextNodeLayout *gCjguiTextPreparationTestWeakPainter;
-static BOOL gCjguiTextPreparationTestDiscardedGraphsReleased = NO;
-static uint64_t gCjguiTextPreparationTestJobsStarted = 0;
-static uint64_t gCjguiTextPreparationTestJobsCompleted = 0;
-#endif
 
 // One detached, complete private TextKit graph per native window/session.
 // Its full worker estimate remains charged in the shared text-preparation
@@ -347,12 +195,8 @@ static void CjguiDiscardSelectionBSpare(CJGuiInternalSession *ctx) {
     CjguiSelectionTransferBSpare *spare = ctx.selectionBSpare;
     if (!spare || spare.inUse) return;
     ctx.selectionBSpare = nil;
-    pthread_mutex_lock(&gCjguiTextPreparationWorkerLock);
-    uint64_t charge = spare.chargedBytes;
-    if (charge <= gCjguiTextPreparationReservedBytes) gCjguiTextPreparationReservedBytes -= charge;
-    else gCjguiTextPreparationReservedBytes = 0;
+    CjguiTextWorkReleaseDetachedCharge(spare.chargedBytes);
     spare.chargedBytes = 0;
-    pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
     // Keep the detached graphs alive through the unlocked accounting update.
     (void)spare;
 }
@@ -405,74 +249,6 @@ static void CjguiDiscardIdleSelectionBSpares(void) {
     return self;
 }
 @end
-
-static id CjguiFreezeRasterAttributeValue(id value, NSUInteger depth) {
-    if (!value || depth > 24) return nil;
-    if ([value isKindOfClass:NSString.class] || [value isKindOfClass:NSNumber.class] ||
-        [value isKindOfClass:NSData.class] || [value isKindOfClass:NSNull.class] ||
-        [value isKindOfClass:NSFont.class] || [value isKindOfClass:NSColor.class] ||
-        [value isKindOfClass:NSParagraphStyle.class] || [value isKindOfClass:NSValue.class])
-        return [value copy];
-    if ([value isKindOfClass:NSArray.class]) {
-        NSMutableArray *items = [NSMutableArray arrayWithCapacity:[value count]];
-        for (id item in value) {
-            id frozen = CjguiFreezeRasterAttributeValue(item, depth + 1);
-            if (!frozen) return nil;
-            [items addObject:frozen];
-        }
-        return [items copy];
-    }
-    if ([value isKindOfClass:NSDictionary.class]) {
-        NSMutableDictionary *items = [NSMutableDictionary dictionaryWithCapacity:[value count]];
-        for (id key in value) {
-            if (![key isKindOfClass:NSString.class]) return nil;
-            id frozenKey = [key copy];
-            id frozenValue = CjguiFreezeRasterAttributeValue(value[key], depth + 1);
-            if (!frozenValue) return nil;
-            items[frozenKey] = frozenValue;
-        }
-        return [items copy];
-    }
-    // Custom attachments, delegates, mutable drawing objects and unknown
-    // platform values have no closed immutable-copy contract here.
-    return nil;
-}
-
-static NSArray<NSDictionary *> *CjguiFreezeRasterAttributeRuns(
-    NSTextStorage *storage, NSAttributedString **outAttributedBody) {
-    if (outAttributedBody) *outAttributedBody = nil;
-    if (!storage) return nil;
-    NSString *body = [storage.string copy] ?: @"";
-    NSMutableArray<NSDictionary *> *runs = [NSMutableArray array];
-    NSMutableAttributedString *frozenBody = [[NSMutableAttributedString alloc] initWithString:body];
-    // Repeated fallback runs often carry the same attribute dictionary. Share
-    // its deep copy within this synchronous capture only. The next capture
-    // must still observe changes made to the same live object in TextKit.
-    NSMapTable<NSDictionary *, NSDictionary *> *frozenDictionaries =
-        [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsStrongMemory | NSPointerFunctionsObjectPointerPersonality
-            valueOptions:NSPointerFunctionsStrongMemory capacity:0];
-    NSUInteger cursor = 0;
-    while (cursor < body.length) {
-        NSRange range = NSMakeRange(0, 0);
-        NSDictionary *attributes = [storage attributesAtIndex:cursor effectiveRange:&range] ?: @{};
-        range = NSIntersectionRange(range, NSMakeRange(0, body.length));
-        if (range.location != cursor || range.length == 0)
-            return nil;
-        NSDictionary *frozenValue = [frozenDictionaries objectForKey:attributes];
-        if (!frozenValue) {
-            frozenValue = CjguiFreezeRasterAttributeValue(attributes, 0);
-            if (![frozenValue isKindOfClass:NSDictionary.class]) return nil;
-            if (frozenDictionaries.count < 64)
-                [frozenDictionaries setObject:frozenValue forKey:attributes];
-        }
-        NSDictionary *run = @{ @"range": [NSValue valueWithRange:range], @"attributes": frozenValue };
-        [runs addObject:run];
-        [frozenBody setAttributes:frozenValue range:range];
-        cursor = NSMaxRange(range);
-    }
-    if (outAttributedBody) *outAttributedBody = [frozenBody copy];
-    return [runs copy];
-}
 
 // Count the actual closed immutable input tree without archiving or copying it
 // again on the main thread. Payload lengths and collection cardinalities are
@@ -546,25 +322,6 @@ static BOOL CjguiFrozenRasterValueBytes(id value, NSUInteger depth,
     *outBytes = bytes;
     *outContainerBytes = containerBytes;
     return YES;
-}
-
-static NSArray<NSDictionary *> *CjguiFreezeTemporaryAttributeRuns(
-    NSLayoutManager *layoutManager, NSUInteger length) {
-    if (!layoutManager) return nil;
-    NSMutableArray<NSDictionary *> *runs = [NSMutableArray array];
-    NSUInteger cursor = 0;
-    while (cursor < length) {
-        NSRange range = NSMakeRange(0, 0);
-        NSDictionary *attributes = [layoutManager temporaryAttributesAtCharacterIndex:cursor
-            effectiveRange:&range];
-        range = NSIntersectionRange(range, NSMakeRange(0, length));
-        id frozenValue = CjguiFreezeRasterAttributeValue(attributes ?: @{}, 0);
-        if (![frozenValue isKindOfClass:NSDictionary.class] || range.location != cursor || range.length == 0)
-            return nil;
-        [runs addObject:@{@"range": [NSValue valueWithRange:range], @"attributes": frozenValue}];
-        cursor = NSMaxRange(range);
-    }
-    return [runs copy];
 }
 
 // Reuse only the already immutable attributed payload. Observe the current

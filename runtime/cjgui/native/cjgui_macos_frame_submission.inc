@@ -724,8 +724,7 @@ cjgui_internal_renderer_present_clear(uint64_t session,
             dispatch_async(dispatch_get_main_queue(), ^{
                 CJGuiInternalSession *live = CjguiLookupSession(session);
                 if (!live || live.destroyed || live.sessionGeneration != submissionGeneration) return;
-                [live.submittedTextTextures removeObjectForKey:@(submittedFrameIndex)];
-                [live.submittedTextCompletionFlags removeObjectForKey:@(submittedFrameIndex)];
+                [live.submittedTextLedger removeFrame:submittedFrameIndex];
 #ifdef CJGUI_INTERNAL_TESTING
                 NSMutableArray<NSValue *> *history = live.testSubmissionTimelines;
                 for (NSUInteger index = 0; index < history.count; index++) {
@@ -820,11 +819,8 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         uint64_t commitStarted = CjguiMonotonicMicros();
  #endif
         uint64_t retentionSpan = CjguiFrameCallBegin(ctx, 376);
-        if (!ctx.submittedTextTextures) ctx.submittedTextTextures = [NSMutableDictionary dictionary];
-        if (!ctx.submittedTextCompletionFlags)
-            ctx.submittedTextCompletionFlags = [NSMutableDictionary dictionary];
-        ctx.submittedTextTextures[@(submittedFrameIndex)] = submittedTextTextures;
-        ctx.submittedTextCompletionFlags[@(submittedFrameIndex)] = textCompletion;
+        if (!ctx.submittedTextLedger) ctx.submittedTextLedger = [CjguiTextSubmissionLedger new];
+        [ctx.submittedTextLedger recordTextures:submittedTextTextures fence:textCompletion frame:submittedFrameIndex];
         if (shouldProbe) {
             // The diagnostic belongs to this submitted frame, not to the
             // synchronous owner turn. Keep at most one probe per view and

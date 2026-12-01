@@ -143,21 +143,6 @@ CjguiInternalRendererStatus cjgui_internal_renderer_set_composable_scene_geometr
     return CjguiSetComposableSceneGeometryOnMain(session, projectionVersion, nodeIndex, geometry);
 }
 
-static void CjguiPruneUnreferencedComposableTransferResources(
-    CJGuiInternalComposableImageResourceDomain *domain) {
-    if (!domain || domain.destroyed) return;
-    NSMutableSet<NSString *> *protected = CjguiComposableImageProtectedKeys(domain, YES);
-    for (NSString *key in [domain.resources.allKeys copy]) {
-        if (![key hasPrefix:@"cjgui-transfer:"] || [protected containsObject:key]) continue;
-        CJGuiInternalComposableImageResource *resource = domain.resources[key];
-        resource.texture = nil;
-        resource.encodedData = nil;
-        [domain.textureCache removeObjectForKey:key];
-        [domain.resources removeObjectForKey:key];
-    }
-    CjguiPruneComposableImageTextureCache(domain, YES);
-}
-
 CjguiInternalRendererStatus cjgui_internal_renderer_discard_composable_scene_candidate(uint64_t session) {
     if (!CjguiIsMainThread()) {
         if (!gCjguiMainThreadDispatchEnabled) return CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD;

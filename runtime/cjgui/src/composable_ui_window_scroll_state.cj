@@ -1,6 +1,7 @@
 package cjgui
 
 import std.collection.*
+import std.env.*
 import std.convert.*
 import std.time.*
 
@@ -80,6 +81,131 @@ class CjguiWindowScrollState {
     private var scrollPhysicsDeclaration: ?CjguiComposableUiScrollPhysicsPolicy = None
     private var effectiveScrollPhysics: CjguiComposableUiScrollPhysicsPolicy =
         CjguiComposableUiScrollPhysicsPolicy.PlatformDefault
+
+    private var wheelEndRefreshBasis: ?(Int64, Int64, Int64, UInt64, CjguiStaticLayoutViewportBasis) = None
+    private var wheelEndInputGate: (Int64, Int64, UInt64, Int64) = (-1, -1, 0u64, -1)
+    private let wheelEndRefreshTrace = getVariable("CJGUI_WHEEL_TAIL_TRACE") == Some("1")
+    private let wheelEndRefreshEnabled = getVariable("CJGUI_WHEEL_TAIL_CONTINUATION") != Some("0")
+    func tracesWheelEnd(): Bool { return wheelEndRefreshTrace }
+    func wheelEndContinuationEnabled(): Bool { return wheelEndRefreshEnabled }
+
+    func takeWheelEndInputGate(): (Int64, Int64, UInt64, Int64) {
+        let previous = wheelEndInputGate
+        wheelEndInputGate = (-1, -1, 0u64, -1)
+        return previous
+    }
+
+    func rememberWheelEndRefreshBasis(requests: ArrayList<CjguiWheelViewportRequest>, refreshRequestEpoch: Int64,
+        declarationVersion: () -> Int64, businessRevision: () -> Int64, textSessionBindingEpoch: UInt64): Unit {
+        let viewportId = requests[0].after.viewport.viewStateIdentity()
+        var changed = false
+        for (request in requests) {
+            if (request.after.viewport.viewStateIdentity() != viewportId) { return }
+            changed = changed || request.before.offset != request.after.offset
+        }
+        if (changed) {
+            wheelEndRefreshBasis = Some((refreshRequestEpoch, declarationVersion(),
+                businessRevision(), textSessionBindingEpoch, requests[requests.size - 1].after))
+        }
+    }
+
+    func rememberWheelEndInputGate(status: UInt32, refreshRequestEpoch: Int64,
+        sessionToken: UInt64, acceptedScene: Int64, ownerTurnBudget: ?CjguiOwnerTurnBudget,
+        traceInputLink: (String, String) -> Unit): Unit {
+        if (let Some((epoch, _, _, _, _)) <- wheelEndRefreshBasis) {
+            if (epoch != refreshRequestEpoch) { return }
+            if (let Some(budget) <- ownerTurnBudget) {
+                if (!budget.isActive()) { return }
+                wheelEndInputGate = (budget.turnIdentity(), epoch, sessionToken, acceptedScene)
+                if (wheelEndRefreshTrace) { traceInputLink("wheel_end_refresh_gate", "gate=${status} epoch=${epoch}") }
+            }
+        }
+    }
+
+    func resumeWheelEndRefresh(inputGate: (Int64, Int64, UInt64, Int64), requests: ArrayList<CjguiWheelViewportRequest>,
+        refreshRequestEpoch: Int64, declarationVersion: () -> Int64, businessRevision: () -> Int64,
+        textSessionBindingEpoch: UInt64, instanceToken: Int64, sessionToken: UInt64, acceptedScene: Int64,
+        ownerTurnBudget: ?CjguiOwnerTurnBudget, traceInputLink: (String, String) -> Unit): Unit {
+        let (epoch, declarationRevision, ownerRevision, binding, basis) = match (wheelEndRefreshBasis) {
+            case Some(value) => value
+            case None => return
+        }
+        if (epoch != refreshRequestEpoch || declarationVersion() != declarationRevision ||
+            businessRevision() != ownerRevision || textSessionBindingEpoch != binding) { return }
+        let viewport = basis.viewport
+        if (viewport.ownerWindowToken() != instanceToken || viewport.requestGeneration() != basis.generation ||
+            viewport.offset() != basis.offset || viewport.acceptedOffset() == basis.offset) { return }
+        for (request in requests) {
+            if (request.after.viewport.viewStateIdentity() != viewport.viewStateIdentity() ||
+                request.after.generation != basis.generation || request.after.offset != basis.offset) { return }
+        }
+        if (let Some(budget) <- ownerTurnBudget) {
+            if (!budget.isActive() || inputGate !=
+                (budget.turnIdentity(), epoch, sessionToken, acceptedScene)) { return }
+            wheelEndRefreshBasis = None
+            // An empty completion can wake the demand once. Any real input
+            // retains its normal FIFO turn and precedes the pending refresh.
+            let gate = internalRendererOwnerPumpClaimRefreshDemand(sessionToken, true)
+            if (gate == 0u32 || gate == 3u32) { budget.needsReadyContinuation() }
+            if (wheelEndRefreshTrace) {
+                traceInputLink("wheel_end_refresh_resume", "gate=${gate} epoch=${epoch} " +
+                    "viewport=${viewport.viewStateIdentity()} request=${basis.generation}")
+            }
+        }
+    }
+
+    func continueViewportDemand(previousBases: ArrayList<CjguiStaticLayoutViewportBasis>,
+        requests: ArrayList<CjguiWheelViewportRequest>, instanceToken: Int64): ?ArrayList<CjguiStaticLayoutViewportBasis> {
+        let nextBases = ArrayList<CjguiStaticLayoutViewportBasis>(previousBases)
+        var valid = true
+        for (request in requests) {
+            var matched = false
+            var index: Int64 = 0
+            while (index < nextBases.size) {
+                let previous = nextBases[index]
+                if (previous.viewport.viewStateIdentity() == request.before.viewport.viewStateIdentity()) {
+                    if (previous.generation != request.before.generation || previous.offset != request.before.offset) {
+                        valid = false
+                    }
+                    nextBases[index] = request.after
+                    matched = true
+                    break
+                }
+                index += 1
+            }
+            if (!matched) { valid = false }
+        }
+        for (basis in nextBases) {
+            if (basis.viewport.requestGeneration() != basis.generation || basis.viewport.offset() != basis.offset ||
+                !basis.viewport.hasStagedExtents() || basis.viewport.ownerWindowToken() != instanceToken) {
+                valid = false
+            }
+            if (getVariable("CJGUI_VIEWPORT_HANDOFF_TRACE").isSome()) {
+                println("CJGUI_VIEWPORT_HANDOFF phase=chain viewport=${basis.viewport.viewStateIdentity()} " +
+                    "generation=${basis.generation}:${basis.viewport.requestGeneration()} " +
+                    "offset=${basis.offset}:${basis.viewport.offset()} " +
+                    "staged=${basis.viewport.hasStagedExtents()} " +
+                    "owner=${basis.viewport.ownerWindowToken()}:${instanceToken} valid=${valid}")
+            }
+        }
+        return if (valid) { Some(nextBases) } else { None }
+    }
+
+    func shouldReplacePreparedWheel(request: CjguiWheelViewportRequest, keepsTransaction: () -> Bool): Bool {
+        let viewport = request.after.viewport
+        let requested = request.after.offset
+        if (requested == request.before.offset || request.after.generation != viewport.requestGeneration() ||
+            keepsTransaction() ||
+            viewport.originStagePending() || viewport.stagedOriginNavigation() || viewport.pendingOriginAnchor().isSome()) {
+            return false
+        }
+        let accepted = viewport.acceptedOffset()
+        let projected = viewport.projectedOffset()
+        if (requested < request.before.offset) {
+            return projected > accepted && projected > requested
+        }
+        return projected < accepted && projected < requested
+    }
 
     func clearWheelBindings(): Unit { acceptedWheelBindings.clear() }
     func resetWheelTrace(): Unit { wheelBindingTraceCount = 0 }
@@ -452,4 +578,121 @@ class CjguiWindowScrollState {
             case CjguiComposableUiScrollPhysicsPolicy.ExperimentalExponential => "experimental_exponential"
         }
     }
+
+    func revealAcceptedNodeIfNeeded(scene: CjguiComposableUiScene, nodeId: Int64): Bool {
+        let target = scene.nodeForId(nodeId)
+        if (target.nodeId != nodeId || target.bounds.height <= 0) {
+            return false
+        }
+        let geometry = match (scene.visualGeometryForId(nodeId)) {
+            case Some(value) => value
+            case None => return false
+        }
+        // The target is deliberately UNCLIPPED: a fully hidden field still
+        // carries the information needed to reveal it. Each clip below is
+        // mapped with its creator's accepted translation, not the target's.
+        let visualTarget = geometry.visualBounds(target.bounds)
+        let constraints = target.clipConstraints()
+        if (geometry.clipCount() != constraints.size) { return false }
+        let ancestors = cjguiWindowViewportAncestorsInScene(scene, target)
+        let clipIndices = ArrayList<Int64>()
+        let acceptedOffsets = ArrayList<Int64>()
+        let requestedOffsets = ArrayList<Int64>()
+        let maximumOffsets = ArrayList<Int64>()
+        for (container in ancestors) {
+            if (let Some(viewport) <- container.scrollViewport) {
+                var clipIndex: Int64 = 0
+                while (clipIndex < constraints.size &&
+                    constraints[clipIndex].ownerIdentity != container.identityKey) {
+                    clipIndex += 1
+                }
+                if (clipIndex >= constraints.size) { return false }
+                clipIndices.add(clipIndex)
+                acceptedOffsets.add(viewport.acceptedOffset())
+                requestedOffsets.add(viewport.offset())
+                maximumOffsets.add(viewport.maximumOffset())
+            }
+        }
+        let clips = ArrayList<CjguiComposableUiRevealClip>()
+        var clipIndex: Int64 = 0
+        while (clipIndex < constraints.size) {
+            var movingScrolls: Int64 = 0
+            for (viewportClipIndex in clipIndices) {
+                if (viewportClipIndex >= clipIndex) { movingScrolls += 1 }
+            }
+            clips.add(CjguiComposableUiRevealClip(geometry.visualClipAt(constraints, clipIndex),
+                movingScrolls - 1))
+            clipIndex += 1
+        }
+        let plan = CjguiComposableUiRevealPlanner.plan(visualTarget, clips, acceptedOffsets,
+            maximumOffsets, preferredOffsets: Some(requestedOffsets))
+        if (!plan.isReachable()) { return false }
+        var revealed = false
+        var index: Int64 = 0
+        while (index < ancestors.size) {
+            let container = ancestors[index]
+            if (let Some(viewport) <- container.scrollViewport) {
+                // A feasible plan can return the accepted offset to cancel an
+                // incompatible request that has not committed yet.
+                if (plan.offsets[index] != viewport.offset()) {
+                    // H2：显式 reveal 接管该视口的惯性活动——reveal 的目标是
+                    // 从 accepted 事实算出来的，不会被尚未接受的惯性目标带跑。
+                    viewport.stopInertialScroll()
+                    let _ = viewport.requestOffset(plan.offsets[index])
+                }
+                if (viewport.offset() != viewport.acceptedOffset()) { revealed = true }
+            }
+            index += 1
+        }
+        return revealed
+    }
+
+
+    func freezeFocusedScrollOffsets(previous: CjguiComposableUiScene,
+        next: CjguiComposableUiScene, focusedNodeId: Int64, instanceToken: Int64): ?ArrayList<(CjguiComposableUiScrollViewport, Int64)> {
+        if (focusedNodeId < 0) { return None }
+        let prior = previous.nodeForId(focusedNodeId)
+        let current = next.nodeForId(focusedNodeId)
+        if (prior.nodeId != focusedNodeId || current.nodeId != prior.nodeId ||
+            current.resourceId != prior.resourceId || current.nodeKind != prior.nodeKind) { return None }
+        let before = cjguiWindowViewportAncestorsInScene(previous, prior)
+        let after = cjguiWindowViewportAncestorsInScene(next, current)
+        if (before.size == 0 || before.size != after.size) { return None }
+        let offsets = ArrayList<(CjguiComposableUiScrollViewport, Int64)>()
+        var index: Int64 = 0
+        while (index < before.size) {
+            let old = before[index]
+            let value = after[index]
+            let oldViewport = old.scrollViewport.getOrThrow()
+            let viewport = value.scrollViewport.getOrThrow()
+            if (old.identityKey != value.identityKey || old.resourceId != value.resourceId ||
+                oldViewport.viewStateIdentity() != viewport.viewStateIdentity() ||
+                viewport.ownerWindowToken() != instanceToken || viewport.acceptedOffset() < 0) { return None }
+            offsets.add((viewport, viewport.acceptedOffset()))
+            index += 1
+        }
+        return Some(offsets)
+    }
+
+
+    func focusMovedOnlyByAcceptedScroll(prior: CjguiComposableUiLayoutNode,
+        current: CjguiComposableUiLayoutNode,
+        offsets: ?ArrayList<(CjguiComposableUiScrollViewport, Int64)>): Bool {
+        let frozen = match (offsets) { case Some(value) => value; case None => return false }
+        if (prior.bounds.x != current.bounds.x || prior.bounds.width != current.bounds.width ||
+            prior.bounds.height != current.bounds.height) { return false }
+        var delta: Int64 = 0
+        for ((viewport, before) in frozen) {
+            let after = viewport.acceptedOffset()
+            if (after < 0) { return false }
+            let step = after - before
+            if ((step > 0 && delta > Int64.Max - step) ||
+                (step < 0 && delta < Int64.Min - step)) { return false }
+            delta += step
+        }
+        if (delta == 0 || (delta > 0 && current.bounds.y > Int64.Max - delta) ||
+            (delta < 0 && current.bounds.y < Int64.Min - delta)) { return false }
+        return prior.bounds.y == current.bounds.y + delta
+    }
+
 }

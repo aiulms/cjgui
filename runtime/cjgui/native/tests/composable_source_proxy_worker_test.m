@@ -84,14 +84,14 @@ int main(void) {@autoreleasepool {
     CjguiInternalRendererStatus status=CjguiAdvanceSourceProxyPreparationUnit(ctx,p);
     uint64_t elapsed=CjguiMonotonicMicros()-started;
     NSUInteger after=p.overlay.inputProxy.layoutManager.firstUnlaidCharacterIndex;
-    CjguiTextPreparationWorkerJob *firstJob=p.workerAdmission.textLayoutJob;
+    CjguiTextPreparationWorkerJob *firstJob=p.workerAdmission.textWork.job;
     fprintf(stderr,"SOURCE_PROXY_PHASE4_GREEN main_thread=%d status=%d request_chars=1024 before=%lu after=%lu body=%lu elapsed_us=%llu\n",
         pthread_main_np()!=0,status,(unsigned long)before,(unsigned long)after,(unsigned long)body.length,
         (unsigned long long)elapsed);
     // The preserved RED log records that the old first 1024-range request
     // synchronously completed this exact paragraph on the owner.
     BOOL ownerTurnBounded=status==CJGUI_INTERNAL_RENDERER_OK && pthread_main_np()!=0 && after<body.length &&
-        p.workerAdmission.textLayoutJob!=nil;
+        p.workerAdmission.textWork.job!=nil;
     CHECK(ownerTurnBounded,"phase4_admits_worker_without_owner_full_layout");
     (void)sourceWorkerReady(ctx,p);
     if(firstJob) fprintf(stderr,"SOURCE_PROXY_WORKER_TIMING body=%lu worker_us=%llu full_source=%lu full_painter=%lu\n",
@@ -139,7 +139,7 @@ int main(void) {@autoreleasepool {
     CjguiInternalRendererStatus multiAdmission=multiPrepared
         ? CjguiAdvanceSourceProxyPreparationUnit(ctx,m):CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
     uint64_t multiAdmissionMicros=CjguiMonotonicMicros()-multiStart;
-    uint64_t multiCharge=m.workerAdmission.textLayoutJob.reservedBytes;
+    uint64_t multiCharge=m.workerAdmission.textWork.job.reservedBytes;
     BOOL multiReady=multiPrepared && multiAdmission==CJGUI_INTERNAL_RENDERER_OK && sourceWorkerReady(ctx,m);
     NSRect sourceUsed=multiReady?[m.sourceLayout.layoutManager usedRectForTextContainer:m.sourceLayout.container]:NSZeroRect;
     NSRect painterUsed=multiReady?[m.painter.layoutManager usedRectForTextContainer:m.painter.container]:NSZeroRect;
@@ -216,7 +216,7 @@ int main(void) {@autoreleasepool {
     }
     BOOL heavyWorkersWaiting=CjguiTextPreparationTestWaitForWorkerGate(3000);
     usleep(20000);
-    uint64_t heavyEach=heavySlots[0].workerAdmission.textLayoutJob.reservedBytes;
+    uint64_t heavyEach=heavySlots[0].workerAdmission.textWork.job.reservedBytes;
     uint64_t heavyReserved=gCjguiTextPreparationReservedBytes;
     CjguiSourceProxyPreparation *overPool=makePreparation(ctx,multiline);
     BOOL overPrepared=prepareThroughPhase4(ctx,overPool);

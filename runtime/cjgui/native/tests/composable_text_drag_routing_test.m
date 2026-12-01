@@ -47,7 +47,7 @@ int main(void) {
         gCjguiSessions[0] = session;
         gCjguiSessionOccupied[0] = YES;
         session.composableNodes = [NSMutableArray arrayWithObject:node];
-        session.pendingInteractions = [NSMutableArray array];
+        [session.pendingInteractions removeAllObjects];
         overlay.session = session;
         overlay.nodes = @[node];
 

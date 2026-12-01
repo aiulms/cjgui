@@ -242,7 +242,7 @@ static void TestPrivateCandidateTarget(id<MTLDevice> device, NSInteger mode) {
         fprintf(stderr,"MISSING_SOURCE_GRAPH_FACTS status=%u ready=%u preparation=%u cancelled=%u source=%u painter=%u bytes=%llu\n",
             prepareStatus,ready,(unsigned)(work!=nil),(unsigned)work.cancelled,
             (unsigned)(work.sourceLayout!=nil),(unsigned)(work.painter!=nil),
-            (unsigned long long)work.admission.textLayoutPendingBytes);
+            (unsigned long long)work.admission.textWork.pendingBytes);
     }
     CHECK(prepareStatus==CJGUI_INTERNAL_RENDERER_OK && ready,
         "candidate_real_private_B_setter_readback_and_geometry_ready");

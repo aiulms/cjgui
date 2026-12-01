@@ -273,7 +273,7 @@ int main(void) {
             token, preparationId, 0, &ready);
         uint64_t phase0ServiceMicros = CjguiMonotonicMicros() - phase0StartedMicros;
         CjguiComposablePreparation *preparation = ctx.composablePreparation;
-        CjguiTextPreparationWorkerJob *asciiJob = preparation.textLayoutJob;
+        CjguiTextPreparationWorkerJob *asciiJob = preparation.textWork.job;
         CjguiTextPreparationWorkerInput *asciiInput = asciiJob.input;
         CJGuiInternalComposableSceneNode *candidateNode = preparation.nodes.firstObject;
         uint64_t extentCalls = candidateNode.testTextExtentMeasurementCount;
@@ -295,7 +295,7 @@ int main(void) {
         status = cjgui_internal_renderer_advance_composable_preparation(token2, shortPreparationId, 0, &ready);
         CjguiComposablePreparation *shortPreparation = ctx2.composablePreparation;
         CJGuiInternalComposableSceneNode *shortNode = shortPreparation.nodes.firstObject;
-        CHECK(status == CJGUI_INTERNAL_RENDERER_OK && shortPreparation.textLayoutJob == nil &&
+        CHECK(status == CJGUI_INTERNAL_RENDERER_OK && shortPreparation.textWork.job == nil &&
             shortNode.testTextExtentMeasurementCount == 1 && shortPreparation.phase == 1,
             "short_text_stays_on_existing_synchronous_layout_path");
         (void)cjgui_internal_renderer_cancel_composable_preparation(token2, shortPreparationId);
@@ -309,7 +309,7 @@ int main(void) {
             CJGUI_INTERNAL_RENDERER_OK, "begin_real_multiline_unicode_candidate");
         ready = 0;
         status = cjgui_internal_renderer_advance_composable_preparation(token2, preparationId2, 0, &ready);
-        CjguiTextPreparationWorkerJob *multilineJob = ctx2.composablePreparation.textLayoutJob;
+        CjguiTextPreparationWorkerJob *multilineJob = ctx2.composablePreparation.textWork.job;
         CHECK(status == CJGUI_INTERNAL_RENDERER_OK && !ready &&
             ctx2.composablePreparation.nodes.firstObject.testTextExtentMeasurementCount == 0,
             "multiline_unicode_enters_worker_without_sync_extent");
@@ -337,8 +337,8 @@ int main(void) {
         ready = 0;
         status = cjgui_internal_renderer_advance_composable_preparation(token3, preparationId3, 0, &ready);
         CHECK(status == CJGUI_INTERNAL_RENDERER_OK && !ready &&
-            ctx3.composablePreparation.textLayoutWaitTicket != 0 &&
-            ctx3.composablePreparation.textLayoutJob == nil,
+            ctx3.composablePreparation.textWork.waitingTicket != 0 &&
+            ctx3.composablePreparation.textWork.job == nil,
             "full_worker_capacity_keeps_third_candidate_waiting");
 
         CjguiTextPreparationTestOpenWorkerGate();
@@ -444,7 +444,7 @@ int main(void) {
             ready = 0;
             status = cjgui_internal_renderer_advance_composable_preparation(token3, preparationId3, 0, &ready);
             if (status != CJGUI_INTERNAL_RENDERER_OK) break;
-            if (ctx3.composablePreparation.textLayoutJob != nil) { thirdStarted = YES; break; }
+            if (ctx3.composablePreparation.textWork.job != nil) { thirdStarted = YES; break; }
             struct timespec delay = {.tv_sec = 0, .tv_nsec = 1000000L}; nanosleep(&delay, NULL);
         }
         CHECK(thirdStarted, "waiting_candidate_admitted_after_real_worker_retirement");
@@ -526,10 +526,10 @@ int main(void) {
         CjguiComposablePreparation *warmPreparation = ctx4.composablePreparation;
         CJGuiInternalComposableSceneNode *warmNode = warmPreparation.nodes.firstObject;
         fprintf(stderr, "COLD_TEXT_WARM status=%d worker=%d same_layout=%d measure_calls=%llu\n",
-            status, warmPreparation.textLayoutJob != nil,
+            status, warmPreparation.textWork.job != nil,
             warmNode.preparedTextLayout == acceptedLongLayout,
             (unsigned long long)warmNode.testTextExtentMeasurementCount);
-        CHECK(status == CJGUI_INTERNAL_RENDERER_OK && warmPreparation.textLayoutJob == nil &&
+        CHECK(status == CJGUI_INTERNAL_RENDERER_OK && warmPreparation.textWork.job == nil &&
             warmNode.preparedTextLayout == acceptedLongLayout &&
             warmNode.testTextExtentMeasurementCount == acceptedMeasureCalls && warmPreparation.nodeCursor == 1,
             "accepted_long_text_reuses_layout_and_tiles_without_new_worker_or_measurement");

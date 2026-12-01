@@ -517,44 +517,9 @@ static CjguiInternalRendererStatus CjguiPrepareCandidateFrameResourcesOnMain(CJG
 // remains the only owner of the private graph; no caller pointer escapes.
 // One service wake per session slot survives cancellation without accumulating
 // one dispatch block for every retired candidate.
-// Owned declaration bytes share the existing preparation slot and main wake.
-// A valid private graph already caps declaration bytes at 2MiB and semantic
-// help at 8KiB/node. 4MiB admits that full payload plus eight PODs/metadata;
-// 16MiB globally bounds simultaneous transport without changing node limits.
-static const uint64_t kCjguiPreparationOwnedSlotBytes = 4u*1024u*1024u;
-static const uint64_t kCjguiPreparationOwnedGlobalBytes = 16u*1024u*1024u;
-enum { CjguiOwnedMixedNodeCapacity = 32, CjguiOwnedMixedStringCapacity = 9 * CjguiOwnedMixedNodeCapacity };
-static _Atomic(uint64_t) gCjguiPreparationOwnedBytes;
-static _Atomic(uint64_t) gCjguiPreparationOwnedSlotBytes[kCjguiSessionCapacity];
-static _Atomic(uint64_t) gCjguiPreparationOwnedCapacityNeed[kCjguiSessionCapacity];
-void cjgui_internal_renderer_owner_notify_work(void);
-@interface CjguiOwnedPreparationOperation : NSObject {
-@public
-    CjguiInternalRendererPreparationOperation operation;
-    uint64_t words[32]; int64_t signedWords[32];
-    uint64_t reservedBytes; NSUInteger slotIndex;
-}
-@end
-@implementation CjguiOwnedPreparationOperation
-- (void)dealloc {
-    if(operation.strings) {
-        for(uint32_t i=0;i<operation.stringCount;i++) free((void *)operation.strings[i]);
-        free((void *)operation.strings);
-    }
-    free((void *)operation.nodes); free((void *)operation.geometry);
-    free((void *)operation.commandRows);
-    if(reservedBytes) {
-        atomic_fetch_sub_explicit(&gCjguiPreparationOwnedSlotBytes[slotIndex],reservedBytes,memory_order_acq_rel);
-        atomic_fetch_sub_explicit(&gCjguiPreparationOwnedBytes,reservedBytes,memory_order_acq_rel);
-        // A capacity waiter is an actual wake subscriber, not a polling loop.
-        cjgui_internal_renderer_owner_notify_work();
-    }
-}
-@end
 static CjguiOwnedPreparationOperation *gCjguiPreparationOwnedOperations[kCjguiSessionCapacity];
 #ifdef CJGUI_INTERNAL_TESTING
 static void (*gCjguiOwnedPreparationNodeCompletedTestHook)(uint64_t,uint64_t,uint32_t,uint64_t);
-static BOOL gCjguiOwnedPreparationAllocationFailureTest;
 #endif
 
 static CjguiInternalRendererStatus CjguiSetComposableSemanticHelpOnMain(uint64_t session,
@@ -833,7 +798,7 @@ static CjguiInternalRendererStatus CjguiAdvanceComposablePreparationOnMain(uint6
         }
         // A worker admission/wait is a yield, never 256 polls in this main
         // dispatch. Likewise stop on a successful unit with no actual progress.
-        if (p.textLayoutJob || p.textLayoutWaitTicket ||
+        if (p.textWork.job || p.textWork.waitingTicket ||
             (p.nodeCursor == nodeBefore && p.phase == phaseBefore && p.tileCursor == tileBefore))
             return CJGUI_INTERNAL_RENDERER_OK;
     }
@@ -1078,7 +1043,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_prepare_composable_image_nod
     NSString *key=nil;uint32_t state=0;
     id<MTLTexture> texture=CjguiComposableImageTexture(ctx,session,resourcePath,resourceId,version,nil,&key,&state);
     node.imageTextureCacheKey=key ?: @"";
-    if (key.length) CjguiSubscribeComposableImageResource(ctx, CjguiComposableImageDomainForSession(ctx).resources[key]);
+    if (key.length) CjguiImageDomainSubscribe(CjguiComposableImageDomainForSession(ctx), CjguiImageIdentity(ctx), key);
     if (texture) {node.imageTexture=texture;node.imageTextureContentKey=key ?: @"";}
     else if (!node.imageTexture) node.imageTextureContentKey=@"";
     if (!p.declaredImages) p.declaredImages=[NSMutableIndexSet indexSet];
@@ -1229,110 +1194,6 @@ static uint32_t CjguiOwnedPreparationPhase(uint32_t kind) {
     if(kind==CJGUI_PREPARATION_OPERATION_DRAWABLE)return CJGUI_OWNER_PHASE_NATIVE_FRAME_PRESENT;
     return CJGUI_OWNER_PHASE_NATIVE_PREPARATION_NODE;
 }
-static BOOL CjguiOwnedPreparationCapacity(NSUInteger index,uint64_t bytes) {
-    uint64_t local=atomic_load_explicit(&gCjguiPreparationOwnedSlotBytes[index],memory_order_acquire);
-    uint64_t global=atomic_load_explicit(&gCjguiPreparationOwnedBytes,memory_order_acquire);
-    return bytes<=kCjguiPreparationOwnedSlotBytes && local<=kCjguiPreparationOwnedSlotBytes-bytes &&
-        bytes<=kCjguiPreparationOwnedGlobalBytes && global<=kCjguiPreparationOwnedGlobalBytes-bytes;
-}
-static BOOL CjguiOwnedPreparationReserve(NSUInteger index,uint64_t bytes) {
-    uint64_t value=atomic_load_explicit(&gCjguiPreparationOwnedSlotBytes[index],memory_order_acquire);
-    do {
-        if(bytes>kCjguiPreparationOwnedSlotBytes || value>kCjguiPreparationOwnedSlotBytes-bytes)return NO;
-    }while(!atomic_compare_exchange_weak(&gCjguiPreparationOwnedSlotBytes[index],&value,value+bytes));
-    value=atomic_load_explicit(&gCjguiPreparationOwnedBytes,memory_order_acquire);
-    do {
-        if(bytes>kCjguiPreparationOwnedGlobalBytes || value>kCjguiPreparationOwnedGlobalBytes-bytes) {
-            atomic_fetch_sub(&gCjguiPreparationOwnedSlotBytes[index],bytes);return NO;
-        }
-    }while(!atomic_compare_exchange_weak(&gCjguiPreparationOwnedBytes,&value,value+bytes));
-    return YES;
-}
-enum { CjguiPreparedMenuItemStrings = 4 };
-_Static_assert(CJGUI_PREPARATION_COMMAND_BATCH_CAPACITY * CjguiPreparedMenuItemStrings <= CjguiOwnedMixedStringCapacity,
-    "owned command strings must fit the admission scratch buffer");
-
-static CjguiInternalRendererStatus CjguiOwnedPreparationSize(
-    const CjguiInternalRendererPreparationOperation *r,uint64_t *bytes,
-    size_t lengths[CjguiOwnedMixedStringCapacity]) {
-    if(!r || r->kind<1 || r->kind>CJGUI_PREPARATION_OPERATION_COMMAND_BATCH || !bytes)
-        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    BOOL node=r->kind==CJGUI_PREPARATION_OPERATION_DECLARE || r->kind==CJGUI_PREPARATION_OPERATION_REUSE ||
-        r->kind==CJGUI_PREPARATION_OPERATION_MIXED_NODES;
-    uint32_t nodeLimit=r->kind==CJGUI_PREPARATION_OPERATION_MIXED_NODES
-        ? CjguiOwnedMixedNodeCapacity : CJGUI_PRIVATE_PREPARATION_BATCH_CAPACITY;
-    if(node && (!r->count || r->count>nodeLimit || !r->nodes || !r->geometry ||
-        r->firstIndex>UINT32_MAX-r->count || r->stringCount!=r->count*9u))
-        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    if(r->kind==CJGUI_PREPARATION_OPERATION_MIXED_NODES && r->values32 &&
-        (r->values32[0] >> r->count))return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    uint32_t expectedStrings=r->kind==CJGUI_PREPARATION_OPERATION_IMAGE?2u:
-        (r->kind==CJGUI_PREPARATION_OPERATION_COMMAND_ITEM?4u:0u);
-    BOOL commands=r->kind==CJGUI_PREPARATION_OPERATION_COMMAND_BATCH;
-    if(commands) {
-        if(!r->count || r->count>CJGUI_PREPARATION_COMMAND_BATCH_CAPACITY || !r->commandRows ||
-            r->stringCount!=r->count*CjguiPreparedMenuItemStrings || r->firstIndex>UINT32_MAX-r->count)
-            return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    } else if(!node && (r->count || r->stringCount!=expectedStrings))
-        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    if(r->stringCount && !r->strings)return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    size_t rowBytes=commands?sizeof(*r->commandRows):sizeof(*r->nodes)+sizeof(*r->geometry);
-    uint64_t total=class_getInstanceSize([CjguiOwnedPreparationOperation class])+
-        (uint64_t)r->count*rowBytes+
-        (uint64_t)r->stringCount*sizeof(char *);
-    for(uint32_t i=0;i<r->stringCount;i++) {
-        size_t limit=node && i%9u==8u ? 8192u : 2u*1024u*1024u;
-        lengths[i]=r->strings[i]?strnlen(r->strings[i],limit+1u):0;
-        if(lengths[i]>limit || total>kCjguiPreparationOwnedSlotBytes-lengths[i]-1u)
-            return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-        total+=lengths[i]+1u;
-    }
-    *bytes=total;return CJGUI_INTERNAL_RENDERER_OK;
-}
-static CjguiOwnedPreparationOperation *CjguiCopyOwnedPreparation(NSUInteger index,
-    const CjguiInternalRendererPreparationOperation *r,uint64_t bytes,
-    const size_t lengths[CjguiOwnedMixedStringCapacity]) {
-    CjguiOwnedPreparationOperation *p;
-#ifdef CJGUI_INTERNAL_TESTING
-    p=gCjguiOwnedPreparationAllocationFailureTest?nil:[CjguiOwnedPreparationOperation new];
-#else
-    p=[CjguiOwnedPreparationOperation new];
-#endif
-    if(!p) {
-        atomic_fetch_sub_explicit(&gCjguiPreparationOwnedSlotBytes[index],bytes,memory_order_acq_rel);
-        atomic_fetch_sub_explicit(&gCjguiPreparationOwnedBytes,bytes,memory_order_acq_rel);
-        cjgui_internal_renderer_owner_notify_work();
-        return nil;
-    }
-    p->reservedBytes=bytes;p->slotIndex=index;
-    p->operation.kind=r->kind;p->operation.firstIndex=r->firstIndex;p->operation.count=r->count;
-    p->operation.stringCount=r->stringCount;
-    if(r->values32)memcpy(p->words,r->values32,sizeof(p->words));
-    if(r->signedValues32)memcpy(p->signedWords,r->signedValues32,sizeof(p->signedWords));
-    p->operation.values32=p->words;p->operation.signedValues32=p->signedWords;
-    if(r->kind==CJGUI_PREPARATION_OPERATION_COMMAND_BATCH) {
-        size_t size=(size_t)r->count*sizeof(*r->commandRows);
-        void *commands=malloc(size);
-        if(!commands)return nil;
-        memcpy(commands,r->commandRows,size);
-        p->operation.commandRows=commands;
-    } else if(r->count) {
-        void *nodes=malloc((size_t)r->count*sizeof(*r->nodes));p->operation.nodes=nodes;
-        void *geometry=malloc((size_t)r->count*sizeof(*r->geometry));p->operation.geometry=geometry;
-        if(!nodes || !geometry)return nil;
-        memcpy(nodes,r->nodes,(size_t)r->count*sizeof(*r->nodes));
-        memcpy(geometry,r->geometry,(size_t)r->count*sizeof(*r->geometry));
-    }
-    if(r->stringCount) {
-        char **strings=calloc(r->stringCount,sizeof(char *));p->operation.strings=(const char *const *)strings;
-        if(!strings)return nil;
-        for(uint32_t i=0;i<r->stringCount;i++) {
-            strings[i]=malloc(lengths[i]+1u);if(!strings[i])return nil;
-            if(lengths[i])memcpy(strings[i],r->strings[i],lengths[i]);strings[i][lengths[i]]=0;
-        }
-    }
-    return p;
-}
 CjguiInternalRendererStatus cjgui_internal_renderer_preparation_operation_admit(
     uint64_t session,uint64_t preparationId,uint64_t deadlineNs,
     const CjguiInternalRendererPreparationOperation *operation,
@@ -1367,8 +1228,11 @@ CjguiInternalRendererStatus cjgui_internal_renderer_preparation_operation_admit(
         out->state=CJGUI_PREPARATION_OPERATION_COMPLETED;out->stop=CJGUI_PREPARATION_STOP_DEADLINE;
         return CJGUI_INTERNAL_RENDERER_OK;
     }
-    size_t lengths[CjguiOwnedMixedStringCapacity]={0};uint64_t bytes=0;
-    CjguiInternalRendererStatus valid=CjguiOwnedPreparationSize(operation,&bytes,lengths);
+    CjguiOwnedPreparationAdmission admission = {0};
+    __attribute__((objc_precise_lifetime)) CjguiOwnedPreparationOperation *owned =
+        CjguiCreateOwnedPreparationPacket(index, operation, &admission);
+    CjguiInternalRendererStatus valid = admission.wireStatus;
+    uint64_t bytes = admission.bytes;
     if(valid!=CJGUI_INTERNAL_RENDERER_OK) {
         CjguiTracePreparationPacket(1,session,generation,preparationId,0,operation,valid,0,deadlineNs,0);
 #ifdef CJGUI_INTERNAL_TESTING
@@ -1377,15 +1241,13 @@ CjguiInternalRendererStatus cjgui_internal_renderer_preparation_operation_admit(
 #endif
         return valid;
     }
-    if(!CjguiOwnedPreparationReserve(index,bytes)) {
-        atomic_store_explicit(&gCjguiPreparationOwnedCapacityNeed[index],bytes,memory_order_release);
+    if(admission.capacityLimited) {
         if(operation->kind==CJGUI_PREPARATION_OPERATION_DRAWABLE)
             cjgui_internal_renderer_fallback_trace(session,generation,0,preparationId,23,
                 CJGUI_PREPARATION_OPERATION_CAPACITY,0,0,0,0,0,-1,-1,0,0,UINT64_MAX,UINT64_MAX,32u);
         out->state=CJGUI_PREPARATION_OPERATION_CAPACITY;out->requiredBytes=bytes;
         return CJGUI_INTERNAL_RENDERER_OK;
     }
-    __attribute__((objc_precise_lifetime)) CjguiOwnedPreparationOperation *owned=CjguiCopyOwnedPreparation(index,operation,bytes,lengths);
     if(!owned)return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
     BOOL submit=NO;
     pthread_mutex_lock(&gCjguiPreparationAdvanceLock);
@@ -1419,7 +1281,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_preparation_operation_admit(
     slot->ticket.traceDispatch=cjgui_internal_renderer_owner_trace_dispatch_begin(session,
         slot->ticket.traceTurn,preparationId,generation,phase,0);
     gCjguiPreparationOwnedOperations[index]=owned;
-    atomic_store_explicit(&gCjguiPreparationOwnedCapacityNeed[index],0,memory_order_release);
+    CjguiClearOwnedPreparationCapacity(index);
     out->state=CJGUI_PREPARATION_OPERATION_PENDING;out->nonce=slot->ticket.nonce;
 #ifdef CJGUI_INTERNAL_TESTING
     CjguiRecordPreparationOrderTest(index,generation,preparationId,operation->kind,NO);
@@ -1489,8 +1351,7 @@ uint8_t cjgui_internal_renderer_preparation_operation_waiting(uint64_t session) 
     CjguiPreparationAdvanceSlot *slot=&gCjguiPreparationAdvanceSlots[index];
     BOOL pending=slot->ticket.state==1 || slot->retirePreparationId!=0 || slot->retireExecutingId!=0;
     pthread_mutex_unlock(&gCjguiPreparationAdvanceLock);
-    uint64_t needed=atomic_load_explicit(&gCjguiPreparationOwnedCapacityNeed[index],memory_order_acquire);
-    return pending || (needed && !CjguiOwnedPreparationCapacity(index,needed));
+    return pending || CjguiOwnedPreparationCapacityBlocked(index);
 }
 void cjgui_internal_renderer_preparation_operation_retire(uint64_t session,uint64_t preparationId) {
     if(!session || session>kCjguiSessionCapacity || !preparationId)return;
@@ -1504,7 +1365,7 @@ void cjgui_internal_renderer_preparation_operation_retire(uint64_t session,uint6
         slot->retirePreparationId=preparationId;
         slot->retireGeneration=atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire);
     }
-    atomic_store_explicit(&gCjguiPreparationOwnedCapacityNeed[index],0,memory_order_release);
+    CjguiClearOwnedPreparationCapacity(index);
     if(!slot->serviceScheduled){slot->serviceScheduled=YES;submit=YES;}
     pthread_mutex_unlock(&gCjguiPreparationAdvanceLock);
     if(submit)dispatch_async(dispatch_get_main_queue(),^{CjguiServicePreparationAdvance(index);});
@@ -1585,8 +1446,8 @@ static void CjguiServiceOwnedPreparation(NSUInteger index,CjguiPreparationAdvanc
     if(owned && stillCurrent && ctx && !ctx.destroyed && ctx.sessionGeneration==captured.generation &&
         atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire)==captured.generation) {
         uint64_t now=cjgui_internal_renderer_owner_clock_ns();
-        const CjguiInternalRendererPreparationOperation *r=&owned->operation;
-        const uint64_t *u=owned->words;const int64_t *i=owned->signedWords;
+        const CjguiInternalRendererPreparationOperation *r=owned.wire;
+        const uint64_t *u=r->values32;const int64_t *i=r->signedValues32;
         status=CJGUI_INTERNAL_RENDERER_OK;
         if(now>=captured.deadlineNs || captured.deadlineNs-now<2000000u)stop=CJGUI_PREPARATION_STOP_DEADLINE;
         else if(r->kind==CJGUI_PREPARATION_OPERATION_BEGIN) {
@@ -1665,11 +1526,11 @@ static void CjguiServiceOwnedPreparation(NSUInteger index,CjguiPreparationAdvanc
     }
     if(status!=0)stop=CJGUI_PREPARATION_STOP_FAILED;
     CjguiTracePreparationPacket(3,captured.session,captured.generation,captured.preparationId,
-        captured.nonce,&owned->operation,status,prefix,captured.deadlineNs,owned->reservedBytes);
+        captured.nonce,owned.wire,status,prefix,captured.deadlineNs,owned.byteCharge);
 #ifdef CJGUI_INTERNAL_TESTING
-    if(owned->operation.kind==CJGUI_PREPARATION_OPERATION_MIXED_NODES)
-        CjguiRecordMixedTest(index,captured.preparationId,captured.nonce,owned->operation.count,
-            2,status,prefix,captured.deadlineNs,captured.generation,owned->reservedBytes);
+    if(owned.wire->kind==CJGUI_PREPARATION_OPERATION_MIXED_NODES)
+        CjguiRecordMixedTest(index,captured.preparationId,captured.nonce,owned.wire->count,
+            2,status,prefix,captured.deadlineNs,captured.generation,owned.byteCharge);
 #endif
     cjgui_internal_renderer_owner_trace_dispatch_event(CJGUI_OWNER_TRACE_MAIN_EXIT,captured.session,
         captured.traceTurn,captured.preparationId,captured.traceDispatch,captured.generation,phase,0);
@@ -1709,7 +1570,7 @@ static void CjguiServicePreparationAdvance(NSUInteger index) {
         atomic_load_explicit(&gCjguiMenuPreparationTestHeld[index],memory_order_acquire) &&
         testSelection.candidateSceneTransfer && testSelection.transferId == testContext.selectionTransferId &&
         gCjguiPreparationOwnedOperations[index] &&
-        gCjguiPreparationOwnedOperations[index]->words[0] == testSelection.bSceneVersion) {
+        gCjguiPreparationOwnedOperations[index].wire->values32[0] == testSelection.bSceneVersion) {
         pthread_mutex_unlock(&gCjguiPreparationAdvanceLock);
         return;
     }

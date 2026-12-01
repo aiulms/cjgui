@@ -445,55 +445,30 @@ static CjguiInternalRendererStatus CjguiAdvanceSourceProxyWorkerLayout(
     CJGuiInternalSession *ctx, CjguiSourceProxyPreparation *p) {
     CjguiComposablePreparation *admission = p.workerAdmission;
     if (!ctx || !p || !admission) return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED;
-    CjguiTextPreparationWorkerJob *job = admission.textLayoutJob;
+    CjguiTextPreparationWorkerJob *job = admission.textWork.job;
     if (!job) {
-        uint64_t reservedBytes = admission.textLayoutPendingBytes;
-        CjguiTextPreparationWorkerInput *input = admission.textLayoutPendingInput;
+        uint64_t reservedBytes = admission.textWork.pendingBytes;
+        CjguiTextPreparationWorkerInput *input = admission.textWork.pendingInput;
         if (!input) input = CjguiCreateSourceProxyWorkerInput(ctx, p, &reservedBytes);
         if (!input || !reservedBytes) return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-        CjguiTextPreparationAdmission result = CjguiTextPreparationAdmissionNotAdmitted;
-        job = CjguiTextPreparationReserve(admission, reservedBytes, &result);
-        if (!job) {
-            if (result == CjguiTextPreparationAdmissionWaiting) {
-                admission.textLayoutPendingInput = input;
-                admission.textLayoutPendingBytes = reservedBytes;
-                return CJGUI_INTERNAL_RENDERER_OK;
-            }
+        CjguiTextPreparationAdmission result = CjguiStartTextPreparationWorker(admission, input, reservedBytes, 0, 0, NO);
+        if (result == CjguiTextPreparationAdmissionNotAdmitted)
             return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-        }
-        admission.textLayoutPendingInput = nil;
-        admission.textLayoutPendingBytes = 0;
-        pthread_mutex_lock(&gCjguiTextPreparationWorkerLock);
-        job.input = input;
-        job.workerLive = YES;
-        admission.textLayoutJob = job;
-        pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
-        dispatch_async(CjguiTextPreparationWorkerQueue(), ^{ CjguiRunTextPreparationWorker(job); });
         return CJGUI_INTERNAL_RENDERER_OK;
     }
 
-    CjguiTextPreparationWorkerState state;
-    CjguiTextPreparationWorkerInput *input = nil;
-    CjguiPreparedTextNodeLayout *source = nil, *painter = nil;
-    CjguiTextRasterSourceCredential *workerCredential = nil;
-    NSArray<NSValue *> *tiles = nil;
-    NSRect coverage = NSZeroRect;
-    uint64_t plannedBytes = 0;
-    NSString *failure = nil;
-    pthread_mutex_lock(&gCjguiTextPreparationWorkerLock);
-    state = job.state;
-    if (job.workerLive || state == CjguiTextPreparationWorkerStateQueued ||
-        state == CjguiTextPreparationWorkerStateRunning) {
-        pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
-        return CJGUI_INTERNAL_RENDERER_OK;
-    }
-    input = job.input; source = job.sourceLayout; painter = job.painter;
-    workerCredential = job.sourceCredential; tiles = job.tiles;
-    coverage = job.coverage; plannedBytes = job.plannedBytes; failure = job.failure;
-    pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
+    CjguiTextWorkResult result = {0};
+    if (!CjguiTextWorkReadResult(job, &result)) return CJGUI_INTERNAL_RENDERER_OK;
+    CjguiTextPreparationWorkerInput *input = result.input;
+    CjguiPreparedTextNodeLayout *source = result.source, *painter = result.painter;
+    CjguiTextRasterSourceCredential *workerCredential = result.credential;
+    NSArray<NSValue *> *tiles = result.tiles;
+    NSRect coverage = result.coverage;
+    uint64_t plannedBytes = result.plannedBytes;
+    NSString *failure = result.failure;
     if (!CjguiSourceProxyWorkerInputStillMatches(ctx, p, input))
         return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-    if (state != CjguiTextPreparationWorkerStateReady || !source || !painter ||
+    if (result.state != CjguiTextPreparationWorkerStateReady || !source || !painter ||
         source == painter || source.storage == painter.storage || source.layoutManager == painter.layoutManager ||
         source.container == painter.container || !workerCredential || !tiles.count || !plannedBytes ||
         (failure && failure.length) || source.storage != source.layoutManager.textStorage ||
@@ -531,10 +506,8 @@ static CjguiInternalRendererStatus CjguiAdvanceSourceProxyWorkerLayout(
         overlay.inputProxy = oldProxy;
         return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED;
     }
-    source.positionLease = ++gCjguiNextPreparedTextPositionLease;
-    source.diagnosticSession = ctx;
-    painter.positionLease = ++gCjguiNextPreparedTextPositionLease;
-    painter.diagnosticSession = ctx;
+    CjguiTextLayoutBindPosition(source, ctx);
+    CjguiTextLayoutBindPosition(painter, ctx);
     overlay.activeTextBaseFont = input.baseFont;
     overlay.inputProxyAssignedBaseFont = input.baseFont;
     p.sourceLayout = source;
@@ -546,13 +519,7 @@ static CjguiInternalRendererStatus CjguiAdvanceSourceProxyWorkerLayout(
     p.textures = [NSMutableArray arrayWithCapacity:tiles.count];
     p.characterCursor = 0;
     p.phase = 5;
-    pthread_mutex_lock(&gCjguiTextPreparationWorkerLock);
-    job.consumerLive = NO;
-    CjguiTextPreparationReleaseSlotLocked(job);
-    admission.textLayoutJob = nil;
-    admission.textLayoutPendingInput = nil;
-    admission.textLayoutPendingBytes = 0;
-    pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
+    CjguiTextWorkFinish(admission.textWork, NO);
     p.workerAdmission = nil;
     return CJGUI_INTERNAL_RENDERER_OK;
 }

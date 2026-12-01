@@ -17,6 +17,36 @@ text_session.cj
   installed_range_input.cj
   owner_turn_budget.cj
   composable_ui_window.cj
+  composable_ui_window_caret_input.cj
+  composable_ui_window_command_state.cj
+  composable_ui_window_commands.cj
+  composable_ui_window_context_menu.cj
+  composable_ui_window_effect_projection.cj
+  composable_ui_window_events.cj
+  composable_ui_window_file_choice.cj
+  composable_ui_window_focus.cj
+  composable_ui_window_focus_requests.cj
+  composable_ui_window_input.cj
+  composable_ui_window_installed_source.cj
+  composable_ui_window_layer_focus.cj
+  composable_ui_window_layout_preparation.cj
+  composable_ui_window_modal_return.cj
+  composable_ui_window_observation.cj
+  composable_ui_window_pointer_capture.cj
+  composable_ui_window_pointer_input.cj
+  composable_ui_window_preparation.cj
+  composable_ui_window_present_settlement.cj
+  composable_ui_window_projection_comparison.cj
+  composable_ui_window_scene_nodes.cj
+  composable_ui_window_scroll.cj
+  composable_ui_window_scroll_state.cj
+  composable_ui_window_selection_restore_state.cj
+  composable_ui_window_selection_transfer.cj
+  composable_ui_window_transfer.cj
+  composable_ui_window_transfer_ledger.cj
+  composable_ui_window_turn.cj
+  composable_ui_window_view_state.cj
+  composable_ui_window_visual_input_queue.cj
   mac_text_pointer_capture.cj
   mac_slider_pointer_capture.cj
   mac_activation_prefix.cj
@@ -142,13 +172,25 @@ cjgui_macos_renderer_inputs() {
       cjgui_macos_owner_trace.m
       cjgui_macos_vector_geometry.m
       cjgui_macos_text_style_wire.m
+      cjgui_macos_text_tiles.m
+      cjgui_macos_textkit_layout.m
+      cjgui_macos_text_work.m
+      cjgui_macos_preparation_packet.m
       cjgui_macos_window_placement.m
       cjgui_macos_pasteboard.m
       cjgui_macos_selection_geometry.m
       cjgui_macos_system_menu.m
       cjgui_macos_text_input_transactions.m
       cjgui_macos_image_transfer_codec.m
+      cjgui_macos_image_domain.m
       cjgui_macos_frame_cadence.m
+      cjgui_macos_session_snapshots.m
+      cjgui_macos_frame_pipelines.m
+      cjgui_macos_interaction_queue.m
+      cjgui_macos_selection_transfer_ledger.m
+      cjgui_macos_drawable_owner.m
+      cjgui_macos_input_observations.m
+      cjgui_macos_file_transfer.m
       cjgui_macos_metal_view.m
       cjgui_macos_accessibility_state.m
       cjgui_native_bridge_tokens.m
@@ -160,13 +202,25 @@ cjgui_macos_renderer_inputs() {
       cjgui_macos_owner_trace.h
       cjgui_macos_vector_geometry.h
       cjgui_macos_text_style_wire.h
+      cjgui_macos_text_tiles.h
+      cjgui_macos_textkit_layout.h
+      cjgui_macos_text_work.h
+      cjgui_macos_preparation_packet.h
       cjgui_macos_window_placement.h
       cjgui_macos_pasteboard.h
       cjgui_macos_selection_geometry.h
       cjgui_macos_system_menu.h
       cjgui_macos_text_input_transactions.h
       cjgui_macos_image_transfer_codec.h
+      cjgui_macos_image_domain.h
       cjgui_macos_frame_cadence.h
+      cjgui_macos_session_snapshots.h
+      cjgui_macos_frame_pipelines.h
+      cjgui_macos_interaction_queue.h
+      cjgui_macos_selection_transfer_ledger.h
+      cjgui_macos_drawable_owner.h
+      cjgui_macos_input_observations.h
+      cjgui_macos_file_transfer.h
       cjgui_macos_metal_view.h
       cjgui_macos_accessibility_state.h
       cjgui_macos_bridge_private.h

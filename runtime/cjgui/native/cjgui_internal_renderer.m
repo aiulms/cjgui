@@ -10,9 +10,17 @@
 #import "cjgui_internal_renderer.h"
 #import "cjgui_async_multiline_measure.h"
 #import "cjgui_macos_native_private.h"
-
+#import "cjgui_macos_image_domain.h"
+#import "cjgui_macos_text_tiles.h"
+#import "cjgui_macos_textkit_layout.h"
+#import "cjgui_macos_text_work.h"
 #define CJGUI_FONT_RESOURCE_IMPLEMENTATION 1
 #import "cjgui_composable_font_snapshot.h"
+
+#ifndef CJGUI_MACOS_SEPARATE_NATIVE_MODULES
+#import "cjgui_macos_text_tiles.m"
+#import "cjgui_macos_textkit_layout.m"
+#endif
 
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
@@ -72,6 +80,13 @@ static uint64_t CjguiDragEdgeScrollPeriodMicros(void) {
 #import "cjgui_macos_text_input_transactions.h"
 #import "cjgui_macos_image_transfer_codec.h"
 #import "cjgui_macos_frame_cadence.h"
+#import "cjgui_macos_session_snapshots.h"
+#import "cjgui_macos_frame_pipelines.h"
+#import "cjgui_macos_interaction_queue.h"
+#import "cjgui_macos_selection_transfer_ledger.h"
+#import "cjgui_macos_drawable_owner.h"
+#import "cjgui_macos_input_observations.h"
+#import "cjgui_macos_file_transfer.h"
 
 #ifndef CJGUI_MACOS_SEPARATE_NATIVE_MODULES
 #import "cjgui_macos_vector_geometry.m"
@@ -83,16 +98,18 @@ static uint64_t CjguiDragEdgeScrollPeriodMicros(void) {
 #import "cjgui_macos_text_input_transactions.m"
 #import "cjgui_macos_image_transfer_codec.m"
 #import "cjgui_macos_frame_cadence.m"
+#import "cjgui_macos_session_snapshots.m"
+#import "cjgui_macos_frame_pipelines.m"
+#import "cjgui_macos_interaction_queue.m"
+#import "cjgui_macos_selection_transfer_ledger.m"
+#import "cjgui_macos_drawable_owner.m"
+#import "cjgui_macos_input_observations.m"
+#import "cjgui_macos_file_transfer.m"
 #endif
 
 // ---- helpers reused by both runtime probe and smoke shim ----
 
-// The application-level scheduler supports one, two and four windows in the
-// same process. This remains a fixed native capacity so create failure is
-// deterministic and no AppKit/Metal session table can grow without bound.
-static const NSUInteger kCjguiSessionCapacity = 4;
 static const NSTimeInterval kCjguiPumpTimeoutMaxSeconds = 0.016; // 16 ms bound
-static BOOL CjguiIsMainThread(void);
 @class CJGuiInternalSession;
 CJGUI_MACOS_NATIVE_PRIVATE void CjguiBumpCoordinateLifetimeForIdentity(uint64_t sessionToken,uint64_t sessionGeneration);
 static void CjguiBumpCoordinateLifetimeForSession(CJGuiInternalSession *session);
@@ -170,17 +187,6 @@ static uint64_t CjguiDiagnosticMonotonicNanoseconds(void) {
 
 
 @class CJGuiInternalComposableSceneNode;
-
-// A Metal completion may arrive while a synchronous owner turn is still
-// building later scenes. The callback releases its exact captured resources
-// off-thread, then publishes this one-way flag; the owner prunes its own
-// dictionary before charging the next candidate. No mutable session table is
-// touched from the Metal callback.
-@interface CjguiTextSubmissionCompletion : NSObject
-@property(atomic, assign) BOOL resourcesReleased;
-@end
-@implementation CjguiTextSubmissionCompletion
-@end
 
 enum { CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY = 4 };
 // Apple documents a 4 KiB upper bound for setVertexBytes. This renderer uses
@@ -419,13 +425,11 @@ __attribute__((unused)) static void CjguiDropTextCpuScratch(CJGuiInternalMetalVi
 - (void)cancelMarkedText;
 @end
 @class CJGuiInternalSession;
-@class CJGuiInternalComposableImageResource;
 @class CJGuiInternalComposableImageResourceDomain;
 @class CjguiPreparedTextNodeLayout;
 static CJGuiInternalSession *CjguiLookupSession(uint64_t token);
 static BOOL CjguiWindowReduceTransparency(CJGuiInternalSession *session);
 
-static const NSUInteger kCjguiPendingInteractionCapacity = 64;
 // Includes bounded document-id storage and both native/managed receipt metadata.
 static const uint64_t kCjguiOwnerCommandMetadataBytes = 16384;
 @class CJGuiInternalQueuedInteraction;
@@ -474,7 +478,6 @@ static CJGuiInternalQueuedInteraction *CjguiEnqueueCompositionPhase(CJGuiInterna
                                          int64_t markedStart, int64_t markedLength,
                                          uint64_t compositionId, uint64_t bindingEpoch);
 static void CjguiRebuildComposableCommandMenuForKeyWindow(void);
-static BOOL CjguiIsMainThread(void);
 static CJGuiInternalSession *CjguiComposableCommandMenuKeySession(void);
 static BOOL CjguiComposableActiveScopeDeclaresShortcut(CJGuiInternalSession *session, NSString *shortcut);
 static NSString *CjguiComposableShortcutForEvent(NSEvent *event);
@@ -794,163 +797,6 @@ static BOOL CjguiBuildAcceptedTextSelectionGeometry(CJGuiInternalSession *ctx,
 @property(nonatomic, assign) BOOL recoveryFailed;
 @end
 @implementation CjguiSelectionTransferCapsule
-@end
-
-@class CjguiOriginalCommandKey;
-@interface CJGuiInternalQueuedInteraction : NSObject
-@property(nonatomic, assign) CjguiInternalCommandSource commandSource;
-@property(nonatomic, assign) uint64_t originalHistoryDeclarationToken;
-@property(nonatomic, assign) uint64_t commandFocusScope;
-@property(nonatomic, assign) BOOL commandSourceWasKeyWindow;
-@property(nonatomic, strong) CjguiCaretInputSnapshot *commandCaretSource;
-@property(nonatomic, strong) CjguiCommandTextContext *commandTextContext;
-@property(nonatomic, assign) CjguiInternalActivationPrefix activationPrefix;
-@property(nonatomic, assign) uint64_t physicalProducerNonce;
-@property(nonatomic, assign) CjguiInternalInputTrace inputTrace;
-@property(nonatomic, assign) uint32_t kind;
-@property(nonatomic, assign) uint32_t recordIndex;
-@property(nonatomic, assign) uint32_t selectionStart;
-@property(nonatomic, assign) uint32_t selectionEnd;
-@property(nonatomic, assign) uint64_t nodeId;
-@property(nonatomic, assign) uint64_t projectionVersion;
-@property(nonatomic, assign) int64_t resourceId;
-@property(nonatomic, assign) uint32_t nodeKind;
-@property(nonatomic, assign) int64_t pointerX;
-@property(nonatomic, assign) int64_t pointerY;
-// Pointer coordinate lifetime frozen at the exact private FIFO enqueue. These
-// values are sideband provenance, never part of the public Event POD.
-@property(nonatomic, assign) uint64_t coordinateSessionGeneration;
-@property(nonatomic, assign) uint64_t coordinateEpoch;
-// Private legacy pointer FIFO coverage. bindingEpoch reuses the actual overlay
-// gesture epoch; the sequence range records only accepted pointer enqueues.
-@property(nonatomic, assign) uint64_t pointerStreamSessionGeneration;
-@property(nonatomic, assign) uint64_t pointerStreamBindingEpoch;
-@property(nonatomic, assign) uint64_t pointerStreamFirstSequence;
-@property(nonatomic, assign) uint64_t pointerStreamLastSequence;
-@property(nonatomic, assign) uint64_t pointerStreamPreviousSequence;
-@property(nonatomic, assign) uint32_t pointerStreamPhase;
-// Native physical Up/Down input chain. Assigned only by the real keyDown
-// producer after the exact NAVIGATE interaction entered the bounded FIFO.
-@property(nonatomic, assign) uint64_t inputSessionGeneration;
-@property(nonatomic, assign) uint64_t inputSequence;
-@property(nonatomic, assign) uint64_t inputPreviousSequence;
-@property(nonatomic, strong) CjguiCaretInputBranch *caretInputBranch;
-@property(nonatomic, strong) CjguiAfterCaretTextInput *afterCaretTextInput;
-@property(nonatomic, strong) CjguiOriginalCommandKey *originalCommandKey;
-@property(nonatomic, strong) id inputProductionInvocation;
-@property(nonatomic, strong) CjguiSourceCompositionCommit *sourceCompositionCommit;
-@property(nonatomic, strong) CjguiOwnerSelectionHandoff *ownerHandoff;
-@property(nonatomic, strong) CjguiCaretInputSnapshot *caretInputOrigin;
-@property(nonatomic, strong) CjguiCaretInputSnapshot *residentCaretSource;
-@property(nonatomic, strong) CjguiCaretInputSnapshot *residentProjectionResult;
-// Immutable owner edit result bound to this physical relative command.
-@property(nonatomic, assign) uint64_t originalOwnerHandoffIdentity;
-@property(nonatomic, assign) uint64_t ownerCommandReservedBytes;
-@property(nonatomic, strong) CjguiCaretInputSnapshot *ownerCommandAdmissionSource;
-@property(nonatomic, assign) BOOL caretEditApplied;
-@property(nonatomic, assign) int64_t caretEditBeforeVersion;
-@property(nonatomic, assign) int64_t caretEditAfterVersion;
-// Frozen only by this command's real committed transfer. It bridges installed
-// B to the common owner ACK; neither prefix result nor sequence settles early.
-@property(nonatomic, strong) CjguiCaretInputSnapshot *caretInstalledResult;
-@property(nonatomic, assign) uint64_t caretInputOriginalSceneVersion;
-@property(nonatomic, assign) uint64_t caretInputOriginalNodeId;
-@property(nonatomic, assign) int64_t caretInputOriginalResourceId;
-@property(nonatomic, assign) uint32_t caretInputOriginalNodeKind;
-@property(nonatomic, assign) BOOL hasPrecisePointer;
-@property(nonatomic, assign) double precisePointerX;
-@property(nonatomic, assign) double precisePointerY;
-@property(nonatomic, assign) double pointerTranslateX;
-@property(nonatomic, assign) double pointerTranslateY;
-@property(nonatomic, assign) int64_t modifierFlags;
-@property(nonatomic, copy) NSString *formText;
-@property(nonatomic, copy) NSData *dataTransferBytes;
-@property(nonatomic, copy) NSString *dataTransferFormat;
-@property(nonatomic, copy) NSString *dataTransferSourceKind;
-@property(nonatomic, copy) NSString *dataTransferSourceIdentity;
-@property(nonatomic, assign) int64_t dataTransferSourceId;
-@property(nonatomic, assign) uint64_t dataTransferEventId;
-@property(nonatomic, strong) CJGuiInternalTransferDeliveryIdentity *transferDeliveryIdentity;
-@property(nonatomic, assign) int64_t expectedOwnerVersion;
-// Kind-52 composition record. Zero/-1 for every other kind so a consumer that
-// does not know this kind still reads a valid interaction.
-@property(nonatomic, assign) uint32_t compositionPhase;
-@property(nonatomic, assign) int64_t replacementStart16;
-@property(nonatomic, assign) int64_t replacementLength16;
-@property(nonatomic, assign) int64_t markedStart16;
-@property(nonatomic, assign) int64_t markedLength16;
-@property(nonatomic, assign) uint64_t compositionId;
-@property(nonatomic, assign) uint64_t bindingEpoch;
-@property(nonatomic, strong) CjguiInstalledRangeIntentState *installedRangeIntent;
-@property(nonatomic, assign) BOOL installedRangeOwnedInvalid;
-@property(nonatomic, assign) BOOL installedSourcePointerSelection;
-@property(nonatomic, assign) uint64_t installedRangeNonce;
-- (instancetype)initWithKind:(uint32_t)kind recordIndex:(uint32_t)recordIndex
-              selectionStart:(uint32_t)selectionStart selectionEnd:(uint32_t)selectionEnd
-                    formText:(NSString *)formText nodeId:(uint64_t)nodeId
-           projectionVersion:(uint64_t)projectionVersion resourceId:(int64_t)resourceId
-                     nodeKind:(uint32_t)nodeKind;
-@end
-
-@implementation CJGuiInternalQueuedInteraction
-
-- (instancetype)initWithKind:(uint32_t)kind recordIndex:(uint32_t)recordIndex
-              selectionStart:(uint32_t)selectionStart selectionEnd:(uint32_t)selectionEnd
-                    formText:(NSString *)formText nodeId:(uint64_t)nodeId
-           projectionVersion:(uint64_t)projectionVersion resourceId:(int64_t)resourceId
-                     nodeKind:(uint32_t)nodeKind {
-    self = [super init];
-    if (!self) return nil;
-    self.kind = kind;
-    self.recordIndex = recordIndex;
-    self.selectionStart = selectionStart;
-    self.selectionEnd = selectionEnd;
-    self.nodeId = nodeId;
-    self.projectionVersion = projectionVersion;
-    self.resourceId = resourceId;
-    self.nodeKind = nodeKind;
-    self.pointerX = 0;
-    self.pointerY = 0;
-    self.coordinateSessionGeneration = 0;
-    self.coordinateEpoch = 0;
-    self.formText = [formText copy] ?: @"";
-    self.dataTransferFormat = @"";
-    self.dataTransferSourceKind = @"";
-    self.dataTransferSourceIdentity = @"";
-    self.dataTransferSourceId = -1;
-    self.compositionPhase = 0;
-    self.replacementStart16 = -1;
-    self.replacementLength16 = 0;
-    self.markedStart16 = -1;
-    self.markedLength16 = 0;
-    self.compositionId = 0;
-    self.bindingEpoch = 0;
-    self.expectedOwnerVersion = -1;
-    return self;
-}
-
-@end
-
-@interface CJGuiInternalFileTransferOperation : NSObject
-@property(nonatomic, strong) NSURL *url;
-@property(nonatomic, copy) NSArray<NSURL *> *imageURLs;
-@property(nonatomic, copy) NSData *clipboardImage;
-@property(nonatomic, copy) NSString *transferFormat;
-@property(nonatomic, assign) uint32_t dropTextOffset16;
-@property(nonatomic, assign) uint64_t sessionToken;
-@property(nonatomic, assign) uint64_t sessionGeneration;
-@property(nonatomic, assign) uint64_t eventId;
-@property(nonatomic, strong) CJGuiInternalTransferDeliveryIdentity *deliveryIdentity;
-@property(nonatomic, assign) uint32_t eventKind;
-@property(nonatomic, assign) CjguiInternalRendererComposableDataTransferItem target;
-@property(atomic, assign) BOOL cancelled;
-#ifdef CJGUI_INTERNAL_TESTING
-@property(nonatomic, strong) dispatch_semaphore_t testReadGate;
-@property(nonatomic, strong) dispatch_semaphore_t testReadEntered;
-@property(nonatomic, assign) BOOL testPauseAfterFirstRead;
-#endif
-@end
-@implementation CJGuiInternalFileTransferOperation
 @end
 
 // A retained item is a native coordination record, never application state:
@@ -1486,7 +1332,10 @@ typedef NS_ENUM(uint8_t,CjguiOriginalKeyDependency) {
 // live sessions; no process-global application-data dictionary is created.
 static CJGuiInternalSession *gCjguiSessions[4];
 static BOOL gCjguiSessionOccupied[4];
-static _Atomic(uint64_t) gCjguiCoordinateSessionGeneration[4];
+static _Atomic(uint64_t) gCjguiCoordinateSessionGeneration[kCjguiSessionCapacity];
+CJGUI_MACOS_NATIVE_PRIVATE uint64_t CjguiReadLiveSessionGeneration(NSUInteger index) {
+    return atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index], memory_order_acquire);
+}
 // Diagnostic-only, one bounded stream per actual session generation/handoff.
 // The mutex covers a single write so owner/main lines cannot interleave.
 typedef struct { uint64_t generation, handoff, count; } CjguiFallbackTraceBudget;
@@ -1585,54 +1434,6 @@ static void CjguiClearFormTextSnapshot(NSUInteger index) {
     gCjguiFormTextSnapshotGenerations[index] = 0;
     pthread_mutex_unlock(&gCjguiFormTextSnapshotLock);
 }
-static _Atomic(uint64_t) gCjguiCoordinateEpoch[4];
-static _Atomic(uint64_t) gCjguiMainPumpedPointerSessionGeneration[4];
-static _Atomic(uint64_t) gCjguiMainPumpedPointerCoordinateEpoch[4];
-static _Atomic(uint64_t) gCjguiOwnerConsumedPointerSessionGeneration[4];
-static _Atomic(uint64_t) gCjguiOwnerConsumedPointerCoordinateEpoch[4];
-// Selection transfer has one fixed atomic decision cell per native session.
-// The small slot lock protects only its scalar tag/reference metadata; the
-// decision itself remains one acquire/release word shared with input admission.
-enum { kCjguiSelectionTransferCancelBit = 1u << 8 };
-typedef struct CjguiSelectionTransferCell {
-    atomic_flag metadataLock;
-    uint64_t sessionGeneration;
-    uint64_t transferId;
-    _Atomic(uint64_t) decision;
-    uint32_t references;
-    BOOL terminalCreateRefusalRecorded;
-    BOOL installedProof; // Set only by exact main-thread B readback, before the terminal CAS.
-    BOOL restoredProof; // Exact A readback, required before reopening input after installation.
-    CjguiInternalSelectionTransferReceipt candidateSceneReceipt; // Immutable actual terminal; no AppKit read on ACK.
-} CjguiSelectionTransferCell;
-static CjguiSelectionTransferCell gCjguiSelectionTransferCells[4] = {
-    {.metadataLock = ATOMIC_FLAG_INIT}, {.metadataLock = ATOMIC_FLAG_INIT},
-    {.metadataLock = ATOMIC_FLAG_INIT}, {.metadataLock = ATOMIC_FLAG_INIT},
-};
-static _Atomic(uint64_t) gCjguiNextSelectionTransferId = 1;
-typedef struct CjguiOwnerConsumedPointerGeometrySnapshot {
-    uint64_t sessionGeneration;
-    uint64_t ownerThreadId;
-    CjguiInternalRendererPointerEventGeometry geometry;
-} CjguiOwnerConsumedPointerGeometrySnapshot;
-static CjguiOwnerConsumedPointerGeometrySnapshot gCjguiOwnerConsumedPointerGeometry[4];
-static pthread_mutex_t gCjguiOwnerConsumedPointerGeometryLock = PTHREAD_MUTEX_INITIALIZER;
-typedef struct CjguiWindowBackgroundSnapshotEntry {
-    uint64_t sessionGeneration;
-    BOOL valid;
-    CjguiInternalRendererWindowBackgroundSnapshot value;
-} CjguiWindowBackgroundSnapshotEntry;
-static CjguiWindowBackgroundSnapshotEntry gCjguiWindowBackgroundSnapshots[4];
-static pthread_mutex_t gCjguiWindowBackgroundSnapshotLock = PTHREAD_MUTEX_INITIALIZER;
-typedef struct CjguiViewportSnapshotEntry {
-    uint64_t sessionGeneration;
-    BOOL valid;
-    CjguiInternalRendererViewport value;
-    BOOL systemWindowValid;
-    uint64_t systemWindowWords[11];
-} CjguiViewportSnapshotEntry;
-static CjguiViewportSnapshotEntry gCjguiViewportSnapshots[4];
-static pthread_mutex_t gCjguiViewportSnapshotLock = PTHREAD_MUTEX_INITIALIZER;
 // Accepted main-thread publication. No pointer, TextKit object, or session
 // lookup is reachable from the read side. Four generation-protected slots.
 typedef struct {
@@ -1652,17 +1453,6 @@ static void CjguiInvalidateAcceptedCaretValue(uint64_t session) {
     pthread_mutex_unlock(&gCjguiAcceptedCaretValueLock);
 }
 
-// Main publishes copied scalars; readers never inspect AppKit objects or
-// borrow a session pointer. Slots are reused only under a generation check.
-typedef struct CjguiDiagnosticScalarSnapshotEntry {
-    uint64_t sessionGeneration;
-    BOOL valid;
-    CjguiInternalRendererComposableDisplayProgress progress;
-    CjguiInternalRendererDiagnosticWorkload workload;
-    CjguiInternalRendererDiagnosticTiming timing;
-} CjguiDiagnosticScalarSnapshotEntry;
-static CjguiDiagnosticScalarSnapshotEntry gCjguiDiagnosticScalarSnapshots[4];
-static pthread_mutex_t gCjguiDiagnosticScalarSnapshotLock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct CjguiWorkloadAttemptCountsEntry {
     BOOL valid;
     CjguiInternalRendererWorkloadAttemptCounts counts;
@@ -1714,193 +1504,59 @@ CjguiInternalRendererStatus cjgui_internal_renderer_workload_attempt_counts(uint
     *outCounts = entry.counts;
     return CJGUI_INTERNAL_RENDERER_OK;
 }
-typedef struct CjguiConsumedActivationPrefix {
-    uint64_t ownerThreadId;
-    CjguiInternalActivationPrefix value;
-} CjguiConsumedActivationPrefix;
-static CjguiConsumedActivationPrefix gCjguiConsumedActivationPrefixes[4];
-typedef struct CjguiPointerStreamSnapshot {
-    _Atomic(uint64_t) version;
-    _Atomic(uint64_t) sessionGeneration;
-    _Atomic(uint64_t) bindingEpoch;
-    _Atomic(uint64_t) firstSequence;
-    _Atomic(uint64_t) lastSequence;
-    _Atomic(uint64_t) previousSequence;
-    _Atomic(uint32_t) phase;
-} CjguiPointerStreamSnapshot;
-static CjguiPointerStreamSnapshot gCjguiMainPumpedPointerStreams[4];
-static CjguiPointerStreamSnapshot gCjguiOwnerConsumedPointerStreams[4];
-// At most the bounded event FIFO plus its in-flight owner ticket can pin old
-// accepted frames. This stores receipts only; the existing FIFO owns events.
-enum { kCjguiPointerBeginOriginCapacity = 66 };
-typedef struct CjguiPointerBeginOriginSlot {
-    uint64_t generation;
-    uint64_t latestGestureEpoch;
-    uint64_t publishedSource;
-    uint64_t publishedScene;
-    CjguiInternalRendererPointerBeginOrigin entries[kCjguiPointerBeginOriginCapacity];
-} CjguiPointerBeginOriginSlot;
-static CjguiPointerBeginOriginSlot gCjguiPointerBeginOrigins[4];
-static pthread_mutex_t gCjguiPointerBeginOriginsLock = PTHREAD_MUTEX_INITIALIZER;
-static void CjguiClearPointerBeginOriginsForSlot(NSUInteger index) {
-    if (index >= kCjguiSessionCapacity) return;
-    pthread_mutex_lock(&gCjguiPointerBeginOriginsLock);
-    memset(&gCjguiPointerBeginOrigins[index], 0, sizeof(gCjguiPointerBeginOrigins[index]));
-    pthread_mutex_unlock(&gCjguiPointerBeginOriginsLock);
-}
-
-static BOOL CjguiRetainPointerBeginOrigin(uint64_t session,
-    CjguiInternalRendererPointerBeginOrigin origin) {
-    if (!session || session > kCjguiSessionCapacity || !origin.sessionGeneration ||
-        !origin.coordinateEpoch || !origin.gestureEpoch || !origin.sceneVersion || !origin.nodeId)
-        return NO;
-    NSUInteger index = (NSUInteger)(session - 1);
-    pthread_mutex_lock(&gCjguiPointerBeginOriginsLock);
-    CjguiPointerBeginOriginSlot *slot = &gCjguiPointerBeginOrigins[index];
-    uint64_t live = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index], memory_order_acquire);
-    if (slot->generation != live) {
-        memset(slot, 0, sizeof(*slot)); slot->generation = live;
-    }
-    BOOL retained = NO;
-    if (live == origin.sessionGeneration && origin.gestureEpoch > slot->latestGestureEpoch) {
-        // AppKit can admit input after the native scene swap and before the
-        // owner publishes its immutable source basis for that exact scene.
-        // The preceding scene's publication cannot certify these coordinates.
-        origin.sourcePublication = origin.sceneVersion == slot->publishedScene ? slot->publishedSource : 0;
-        for (NSUInteger i = 0; i < kCjguiPointerBeginOriginCapacity; ++i) {
-            if (slot->entries[i].gestureEpoch) continue;
-            slot->entries[i] = origin;
-            slot->latestGestureEpoch = origin.gestureEpoch;
-            retained = YES; break;
-        }
-    }
-    pthread_mutex_unlock(&gCjguiPointerBeginOriginsLock);
-    return retained;
-}
-CjguiInternalRendererStatus cjgui_internal_renderer_publish_pointer_begin_source(uint64_t session,
-    uint64_t generation, uint64_t publication, uint64_t sceneVersion) {
-    if (!session || session > kCjguiSessionCapacity || !generation || !publication || !sceneVersion)
-        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    NSUInteger index = (NSUInteger)(session - 1);
-    pthread_mutex_lock(&gCjguiPointerBeginOriginsLock);
-    CjguiPointerBeginOriginSlot *slot = &gCjguiPointerBeginOrigins[index];
-    uint64_t live = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index], memory_order_acquire);
-    CjguiInternalRendererStatus status = CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-    if (live == generation) {
-        if (slot->generation != live) {
-            memset(slot, 0, sizeof(*slot)); slot->generation = live;
-        }
-        if (publication > slot->publishedSource && sceneVersion >= slot->publishedScene) {
-            slot->publishedSource = publication;
-            slot->publishedScene = sceneVersion;
-            for (NSUInteger i = 0; i < kCjguiPointerBeginOriginCapacity; ++i) {
-                CjguiInternalRendererPointerBeginOrigin *origin = &slot->entries[i];
-                if (origin->gestureEpoch && !origin->sourcePublication && origin->sceneVersion == sceneVersion)
-                    origin->sourcePublication = publication;
-            }
-            status = CJGUI_INTERNAL_RENDERER_OK;
-        }
-    }
-    pthread_mutex_unlock(&gCjguiPointerBeginOriginsLock);
-    return status;
-}
-int cjgui_internal_renderer_pointer_begin_frame_retained(uint64_t session, uint64_t publication) {
-    if (!session || session > kCjguiSessionCapacity || !publication) return 0;
-    NSUInteger index = (NSUInteger)(session - 1);
-    pthread_mutex_lock(&gCjguiPointerBeginOriginsLock);
-    CjguiPointerBeginOriginSlot *slot = &gCjguiPointerBeginOrigins[index];
-    uint64_t live = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index], memory_order_acquire);
-    BOOL retained = NO;
-    if (live && slot->generation == live) {
-        for (NSUInteger i = 0; i < kCjguiPointerBeginOriginCapacity; ++i) {
-            if (slot->entries[i].gestureEpoch && slot->entries[i].sourcePublication == publication) {
-                retained = YES; break;
-            }
-        }
-    }
-    pthread_mutex_unlock(&gCjguiPointerBeginOriginsLock);
-    return retained;
-}
-CjguiInternalRendererStatus cjgui_internal_renderer_consume_pointer_begin_origin(uint64_t session,
-    uint64_t gestureEpoch, CjguiInternalRendererPointerBeginOrigin *outOrigin) {
-    if (!outOrigin) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    memset(outOrigin, 0, sizeof(*outOrigin));
-    uint64_t generation = 0, binding = 0, first = 0, last = 0, previous = 0;
-    uint32_t phase = 0;
-    if (!gestureEpoch || !cjgui_internal_renderer_owner_consumed_pointer_fifo(session,
-            &generation, &binding, &first, &last, &previous, &phase) ||
-        binding != gestureEpoch || first != 1 || last != 1 || previous != 0 ||
-        phase != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN)
-        return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-    NSUInteger index = (NSUInteger)(session - 1);
-    pthread_mutex_lock(&gCjguiPointerBeginOriginsLock);
-    CjguiPointerBeginOriginSlot *slot = &gCjguiPointerBeginOrigins[index];
-    CjguiInternalRendererStatus status = CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-    uint64_t live = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index], memory_order_acquire);
-    if (live == generation && slot->generation == live) {
-        for (NSUInteger i = 0; i < kCjguiPointerBeginOriginCapacity; ++i) {
-            CjguiInternalRendererPointerBeginOrigin origin = slot->entries[i];
-            if (origin.gestureEpoch != gestureEpoch) continue;
-            memset(&slot->entries[i], 0, sizeof(slot->entries[i]));
-            if (origin.sessionGeneration == generation && slot->latestGestureEpoch == gestureEpoch &&
-                origin.sourcePublication) {
-                *outOrigin = origin; status = CJGUI_INTERNAL_RENDERER_OK;
-            }
-            break;
-        }
-    }
-    pthread_mutex_unlock(&gCjguiPointerBeginOriginsLock);
-    return status;
-}
-
-typedef struct CjguiInputProvenanceSnapshot {
-    _Atomic(uint64_t) version;
-    _Atomic(uint64_t) sessionGeneration;
-    _Atomic(uint64_t) sequence;
-    _Atomic(uint64_t) previousSequence;
-    _Atomic(uint32_t) eventKind;
-} CjguiInputProvenanceSnapshot;
-static CjguiInputProvenanceSnapshot gCjguiMainPumpedInputProvenance[4];
-static CjguiInputProvenanceSnapshot gCjguiOwnerConsumedInputProvenance[4];
-// A source-only, owner-issued gate closes admission before the next AppKit
-// callback, without another dispatch hop. It never changes the event FIFO.
 static _Atomic(uint64_t) gCjguiSourceInstallRequest[4];
 static _Atomic(uint64_t) gCjguiSourceInstallEpoch[4];
 static _Atomic(bool) gCjguiMainThreadDispatchEnabled;
 
-#include "cjgui_macos_selection_transfer_ledger.inc"
+static CjguiInternalRendererStatus CjguiSelectionTransferBeginFinalizingWithPrecheck(
+    uint64_t session, uint64_t transferId, BOOL independentInstall);
+
+CjguiInternalRendererStatus cjgui_internal_renderer_selection_transfer_begin_finalizing(
+    uint64_t session, uint64_t transferId) {
+#ifdef CJGUI_INTERNAL_TESTING
+    // Split finalization is retained only as a state-machine test seam.
+    // Production must use install_b so FINALIZING cannot span an event turn.
+    return CjguiSelectionTransferBeginFinalizingWithPrecheck(session, transferId, NO);
+#else
+    (void)session;
+    (void)transferId;
+    return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+#endif
+}
 
 #include "cjgui_macos_session_snapshots.inc"
-static void CjguiClearOwnerConsumedPointerGeometryForSlot(NSUInteger index) {
-    if (index >= kCjguiSessionCapacity) return;
-    pthread_mutex_lock(&gCjguiOwnerConsumedPointerGeometryLock);
-    gCjguiOwnerConsumedPointerGeometry[index] =
-        (CjguiOwnerConsumedPointerGeometrySnapshot){0};
-    gCjguiConsumedActivationPrefixes[index] = (CjguiConsumedActivationPrefix){0};
-    pthread_mutex_unlock(&gCjguiOwnerConsumedPointerGeometryLock);
+static void CjguiClearMainPumpedPointerStream(CJGuiInternalSession *session) {
+    if (!session) return;
+    CjguiResetMainPumpedPointerStream(session.rendererSessionToken);
 }
 
-static void CjguiClearOwnerConsumedPointerGeometry(uint64_t session) {
-    if (!session || session > kCjguiSessionCapacity) return;
-    CjguiClearOwnerConsumedPointerGeometryForSlot((NSUInteger)(session - 1));
+static void CjguiPublishMainPumpedPointerStream(CJGuiInternalSession *session,
+    CJGuiInternalQueuedInteraction *interaction) {
+    if (!session || !interaction) return;
+    CjguiStoreMainPumpedPointerStream(session.rendererSessionToken, session.sessionGeneration, interaction);
 }
 
-static uint64_t CjguiCurrentNativeThreadId(void) {
-    uint64_t threadId = 0;
-    if (pthread_threadid_np(NULL, &threadId) != 0 || threadId == 0) return 0;
-    return threadId;
+static void CjguiClearMainPumpedInputProvenance(CJGuiInternalSession *session) {
+    if (!session) return;
+    CjguiResetMainPumpedInputProvenance(session.rendererSessionToken);
 }
 
-static void CjguiPublishConsumedActivationPrefix(uint64_t session, uint64_t generation,
-    CjguiInternalActivationPrefix prefix) {
-    if (!session || session > kCjguiSessionCapacity || !generation) return;
-    NSUInteger index = (NSUInteger)(session - 1);
-    uint64_t tid = CjguiCurrentNativeThreadId();
-    pthread_mutex_lock(&gCjguiOwnerConsumedPointerGeometryLock);
-    if (tid && atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index], memory_order_acquire) == generation) {
-        gCjguiConsumedActivationPrefixes[index] = (CjguiConsumedActivationPrefix){tid, prefix};
-    }
-    pthread_mutex_unlock(&gCjguiOwnerConsumedPointerGeometryLock);
+static void CjguiPublishMainPumpedInputProvenance(CJGuiInternalSession *session,
+    CJGuiInternalQueuedInteraction *interaction) {
+    if (!session || !interaction) return;
+    CjguiStoreMainPumpedInputProvenance(session.rendererSessionToken, session.sessionGeneration, interaction,
+        interaction.kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND && interaction.caretInputBranch.valid);
+}
+
+static void CjguiClearMainPumpedPointerCoordinateLifetime(CJGuiInternalSession *session) {
+    if (!session) return;
+    CjguiResetMainPumpedPointerCoordinateLifetime(session.rendererSessionToken, session.sessionGeneration);
+}
+
+static void CjguiPublishMainPumpedPointerCoordinateLifetime(CJGuiInternalSession *session,
+    CJGuiInternalQueuedInteraction *interaction) {
+    if (!session || !interaction) return;
+    CjguiStoreMainPumpedPointerCoordinateLifetime(session.rendererSessionToken, session.sessionGeneration, interaction);
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_consumed_activation_prefix(
@@ -1915,469 +1571,22 @@ CjguiInternalRendererStatus cjgui_internal_renderer_consumed_activation_prefix(
         ctx.pumpedActivationPrefix = (CjguiInternalActivationPrefix){0};
         return CJGUI_INTERNAL_RENDERER_OK;
     }
-    NSUInteger index = (NSUInteger)(session - 1);
-    uint64_t tid = CjguiCurrentNativeThreadId();
-    pthread_mutex_lock(&gCjguiOwnerConsumedPointerGeometryLock);
-    uint64_t generation = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index], memory_order_acquire);
-    CjguiConsumedActivationPrefix snapshot = gCjguiConsumedActivationPrefixes[index];
-    BOOL exact = tid && tid == snapshot.ownerThreadId && generation &&
-        (!snapshot.value.nonce || snapshot.value.sessionGeneration == generation);
-    if (exact) gCjguiConsumedActivationPrefixes[index] = (CjguiConsumedActivationPrefix){0};
-    pthread_mutex_unlock(&gCjguiOwnerConsumedPointerGeometryLock);
-    if (!exact || atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index], memory_order_acquire) != generation)
-        return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-    *outPrefix = snapshot.value;
-    return CJGUI_INTERNAL_RENDERER_OK;
+    return CjguiTakeOwnerConsumedActivationPrefix(session, outPrefix);
 }
 
-static void CjguiPublishOwnerConsumedPointerGeometry(uint64_t session,
-    uint64_t sessionGeneration, uint64_t ownerThreadId,
-    CjguiInternalRendererPointerEventGeometry geometry) {
-    if (!session || session > kCjguiSessionCapacity || !sessionGeneration || !ownerThreadId) return;
-    NSUInteger index = (NSUInteger)(session - 1);
-    uint64_t liveBefore = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],
-        memory_order_acquire);
-    if (liveBefore != sessionGeneration) return;
-    pthread_mutex_lock(&gCjguiOwnerConsumedPointerGeometryLock);
-    uint64_t liveAfter = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],
-        memory_order_acquire);
-    if (liveAfter == sessionGeneration) {
-        gCjguiOwnerConsumedPointerGeometry[index] =
-            (CjguiOwnerConsumedPointerGeometrySnapshot){
-                .sessionGeneration = sessionGeneration,
-                .ownerThreadId = ownerThreadId,
-                .geometry = geometry,
-            };
-    }
-    pthread_mutex_unlock(&gCjguiOwnerConsumedPointerGeometryLock);
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiBumpCoordinateLifetimeForIdentity(uint64_t sessionToken,
+    uint64_t sessionGeneration) {
+    uint64_t next = 0;
+    if (!CjguiAdvanceCoordinateLifetimeEpoch(sessionToken, sessionGeneration, &next)) return;
+    CJGuiInternalSession *live = gCjguiSessions[sessionToken - 1];
+    if (live && live.sessionGeneration == sessionGeneration) live.coordinateLifetimeGeneration = next;
 }
 
-static BOOL CjguiReadOwnerConsumedPointerGeometry(uint64_t session,
-    CjguiInternalRendererPointerEventGeometry *outGeometry) {
-    if (!outGeometry || !session || session > kCjguiSessionCapacity) return NO;
-    NSUInteger index = (NSUInteger)(session - 1);
-    uint64_t ownerThreadId = CjguiCurrentNativeThreadId();
-    if (!ownerThreadId) return NO;
-    pthread_mutex_lock(&gCjguiOwnerConsumedPointerGeometryLock);
-    // Read generation while holding the same lock that protects the snapshot.
-    // A getter delayed before this lock must not use an old generation value
-    // to erase geometry already published for a replacement owner.
-    uint64_t liveGeneration = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],
-        memory_order_acquire);
-    CjguiOwnerConsumedPointerGeometrySnapshot snapshot =
-        gCjguiOwnerConsumedPointerGeometry[index];
-    // One bounded read belongs to the thread that consumed the ticket. A
-    // different thread cannot steal it; stale generations are cleared, and
-    // the matching owner clears its entry before returning the copy.
-    if (snapshot.sessionGeneration != liveGeneration ||
-        snapshot.ownerThreadId == ownerThreadId) {
-        gCjguiOwnerConsumedPointerGeometry[index] =
-            (CjguiOwnerConsumedPointerGeometrySnapshot){0};
-    }
-    pthread_mutex_unlock(&gCjguiOwnerConsumedPointerGeometryLock);
-    uint64_t liveAfter = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],
-        memory_order_acquire);
-    if (!liveGeneration || liveGeneration != liveAfter || snapshot.sessionGeneration != liveGeneration ||
-        snapshot.ownerThreadId != ownerThreadId) return NO;
-    *outGeometry = snapshot.geometry;
-    return YES;
-}
-
-uint64_t cjgui_internal_renderer_coordinate_lifetime(uint64_t session,uint64_t *outSessionGeneration) {
-    if(outSessionGeneration) *outSessionGeneration=0;
-    if(!session || session>kCjguiSessionCapacity) return 0;
-    NSUInteger index=(NSUInteger)(session-1);
-    uint64_t generationBefore=atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire);
-    uint64_t epoch=atomic_load_explicit(&gCjguiCoordinateEpoch[index],memory_order_acquire);
-    uint64_t generationAfter=atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire);
-    if(!generationBefore || generationBefore!=generationAfter || !epoch) return 0;
-    if(outSessionGeneration) *outSessionGeneration=generationBefore;
-    return epoch;
-}
-
-static BOOL CjguiPointerStreamPhase(uint32_t phase) {
-    return phase >= CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN &&
-        phase <= CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_CANCEL;
-}
-
-static BOOL CjguiPointerStreamTupleValid(uint64_t sessionGeneration, uint64_t bindingEpoch,
-    uint64_t firstSequence, uint64_t lastSequence, uint64_t previousSequence, uint32_t phase) {
-    if (!sessionGeneration || !bindingEpoch || !firstSequence || !lastSequence ||
-        lastSequence < firstSequence || !CjguiPointerStreamPhase(phase)) return NO;
-    if (phase == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN)
-        return firstSequence == 1 && lastSequence == 1 && previousSequence == 0;
-    if (previousSequence == UINT64_MAX || previousSequence + 1 != firstSequence) return NO;
-    if (phase != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_UPDATE)
-        return lastSequence == firstSequence;
-    return YES;
-}
-
-static void CjguiStorePointerStreamSnapshot(CjguiPointerStreamSnapshot *snapshot,
-    uint64_t sessionGeneration, uint64_t bindingEpoch, uint64_t firstSequence,
-    uint64_t lastSequence, uint64_t previousSequence, uint32_t phase) {
-    if (!snapshot) return;
-    uint64_t version = atomic_load_explicit(&snapshot->version, memory_order_acquire);
-    BOOL locked = NO;
-    for (NSUInteger attempt = 0; attempt < 64; ++attempt) {
-        if (version & 1) {
-            version = atomic_load_explicit(&snapshot->version, memory_order_acquire);
-            continue;
-        }
-        uint64_t writing = version + 1;
-        if (atomic_compare_exchange_weak_explicit(&snapshot->version, &version, writing,
-                memory_order_acq_rel, memory_order_acquire)) {
-            locked = YES;
-            break;
-        }
-    }
-    if (!locked) return;
-    BOOL valid = CjguiPointerStreamTupleValid(sessionGeneration, bindingEpoch,
-        firstSequence, lastSequence, previousSequence, phase);
-    atomic_store_explicit(&snapshot->sessionGeneration, valid ? sessionGeneration : 0, memory_order_relaxed);
-    atomic_store_explicit(&snapshot->bindingEpoch, valid ? bindingEpoch : 0, memory_order_relaxed);
-    atomic_store_explicit(&snapshot->firstSequence, valid ? firstSequence : 0, memory_order_relaxed);
-    atomic_store_explicit(&snapshot->lastSequence, valid ? lastSequence : 0, memory_order_relaxed);
-    atomic_store_explicit(&snapshot->previousSequence, valid ? previousSequence : 0, memory_order_relaxed);
-    atomic_store_explicit(&snapshot->phase, valid ? phase : 0, memory_order_relaxed);
-    atomic_store_explicit(&snapshot->version, version + 2, memory_order_release);
-}
-
-static int CjguiReadPointerStreamSnapshot(uint64_t session, CjguiPointerStreamSnapshot *slots,
-    uint64_t *outSessionGeneration, uint64_t *outBindingEpoch, uint64_t *outFirstSequence,
-    uint64_t *outLastSequence, uint64_t *outPreviousSequence, uint32_t *outPhase) {
-    if (outSessionGeneration) *outSessionGeneration = 0;
-    if (outBindingEpoch) *outBindingEpoch = 0;
-    if (outFirstSequence) *outFirstSequence = 0;
-    if (outLastSequence) *outLastSequence = 0;
-    if (outPreviousSequence) *outPreviousSequence = 0;
-    if (outPhase) *outPhase = 0;
-    if (!session || session > kCjguiSessionCapacity) return 0;
-    NSUInteger index = (NSUInteger)(session - 1);
-    CjguiPointerStreamSnapshot *snapshot = &slots[index];
-    for (NSUInteger attempt = 0; attempt < 8; ++attempt) {
-        uint64_t before = atomic_load_explicit(&snapshot->version, memory_order_acquire);
-        if (before & 1) continue;
-        uint64_t generation = atomic_load_explicit(&snapshot->sessionGeneration, memory_order_relaxed);
-        uint64_t binding = atomic_load_explicit(&snapshot->bindingEpoch, memory_order_relaxed);
-        uint64_t first = atomic_load_explicit(&snapshot->firstSequence, memory_order_relaxed);
-        uint64_t last = atomic_load_explicit(&snapshot->lastSequence, memory_order_relaxed);
-        uint64_t previous = atomic_load_explicit(&snapshot->previousSequence, memory_order_relaxed);
-        uint32_t phase = atomic_load_explicit(&snapshot->phase, memory_order_relaxed);
-        uint64_t after = atomic_load_explicit(&snapshot->version, memory_order_acquire);
-        uint64_t liveGeneration = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],
-            memory_order_acquire);
-        if (before != after || (after & 1) || !CjguiPointerStreamTupleValid(
-                generation, binding, first, last, previous, phase) || generation != liveGeneration)
-            return 0;
-        if (outSessionGeneration) *outSessionGeneration = generation;
-        if (outBindingEpoch) *outBindingEpoch = binding;
-        if (outFirstSequence) *outFirstSequence = first;
-        if (outLastSequence) *outLastSequence = last;
-        if (outPreviousSequence) *outPreviousSequence = previous;
-        if (outPhase) *outPhase = phase;
-        return 1;
-    }
-    return 0;
-}
-
-static void CjguiStoreInputProvenance(CjguiInputProvenanceSnapshot *snapshot,
-    uint64_t generation, uint64_t sequence, uint64_t previousSequence, uint32_t eventKind);
-
-int cjgui_internal_renderer_main_pumped_pointer_fifo(uint64_t session,
-    uint64_t *outSessionGeneration, uint64_t *outBindingEpoch,
-    uint64_t *outFirstSequence, uint64_t *outLastSequence,
-    uint64_t *outPreviousSequence, uint32_t *outPhase) {
-    return CjguiReadPointerStreamSnapshot(session, gCjguiMainPumpedPointerStreams,
-        outSessionGeneration, outBindingEpoch, outFirstSequence, outLastSequence,
-        outPreviousSequence, outPhase);
-}
-
-int cjgui_internal_renderer_owner_consumed_pointer_fifo(uint64_t session,
-    uint64_t *outSessionGeneration, uint64_t *outBindingEpoch,
-    uint64_t *outFirstSequence, uint64_t *outLastSequence,
-    uint64_t *outPreviousSequence, uint32_t *outPhase) {
-    return CjguiReadPointerStreamSnapshot(session, gCjguiOwnerConsumedPointerStreams,
-        outSessionGeneration, outBindingEpoch, outFirstSequence, outLastSequence,
-        outPreviousSequence, outPhase);
-}
-
-void cjgui_internal_renderer_publish_owner_consumed_pointer_fifo(uint64_t session,
-    uint64_t sessionGeneration, uint64_t bindingEpoch, uint64_t firstSequence,
-    uint64_t lastSequence, uint64_t previousSequence, uint32_t phase) {
-    if (!session || session > kCjguiSessionCapacity) return;
-    NSUInteger index = (NSUInteger)(session - 1);
-    uint64_t liveGeneration = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],
-        memory_order_acquire);
-    if (sessionGeneration != liveGeneration || !CjguiPointerStreamTupleValid(
-            sessionGeneration, bindingEpoch, firstSequence, lastSequence, previousSequence, phase)) {
-        CjguiStorePointerStreamSnapshot(&gCjguiOwnerConsumedPointerStreams[index], 0, 0, 0, 0, 0, 0);
-        return;
-    }
-    CjguiStorePointerStreamSnapshot(&gCjguiOwnerConsumedPointerStreams[index], sessionGeneration,
-        bindingEpoch, firstSequence, lastSequence, previousSequence, phase);
-}
-
-static void CjguiClearMainPumpedPointerStream(CJGuiInternalSession *session) {
-    if (!session || !session.rendererSessionToken || session.rendererSessionToken > kCjguiSessionCapacity) return;
-    CjguiStorePointerStreamSnapshot(
-        &gCjguiMainPumpedPointerStreams[session.rendererSessionToken - 1], 0, 0, 0, 0, 0, 0);
-}
-
-static void CjguiClearPointerStreamSnapshotsForSlot(NSUInteger index) {
-    if (index >= kCjguiSessionCapacity) return;
-    CjguiStorePointerStreamSnapshot(&gCjguiMainPumpedPointerStreams[index], 0, 0, 0, 0, 0, 0);
-    CjguiStorePointerStreamSnapshot(&gCjguiOwnerConsumedPointerStreams[index], 0, 0, 0, 0, 0, 0);
-    CjguiStoreInputProvenance(&gCjguiMainPumpedInputProvenance[index], 0, 0, 0, 0);
-    CjguiStoreInputProvenance(&gCjguiOwnerConsumedInputProvenance[index], 0, 0, 0, 0);
-}
-
-static void CjguiPublishMainPumpedPointerStream(CJGuiInternalSession *session,
-    CJGuiInternalQueuedInteraction *interaction) {
-    if (!session || !interaction || !session.rendererSessionToken ||
-        session.rendererSessionToken > kCjguiSessionCapacity) return;
-    NSUInteger index = (NSUInteger)(session.rendererSessionToken - 1);
-    uint64_t liveGeneration = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],
-        memory_order_acquire);
-    BOOL valid = interaction.kind == interaction.pointerStreamPhase &&
-        interaction.pointerStreamSessionGeneration == session.sessionGeneration &&
-        interaction.pointerStreamBindingEpoch == interaction.bindingEpoch &&
-        liveGeneration == session.sessionGeneration && CjguiPointerStreamTupleValid(
-            interaction.pointerStreamSessionGeneration, interaction.pointerStreamBindingEpoch,
-            interaction.pointerStreamFirstSequence, interaction.pointerStreamLastSequence,
-            interaction.pointerStreamPreviousSequence, interaction.pointerStreamPhase);
-    CjguiStorePointerStreamSnapshot(&gCjguiMainPumpedPointerStreams[index],
-        valid ? interaction.pointerStreamSessionGeneration : 0,
-        valid ? interaction.pointerStreamBindingEpoch : 0,
-        valid ? interaction.pointerStreamFirstSequence : 0,
-        valid ? interaction.pointerStreamLastSequence : 0,
-        valid ? interaction.pointerStreamPreviousSequence : 0,
-        valid ? interaction.pointerStreamPhase : 0);
-}
-
-static BOOL CjguiInputProvenanceTupleValid(uint64_t generation, uint64_t sequence,
-    uint64_t previousSequence, uint32_t eventKind) {
-    return generation != 0 && sequence != 0 &&
-        (eventKind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_NAVIGATE ||
-         eventKind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND) &&
-        previousSequence != UINT64_MAX && previousSequence + 1 == sequence;
-}
-
-static void CjguiStoreInputProvenance(CjguiInputProvenanceSnapshot *snapshot,
-    uint64_t generation, uint64_t sequence, uint64_t previousSequence, uint32_t eventKind) {
-    if (!snapshot) return;
-    uint64_t version = atomic_load_explicit(&snapshot->version, memory_order_acquire);
-    BOOL locked = NO;
-    for (NSUInteger attempt = 0; attempt < 64; ++attempt) {
-        if (version & 1) {
-            version = atomic_load_explicit(&snapshot->version, memory_order_acquire);
-            continue;
-        }
-        if (atomic_compare_exchange_weak_explicit(&snapshot->version, &version, version + 1,
-                memory_order_acq_rel, memory_order_acquire)) {
-            locked = YES;
-            break;
-        }
-    }
-    if (!locked) return;
-    BOOL valid = CjguiInputProvenanceTupleValid(generation, sequence, previousSequence, eventKind);
-    atomic_store_explicit(&snapshot->sessionGeneration, valid ? generation : 0, memory_order_relaxed);
-    atomic_store_explicit(&snapshot->sequence, valid ? sequence : 0, memory_order_relaxed);
-    atomic_store_explicit(&snapshot->previousSequence, valid ? previousSequence : 0, memory_order_relaxed);
-    atomic_store_explicit(&snapshot->eventKind, valid ? eventKind : 0, memory_order_relaxed);
-    atomic_store_explicit(&snapshot->version, version + 2, memory_order_release);
-}
-
-static int CjguiReadInputProvenance(uint64_t session, CjguiInputProvenanceSnapshot *slots,
-    uint64_t *outGeneration, uint64_t *outSequence, uint64_t *outPreviousSequence,
-    uint32_t *outEventKind) {
-    if (outGeneration) *outGeneration = 0;
-    if (outSequence) *outSequence = 0;
-    if (outPreviousSequence) *outPreviousSequence = 0;
-    if (outEventKind) *outEventKind = 0;
-    if (!session || session > kCjguiSessionCapacity) return 0;
-    NSUInteger index = (NSUInteger)(session - 1);
-    CjguiInputProvenanceSnapshot *snapshot = &slots[index];
-    for (NSUInteger attempt = 0; attempt < 8; ++attempt) {
-        uint64_t before = atomic_load_explicit(&snapshot->version, memory_order_acquire);
-        if (before & 1) continue;
-        uint64_t generation = atomic_load_explicit(&snapshot->sessionGeneration, memory_order_relaxed);
-        uint64_t sequence = atomic_load_explicit(&snapshot->sequence, memory_order_relaxed);
-        uint64_t previous = atomic_load_explicit(&snapshot->previousSequence, memory_order_relaxed);
-        uint32_t kind = atomic_load_explicit(&snapshot->eventKind, memory_order_relaxed);
-        uint64_t after = atomic_load_explicit(&snapshot->version, memory_order_acquire);
-        uint64_t liveGeneration = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],
-            memory_order_acquire);
-        if (before != after || (after & 1) || generation != liveGeneration ||
-            !CjguiInputProvenanceTupleValid(generation, sequence, previous, kind)) return 0;
-        if (outGeneration) *outGeneration = generation;
-        if (outSequence) *outSequence = sequence;
-        if (outPreviousSequence) *outPreviousSequence = previous;
-        if (outEventKind) *outEventKind = kind;
-        return 1;
-    }
-    return 0;
-}
-
-static void CjguiClearMainPumpedInputProvenance(CJGuiInternalSession *session) {
-    if (!session || !session.rendererSessionToken || session.rendererSessionToken > kCjguiSessionCapacity) return;
-    NSUInteger index = (NSUInteger)(session.rendererSessionToken - 1);
-    CjguiStoreInputProvenance(&gCjguiMainPumpedInputProvenance[index], 0, 0, 0, 0);
-}
-
-static void CjguiPublishMainPumpedInputProvenance(CJGuiInternalSession *session,
-    CJGuiInternalQueuedInteraction *interaction) {
-    if (!session || !interaction || !session.rendererSessionToken ||
-        session.rendererSessionToken > kCjguiSessionCapacity) return;
-    NSUInteger index = (NSUInteger)(session.rendererSessionToken - 1);
-    uint64_t liveGeneration = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],
-        memory_order_acquire);
-    BOOL valid = (interaction.kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_NAVIGATE ||
-        (interaction.kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND &&
-         interaction.caretInputBranch.valid)) &&
-        interaction.inputSessionGeneration == session.sessionGeneration &&
-        liveGeneration == session.sessionGeneration && CjguiInputProvenanceTupleValid(
-            interaction.inputSessionGeneration, interaction.inputSequence,
-            interaction.inputPreviousSequence, interaction.kind);
-    CjguiStoreInputProvenance(&gCjguiMainPumpedInputProvenance[index],
-        valid ? interaction.inputSessionGeneration : 0, valid ? interaction.inputSequence : 0,
-        valid ? interaction.inputPreviousSequence : 0, valid ? interaction.kind : 0);
-}
-
-int cjgui_internal_renderer_main_pumped_input_provenance(uint64_t session,
-    uint64_t *outSessionGeneration, uint64_t *outSequence,
-    uint64_t *outPreviousSequence, uint32_t *outEventKind) {
-    return CjguiReadInputProvenance(session, gCjguiMainPumpedInputProvenance,
-        outSessionGeneration, outSequence, outPreviousSequence, outEventKind);
-}
-
-int cjgui_internal_renderer_owner_consumed_input_provenance(uint64_t session,
-    uint64_t *outSessionGeneration, uint64_t *outSequence,
-    uint64_t *outPreviousSequence, uint32_t *outEventKind) {
-    return CjguiReadInputProvenance(session, gCjguiOwnerConsumedInputProvenance,
-        outSessionGeneration, outSequence, outPreviousSequence, outEventKind);
-}
-
-void cjgui_internal_renderer_publish_owner_consumed_input_provenance(uint64_t session,
-    uint64_t sessionGeneration, uint64_t sequence, uint64_t previousSequence,
-    uint32_t eventKind) {
-    if (!session || session > kCjguiSessionCapacity) return;
-    NSUInteger index = (NSUInteger)(session - 1);
-    uint64_t liveGeneration = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],
-        memory_order_acquire);
-    BOOL valid = liveGeneration == sessionGeneration && CjguiInputProvenanceTupleValid(
-        sessionGeneration, sequence, previousSequence, eventKind);
-    CjguiStoreInputProvenance(&gCjguiOwnerConsumedInputProvenance[index],
-        valid ? sessionGeneration : 0, valid ? sequence : 0,
-        valid ? previousSequence : 0, valid ? eventKind : 0);
-}
-
-static void CjguiStorePointerCoordinateTuple(_Atomic(uint64_t) *generationSlot,
-                                             _Atomic(uint64_t) *epochSlot,
-                                             uint64_t sessionGeneration,
-                                             uint64_t coordinateEpoch) {
-    atomic_store_explicit(epochSlot,0,memory_order_release);
-    atomic_store_explicit(generationSlot,0,memory_order_release);
-    if(!sessionGeneration || !coordinateEpoch) return;
-    atomic_store_explicit(generationSlot,sessionGeneration,memory_order_relaxed);
-    atomic_store_explicit(epochSlot,coordinateEpoch,memory_order_release);
-}
-
-static int CjguiReadPointerCoordinateTuple(uint64_t session,
-                                          _Atomic(uint64_t) *generationSlots,
-                                          _Atomic(uint64_t) *epochSlots,
-                                          uint64_t *outSessionGeneration,
-                                          uint64_t *outCoordinateEpoch) {
-    if(outSessionGeneration) *outSessionGeneration=0;
-    if(outCoordinateEpoch) *outCoordinateEpoch=0;
-    if(!session || session>kCjguiSessionCapacity) return 0;
-    NSUInteger index=(NSUInteger)(session-1);
-    uint64_t epochBefore=atomic_load_explicit(&epochSlots[index],memory_order_acquire);
-    uint64_t generation=atomic_load_explicit(&generationSlots[index],memory_order_acquire);
-    uint64_t epochAfter=atomic_load_explicit(&epochSlots[index],memory_order_acquire);
-    uint64_t liveGeneration=atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire);
-    if(!epochBefore || epochBefore!=epochAfter || !generation || generation!=liveGeneration) return 0;
-    if(outSessionGeneration) *outSessionGeneration=generation;
-    if(outCoordinateEpoch) *outCoordinateEpoch=epochBefore;
-    return 1;
-}
-
-int cjgui_internal_renderer_main_pumped_pointer_coordinate_lifetime(
-    uint64_t session,uint64_t *outSessionGeneration,uint64_t *outCoordinateEpoch) {
-    return CjguiReadPointerCoordinateTuple(session,gCjguiMainPumpedPointerSessionGeneration,
-        gCjguiMainPumpedPointerCoordinateEpoch,outSessionGeneration,outCoordinateEpoch);
-}
-
-int cjgui_internal_renderer_owner_consumed_pointer_coordinate_lifetime(
-    uint64_t session,uint64_t *outSessionGeneration,uint64_t *outCoordinateEpoch) {
-    return CjguiReadPointerCoordinateTuple(session,gCjguiOwnerConsumedPointerSessionGeneration,
-        gCjguiOwnerConsumedPointerCoordinateEpoch,outSessionGeneration,outCoordinateEpoch);
-}
-
-void cjgui_internal_renderer_publish_owner_consumed_pointer_coordinate_lifetime(
-    uint64_t session,uint64_t sessionGeneration,uint64_t coordinateEpoch) {
-    if(!session || session>kCjguiSessionCapacity) return;
-    NSUInteger index=(NSUInteger)(session-1);
-    uint64_t liveGeneration=atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire);
-    if(!sessionGeneration || sessionGeneration!=liveGeneration || !coordinateEpoch) {
-        CjguiStorePointerCoordinateTuple(&gCjguiOwnerConsumedPointerSessionGeneration[index],
-            &gCjguiOwnerConsumedPointerCoordinateEpoch[index],0,0);
-        return;
-    }
-    CjguiStorePointerCoordinateTuple(&gCjguiOwnerConsumedPointerSessionGeneration[index],
-        &gCjguiOwnerConsumedPointerCoordinateEpoch[index],sessionGeneration,coordinateEpoch);
-}
-
-static void CjguiClearMainPumpedPointerCoordinateLifetime(CJGuiInternalSession *session) {
-    if(!session || !session.rendererSessionToken || session.rendererSessionToken>kCjguiSessionCapacity) return;
-    NSUInteger index=(NSUInteger)(session.rendererSessionToken-1);
-    if(atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire)!=session.sessionGeneration)
-        return;
-    CjguiStorePointerCoordinateTuple(&gCjguiMainPumpedPointerSessionGeneration[index],
-        &gCjguiMainPumpedPointerCoordinateEpoch[index],0,0);
-}
-
-static void CjguiPublishMainPumpedPointerCoordinateLifetime(
-    CJGuiInternalSession *session,CJGuiInternalQueuedInteraction *interaction) {
-    if(!session || !session.rendererSessionToken || session.rendererSessionToken>kCjguiSessionCapacity) return;
-    NSUInteger index=(NSUInteger)(session.rendererSessionToken-1);
-    uint64_t generation=interaction.coordinateSessionGeneration;
-    uint64_t epoch=interaction.coordinateEpoch;
-    uint64_t liveGeneration=atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire);
-    if(!generation || generation!=session.sessionGeneration || generation!=liveGeneration || !epoch) {
-        CjguiStorePointerCoordinateTuple(&gCjguiMainPumpedPointerSessionGeneration[index],
-            &gCjguiMainPumpedPointerCoordinateEpoch[index],0,0);
-        return;
-    }
-    CjguiStorePointerCoordinateTuple(&gCjguiMainPumpedPointerSessionGeneration[index],
-        &gCjguiMainPumpedPointerCoordinateEpoch[index],generation,epoch);
-}
-
-CJGUI_MACOS_NATIVE_PRIVATE void CjguiBumpCoordinateLifetimeForIdentity(uint64_t sessionToken,uint64_t sessionGeneration) {
-    if(!sessionToken || sessionToken>kCjguiSessionCapacity || !sessionGeneration) return;
-    NSUInteger index=(NSUInteger)(sessionToken-1);
-    if(atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire)!=sessionGeneration)
-        return;
-    uint64_t current=atomic_load_explicit(&gCjguiCoordinateEpoch[index],memory_order_acquire);
-    while(current) {
-        uint64_t next=current==UINT64_MAX ? 0 : current+1;
-        if(atomic_compare_exchange_weak_explicit(&gCjguiCoordinateEpoch[index],&current,next,
-                memory_order_acq_rel,memory_order_acquire)) {
-            CJGuiInternalSession *live=gCjguiSessions[index];
-            if(live && live.sessionGeneration==sessionGeneration)
-                live.coordinateLifetimeGeneration=next;
-            return;
-        }
-    }
-}
-
-CJGUI_MACOS_NATIVE_PRIVATE void CjguiInvalidateCoordinateLifetimeForIdentity(uint64_t sessionToken,uint64_t sessionGeneration) {
-    if(!sessionToken || sessionToken>kCjguiSessionCapacity || !sessionGeneration) return;
-    NSUInteger index=(NSUInteger)(sessionToken-1);
-    if(atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire)!=sessionGeneration)
-        return;
-    atomic_store_explicit(&gCjguiCoordinateEpoch[index],0,memory_order_release);
-    CJGuiInternalSession *live=gCjguiSessions[index];
-    if(live && live.sessionGeneration==sessionGeneration) live.coordinateLifetimeGeneration=0;
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiInvalidateCoordinateLifetimeForIdentity(uint64_t sessionToken,
+    uint64_t sessionGeneration) {
+    if (!CjguiInvalidateCoordinateLifetimeEpoch(sessionToken, sessionGeneration)) return;
+    CJGuiInternalSession *live = gCjguiSessions[sessionToken - 1];
+    if (live && live.sessionGeneration == sessionGeneration) live.coordinateLifetimeGeneration = 0;
 }
 
 static void CjguiBumpCoordinateLifetimeForSession(CJGuiInternalSession *session) {
@@ -2647,8 +1856,6 @@ typedef enum CjguiOwnerProducerPhase {
     CjguiOwnerProducerInstalledOwnB=2,
 } CjguiOwnerProducerPhase;
 static BOOL CjguiInputProxyIsFirstResponder(CJGuiInternalComposableSceneOverlay *overlay);
-static BOOL CjguiSelectionTransferCellState(uint64_t session,uint64_t transferId,
-    uint32_t *outState,uint8_t *outCancelled);
 static BOOL CjguiOriginalCommandSnapshotsEqual(CjguiCaretInputSnapshot *a,CjguiCaretInputSnapshot *b);
 
 static BOOL CjguiIsSourcePointerSelection(CJGuiInternalQueuedInteraction *event) {
@@ -2895,56 +2102,27 @@ static void CjguiStampKeyboardModifiersOnQueuedInteraction(CJGuiInternalSession 
     }
 }
 
-// Consecutive text notifications for one field are a single logical input
-// stream and may be coalesced. No focus, button, checkbox or cross-field
-// boundary is crossed, so an Apply always remains after the text it applies.
-// Once full, the queue refuses the new interaction and schedules an explicit
-// retry notice instead of overwriting an already accepted event.
-static NSUInteger CjguiPendingInteractionOccupancy(CJGuiInternalSession *session) {
-    return session.pendingInteractions.count + session.installedRangeSlotsReserved +
-        session.rejectedAfterCaretInputs.count + session.exportedCaretRecoveryBytes.count +
+// The source-input transaction still owns its externally retained slots.
+static NSUInteger CjguiReservedInteractionSlots(CJGuiInternalSession *session) {
+    return session.installedRangeSlotsReserved + session.rejectedAfterCaretInputs.count +
+        session.exportedCaretRecoveryBytes.count +
         (session.ownerSelectionHandoff.valid && !session.ownerSelectionHandoff.completed
-            ? MAX((NSUInteger)1,session.ownerSelectionHandoff.ownerReceiptDepth) : 0) +
+            ? MAX((NSUInteger)1, session.ownerSelectionHandoff.ownerReceiptDepth) : 0) +
         (session.activeCaretNavigation.ownerCommandReservedBytes ? 1 : 0);
 }
 
+static NSUInteger CjguiPendingInteractionOccupancy(CJGuiInternalSession *session) {
+    return [session.pendingInteractions occupancyIncludingReservedSlots:CjguiReservedInteractionSlots(session)];
+}
+
 static BOOL CjguiEnqueueInteraction(CJGuiInternalSession *session,
-                                    uint32_t kind, uint32_t recordIndex,
-                                    NSString *formText,
-                                    uint32_t selectionStart,
-                                    uint32_t selectionEnd) {
+    uint32_t kind, uint32_t recordIndex, NSString *formText,
+    uint32_t selectionStart, uint32_t selectionEnd) {
     if (!session || session.destroyed) return NO;
-    CJGuiInternalQueuedInteraction *last = session.pendingInteractions.lastObject;
-    if (kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_FORM_TEXT_CHANGED &&
-        last && last.kind == kind && last.recordIndex == recordIndex) {
-        last.selectionStart = selectionStart;
-        last.selectionEnd = selectionEnd;
-        last.formText = [formText copy] ?: @"";
-        CjguiOwnerPumpTicketNoteWork(session);
-        return YES;
-    }
-    if (CjguiPendingInteractionOccupancy(session) >= kCjguiPendingInteractionCapacity) {
-        session.pendingInputQueueFullNotice = YES;
-        CjguiOwnerPumpTicketNoteWork(session);
-        return NO;
-    }
-    CJGuiInternalQueuedInteraction *interaction =
-        [[CJGuiInternalQueuedInteraction alloc] initWithKind:kind
-                                                  recordIndex:recordIndex
-                                               selectionStart:selectionStart
-                                                 selectionEnd:selectionEnd
-                                                     formText:formText nodeId:0 projectionVersion:0 resourceId:-1 nodeKind:0];
-    if (!interaction) {
-        session.pendingInputQueueFullNotice = YES;
-        CjguiOwnerPumpTicketNoteWork(session);
-        return NO;
-    }
-    // Ordinary form input may arrive from a mouse click as well as from the
-    // keyboard/AX proxy; it carries no pointer-gesture modifiers.
-    interaction.modifierFlags = 0;
-    [session.pendingInteractions addObject:interaction];
+    BOOL accepted = [session.pendingInteractions enqueueFormKind:kind recordIndex:recordIndex text:formText
+        selectionStart:selectionStart selectionEnd:selectionEnd reservedSlots:CjguiReservedInteractionSlots(session)];
     CjguiOwnerPumpTicketNoteWork(session);
-    return YES;
+    return accepted;
 }
 
 // Diagnostic scope is synchronous on the native callback thread only.
@@ -3060,26 +2238,11 @@ static BOOL CjguiEnqueueComposableInteraction(CJGuiInternalSession *session,
           kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_TEXT_CHANGED ||
           kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_TEXT_RANGE_CHANGED)))
         productionInvocation=session.callbackProductionInvocation;
-    CJGuiInternalQueuedInteraction *last = session.pendingInteractions.lastObject;
-    if ((kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_TEXT_CHANGED ||
-         kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_SELECTION_CHANGED) &&
-        last && last.kind == kind && last.recordIndex == nodeIndex &&
-        last.nodeId == nodeId &&
-        last.projectionVersion == session.composableSceneVersion &&
-        last.resourceId == resourceId && last.nodeKind == nodeKind &&
-        last.inputProductionInvocation == productionInvocation) {
-        last.selectionStart = (uint32_t)MIN(selection.location, UINT32_MAX);
-        last.selectionEnd = (uint32_t)MIN(NSMaxRange(selection), UINT32_MAX);
-        last.formText = [text copy] ?: @"";
-        if (CjguiInputTraceEnabled()) last.inputTrace = (CjguiInternalInputTrace){0};
-        // This is a fresh non-pointer notification. Explicit pointer handlers
-        // stamp their own origin after enqueue/coalescing; an older pointer
-        // must never authorize the new notification as human selection.
-        last.hasPrecisePointer = NO;
-        last.pointerX = 0; last.pointerY = 0;
-        last.precisePointerX = 0; last.precisePointerY = 0;
-        last.pointerTranslateX = 0; last.pointerTranslateY = 0;
-        last.modifierFlags = 0;
+    CjguiInteractionIdentity identity = {nodeId, session.composableSceneVersion, resourceId, nodeKind};
+    CJGuiInternalQueuedInteraction *coalesced = [session.pendingInteractions coalesceTextKind:kind
+        recordIndex:nodeIndex identity:identity invocation:productionInvocation text:text selection:selection];
+    if (coalesced) {
+        if (CjguiInputTraceEnabled()) coalesced.inputTrace = (CjguiInternalInputTrace){0};
         CjguiOwnerPumpTicketNoteWork(session);
         return YES;
     }
@@ -3366,24 +2529,6 @@ static void CjguiUpdateTestDataTransferRetentionPeaks(CJGuiInternalSession *sess
 
 // ---- generic composable-scene data and native projection ----
 
-static const NSUInteger CjguiComposableImageTextureCacheCapacity = 8;
-static const NSUInteger CjguiComposableImageTextureCacheByteCapacity = 32u * 1024u * 1024u;
-static const NSUInteger CjguiComposableImageInFlightCapacity = 4;
-static const NSUInteger CjguiComposableImagePendingCapacity = 16;
-static const NSUInteger CjguiComposableImageRecordCapacity = 64;
-// Text is derived presentation, not document storage.  Keep a single scene
-// bounded even when a malformed projection supplies enormous logical bounds.
-// A Retina normal Host can expose several dozen short text rows at once.
-// 24 MiB stays explicitly bounded (and below the existing image-cache
-// envelope) while admitting that ordinary 256-node viewport during resize.
-// A 1000x400pt editor is 6.4 MiB at 2x, so a 4 MiB per-tile limit rejected a
-// normal fully visible editor.  Keep one CPU bitmap + one scene texture
-// bounded at 8 MiB; the scene admission check still caps all live text at
-// 24 MiB rather than letting individual controls grow without limit.
-static const NSUInteger CjguiComposableTextTextureByteCapacity = 24u * 1024u * 1024u;
-static const NSUInteger CjguiComposableTextTexturePerNodeByteCapacity = 8u * 1024u * 1024u;
-static const NSUInteger CjguiComposableTextTextureDimensionCapacity = 4096u;
-
 // Error-only attribution for the existing bounded preparation paths. The
 // status and admission limits stay unchanged; a refusal needs its actual
 // producer location before it can be classified as capacity or retirement.
@@ -3457,23 +2602,7 @@ static NSHashTable<CJGuiInternalComposableEffectTarget *> *gCjguiObservedEffectT
 }
 @end
 
-typedef NS_ENUM(uint32_t, CjguiComposableImageResourceState) {
-    CjguiComposableImageResourceUnrequested = 0,
-    CjguiComposableImageResourceLoading = 1,
-    CjguiComposableImageResourceReady = 2,
-    CjguiComposableImageResourceFailed = 3,
-    // Admission is temporarily full. This is not a file/decode failure;
-    // visible scene references are promoted fairly by the next completion.
-    CjguiComposableImageResourceBusy = 4,
-};
-
 @class CjguiPreparedTextNodeLayout;   // 2026-09-26 B2:accepted 文本几何索引(前置声明)
-
-typedef struct {
-    NSRect contentRect;
-    NSUInteger lineCount;
-    BOOL ellipsized;
-} CjguiReadonlyTextPaintFacts;
 
 @class CjguiPreparedStaticRasterValidation;
 
@@ -3944,6 +3073,9 @@ static void CjguiClearComposableTextDecorations(CJGuiInternalComposableSceneNode
     node.textScrollbarRect = NSZeroRect;
 }
 
+#ifndef CJGUI_MACOS_SEPARATE_NATIVE_MODULES
+#import "cjgui_macos_image_domain.m"
+#endif
 #include "cjgui_macos_image_resources.inc"
 
 // A source-verified image frame is useful after a dynamic resource or
@@ -4454,7 +3586,7 @@ static BOOL CjguiTransferQueueCanRetainForFormat(NSUInteger incoming, NSString *
             ? live.pumpedDataTransferBytes.length : 0;
         if (pumpedBytes > budget - retained) return NO;
         retained += pumpedBytes;
-        NSUInteger reserved = batch ? live.pendingImageTransferReservedBytes : live.pendingFileTransferReservedBytes;
+        NSUInteger reserved = [live.pendingFileTransfers reservedBytesForImageBatch:batch];
         if (reserved > budget - retained) return NO;
         retained += reserved;
         for (CJGuiInternalQueuedInteraction *queued in live.pendingInteractions) {
@@ -4546,186 +3678,39 @@ static CjguiInternalRendererStatus CjguiCopyComposableDataTransferItem(
         ? CJGUI_INTERNAL_RENDERER_OK : CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
 }
 
-#ifdef CJGUI_INTERNAL_TESTING
-static int32_t gCjguiOpenFileReadDescriptors = 0;
-static int32_t gCjguiAcquiredFileReadScopes = 0;
-#endif
-static NSData *CjguiReadTransferFile(CJGuiInternalFileTransferOperation *operation, NSURL *url,
-                                     NSUInteger limit, NSString **outFailure, uint64_t *copyMicros) {
-    NSString *failure = nil;
-    NSData *result = nil;
-    BOOL scoped = !operation.cancelled && [url startAccessingSecurityScopedResource];
-#ifdef CJGUI_INTERNAL_TESTING
-    if (scoped) __sync_add_and_fetch(&gCjguiAcquiredFileReadScopes, 1);
-#endif
-    const char *path = url.fileSystemRepresentation;
-    struct stat pathBefore = {0}, before = {0}, after = {0}, pathState = {0};
-    // A FIFO without a writer blocks O_RDONLY before fstat can reject
-    // it, occupying the process-wide reader queue. Preflight avoids
-    // opening known special files; O_NONBLOCK closes the replacement
-    // race between lstat and open. The fd is checked again below.
-    int preflight = !operation.cancelled && path ? lstat(path, &pathBefore) : -1;
-    int fd = preflight == 0 && S_ISREG(pathBefore.st_mode) ?
-        open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) : -1;
-#ifdef CJGUI_INTERNAL_TESTING
-    if (fd >= 0) __sync_add_and_fetch(&gCjguiOpenFileReadDescriptors, 1);
-#endif
-    struct statfs volume = {0};
-    if (operation.cancelled) failure = @"file_cancelled";
-    else if (preflight == 0 && !S_ISREG(pathBefore.st_mode)) failure = @"file_not_regular";
-    else if (fd < 0) failure = @"file_open_failed";
-    else if (fstat(fd, &before) != 0 || !S_ISREG(before.st_mode)) failure = @"file_not_regular";
-    else if (before.st_dev != pathBefore.st_dev || before.st_ino != pathBefore.st_ino)
-        failure = @"file_changed_during_read";
-    else if (fstatfs(fd, &volume) != 0 || !(volume.f_flags & MNT_LOCAL)) failure = @"file_not_local";
-    else if (before.st_size <= 0) failure = @"file_empty";
-    else if ((uint64_t)before.st_size > limit) failure = @"file_payload_too_large";
-    else if (operation.cancelled) failure = @"file_cancelled";
-    else {
-        const NSUInteger wanted = (NSUInteger)before.st_size;
-        NSMutableData *buffer = [NSMutableData dataWithLength:wanted];
-        if (!buffer) failure = @"file_read_allocation_failed";
-        else {
-            NSUInteger offset = 0;
-            while (offset < wanted && !operation.cancelled) {
-                ssize_t count = read(fd, (uint8_t *)buffer.mutableBytes + offset,
-                                     MIN((NSUInteger)16384, wanted - offset));
-                if (count < 0 && errno == EINTR) continue;
-                if (count <= 0) { failure = count == 0 ? @"file_short_read" : @"file_read_failed"; break; }
-                offset += (NSUInteger)count;
-#ifdef CJGUI_INTERNAL_TESTING
-                if (operation.testPauseAfterFirstRead && operation.testReadGate) {
-                    operation.testPauseAfterFirstRead = NO;
-                    dispatch_semaphore_signal(operation.testReadEntered);
-                    dispatch_semaphore_wait(operation.testReadGate, DISPATCH_TIME_FOREVER);
-                }
-#endif
-            }
-            if (operation.cancelled) failure = @"file_cancelled";
-            if (!failure && (offset != wanted || fstat(fd, &after) != 0 ||
-                after.st_dev != before.st_dev || after.st_ino != before.st_ino ||
-                after.st_size != before.st_size ||
-                after.st_ctimespec.tv_sec != before.st_ctimespec.tv_sec ||
-                after.st_ctimespec.tv_nsec != before.st_ctimespec.tv_nsec ||
-                after.st_mtimespec.tv_sec != before.st_mtimespec.tv_sec ||
-                after.st_mtimespec.tv_nsec != before.st_mtimespec.tv_nsec ||
-                lstat(path, &pathState) != 0 || pathState.st_dev != before.st_dev ||
-                pathState.st_ino != before.st_ino || pathState.st_size != before.st_size ||
-                pathState.st_ctimespec.tv_sec != before.st_ctimespec.tv_sec ||
-                pathState.st_ctimespec.tv_nsec != before.st_ctimespec.tv_nsec))
-                failure = @"file_changed_during_read";
-            if (!failure) {
-                const uint64_t copyStartedMicros = (uint64_t)(CACurrentMediaTime() * 1000000.0);
-                result = [buffer copy];
-                *copyMicros = (uint64_t)(CACurrentMediaTime() * 1000000.0) - copyStartedMicros;
-            }
-        }
+static void CjguiReceiveFileTransfer(CJGuiInternalFileTransferOperation *operation,
+    BOOL batch, NSUInteger maximum, NSData *bytes, NSString *reason, uint64_t readMicros, uint64_t copyMicros) {
+    CJGuiInternalSession *live = CjguiLookupSession(operation.sessionToken);
+    if (!live || live.destroyed || live.sessionGeneration != operation.sessionGeneration) return;
+    if (![live.pendingFileTransfers consumeOperation:operation reservedBytes:maximum imageBatch:batch]) return;
+    NSString *terminalReason = operation.cancelled ? @"file_cancelled" : reason;
+    if (CjguiDataTransferTraceEnabled()) {
+        NSLog(@"cjgui: local png file event=%llu target=%llu epoch=%llu expected_owner=%lld bytes=%lu read_us=%llu copy_us=%llu result=%@",
+            (unsigned long long)operation.eventId,
+            (unsigned long long)operation.target.nodeId,
+            (unsigned long long)operation.target.bindingEpoch,
+            (long long)operation.target.expectedOwnerVersion,
+            (unsigned long)bytes.length,
+            (unsigned long long)readMicros,
+            (unsigned long long)copyMicros,
+            terminalReason ?: @"queued");
     }
-    if (fd >= 0) {
-        close(fd);
-#ifdef CJGUI_INTERNAL_TESTING
-        __sync_sub_and_fetch(&gCjguiOpenFileReadDescriptors, 1);
-#endif
+    if (!terminalReason && !CjguiTransferQueueCanRetainForFormat(bytes.length, operation.transferFormat)) {
+        terminalReason = batch ? @"image_batch_queue_budget_exceeded" : @"png_queue_budget_exceeded";
     }
-    if (scoped) {
-        [url stopAccessingSecurityScopedResource];
-#ifdef CJGUI_INTERNAL_TESTING
-        __sync_sub_and_fetch(&gCjguiAcquiredFileReadScopes, 1);
-#endif
+    if (terminalReason) {
+        (void)CjguiEnqueueFrozenFileTransferFact(live, operation.target, operation.eventId,
+            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED,
+            operation.eventKind, terminalReason, nil, operation.deliveryIdentity, operation.transferFormat,
+            operation.dropTextOffset16);
+    } else if (!CjguiEnqueueFrozenFileTransferFact(live, operation.target,
+        operation.eventId, operation.eventKind, operation.eventKind, @"", bytes,
+        operation.deliveryIdentity, operation.transferFormat, operation.dropTextOffset16)) {
+        (void)CjguiEnqueueFrozenFileTransferFact(live, operation.target, operation.eventId,
+            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED,
+            operation.eventKind, @"file_completion_queue_full", nil,
+            operation.deliveryIdentity, operation.transferFormat, operation.dropTextOffset16);
     }
-    *outFailure = failure;
-    return result;
-}
-
-static NSData *CjguiReadImageBatch(CJGuiInternalFileTransferOperation *operation, NSUInteger limit,
-                                  NSString **failure, uint64_t *copyMicros) {
-    uint8_t count = operation.imageURLs.count ? (uint8_t)operation.imageURLs.count : 1;
-    NSMutableData *packet = [NSMutableData dataWithBytes:&count length:1];
-    for (NSUInteger index = 0; index < count; index++) {
-        if (operation.cancelled || limit - packet.length <= 5) { *failure = @"image_batch_stale_or_too_large"; return nil; }
-        NSUInteger remaining = limit - packet.length - 5;
-        NSData *bytes = operation.imageURLs.count
-            ? CjguiReadTransferFile(operation, operation.imageURLs[index], remaining, failure, copyMicros)
-            : operation.clipboardImage;
-        if (*failure) return nil;
-        uint8_t imageType = 0;
-        NSData *normalized = CjguiNormalizeTransferImage(bytes, operation.imageURLs.count == 0,
-            &imageType, remaining);
-        if (!normalized) { *failure = @"image_data_invalid_or_too_large"; return nil; }
-        uint32_t length = (uint32_t)normalized.length;
-        uint8_t header[] = {imageType, (uint8_t)(length >> 24), (uint8_t)(length >> 16),
-            (uint8_t)(length >> 8), (uint8_t)length};
-        [packet appendBytes:header length:sizeof(header)];
-        [packet appendData:normalized];
-    }
-    return [packet copy];
-}
-
-static void CjguiReadLocalPngFileAsync(CJGuiInternalFileTransferOperation *operation) {
-    static dispatch_queue_t fileQueue;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ fileQueue = dispatch_queue_create("cjgui.local-png-read", DISPATCH_QUEUE_SERIAL); });
-    dispatch_async(fileQueue, ^{
-        @autoreleasepool {
-#ifdef CJGUI_INTERNAL_TESTING
-            if (operation.testReadGate && !operation.testPauseAfterFirstRead) {
-                dispatch_semaphore_signal(operation.testReadEntered);
-                dispatch_semaphore_wait(operation.testReadGate, DISPATCH_TIME_FOREVER);
-            }
-#endif
-            const uint64_t readStartedMicros = (uint64_t)(CACurrentMediaTime() * 1000000.0);
-            uint64_t copyMicros = 0;
-            BOOL batch = [operation.transferFormat isEqualToString:kCjguiLocalImageBatchFormat];
-            NSUInteger maximum = MIN((NSUInteger)operation.target.maximumPayloadBytes,
-                batch ? kCjguiLocalImageBatchMaximumBytes : 512u * 1024u);
-            NSString *failure = nil;
-            NSData *result = batch ? CjguiReadImageBatch(operation, maximum, &failure, &copyMicros) :
-                CjguiReadTransferFile(operation, operation.url, maximum, &failure, &copyMicros);
-            const uint64_t readMicros = (uint64_t)(CACurrentMediaTime() * 1000000.0) - readStartedMicros;
-            NSData *bytes = result;
-            NSString *reason = failure;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                CJGuiInternalSession *live = CjguiLookupSession(operation.sessionToken);
-                if (!live || live.destroyed || live.sessionGeneration != operation.sessionGeneration) return;
-                NSUInteger index = [live.pendingFileTransfers indexOfObjectIdenticalTo:operation];
-                if (index == NSNotFound) return;
-                [live.pendingFileTransfers removeObjectAtIndex:index];
-                if (batch) {
-                    live.pendingImageTransferReservedBytes -= MIN(maximum, live.pendingImageTransferReservedBytes);
-                } else {
-                    live.pendingFileTransferReservedBytes -= MIN(maximum, live.pendingFileTransferReservedBytes);
-                }
-                NSString *terminalReason = operation.cancelled ? @"file_cancelled" : reason;
-                if (CjguiDataTransferTraceEnabled()) {
-                    NSLog(@"cjgui: local png file event=%llu target=%llu epoch=%llu expected_owner=%lld bytes=%lu read_us=%llu copy_us=%llu result=%@",
-                        (unsigned long long)operation.eventId,
-                        (unsigned long long)operation.target.nodeId,
-                        (unsigned long long)operation.target.bindingEpoch,
-                        (long long)operation.target.expectedOwnerVersion,
-                        (unsigned long)bytes.length,
-                        (unsigned long long)readMicros,
-                        (unsigned long long)copyMicros,
-                        terminalReason ?: @"queued");
-                }
-                if (!terminalReason && !CjguiTransferQueueCanRetainForFormat(bytes.length, operation.transferFormat)) {
-                    terminalReason = batch ? @"image_batch_queue_budget_exceeded" : @"png_queue_budget_exceeded";
-                }
-                if (terminalReason) {
-                    (void)CjguiEnqueueFrozenFileTransferFact(live, operation.target, operation.eventId,
-                        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED,
-                        operation.eventKind, terminalReason, nil, operation.deliveryIdentity, operation.transferFormat,
-                        operation.dropTextOffset16);
-                } else if (!CjguiEnqueueFrozenFileTransferFact(live, operation.target,
-                    operation.eventId, operation.eventKind, operation.eventKind, @"", bytes,
-                    operation.deliveryIdentity, operation.transferFormat, operation.dropTextOffset16)) {
-                    (void)CjguiEnqueueFrozenFileTransferFact(live, operation.target, operation.eventId,
-                        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED,
-                        operation.eventKind, @"file_completion_queue_full", nil,
-                        operation.deliveryIdentity, operation.transferFormat, operation.dropTextOffset16);
-                }
-            });
-        }
-    });
 }
 
 static CjguiInternalRendererStatus CjguiBeginLocalFileTransfer(
@@ -4745,30 +3730,8 @@ static CjguiInternalRendererStatus CjguiBeginLocalFileTransfer(
         batch ? kCjguiLocalImageBatchMaximumBytes : 512u * 1024u);
     NSArray<NSURL *> *imageURLs = nil;
     NSData *clipboardImage = nil;
-    NSInteger changeCount = pasteboard.changeCount;
-    if (batch && ![pasteboard availableTypeFromArray:@[NSPasteboardTypeFileURL]]) {
-        NSPasteboardType type = [pasteboard availableTypeFromArray:@[
-            NSPasteboardTypePNG, @"public.jpeg", NSPasteboardTypeTIFF]];
-        if (type) clipboardImage = [pasteboard dataForType:type];
-        if (!clipboardImage.length) reason = @"image_data_unavailable";
-        else if (clipboardImage.length > reserved) reason = @"image_batch_too_large";
-    } else {
-        NSUInteger count = pasteboard.pasteboardItems.count;
-        NSUInteger limit = batch ? kCjguiLocalImageBatchMaximumItems : 1;
-        if (count == 0 || count > limit) reason = batch ? @"file_item_count_unsupported" : @"file_multiple_items_unsupported";
-        else {
-            NSArray<NSURL *> *urls = [pasteboard readObjectsForClasses:@[[NSURL class]]
-                options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
-            BOOL allFiles = urls.count == count;
-            for (NSURL *candidate in urls) {
-                if (![candidate isKindOfClass:[NSURL class]] || !candidate.isFileURL) { allFiles = NO; break; }
-            }
-            if (!allFiles) reason = @"file_url_unsupported";
-            else if (batch) imageURLs = urls;
-            else url = urls[0];
-        }
-    }
-    if (pasteboard.changeCount != changeCount) reason = @"pasteboard_changed";
+    reason = CjguiCaptureFileTransferSource(pasteboard, batch, reserved,
+        batch ? kCjguiLocalImageBatchMaximumItems : 1, &url, &imageURLs, &clipboardImage);
     if (!reason && (session.pendingFileTransfers.count >= 4 ||
         session.pendingTransferTerminalFacts.count + session.pendingFileTransfers.count >= 64 ||
         !CjguiTransferQueueCanRetainForFormat(reserved, item.format))) {
@@ -4815,10 +3778,8 @@ static CjguiInternalRendererStatus CjguiBeginLocalFileTransfer(
         session.testNextFileReadEntered = nil;
     }
 #endif
-    if (batch) session.pendingImageTransferReservedBytes += reserved;
-    else session.pendingFileTransferReservedBytes += reserved;
-    [session.pendingFileTransfers addObject:operation];
-    CjguiReadLocalPngFileAsync(operation);
+    [session.pendingFileTransfers startOperation:operation reservedBytes:reserved imageBatch:batch
+        completion:CjguiReceiveFileTransfer];
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -6241,26 +5202,6 @@ static BOOL CjguiAttributedTextRasterAttributesEqual(NSAttributedString *left,
     return YES;
 }
 
-static BOOL CjguiCheckedComposableTextTextureBytes(CGFloat logicalWidth, CGFloat logicalHeight,
-                                                    CGFloat scaleX, CGFloat scaleY,
-                                                    NSUInteger *outWidth, NSUInteger *outHeight,
-                                                    NSUInteger *outBytesPerRow, uint64_t *outBytes) {
-    if (!outWidth || !outHeight || !outBytesPerRow || !outBytes || logicalWidth <= 0.0 || logicalHeight <= 0.0 ||
-        !isfinite(scaleX) || !isfinite(scaleY) || scaleX <= 0.0 || scaleY <= 0.0) return NO;
-    CGFloat scaledWidth = ceil(logicalWidth * scaleX), scaledHeight = ceil(logicalHeight * scaleY);
-    if (!isfinite(scaledWidth) || !isfinite(scaledHeight) || scaledWidth < 1.0 || scaledHeight < 1.0 ||
-        scaledWidth > CjguiComposableTextTextureDimensionCapacity || scaledHeight > CjguiComposableTextTextureDimensionCapacity ||
-        scaledWidth > (CGFloat)NSUIntegerMax || scaledHeight > (CGFloat)NSUIntegerMax) return NO;
-    NSUInteger width = (NSUInteger)scaledWidth, height = (NSUInteger)scaledHeight;
-    if (width > NSUIntegerMax / 4u) return NO;
-    NSUInteger bytesPerRow = width * 4u;
-    if (height > NSUIntegerMax / bytesPerRow) return NO;
-    NSUInteger bytes = bytesPerRow * height;
-    if (bytes > CjguiComposableTextTexturePerNodeByteCapacity) return NO;
-    *outWidth = width; *outHeight = height; *outBytesPerRow = bytesPerRow; *outBytes = bytes;
-    return YES;
-}
-
 // Work in integer logical points so adjacent tiles share an exact edge at
 // both supported display scales. The last tile may be smaller. Each returned
 // rect is independently admitted by the old 8 MiB allocation check; the sum
@@ -6269,55 +5210,6 @@ static NSRect CjguiComposableTextNodeLayoutRect(CJGuiInternalComposableSceneNode
     CjguiInternalRendererComposableNode value = node.node;
     return NSMakeRect((CGFloat)value.x, (CGFloat)value.y,
                       MAX(0.0, (CGFloat)value.width), MAX(0.0, (CGFloat)value.height));
-}
-
-static NSArray<NSValue *> *CjguiPlanComposableTextTiles(NSRect visibleRect, NSRect nodeRect,
-                                                        CGFloat scale, uint64_t *outBytes) {
-    if (outBytes) *outBytes = 0;
-    if (NSIsEmptyRect(visibleRect) || NSIsEmptyRect(nodeRect) ||
-        !isfinite(scale) || scale <= 0.0) return nil;
-    NSRect coverage = NSIntersectionRect(visibleRect, nodeRect);
-    if (NSIsEmptyRect(coverage)) return nil;
-    // Fixed grid in node-local logical points. A changed clip or a fractional
-    // translation changes which cells are requested, never a retained cell's
-    // raster coordinates. Each cell is under the old 8 MiB allocation cap.
-    CGFloat tileWidth = MIN(512.0, floor(CjguiComposableTextTextureDimensionCapacity / scale));
-    CGFloat tileHeight = MIN(256.0, floor(CjguiComposableTextTexturePerNodeByteCapacity /
-                                               (tileWidth * scale * scale * 4.0)));
-    if (tileWidth < 1.0 || tileHeight < 1.0) return nil;
-    NSInteger firstColumn = (NSInteger)floor((NSMinX(coverage) - NSMinX(nodeRect)) / tileWidth);
-    NSInteger lastColumn = (NSInteger)ceil((NSMaxX(coverage) - NSMinX(nodeRect)) / tileWidth);
-    NSInteger firstRow = (NSInteger)floor((NSMinY(coverage) - NSMinY(nodeRect)) / tileHeight);
-    NSInteger lastRow = (NSInteger)ceil((NSMaxY(coverage) - NSMinY(nodeRect)) / tileHeight);
-    if (lastColumn <= firstColumn || lastRow <= firstRow ||
-        lastColumn - firstColumn > 64 || lastRow - firstRow > 64 ||
-        (lastColumn - firstColumn) * (lastRow - firstRow) > 64) return nil;
-    NSMutableArray<NSValue *> *tiles = [NSMutableArray array];
-    uint64_t total = 0;
-    for (NSInteger column = firstColumn; column < lastColumn; column++) {
-        for (NSInteger row = firstRow; row < lastRow; row++) {
-            NSRect tile = NSIntersectionRect(nodeRect, NSMakeRect(
-                NSMinX(nodeRect) + column * tileWidth,
-                NSMinY(nodeRect) + row * tileHeight, tileWidth, tileHeight));
-            NSUInteger checkedWidth = 0, checkedHeight = 0, rowBytes = 0;
-            uint64_t bytes = 0;
-            if (NSIsEmptyRect(tile) || !CjguiCheckedComposableTextTextureBytes(
-                                                        NSWidth(tile), NSHeight(tile), scale, scale,
-                                                        &checkedWidth, &checkedHeight, &rowBytes, &bytes) ||
-                bytes > CjguiComposableTextTextureByteCapacity - total || tiles.count >= 64) return nil;
-            [tiles addObject:[NSValue valueWithRect:tile]];
-            total += bytes;
-        }
-    }
-    if (outBytes) *outBytes = total;
-    return tiles;
-}
-
-static NSRect CjguiComposableTextTileUnion(NSArray<NSValue *> *tiles) {
-    NSRect result = NSZeroRect;
-    for (NSValue *tile in tiles)
-        result = NSIsEmptyRect(result) ? tile.rectValue : NSUnionRect(result, tile.rectValue);
-    return result;
 }
 
 static id<MTLTexture> CjguiComposableFindTextTileByLocalRect(CJGuiInternalComposableSceneNode *node,
@@ -6387,212 +5279,16 @@ static uint64_t CjguiComposableFreshTextTileBytes(CJGuiInternalComposableSceneNo
         [description[@"scroll"] isKindOfClass:NSNumber.class];
 }
 
+#ifndef CJGUI_MACOS_SEPARATE_NATIVE_MODULES
+#import "cjgui_macos_text_work.m"
+#endif
 #include "cjgui_macos_text_preparation_worker.inc"
     preparation.sourceCredential = credential;
     preparation.textures = [NSMutableArray arrayWithCapacity:tiles.count];
     preparation.phase = 2;
 
-    pthread_mutex_lock(&gCjguiTextPreparationWorkerLock);
-    job.consumerLive = NO;
-    job.state = CjguiTextPreparationWorkerStateReady;
-    CjguiTextPreparationReleaseSlotLocked(job);
-    preparation.textLayoutJob = nil;
-    pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
+    CjguiTextWorkFinish(preparation.textWork, NO);
     return CJGUI_INTERNAL_RENDERER_OK;
-}
-
-static const NSUInteger CjguiVisualNavMaxLinePositions = 8192;
-static CjguiInternalRendererStatus
-CjguiReadLineInsertionPointsEx(NSLayoutManager *lm, NSUInteger anchorChar, BOOL alternate,
-                               NSUInteger *outCount, CGFloat **outPos, NSUInteger **outIdx);
-
-// R2（Astra 裁决，2026-09-30）：平台行终止符判定（\n \r NEL U+2028 U+2029；
-// CRLF 的后随位置前一字符是 \n，同样命中）。位置在硬终止符之后 ⇒ 该位置唯一
-// 属于下一行（Downstream 语义）；软折行边界才有双侧渲染（Upstream 上一折出行末）。
-static BOOL CjguiIsHardLineTerminatorBefore(NSString *text, NSUInteger character) {
-    if (character == 0 || character > text.length) return NO;
-    unichar c = [text characterAtIndex:character - 1];
-    return c == (unichar)'\n' || c == (unichar)'\r' ||
-           c == (unichar)0x0085 || c == (unichar)0x2028 || c == (unichar)0x2029;
-}
-
-// R1（2026-09-30）：统一的行插入点读取——先以 NULL 缓冲从**同一查询行**取得
-// 真实插入点数（SDK 契约：无容量参数，NULL=只计数；插入点数 ≤ 行字符数+1），
-// 预算准入后才按 pointCount 精确分配并二次调用填充。旧行为按"命中行"容量
-// 分配、却查询"anchorChar 所在行"（软折行末 anchor 已是下一行首）——宽短行
-// 后接窄长折行时 heap-buffer-overflow（ASan 实证，asan-r1-red.log）。预算或
-// 分配失败具名拒绝，调用方保状态；两次调用计数不一致（同布局不应发生）同样
-// 具名拒绝，不以截短数组冒充预算。
-static CjguiInternalRendererStatus
-CjguiReadLineInsertionPoints(NSLayoutManager *lm, NSUInteger anchorChar,
-                             NSUInteger *outCount, CGFloat **outPos, NSUInteger **outIdx) {
-    return CjguiReadLineInsertionPointsEx(lm, anchorChar, NO, outCount, outPos, outIdx);
-}
-
-// Astra 裁决（正式）：primary 与 alternate **分别**有界读取（各自 NULL 取数→
-// 预算准入→精确分配），不能拿 primary 的容量填 alternate。
-static CjguiInternalRendererStatus
-CjguiReadLineInsertionPointsEx(NSLayoutManager *lm, NSUInteger anchorChar, BOOL alternate,
-                               NSUInteger *outCount, CGFloat **outPos, NSUInteger **outIdx) {
-    *outCount = 0;
-    *outPos = NULL;
-    *outIdx = NULL;
-    NSUInteger count = [lm getLineFragmentInsertionPointsForCharacterAtIndex:anchorChar
-                                                           alternatePositions:alternate
-                                                                inDisplayOrder:YES
-                                                                    positions:NULL
-                                                              characterIndexes:NULL];
-    if (count == 0) return CJGUI_INTERNAL_RENDERER_OK;
-    if (count > CjguiVisualNavMaxLinePositions) {
-        return CJGUI_INTERNAL_RENDERER_VISUAL_NAV_UNSUPPORTED;
-    }
-    CGFloat *pos = (CGFloat *)calloc(count, sizeof(CGFloat));
-    NSUInteger *idx = (NSUInteger *)calloc(count, sizeof(NSUInteger));
-    if (!pos || !idx) {
-        free(pos);
-        free(idx);
-        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    }
-    NSUInteger filled = [lm getLineFragmentInsertionPointsForCharacterAtIndex:anchorChar
-                                                               alternatePositions:alternate
-                                                                    inDisplayOrder:YES
-                                                                        positions:pos
-                                                                  characterIndexes:idx];
-    if (filled != count) {
-        free(pos);
-        free(idx);
-        return CJGUI_INTERNAL_RENDERER_VISUAL_NAV_UNSUPPORTED;
-    }
-    *outCount = count;
-    *outPos = pos;
-    *outIdx = idx;
-    return CJGUI_INTERNAL_RENDERER_OK;
-}
-
-// A non-newline multiline EOF belongs to the primary insertion stop on the
-// last laid-out line. Its line fragment width is the wrapping constraint.
-static CGFloat CjguiMultilineTerminalInsertionX(NSLayoutManager *layout, NSUInteger length,
-                                               NSUInteger glyph, NSRect line) {
-    CGFloat *positions = NULL;
-    NSUInteger *characters = NULL;
-    NSUInteger count = 0;
-    CGFloat x = NAN;
-    if (CjguiReadLineInsertionPoints(layout, length - 1, &count, &positions, &characters) ==
-        CJGUI_INTERNAL_RENDERER_OK) {
-        for (NSUInteger i = 0; i < count; i++) {
-            if (characters[i] == length && isfinite(positions[i])) {
-                x = NSMinX(line) + positions[i];
-                break;
-            }
-        }
-    }
-    free(positions);
-    free(characters);
-    if (isfinite(x)) return x;
-    // Stay on the laid-out line's used area if TextKit has no available stop.
-    return NSMaxX([layout lineFragmentUsedRectForGlyphAtIndex:glyph effectiveRange:NULL]);
-}
-
-// ---- Astra 正式裁决：共同 accepted 停靠点解析器 ----
-// 一行的一组停靠点：primary 与 alternate 各自有界读取（R1 同款 NULL 取数→
-// 预算准入→精确分配），按显示序 x 归并；相同 charIndex 且 x 重合的 alternate
-// 条目视为 primary 的**别名**（不增加一次按键停靠），不按 byte/x 盲目去重，
-// 也不把 alternate 直接解释为 Upstream。
-typedef struct {
-    NSUInteger charIndex;   // UTF-16 边界
-    uint8_t branch;         // 0 = primary，1 = alternate（独有条目）
-    CGFloat x;
-} CjguiStopPoint;
-
-typedef struct {
-    CjguiStopPoint *points; // 显示序（x 升序）
-    NSUInteger count;
-    NSUInteger lineLocation;
-    NSUInteger lineLength;
-    NSRange lineGlyphRange;
-} CjguiStopLine;
-
-static void CjguiFreeStopLine(CjguiStopLine *line) {
-    if (line->points) free(line->points);
-    line->points = NULL;
-    line->count = 0;
-}
-
-// 解析一行（anchorChar 所属行）的停靠点。失败返回具名状态；调用方释放。
-static CjguiInternalRendererStatus
-CjguiResolveStopLine(NSLayoutManager *lm, NSString *text, NSUInteger anchorChar,
-                     CjguiStopLine *outLine) {
-    memset(outLine, 0, sizeof(*outLine));
-    NSUInteger glyphCount = lm.numberOfGlyphs;
-    if (glyphCount == 0) return CJGUI_INTERNAL_RENDERER_GEOMETRY_EMPTY;
-    NSUInteger anchorGlyph = MIN([lm glyphIndexForCharacterAtIndex:MIN(anchorChar, lm.textStorage.length ? lm.textStorage.length - 1 : 0)], glyphCount - 1);
-    NSRange lineGlyphRange = NSMakeRange(0, 0);
-    [lm lineFragmentRectForGlyphAtIndex:anchorGlyph effectiveRange:&lineGlyphRange];
-    NSRange lineCharRange = [lm characterRangeForGlyphRange:lineGlyphRange actualGlyphRange:NULL];
-    CGFloat *pPos = NULL; NSUInteger *pIdx = NULL; NSUInteger pCount = 0;
-    CGFloat *aPos = NULL; NSUInteger *aIdx = NULL; NSUInteger aCount = 0;
-    CjguiInternalRendererStatus st =
-        CjguiReadLineInsertionPointsEx(lm, anchorChar, NO, &pCount, &pPos, &pIdx);
-    if (st != CJGUI_INTERNAL_RENDERER_OK) { free(pPos); free(pIdx); return st; }
-    st = CjguiReadLineInsertionPointsEx(lm, anchorChar, YES, &aCount, &aPos, &aIdx);
-    if (st != CJGUI_INTERNAL_RENDERER_OK) {
-        free(pPos); free(pIdx); free(aPos); free(aIdx);
-        return st;
-    }
-    // 归并：primary 全保留；alternate 仅保留无 primary 别名（同 charIndex 且
-    // x 重合 < 0.25pt）的条目。
-    NSUInteger cap = pCount + aCount;
-    CjguiStopPoint *merged = cap ? calloc(cap, sizeof(CjguiStopPoint)) : NULL;
-    if (cap && !merged) {
-        free(pPos); free(pIdx); free(aPos); free(aIdx);
-        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    }
-    NSUInteger n = 0;
-    for (NSUInteger i = 0; i < pCount; i++) {
-        merged[n].charIndex = pIdx[i]; merged[n].branch = 0; merged[n].x = pPos[i]; n++;
-    }
-    for (NSUInteger i = 0; i < aCount; i++) {
-        BOOL aliased = NO;
-        for (NSUInteger j = 0; j < pCount; j++) {
-            if (pIdx[j] == aIdx[i] && fabs(pPos[j] - aPos[i]) < 0.25) { aliased = YES; break; }
-        }
-        if (!aliased) {
-            merged[n].charIndex = aIdx[i]; merged[n].branch = 1; merged[n].x = aPos[i]; n++;
-        }
-    }
-    // 显示序：x 升序，稳定。
-    for (NSUInteger i = 1; i < n; i++) {
-        CjguiStopPoint key = merged[i];
-        NSUInteger j = i;
-        while (j > 0 && merged[j - 1].x > key.x) { merged[j] = merged[j - 1]; j--; }
-        merged[j] = key;
-    }
-    free(pPos); free(pIdx); free(aPos); free(aIdx);
-    outLine->points = merged;
-    outLine->count = n;
-    outLine->lineLocation = lineCharRange.location;
-    outLine->lineLength = lineCharRange.length;
-    outLine->lineGlyphRange = lineGlyphRange;
-    return CJGUI_INTERNAL_RENDERER_OK;
-}
-
-// 在停靠点行内找 charIndex 的条目；branchIn(2=AUTO) 时取**首选**（primary 优先，
-// 无 primary 条目才取 alternate），branchIn 0/1 时精确匹配该分支。
-static BOOL CjguiStopLineFind(const CjguiStopLine *line, NSUInteger charIndex,
-                              uint32_t branchIn, NSUInteger *outOrdinal) {
-    NSUInteger best = NSNotFound;
-    for (NSUInteger i = 0; i < line->count; i++) {
-        if (line->points[i].charIndex != charIndex) continue;
-        if (branchIn == 2) {
-            if (best == NSNotFound || line->points[i].branch == 0) best = i;
-            if (line->points[i].branch == 0) break;
-        } else if (line->points[i].branch == branchIn) {
-            best = i; break;
-        }
-    }
-    if (best == NSNotFound) return NO;
-    *outOrdinal = best;
-    return YES;
 }
 
 // Forward declaration: the UTF-8 byte -> UTF-16 offset helper is defined below
@@ -6638,162 +5334,20 @@ static BOOL CjguiComposableRunsChangeMetrics(CJGuiInternalComposableSceneNode *n
     }
     return NO;
 }
-static NSString *const CjguiDeclaredPaintFontAttribute = @"cjgui.declaredPaintFont";
-
-// Only bounded read-only labels call this. The paragraph/glyph layout stays
-// the geometry owner; a suffix is needed solely for TextKit's hard-break case.
-static void CjguiPrepareTerminalEllipsis(CjguiPreparedTextNodeLayout *p) {
-    NSLayoutManager *lm = p.layoutManager;
-    NSRange visible = [lm glyphRangeForTextContainer:p.container];
-    if (!visible.length) return;
-    __block NSRange last = NSMakeRange(NSNotFound,0);
-    __block NSRect lineRect = NSZeroRect;
-    __block NSUInteger lineCount = 0;
-    [lm enumerateLineFragmentsForGlyphRange:visible usingBlock:^(NSRect rect, NSRect used,
-        NSTextContainer *container, NSRange glyphs, BOOL *stop) {
-        last = glyphs;
-        lineRect = rect;
-        lineCount++;
-    }];
-    if (last.location == NSNotFound) return;
-    BOOL ellipsized = [lm truncatedGlyphRangeInLineFragmentForGlyphAtIndex:last.location].location != NSNotFound;
-    p.readonlyTextPaintFacts = (CjguiReadonlyTextPaintFacts){p.textRect, lineCount, ellipsized};
-    if (ellipsized) return;
-    NSRange chars = [lm characterRangeForGlyphRange:last actualGlyphRange:NULL];
-    NSString *body = p.storage.string;
-    if (NSMaxRange(chars) >= body.length) return;
-    NSUInteger end = NSMaxRange(chars);
-    while (end > chars.location) {
-        unichar c = [body characterAtIndex:end-1];
-        if (c!='\n' && c!='\r' && c!=0x2028 && c!=0x2029) break;
-        end--;
-    }
-    NSMutableDictionary *attrs = [[p.storage attributesAtIndex:
-        end > chars.location ? end-1 : chars.location effectiveRange:NULL] mutableCopy];
-    // Font fallback mutates NSTextStorage's NSFont attributes during layout.
-    // A punctuation token must start with the declared font, not inherit the
-    // CJK/emoji fallback font chosen for the preceding source glyph.
-    NSFont *declaredFont = attrs[CjguiDeclaredPaintFontAttribute];
-    if (declaredFont) attrs[NSFontAttributeName] = declaredFont;
-    CjguiPreparedTextNodeLayout *suffix = [CjguiPreparedTextNodeLayout new];
-    NSMutableAttributedString *paintLine = [[p.storage attributedSubstringFromRange:
-        NSMakeRange(chars.location,end-chars.location)] mutableCopy];
-    [paintLine enumerateAttribute:CjguiDeclaredPaintFontAttribute inRange:NSMakeRange(0,paintLine.length)
-        options:0 usingBlock:^(id font, NSRange range, BOOL *stop) {
-            if (font) [paintLine addAttribute:NSFontAttributeName value:font range:range];
-        }];
-    [paintLine appendAttributedString:[[NSAttributedString alloc] initWithString:@"…" attributes:attrs]];
-    suffix.storage = [[NSTextStorage alloc] initWithAttributedString:paintLine];
-    suffix.layoutManager = [NSLayoutManager new];
-    [suffix.storage addLayoutManager:suffix.layoutManager];
-    suffix.container = [[NSTextContainer alloc] initWithSize:NSMakeSize(NSWidth(lineRect),CGFLOAT_MAX/4.0)];
-    suffix.container.lineFragmentPadding = 0;
-    suffix.container.maximumNumberOfLines = 1;
-    suffix.container.lineBreakMode = NSLineBreakByTruncatingTail;
-    [suffix.layoutManager addTextContainer:suffix.container];
-    [suffix.layoutManager ensureLayoutForTextContainer:suffix.container];
-    p.overflowPaintGlyphs = NSMakeRange(visible.location,last.location-visible.location);
-    p.terminalEllipsisOrigin = NSMakePoint(NSMinX(lineRect), NSMinY(lineRect)+[lm locationForGlyphAtIndex:last.location].y
-        -[suffix.layoutManager locationForGlyphAtIndex:0].y);
-    p.terminalSourceCharacters = NSMakeRange(chars.location,end-chars.location);
-    p.terminalEllipsis = suffix;
-    p.readonlyTextPaintFacts = (CjguiReadonlyTextPaintFacts){p.textRect, lineCount, YES};
-}
-
-static void CjguiSetPaintOverlay(CjguiPreparedTextNodeLayout *p) {
-    if (!p.paintOverlay || !p.storage.length) return;
-    NSRange whole=NSMakeRange(0,p.storage.length);
-    [p.layoutManager addTemporaryAttribute:NSBackgroundColorAttributeName value:NSColor.clearColor forCharacterRange:whole];
-    [p.paintOverlay enumerateAttributesInRange:whole options:0 usingBlock:^(NSDictionary *attrs,NSRange range,BOOL *stop){
-        NSColor *foreground=attrs[NSForegroundColorAttributeName];
-        if(foreground)[p.layoutManager addTemporaryAttribute:NSForegroundColorAttributeName value:foreground forCharacterRange:range];
-        NSColor *background=attrs[NSBackgroundColorAttributeName];
-        if(background)[p.layoutManager addTemporaryAttribute:NSBackgroundColorAttributeName value:background forCharacterRange:range];
-    }];
-}
-static void CjguiDrawPreparedGlyphs(CjguiPreparedTextNodeLayout *p, NSRange glyphs, NSPoint origin) {
-    NSArray *saved=p.paintOverlay ? CjguiFreezeTemporaryAttributeRuns(p.layoutManager,p.storage.length) : nil;
-    @try {
-        CjguiSetPaintOverlay(p);
-        if (p.terminalEllipsis) glyphs = NSIntersectionRange(glyphs,p.overflowPaintGlyphs);
-        [p.layoutManager drawBackgroundForGlyphRange:glyphs atPoint:origin];
-        [p.layoutManager drawGlyphsForGlyphRange:glyphs atPoint:origin];
-        if (p.terminalEllipsis) {
-            NSPoint point = NSMakePoint(origin.x+p.terminalEllipsisOrigin.x,origin.y+p.terminalEllipsisOrigin.y);
-            NSRange suffixGlyphs = [p.terminalEllipsis.layoutManager glyphRangeForTextContainer:p.terminalEllipsis.container];
-            CjguiDrawPreparedGlyphs(p.terminalEllipsis,suffixGlyphs,point);
-        }
-    } @finally {
-        if(p.paintOverlay){
-            NSRange whole=NSMakeRange(0,p.storage.length);
-            [p.layoutManager removeTemporaryAttribute:NSForegroundColorAttributeName forCharacterRange:whole];
-            [p.layoutManager removeTemporaryAttribute:NSBackgroundColorAttributeName forCharacterRange:whole];
-            for(NSDictionary *run in saved)[p.layoutManager addTemporaryAttributes:run[@"attributes"] forCharacterRange:[run[@"range"] rangeValue]];
-        }
-    }
-}
-
-#ifdef CJGUI_INTERNAL_TESTING
-static uint64_t CjguiTestAttributedGeometryBuilds=0;
-#endif
 static CjguiPreparedTextNodeLayout *CjguiBuildPreparedAttributedLayout(
     CJGuiInternalComposableSceneNode *node, NSAttributedString *frozenText, NSFont *baseFont,
     CJGuiInternalSession *diagnosticSession, uint64_t positionLease) {
-#ifdef CJGUI_INTERNAL_TESTING
-    CjguiTestAttributedGeometryBuilds++;
-#endif
     BOOL timing = diagnosticSession && diagnosticSession.diagnosticTimingEnabled;
     uint64_t timingStarted = timing ? CjguiDiagnosticMonotonicNanoseconds() : 0;
     NSRect textRect = CjguiComposableContentTextRect(node);
-    if (NSIsEmptyRect(textRect) || textRect.size.width <= 0 || textRect.size.height <= 0) return nil;
-    NSTextStorage *storage = [[NSTextStorage alloc] initWithAttributedString:frozenText];
-    NSLayoutManager *layoutManager = [NSLayoutManager new];
-    [storage addLayoutManager:layoutManager];
-    NSSize containerSize = textRect.size;
-    // The focused multiline proxy lays out the whole paragraph in a finite
-    // width and unbounded height. Keep the inactive shared layout on that
-    // same vertical geometry; the node's textRect and tiles still bound what
-    // can paint or contribute accepted pixels.
-    if (node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT)
-        containerSize.height = CGFLOAT_MAX;
-    NSTextContainer *container = [[NSTextContainer alloc] initWithSize:containerSize];
-    container.widthTracksTextView = NO;
-    // drawWithRect uses the complete inset rectangle for line breaking. The
-    // default TextKit padding would narrow that width by 10pt and move glyphs
-    // whenever the same node crosses the single/multiple tile boundary.
-    container.lineFragmentPadding = 0.0;
-    if (node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT ||
-        node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON) {
-        NSUInteger limit = CjguiReadonlyTextLineLimit(node.node);
-        if (limit > 0) {
-            container.maximumNumberOfLines = limit;
-            container.lineBreakMode = node.node.textOverflow == 1
-                ? NSLineBreakByTruncatingTail : NSLineBreakByClipping;
-        }
-    }
-    [layoutManager addTextContainer:container];
-    CjguiPreparedTextNodeLayout *prepared = [CjguiPreparedTextNodeLayout new];
-    prepared.storage = storage;
-    prepared.layoutManager = layoutManager;
-    prepared.container = container;
-    prepared.textRect = textRect;
-    prepared.contentAlignX = node.node.contentAlignX;
-    prepared.contentAlignY = node.node.contentAlignY;
-    prepared.defaultLineHeight = CjguiComposableLineHeight(node.node.lineHeightPoints) > 0.0
-        ? CjguiComposableLineHeight(node.node.lineHeightPoints) : ceil([layoutManager defaultLineHeightForFont:baseFont]);
-    prepared.positionLease = positionLease;
-    prepared.diagnosticSession = diagnosticSession;
-    if (diagnosticSession) {
-        diagnosticSession.positionPrepareCount = CjguiSaturatingAddU64(
-            diagnosticSession.positionPrepareCount, 1);
-        if (timing) diagnosticSession.positionPrepareNanoseconds = CjguiSaturatingAddU64(
-            diagnosticSession.positionPrepareNanoseconds,
-            CjguiDiagnosticMonotonicNanoseconds() - timingStarted);
-    }
-    prepared.positionLines = [NSMutableDictionary dictionary];
-    if (node.node.textOverflow == 1 && container.maximumNumberOfLines > 0)
-        CjguiPrepareTerminalEllipsis(prepared);
-    return prepared;
+    return CjguiTextLayoutCreateForNode(node.node, textRect, frozenText, baseFont, diagnosticSession,
+        positionLease, diagnosticSession ? ^{
+            diagnosticSession.positionPrepareCount = CjguiSaturatingAddU64(
+                diagnosticSession.positionPrepareCount, 1);
+            if (timing) diagnosticSession.positionPrepareNanoseconds = CjguiSaturatingAddU64(
+                diagnosticSession.positionPrepareNanoseconds,
+                CjguiDiagnosticMonotonicNanoseconds() - timingStarted);
+        } : (void (^)(void))nil);
 }
 
 static NSAttributedString *CjguiFreezeTextAttributes(CJGuiInternalComposableSceneNode *node,
@@ -6856,25 +5410,6 @@ static NSString *CjguiReadonlyMetricSignature(CJGuiInternalComposableSceneNode *
     }
     return key;
 }
-static CjguiPreparedTextNodeLayout *CjguiPaintLayout(CjguiPreparedTextNodeLayout *geometry,NSAttributedString *paint){
-    CjguiPreparedTextNodeLayout *p=[CjguiPreparedTextNodeLayout new];
-    p.storage=geometry.storage;p.layoutManager=geometry.layoutManager;p.container=geometry.container;
-    p.textRect=geometry.textRect;p.contentAlignX=geometry.contentAlignX;p.contentAlignY=geometry.contentAlignY;
-    p.readonlyTextPaintFacts = geometry.readonlyTextPaintFacts;
-    p.defaultLineHeight=geometry.defaultLineHeight;p.positionLease=geometry.positionLease;
-    p.positionLines=geometry.positionLines;p.diagnosticSession=geometry.diagnosticSession;p.sourceScroll=geometry.sourceScroll;
-    p.metricSignature=geometry.metricSignature;p.paintOverlay=paint;
-    p.overflowPaintGlyphs=geometry.overflowPaintGlyphs;p.terminalEllipsisOrigin=geometry.terminalEllipsisOrigin;
-    p.terminalSourceCharacters=geometry.terminalSourceCharacters;
-    if(geometry.terminalEllipsis){
-        NSRange range=geometry.terminalSourceCharacters;
-        NSMutableAttributedString *suffix=[[paint attributedSubstringFromRange:range] mutableCopy];
-        NSDictionary *last=paint.length ? [paint attributesAtIndex:range.length?NSMaxRange(range)-1:range.location effectiveRange:NULL] : @{};
-        [suffix appendAttributedString:[[NSAttributedString alloc] initWithString:@"…" attributes:last]];
-        p.terminalEllipsis=CjguiPaintLayout(geometry.terminalEllipsis,suffix);
-    }
-    return p;
-}
 static CjguiPreparedTextNodeLayout *CjguiReusableReadonlyGeometry(
     CJGuiInternalComposableSceneNode *node,NSString *text,CGFloat scale){
     CjguiPreparedTextNodeLayout *old=node.preparedTextLayout;
@@ -6923,8 +5458,8 @@ static CjguiPreparedTextNodeLayout *CjguiPrepareTextNodeLayout(
     NSFont *baseFont=nil;
     NSAttributedString *attributes=CjguiFreezeTextAttributes(node,displayText,styleRunData,&baseFont);
     CjguiPreparedTextNodeLayout *p=CjguiBuildPreparedAttributedLayout(node,attributes,baseFont,diagnosticSession,
-        ++gCjguiNextPreparedTextPositionLease);
-    p.metricSignature=CjguiReadonlyMetricSignature(node,displayText,scaleX);
+        CjguiNextPreparedTextPositionLease());
+    CjguiTextLayoutRecordMetricSignature(p, CjguiReadonlyMetricSignature(node,displayText,scaleX));
     return p;
 }
 
@@ -6944,35 +5479,6 @@ static BOOL CjguiKeepMultilineSourcePaintLayout(CJGuiInternalSession *ctx,
         ctx.ownedTextSessionResourceId == node.node.resourceId &&
         ctx.ownedTextSessionNodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT &&
         node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT;
-}
-
-// AppKit bitmap contexts here produce premultiplied BGRA8. Normalize RGB in
-// place for the Metal text sampler. Text tiles are mostly transparent black;
-// opaque pixels are also unchanged by the exact integer formula, so skip both
-// cases before doing the per-channel division.
-static void CjguiNormalizeTextBitmapBGRA(uint8_t *pixels, NSUInteger width,
-                                         NSUInteger height, NSUInteger bytesPerRow) {
-    if (!pixels || width == 0 || height == 0 || bytesPerRow < width * 4) return;
-    for (NSUInteger y = 0; y < height; y++) {
-        uint8_t *row = pixels + y * bytesPerRow;
-        for (NSUInteger x = 0; x < width; x++) {
-            uint8_t *pixel = row + x * 4;
-            uint32_t packed = 0;
-            memcpy(&packed, pixel, sizeof(packed));
-            if (packed == 0) continue;
-            uint8_t alpha = pixel[3];
-            if (alpha == 255) continue;
-            if (alpha == 0) {
-                pixel[0] = 0;
-                pixel[1] = 0;
-                pixel[2] = 0;
-                continue;
-            }
-            pixel[0] = (uint8_t)MIN(255, (pixel[0] * 255 + alpha / 2) / alpha);
-            pixel[1] = (uint8_t)MIN(255, (pixel[1] * 255 + alpha / 2) / alpha);
-            pixel[2] = (uint8_t)MIN(255, (pixel[2] * 255 + alpha / 2) / alpha);
-        }
-    }
 }
 
 // The wire run type comes from the private paired source header.
@@ -7791,21 +6297,11 @@ static NSArray<id<MTLTexture>> *CjguiComposableTextTexturesInNodes(
 // shared tile or cache hit must not be charged twice. Candidate fresh bytes
 // are added by the caller before any allocation.
 static uint64_t CjguiComposableRetainedTextTextureBytes(CJGuiInternalSession *ctx) {
-    // Main-thread admission can run many consecutive frames without servicing
-    // the main dispatch queue. Count only GPU-in-flight generations: the
-    // completion handler drops its captures before setting this atomic flag.
-    for (NSNumber *frame in [ctx.submittedTextCompletionFlags allKeys]) {
-        if (ctx.submittedTextCompletionFlags[frame].resourcesReleased) {
-            [ctx.submittedTextTextures removeObjectForKey:frame];
-            [ctx.submittedTextCompletionFlags removeObjectForKey:frame];
-        }
-    }
     NSHashTable<id<MTLTexture>> *unique = [NSHashTable hashTableWithOptions:
         NSPointerFunctionsObjectPointerPersonality | NSPointerFunctionsStrongMemory];
     for (id<MTLTexture> texture in CjguiComposableTextTexturesInNodes(ctx.composableNodes))
         [unique addObject:texture];
-    for (NSArray<id<MTLTexture>> *submission in ctx.submittedTextTextures.allValues)
-        for (id<MTLTexture> texture in submission) [unique addObject:texture];
+    [ctx.submittedTextLedger addUnfinishedTexturesTo:unique];
     NSMutableArray<CjguiComposablePreparation *> *preparations =
         [ctx.retiringComposablePreparations mutableCopy] ?: [NSMutableArray array];
     if (ctx.composablePreparation) [preparations addObject:ctx.composablePreparation];
@@ -7823,14 +6319,7 @@ static uint64_t CjguiComposableRetainedTextTextureBytes(CJGuiInternalSession *ct
                 [unique addObject:texture];
         for (id<MTLTexture> texture in preparation.textures) [unique addObject:texture];
     }
-    uint64_t bytes = 0;
-    for (id<MTLTexture> texture in unique) {
-        uint64_t value = (uint64_t)texture.width * (uint64_t)texture.height * 4u;
-        if (value > CjguiComposableTextTextureByteCapacity - bytes)
-            return CjguiComposableTextTextureByteCapacity + 1u;
-        bytes += value;
-    }
-    return bytes;
+    return CjguiCountRetainedTextTextureBytes(unique);
 }
 
 // Defined after the concrete overlay interface. These are read-only source
@@ -7863,14 +6352,11 @@ static void CjguiResetPreparationNodeCursor(CjguiComposablePreparation *p) {
 static BOOL CjguiRetireComposablePreparationUnit(CJGuiInternalSession *ctx) {
     CjguiComposablePreparation *p = ctx.retiringComposablePreparations.firstObject;
     if (!p) return NO;
-    if (p.textLayoutJob || p.textLayoutWaitTicket) {
+    if (p.textWork.job || p.textWork.waitingTicket) {
         CjguiCancelTextPreparationWorker(p);
-        if (p.textLayoutJob) {
-            pthread_mutex_lock(&gCjguiTextPreparationWorkerLock);
-            BOOL workerLive = p.textLayoutJob.workerLive;
-            pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
-            if (workerLive) return NO;
-            p.textLayoutJob = nil;
+        if (p.textWork.job) {
+            if (CjguiTextWorkIsLive(p.textWork.job)) return NO;
+            CjguiTextWorkFinish(p.textWork, NO);
         }
     }
     if (p.textures.count) { [p.textures removeLastObject]; return YES; }
@@ -9738,12 +8224,8 @@ static void CjguiWithInputProduction(CJGuiInternalSession *ctx,void (^callback)(
 }
 static NSUInteger CjguiMoveInputProductionToHead(CJGuiInternalSession *ctx,id invocation,
     CjguiOriginalCommandKey *producer) {
-    NSMutableArray<CJGuiInternalQueuedInteraction *> *produced=[NSMutableArray new];
-    for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions)
-        if(invocation && q.inputProductionInvocation==invocation)[produced addObject:q];
-    [ctx.pendingInteractions removeObjectsInArray:produced];
-    if(produced.count)[ctx.pendingInteractions insertObjects:produced
-        atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,produced.count)]];
+    NSArray<CJGuiInternalQueuedInteraction *> *produced =
+        [ctx.pendingInteractions promoteProducedForInvocation:invocation];
     CjguiEnrolOriginalKeysAfterProducts(ctx,produced,producer);
     return produced.count;
 }
@@ -11399,22 +9881,6 @@ static NSInteger CjguiSelectionTransferFindNodeIndex(CJGuiInternalComposableScen
     return NSNotFound;
 }
 
-static BOOL CjguiSelectionTransferCellState(uint64_t session, uint64_t transferId,
-    uint32_t *outState, uint8_t *outCancelled) {
-    if (!session || session > kCjguiSessionCapacity || !transferId) return NO;
-    CjguiSelectionTransferCell *cell = &gCjguiSelectionTransferCells[session - 1];
-    CjguiLockSelectionTransferCell(cell);
-    if (!CjguiSelectionTransferCellMatchesLocked(cell, session, transferId)) {
-        CjguiUnlockSelectionTransferCell(cell);
-        return NO;
-    }
-    uint64_t word = atomic_load_explicit(&cell->decision, memory_order_acquire);
-    if (outState) *outState = CjguiSelectionTransferStateOf(word);
-    if (outCancelled) *outCancelled = CjguiSelectionTransferCancelled(word);
-    CjguiUnlockSelectionTransferCell(cell);
-    return YES;
-}
-
 #include "cjgui_macos_selection_transfer_capture.inc"
 
 // This older record proves the local input proxy only. In particular an
@@ -11862,12 +10328,8 @@ static CjguiPreparedTextNodeLayout *CjguiSelectionBRetiredAInputLayout(
         ![capsule.aBody.string isEqualToString:input.body]) return nil;
     CJGuiInternalComposableInputProxy *proxy = (id)detachedOverlay.inputProxy;
     if (!proxy || ![proxy.textStorage isEqualToAttributedString:input.sourceAttributedBody]) return nil;
-    CjguiPreparedTextNodeLayout *layout = [CjguiPreparedTextNodeLayout new];
-    layout.storage = proxy.textStorage;
-    layout.layoutManager = proxy.layoutManager;
-    layout.container = proxy.textContainer;
-    layout.textRect = input.textRect;
-    layout.diagnosticSession = nil;
+    CjguiPreparedTextNodeLayout *layout = CjguiTextLayoutWrapExisting(
+        proxy.textStorage, proxy.layoutManager, proxy.textContainer, input.textRect);
     return CjguiSelectionBSpareLayoutMatches(layout, input) ? layout : nil;
 }
 
@@ -12646,10 +11108,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_selection_transfer_restore_a
             return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         }
         capsule.recoveryFailed = NO;
-        CjguiSelectionTransferCell *cell = &gCjguiSelectionTransferCells[session - 1];
-        CjguiLockSelectionTransferCell(cell);
-        if (CjguiSelectionTransferCellMatchesLocked(cell, session, transferId)) cell->restoredProof = YES;
-        CjguiUnlockSelectionTransferCell(cell);
+        CjguiSelectionTransferProveRestored(session, transferId);
         return CJGUI_INTERNAL_RENDERER_OK;
     });
 }
@@ -14371,7 +12830,7 @@ static CjguiInternalRendererStatus CjguiPrepareStagedFocusedSingleLineTiles(CJGu
 
 // ---- session table ----
 
-static BOOL CjguiIsMainThread(void) {
+CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiIsMainThread(void) {
     BOOL isMain = [NSThread isMainThread];
     if (isMain) CjguiOwnerTraceRememberMainThread();
     return isMain;
@@ -14783,18 +13242,11 @@ static uint64_t CjguiAllocateSession(CJGuiInternalSession *session) {
             gCjguiSessionOccupied[i] = YES;
             atomic_store(&gCjguiSourceInstallRequest[i], 0);
             atomic_store(&gCjguiSourceInstallEpoch[i], 0);
-            atomic_store_explicit(&gCjguiCoordinateEpoch[i],0,memory_order_relaxed);
+            CjguiResetCoordinateLifetimeForSlot(i);
             atomic_store_explicit(&gCjguiCoordinateSessionGeneration[i],session.sessionGeneration,memory_order_relaxed);
             session.coordinateLifetimeGeneration=1;
-            atomic_store_explicit(&gCjguiCoordinateEpoch[i],1,memory_order_release);
-            CjguiSelectionTransferCell *transferCell = &gCjguiSelectionTransferCells[i];
-            CjguiLockSelectionTransferCell(transferCell);
-            transferCell->sessionGeneration = session.sessionGeneration;
-            transferCell->transferId = 0;
-            transferCell->references = 0;
-            transferCell->terminalCreateRefusalRecorded = NO;
-            atomic_store_explicit(&transferCell->decision, CJGUI_SELECTION_TRANSFER_EMPTY, memory_order_release);
-            CjguiUnlockSelectionTransferCell(transferCell);
+            CjguiPublishCoordinateLifetimeForSlot(i);
+            CjguiInitializeSelectionTransferSlot(i, session.sessionGeneration);
             gCjguiSessions[i] = session;
             // Token = (slot index + 1) so 0 stays the invalid sentinel.
             session.rendererSessionToken = (uint64_t)(i + 1);
@@ -14967,15 +13419,7 @@ static void CjguiReleaseSession(uint64_t token) {
     CjguiClearFormTextSnapshot(idx);
     atomic_store(&gCjguiSourceInstallRequest[idx], 0);
     atomic_store(&gCjguiSourceInstallEpoch[idx], 0);
-    CjguiSelectionTransferCell *transferCell = &gCjguiSelectionTransferCells[idx];
-    CjguiLockSelectionTransferCell(transferCell);
-    if (gCjguiSessions[idx] && transferCell->sessionGeneration == gCjguiSessions[idx].sessionGeneration) {
-        transferCell->sessionGeneration = 0;
-        transferCell->transferId = 0;
-        transferCell->references = 0;
-        atomic_store_explicit(&transferCell->decision, CJGUI_SELECTION_TRANSFER_EMPTY, memory_order_release);
-    }
-    CjguiUnlockSelectionTransferCell(transferCell);
+    CjguiRetireSelectionTransferSlot(idx, gCjguiSessions[idx] ? gCjguiSessions[idx].sessionGeneration : 0);
     if(gCjguiSessions[idx])
         CjguiInvalidateCoordinateLifetimeForIdentity(token,gCjguiSessions[idx].sessionGeneration);
     atomic_store_explicit(&gCjguiCoordinateSessionGeneration[idx],0,memory_order_release);
@@ -14986,58 +13430,6 @@ static void CjguiReleaseSession(uint64_t token) {
 }
 
 #include "cjgui_macos_command_menu.inc"
-static char CJGuiImageDomainsAssociationKey;
-
-static NSMutableArray<CJGuiInternalComposableImageResourceDomain *> *CjguiComposableImageDomains(
-    NSApplication *app, BOOL createIfMissing) {
-    if (!app) return nil;
-    NSMutableArray<CJGuiInternalComposableImageResourceDomain *> *domains =
-        objc_getAssociatedObject(app, &CJGuiImageDomainsAssociationKey);
-    if (!domains && createIfMissing) {
-        domains = [NSMutableArray array];
-        objc_setAssociatedObject(app, &CJGuiImageDomainsAssociationKey, domains, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    return domains;
-}
-
-static CJGuiInternalComposableImageResourceDomain *CjguiAcquireComposableImageDomain(NSApplication *app,
-                                                                                       id<MTLDevice> device) {
-    if (!app || !device) return nil;
-    NSMutableArray<CJGuiInternalComposableImageResourceDomain *> *domains = CjguiComposableImageDomains(app, YES);
-    for (CJGuiInternalComposableImageResourceDomain *domain in domains) {
-        if (!domain.destroyed && domain.device == device) return domain;
-    }
-    // Each domain needs at least one fixed table session, so this cannot grow
-    // beyond the pre-existing native capacity even if a future host offers
-    // multiple Metal devices.
-    if (domains.count >= kCjguiSessionCapacity) return nil;
-    CJGuiInternalComposableImageResourceDomain *domain =
-        [[CJGuiInternalComposableImageResourceDomain alloc] initWithDevice:device];
-    if (domain) [domains addObject:domain];
-    return domain;
-}
-
-static void CjguiReleaseComposableImageDomain(CJGuiInternalSession *session) {
-    CJGuiInternalComposableImageResourceDomain *domain = session.composableImageDomain;
-    NSApplication *app = session.app;
-    if (!domain || !app) return;
-    if (domain.sessionCount > 0) domain.sessionCount -= 1;
-    if (domain.sessionCount != 0) return;
-    // Removing subscriptions is distinct from cancellation: MetalKit may
-    // finish underlying work, but its captured domain sees `destroyed` and
-    // cannot resurrect any closed session or publish a completion epoch.
-    domain.destroyed = YES;
-    [domain.textureCache removeAllObjects];
-    [domain.resources removeAllObjects];
-    [domain.loaders removeAllObjects];
-    [domain.pendingKeys removeAllObjects];
-    NSMutableArray<CJGuiInternalComposableImageResourceDomain *> *domains = CjguiComposableImageDomains(app, NO);
-    [domains removeObjectIdenticalTo:domain];
-    if (domains.count == 0) {
-        objc_setAssociatedObject(app, &CJGuiImageDomainsAssociationKey, nil, OBJC_ASSOCIATION_ASSIGN);
-    }
-}
-
 // ---- ABI: create ----
 
 // Keep creation's caller turn immutable across the same main hop. These are
@@ -15247,7 +13639,7 @@ static uint64_t CjguiRendererCreate(const CjguiInternalRendererConfig *config,
             if (outStatus) *outStatus = CJGUI_INTERNAL_RENDERER_SESSION_TABLE_FULL;
             return CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN;
         }
-        session.composableImageDomain.sessionCount += 1;
+        CjguiImageDomainRetainSession(session.composableImageDomain);
         CjguiPublishWindowBackgroundSnapshot(session);
         CjguiPublishViewportSnapshot(session);
 
@@ -15896,6 +14288,10 @@ cjgui_internal_renderer_commit_composable_command_menu(uint64_t session) {
     return CjguiCommitComposableCommandMenuOnMain(session);
 }
 
+#import "cjgui_macos_preparation_packet.h"
+#ifndef CJGUI_MACOS_SEPARATE_NATIVE_MODULES
+#import "cjgui_macos_preparation_packet.m"
+#endif
 #include "cjgui_macos_scene_preparation.inc"
 
 #include "cjgui_macos_scene_staging.inc"
@@ -16454,21 +14850,6 @@ cjgui_internal_renderer_cancel_composable_pointer_capture_gesture_key(
 }
 
 #include "cjgui_macos_scene_commit.inc"
-CjguiInternalRendererStatus cjgui_internal_renderer_candidate_selection_receipt(uint64_t session,
-    uint64_t sceneVersion, uint64_t transferId, CjguiInternalSelectionTransferReceipt *outReceipt) {
-    if (!outReceipt) return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
-    *outReceipt=(CjguiInternalSelectionTransferReceipt){0};
-    if (!session || session>kCjguiSessionCapacity || !transferId) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    CjguiSelectionTransferCell *cell=&gCjguiSelectionTransferCells[session-1];
-    CjguiLockSelectionTransferCell(cell);
-    BOOL matches=CjguiSelectionTransferCellMatchesLocked(cell,session,transferId) && cell->installedProof &&
-        CjguiSelectionTransferStateOf(atomic_load_explicit(&cell->decision,memory_order_acquire))==CJGUI_SELECTION_TRANSFER_COMMITTED &&
-        cell->candidateSceneReceipt.transferId==transferId && cell->candidateSceneReceipt.sceneVersion==sceneVersion;
-    if (matches) *outReceipt=cell->candidateSceneReceipt;
-    CjguiUnlockSelectionTransferCell(cell);
-    return matches ? CJGUI_INTERNAL_RENDERER_OK : CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-}
-
 CjguiInternalRendererStatus
 cjgui_internal_renderer_present_composable_scene(uint64_t session,
                                                   CjguiInternalRendererFrameObservation *outObservation) {
@@ -16553,23 +14934,7 @@ static CjguiInternalRendererStatus CjguiComposableImageResourceStateOnMain(
     }
     CJGuiInternalComposableImageResourceDomain *domain = CjguiComposableImageDomainForSession(session);
     if (!domain) return CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED;
-    if (domain.textureCache[cacheKey]) {
-        CJGuiInternalComposableImageResource *resource = domain.resources[cacheKey];
-        if (resource) resource.lastAccess = CjguiComposableImageNextAccess(domain);
-        *outState = CjguiComposableImageResourceReady;
-        return CJGUI_INTERNAL_RENDERER_OK;
-    }
-    if (CjguiComposableImageDomainBoundTexture(domain, cacheKey)) {
-        CJGuiInternalComposableImageResource *resource = domain.resources[cacheKey];
-        if (resource) resource.lastAccess = CjguiComposableImageNextAccess(domain);
-        *outState = CjguiComposableImageResourceReady;
-        return CJGUI_INTERNAL_RENDERER_OK;
-    }
-    CJGuiInternalComposableImageResource *resource = domain.resources[cacheKey];
-    if (resource) {
-        resource.lastAccess = CjguiComposableImageNextAccess(domain);
-        *outState = resource.state;
-    }
+    *outState = CjguiImageDomainState(domain, cacheKey);
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -16782,10 +15147,8 @@ CjguiInternalRendererStatus cjgui_internal_renderer_effect_observation(
     if (ctx.composableSceneVersion != scene || ctx.view.frameIndex != frame)
         return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
     if (!ctx.effectObservationEnabled) return CJGUI_INTERNAL_RENDERER_OK;
-    for (NSNumber *key in ctx.submittedTextCompletionFlags) {
-        if (key.unsignedLongLongValue <= ctx.effectObservationBarrierFrame &&
-            !ctx.submittedTextCompletionFlags[key].resourcesReleased) return CJGUI_INTERNAL_RENDERER_OK;
-    }
+    if ([ctx.submittedTextLedger hasUnfinishedFrameThrough:ctx.effectObservationBarrierFrame])
+        return CJGUI_INTERNAL_RENDERER_OK;
     uint64_t bytes = 0;
     pthread_mutex_lock(&gCjguiEffectObservationLock);
     for (CJGuiInternalComposableEffectTarget *target in ctx.view.effectTargetLedger) {
@@ -16828,28 +15191,18 @@ cjgui_internal_renderer_application_image_lifecycle_snapshot(uint64_t *values, u
         }
         for (NSUInteger i = 0; i < domainCount; ++i) {
             CJGuiInternalComposableImageResourceDomain *domain = domains[i];
-            values[2] += domain.textureCache.count;
-            for (id<MTLTexture> texture in domain.textureCache.allValues)
-                values[3] += CjguiComposableImageTextureBytes(texture);
-            values[4] += CjguiComposableImageTextureCacheByteCapacity;
-            values[5] += domain.loaders.count;
-            values[6] += domain.pendingKeys.count;
-            values[9] += domain.resources.count;
-            values[10] += domain.imageDecodeStartCount;
-            for (CJGuiInternalComposableImageResource *resource in domain.resources.allValues) {
-                values[11] += resource.subscribers.count;
-                for (CJGuiInternalComposableImageSubscription *subscriber in resource.subscribers) {
-                    CJGuiInternalSession *live = CjguiLookupSession(subscriber.sessionToken);
-                    if (live && !live.destroyed && live.composableImageDomain == domain &&
-                        live.sessionGeneration == subscriber.sessionGeneration) values[8]++;
-                }
-            }
-            // allObjects is a temporary strong snapshot of weak entries. The
-            // pool ends here so observation cannot prolong resource residency.
-            NSArray<id<MTLTexture>> *allocations = domain.textureLedger.allObjects;
-            values[12] += allocations.count;
-            for (id<MTLTexture> texture in allocations)
-                values[13] += CjguiComposableImageTextureBytes(texture);
+            CjguiImageDomainObservation observed = CjguiImageDomainObserve(domain);
+            values[2] += observed.cacheEntries;
+            values[3] += observed.cacheBytes;
+            values[4] += observed.cacheByteCapacity;
+            values[5] += observed.inFlight;
+            values[6] += observed.pending;
+            values[8] += observed.liveSubscribers;
+            values[9] += observed.resourceRecords;
+            values[10] += observed.decodeStarts;
+            values[11] += observed.subscriberRecords;
+            values[12] += observed.liveAllocations;
+            values[13] += observed.liveBytes;
         }
         if (capacity >= 16) {
             pthread_mutex_lock(&gCjguiEffectObservationLock);
@@ -17011,10 +15364,8 @@ cjgui_internal_renderer_diagnostic_workload(
     outWorkload->textTextureLiveBytes = textLiveBytes;
     CJGuiInternalComposableImageResourceDomain *domain = ctx.composableImageDomain;
     if (domain && !domain.destroyed) {
-        for (id<MTLTexture> texture in domain.textureCache.allValues) {
-            uint64_t bytes = (uint64_t)CjguiComposableImageTextureBytes(texture);
-            reusableBytes = bytes > UINT64_MAX - reusableBytes ? UINT64_MAX : reusableBytes + bytes;
-        }
+        uint64_t bytes = CjguiImageDomainCacheBytes(domain);
+        reusableBytes = bytes > UINT64_MAX - reusableBytes ? UINT64_MAX : reusableBytes + bytes;
     }
     outWorkload->reusableResourceBytes = reusableBytes;
     return CJGUI_INTERNAL_RENDERER_OK;
@@ -17516,218 +15867,39 @@ cjgui_internal_renderer_text_visual_neighbor(uint64_t session, uint64_t nodeId,
 
 
 
-// Accepted TextKit position table. Each line retains both platform groups and
-// their aliases. The navigation graph follows platform display order within a
-// group, rather than treating an alternate as an Upstream bit.
-@interface CjguiPositionLine : NSObject
-@property(nonatomic, strong) NSData *primary;
-@property(nonatomic, strong) NSData *alternate;
-@property(nonatomic, strong) NSData *stops;
-@property(nonatomic, assign) NSRange glyphs;
-@property(nonatomic, assign) NSRange characters;
-@property(nonatomic, assign) NSRect rect;
-@property(nonatomic, assign) BOOL extra;
-@end
-@implementation CjguiPositionLine
-@end
-
-typedef struct {
-    NSUInteger character;
-    double x;
-    uint32_t branch;
-    uint32_t platformOrdinal;
-} CjguiPositionStop;
-
-static BOOL CjguiPositionIsBoundary(NSString *text, NSUInteger character) {
-    if (character > text.length) return NO;
-    if (character == text.length) return YES;
-    CFRange cluster = CFStringGetRangeOfComposedCharactersAtIndex((CFStringRef)text, character);
-    return (NSUInteger)cluster.location == character;
+static uint64_t CjguiReportTextPositionWork(CjguiPreparedTextNodeLayout *layout,
+    CjguiTextPositionWork work, uint64_t started) {
+    CJGuiInternalSession *ctx = layout.diagnosticSession;
+    switch (work) {
+        case CjguiTextPositionCacheHit:
+            ctx.positionCacheHitCount = CjguiSaturatingAddU64(ctx.positionCacheHitCount, 1);
+            break;
+        case CjguiTextPositionBuildStarted:
+            return ctx.diagnosticTimingEnabled ? CjguiDiagnosticMonotonicNanoseconds() : 0;
+        case CjguiTextPositionBuilt:
+            ctx.positionLineBuildCount = CjguiSaturatingAddU64(ctx.positionLineBuildCount, 1);
+            if (started) ctx.positionLineBuildNanoseconds = CjguiSaturatingAddU64(
+                ctx.positionLineBuildNanoseconds, CjguiDiagnosticMonotonicNanoseconds() - started);
+            break;
+    }
+    return 0;
 }
 
-static CjguiInternalRendererStatus CjguiPositionLineForGlyph(
-    CjguiPreparedTextNodeLayout *p, NSUInteger glyph, BOOL extra, CjguiPositionLine **out) {
-    NSLayoutManager *lm = p.layoutManager;
-    NSRange glyphs = NSMakeRange(lm.numberOfGlyphs, 0);
-    NSRect rect = lm.extraLineFragmentRect;
-    NSRange chars = NSMakeRange(p.storage.length, 0);
-    if (!extra && lm.numberOfGlyphs) {
-        rect = [lm lineFragmentRectForGlyphAtIndex:glyph effectiveRange:&glyphs];
-        chars = [lm characterRangeForGlyphRange:glyphs actualGlyphRange:NULL];
-    } else if (NSIsEmptyRect(rect)) {
-        rect = NSMakeRect(0, 0, p.textRect.size.width, p.defaultLineHeight);
-    }
-    NSNumber *key = @(extra ? UINT64_MAX : glyphs.location);
-    CjguiPositionLine *cached = p.positionLines[key];
-    if (cached) {
-        if (p.diagnosticSession) {
-            p.diagnosticSession.positionCacheHitCount = CjguiSaturatingAddU64(
-                p.diagnosticSession.positionCacheHitCount, 1);
-        }
-        *out = cached;
-        return CJGUI_INTERNAL_RENDERER_OK;
-    }
-    CJGuiInternalSession *diagnosticSession = p.diagnosticSession;
-    BOOL timing = diagnosticSession && diagnosticSession.diagnosticTimingEnabled;
-    uint64_t timingStarted = timing ? CjguiDiagnosticMonotonicNanoseconds() : 0;
-    // Cache at most 32 bounded lines. Eviction invalidates no id: ids derive from
-    // line+canonical ordinal and rebuilding the same immutable lease is exact.
-    if (p.positionLines.count >= 32) [p.positionLines removeAllObjects];
-    CjguiPositionLine *line = [CjguiPositionLine new];
-    line.glyphs = glyphs; line.characters = chars; line.rect = rect; line.extra = extra;
-    if (extra || p.storage.length == 0) {
-        CjguiPositionStop stop = {p.storage.length, 0, 0, 0};
-        line.stops = [NSData dataWithBytes:&stop length:sizeof(stop)];
-        line.primary = line.stops; line.alternate = [NSData data];
-    } else {
-        CGFloat *pos[2] = {NULL, NULL}; NSUInteger *idx[2] = {NULL, NULL}, counts[2] = {0,0};
-        for (NSUInteger branch = 0; branch < 2; branch++) {
-            CjguiInternalRendererStatus st = CjguiReadLineInsertionPointsEx(lm, chars.location,
-                branch != 0, &counts[branch], &pos[branch], &idx[branch]);
-            if (st != CJGUI_INTERNAL_RENDERER_OK) {
-                for (NSUInteger b=0;b<2;b++) { free(pos[b]); free(idx[b]); }
-                return st;
-            }
-        }
-        NSMutableData *canonical = [NSMutableData data], *groups[2] = {[NSMutableData data], [NSMutableData data]};
-        NSString *text = p.storage.string;
-        NSUInteger logicalStart=0, logicalEnd=0, contentsEnd=0;
-        [text getLineStart:&logicalStart end:&logicalEnd contentsEnd:&contentsEnd
-                 forRange:NSMakeRange(chars.location,0)];
-        BOOL endsHard = NSMaxRange(chars) == logicalEnd && contentsEnd < logicalEnd;
-        for (NSUInteger branch=0;branch<2;branch++) {
-            for (NSUInteger i=0;i<counts[branch];i++) {
-                NSUInteger c = idx[branch][i];
-                // Do not clamp a platform point into a different grapheme. CRLF,
-                // combining clusters and non-BMP internal boundaries are skipped.
-                if (!CjguiPositionIsBoundary(text,c) || c < chars.location || c > NSMaxRange(chars) ||
-                    (endsHard && c > contentsEnd)) continue;
-                CjguiPositionStop stop = {c, rect.origin.x + pos[branch][i], (uint32_t)branch, (uint32_t)i};
-                [groups[branch] appendBytes:&stop length:sizeof(stop)];
-                const CjguiPositionStop *old = canonical.bytes;
-                BOOL alias = NO;
-                for (NSUInteger j=0;j<canonical.length/sizeof(stop);j++) {
-                    if (old[j].character==c && fabs(old[j].x-stop.x)<1e-7) { alias=YES; break; }
-                }
-                if (!alias) [canonical appendBytes:&stop length:sizeof(stop)];
-            }
-        }
-        for (NSUInteger b=0;b<2;b++) { free(pos[b]); free(idx[b]); }
-        if (canonical.length == 0) return CJGUI_INTERNAL_RENDERER_VISUAL_NAV_UNSUPPORTED;
-        line.stops = canonical; line.primary=groups[0]; line.alternate=groups[1];
-    }
-    p.positionLines[key] = line;
-    if (diagnosticSession) {
-        diagnosticSession.positionLineBuildCount = CjguiSaturatingAddU64(
-            diagnosticSession.positionLineBuildCount, 1);
-        if (timing) diagnosticSession.positionLineBuildNanoseconds = CjguiSaturatingAddU64(
-            diagnosticSession.positionLineBuildNanoseconds,
-            CjguiDiagnosticMonotonicNanoseconds() - timingStarted);
-    }
-    *out=line;
-    return CJGUI_INTERNAL_RENDERER_OK;
+static CjguiInternalRendererStatus CjguiPositionResolve(CjguiPreparedTextNodeLayout *layout,
+    NSUInteger character, uint32_t side, uint64_t lease, uint64_t stop,
+    CjguiPositionLine **line, NSUInteger *ordinal) {
+    return CjguiTextLayoutResolvePosition(layout, character, side, lease, stop, line, ordinal,
+        CjguiReportTextPositionWork);
 }
 
-static uint64_t CjguiPositionStopId(CjguiPositionLine *line, NSUInteger ordinal) {
-    return line.extra ? (UINT64_C(1)<<63) : ((uint64_t)(line.glyphs.location+1)<<16)|(ordinal+1);
-}
-static NSUInteger CjguiPositionFind(CjguiPositionLine *line, NSUInteger character, uint32_t branch) {
-    const CjguiPositionStop *s=line.stops.bytes;
-    NSUInteger count=line.stops.length/sizeof(*s), fallback=NSNotFound;
-    for (NSUInteger i=0;i<count;i++) if (s[i].character==character) {
-        if (branch==2 && s[i].branch==0) return i;
-        if (branch==s[i].branch) return i;
-        if (fallback==NSNotFound) fallback=i;
-    }
-    return branch==2 ? fallback : NSNotFound;
-}
-// Map a platform point back by full geometry, including alias groups. A
-// character may own several distinct bidi stops; it must never choose a
-// different-x point merely because byte and branch happen to match.
-static NSUInteger CjguiPositionFindPoint(CjguiPositionLine *line, CjguiPositionStop point) {
-    const CjguiPositionStop *s=line.stops.bytes;
-    NSUInteger alias=NSNotFound;
-    for (NSUInteger i=0;i<line.stops.length/sizeof(*s);i++) {
-        if (s[i].character!=point.character || fabs(s[i].x-point.x)>=1e-7) continue;
-        if (s[i].branch==point.branch) return i;
-        alias=i;
-    }
-    return alias;
+static CjguiInternalRendererStatus CjguiPositionLineForGlyph(CjguiPreparedTextNodeLayout *layout,
+    NSUInteger glyph, BOOL extra, CjguiPositionLine **line) {
+    return CjguiTextLayoutLineForGlyph(layout, glyph, extra, line, CjguiReportTextPositionWork);
 }
 
-static NSUInteger CjguiPositionStepWithinLine(CjguiPositionLine *line, NSUInteger ordinal, BOOL forward) {
-    const CjguiPositionStop *s=line.stops.bytes;
-    CjguiPositionStop current=s[ordinal];
-    NSData *group=current.branch ? line.alternate : line.primary;
-    const CjguiPositionStop *g=group.bytes;
-    NSUInteger n=group.length/sizeof(*g);
-    for (NSUInteger i=0;i<n;i++) {
-        if (g[i].character!=current.character || fabs(g[i].x-current.x)>=1e-7) continue;
-        NSInteger next=(NSInteger)i+(forward ? 1 : -1);
-        return next>=0 && (NSUInteger)next<n ? CjguiPositionFindPoint(line,g[next]) : NSNotFound;
-    }
-    return NSNotFound;
-}
-
-static CjguiInternalRendererStatus CjguiPositionResolve(
-    CjguiPreparedTextNodeLayout *p, NSUInteger character, uint32_t side,
-    uint64_t lease, uint64_t id, CjguiPositionLine **outLine, NSUInteger *outOrdinal) {
-    NSLayoutManager *lm=p.layoutManager;
-    BOOL extra = p.storage.length==0 || (character==p.storage.length && !NSIsEmptyRect(lm.extraLineFragmentRect));
-    NSUInteger glyph=0;
-    if (id) {
-        if (lease!=p.positionLease) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-        extra=(id>>63)!=0;
-        glyph=extra ? 0 : (NSUInteger)((id>>16)-1);
-        if (!extra && glyph>=lm.numberOfGlyphs) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-    } else if (!extra) {
-        glyph=[lm glyphIndexForCharacterAtIndex:MIN(character,p.storage.length-1)];
-    }
-    CjguiPositionLine *line=nil;
-    CjguiInternalRendererStatus st=CjguiPositionLineForGlyph(p,glyph,extra,&line);
-    if (st!=CJGUI_INTERNAL_RENDERER_OK) return st;
-    if (!id && side==0 && !extra && character==line.characters.location && line.glyphs.location>0) {
-        NSUInteger a=0,b=0,e=0;
-        [p.storage.string getLineStart:&a end:&b contentsEnd:&e forRange:NSMakeRange(character,0)];
-        // A preceding hard terminator belongs to another logical boundary.
-        BOOL afterHard = character==a && character>0;
-        if (!afterHard) {
-            CjguiPositionLine *previous=nil;
-            st=CjguiPositionLineForGlyph(p,line.glyphs.location-1,NO,&previous);
-            if (st!=CJGUI_INTERNAL_RENDERER_OK) return st;
-            if (NSMaxRange(previous.characters)==character && CjguiPositionFind(previous,character,2)!=NSNotFound) line=previous;
-        }
-    }
-    NSUInteger ordinal=id ? (extra ? 0 : (NSUInteger)((id&0xffff)-1)) : CjguiPositionFind(line,character,2);
-    if (ordinal>=line.stops.length/sizeof(CjguiPositionStop)) return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
-    const CjguiPositionStop *points=line.stops.bytes;
-    if (points[ordinal].character!=character) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-    *outLine=line; *outOrdinal=ordinal; return CJGUI_INTERNAL_RENDERER_OK;
-}
-static NSUInteger CjguiPositionNearest(CjguiPositionLine *line, double x) {
-    const CjguiPositionStop *s=line.stops.bytes;
-    NSUInteger count=line.stops.length/sizeof(*s), best=0;
-    double distance=DBL_MAX;
-    for (NSUInteger i=0;i<count;i++) {
-        double d=fabs(s[i].x-x);
-        if (d<distance-1e-7 || (fabs(d-distance)<1e-7 && s[i].branch==0)) { best=i; distance=d; }
-    }
-    return best;
-}
-static CjguiInternalRendererStatus CjguiPositionAdjacentLine(CjguiPreparedTextNodeLayout *p,
-    CjguiPositionLine *line, BOOL forward, CjguiPositionLine **out, BOOL *boundary) {
-    NSUInteger glyphs=p.layoutManager.numberOfGlyphs;
-    *boundary=NO;
-    if (!forward) {
-        if (line.extra && glyphs) return CjguiPositionLineForGlyph(p,glyphs-1,NO,out);
-        if (line.glyphs.location==0) { *boundary=YES; return CJGUI_INTERNAL_RENDERER_OK; }
-        return CjguiPositionLineForGlyph(p,line.glyphs.location-1,NO,out);
-    }
-    NSUInteger next=NSMaxRange(line.glyphs);
-    if (!line.extra && next<glyphs) return CjguiPositionLineForGlyph(p,next,NO,out);
-    if (!line.extra && !NSIsEmptyRect(p.layoutManager.extraLineFragmentRect))
-        return CjguiPositionLineForGlyph(p,0,YES,out);
-    *boundary=YES; return CJGUI_INTERNAL_RENDERER_OK;
+static CjguiInternalRendererStatus CjguiPositionAdjacentLine(CjguiPreparedTextNodeLayout *layout,
+    CjguiPositionLine *line, BOOL forward, CjguiPositionLine **adjacent, BOOL *boundary) {
+    return CjguiTextLayoutAdjacentLine(layout, line, forward, adjacent, boundary, CjguiReportTextPositionWork);
 }
 
 static CjguiInternalRendererStatus CjguiCandidateCaretRect(
@@ -17818,22 +15990,10 @@ static void CjguiPublishAcceptedCaretValue(CJGuiInternalSession *ctx) {
 #include "cjgui_macos_text_position_queries.inc"
 CjguiInternalRendererStatus cjgui_internal_renderer_window_state(uint64_t session,uint64_t *words) {
     if(!words)return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    memset(words,0,11*sizeof(uint64_t));
+    memset(words, 0, CjguiSystemWindowSnapshotWordCount * sizeof(uint64_t));
     if(!session || session>kCjguiSessionCapacity)return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
     if(CjguiIsMainThread())CjguiPublishViewportSnapshot(CjguiLookupSession(session));
-    NSUInteger index=(NSUInteger)(session-1);
-    pthread_mutex_lock(&gCjguiViewportSnapshotLock);
-    uint64_t generation=atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire);
-    CjguiViewportSnapshotEntry entry=gCjguiViewportSnapshots[index];
-    pthread_mutex_unlock(&gCjguiViewportSnapshotLock);
-    if(!generation)return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    if(!entry.valid || !entry.systemWindowValid || entry.sessionGeneration!=generation)
-        return CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED;
-    memcpy(words,entry.systemWindowWords,sizeof(entry.systemWindowWords));
-    if(atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index],memory_order_acquire)!=generation) {
-        memset(words,0,11*sizeof(uint64_t));return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    }
-    return CJGUI_INTERNAL_RENDERER_OK;
+    return CjguiCopySystemWindowSnapshot((NSUInteger)(session - 1), words);
 }
 CjguiInternalRendererStatus cjgui_internal_renderer_request_full_screen(uint64_t session,uint32_t enabled) {
     if(enabled>1)return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
@@ -19401,14 +17561,6 @@ CjguiInternalRendererStatus cjgui_internal_renderer_test_hold_next_file_after_fi
     return status;
 }
 
-CjguiInternalRendererStatus cjgui_internal_renderer_test_file_read_resources(
-    uint32_t *outOpenDescriptors, uint32_t *outAcquiredScopes) {
-    if (!outOpenDescriptors || !outAcquiredScopes) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    *outOpenDescriptors = (uint32_t)__sync_add_and_fetch(&gCjguiOpenFileReadDescriptors, 0);
-    *outAcquiredScopes = (uint32_t)__sync_add_and_fetch(&gCjguiAcquiredFileReadScopes, 0);
-    return CJGUI_INTERNAL_RENDERER_OK;
-}
-
 CjguiInternalRendererStatus cjgui_internal_renderer_test_wait_file_read_entered(uint64_t session) {
     if (!CjguiIsMainThread()) return CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD;
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
@@ -19900,14 +18052,7 @@ static CjguiInternalRendererStatus CjguiDestroyCommittedSession(uint64_t session
     ctx.composablePreparation = nil;
     [ctx.retiringComposablePreparations removeAllObjects];
     [ctx.inputTransactions releaseAllSourceProxyPreparations];
-    for (CJGuiInternalFileTransferOperation *operation in ctx.pendingFileTransfers) operation.cancelled = YES;
-#ifdef CJGUI_INTERNAL_TESTING
-    for (CJGuiInternalFileTransferOperation *operation in ctx.pendingFileTransfers)
-        if (operation.testReadGate) dispatch_semaphore_signal(operation.testReadGate);
-#endif
-    [ctx.pendingFileTransfers removeAllObjects];
-    ctx.pendingFileTransferReservedBytes = 0;
-    ctx.pendingImageTransferReservedBytes = 0;
+    [ctx.pendingFileTransfers cancelAll];
     [ctx.pendingTransferTerminalFacts removeAllObjects];
 #ifdef CJGUI_INTERNAL_TESTING
     // The retained-item seam is process-test-only. Clearing it as any native
@@ -20208,16 +18353,15 @@ void CjguiFontLifetimeDebugBoundary(const char *phase,uint64_t token,id retiring
         fprintf(stderr,"FONT_LIFE boundary=%s token=%llu\n",phase,(unsigned long long)token);
         for(NSUInteger i=0;i<kCjguiSessionCapacity;i++)if(gCjguiSessionOccupied[i]){
             CJGuiInternalSession *ctx=gCjguiSessions[i];
-            fprintf(stderr,"FONT_LIFE root=session token=%llu generation=%llu destroyed=%d gpu_inflight=%lu\n",(unsigned long long)ctx.rendererSessionToken,(unsigned long long)ctx.sessionGeneration,ctx.destroyed,(unsigned long)ctx.submittedTextTextures.count);
+            fprintf(stderr,"FONT_LIFE root=session token=%llu generation=%llu destroyed=%d gpu_inflight=%lu\n",(unsigned long long)ctx.rendererSessionToken,(unsigned long long)ctx.sessionGeneration,ctx.destroyed,(unsigned long)ctx.submittedTextLedger.count);
             CjguiFontLifetimeDebugVisit(ctx,"root_session",ctx.rendererSessionToken);
         }
         if(retiring)CjguiFontLifetimeDebugVisit(retiring,"retiring_callback_scope",token);
-        pthread_mutex_lock(&gCjguiTextPreparationWorkerLock);
-        for(NSUInteger i=0;i<CjguiTextPreparationWorkerSlotCount;i++){
-            CjguiTextPreparationWorkerJob *job=gCjguiTextPreparationWorkerSlots[i];if(!job)continue;
-            fprintf(stderr,"FONT_LIFE text_slot generation=%llu worker=%d consumer=%d state=%u\n",(unsigned long long)job.generation,job.workerLive,job.consumerLive,job.state);
+        CjguiTextWorkVisitJobs(^(CjguiTextPreparationWorkerJob *job) {
+            fprintf(stderr,"FONT_LIFE text_slot generation=%llu worker=%d consumer=%d state=%u\n",
+                (unsigned long long)job.generation,job.workerLive,job.consumerLive,job.state);
             CjguiFontLifetimeDebugVisit(job.input,"root_text_slot",job.generation);
-        }pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
+        });
         CjguiAsyncFontLifetimeDebugOwners();
         pthread_mutex_lock(&gFontDebugWeakLock);
         NSArray *nodes=gFontDebugNodes.allObjects,*sessions=gFontDebugSessions.allObjects;

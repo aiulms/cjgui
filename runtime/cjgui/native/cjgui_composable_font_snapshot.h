@@ -107,6 +107,7 @@ static inline NSFont *CjguiComposableFontSnapshotForStyle(
 }
 
 #ifdef CJGUI_FONT_RESOURCE_IMPLEMENTATION
+#import "cjgui_macos_image_domain.h"
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -155,8 +156,6 @@ static NSData *CjguiReadBoundedFontFile(NSString *path,uint64_t retainedBytes,in
     } @catch(NSException *exception) {*status=3;result=nil;} @finally {close(fd);}
     return result;
 }
-// The existing application resource resolver is shared with raster assets.
-static NSString *CjguiComposableImageResolvedPath(NSString *resourcePath);
 // Compiled exactly once by the renderer. Other text adapters see the shared
 // resolver above. Retirement drops the registry's strong reference; accepted
 // nodes, immutable preparation inputs and jobs retain their generation leases.
@@ -268,7 +267,7 @@ static int32_t CjguiRegisterFontResource(uint32_t kind,const char *source,uint32
             generation.base=nil;status=1;
         }
     } else {
-        text=CjguiComposableImageResolvedPath(text);
+        text=CjguiMacResolveBundleResourcePath(text);
         generation.bytes=CjguiReadBoundedFontFile(text,retainedBytes,&status);
         if (status==4) {[gCjguiFontResourceLock unlock];return 4;}
         if (status==0) {

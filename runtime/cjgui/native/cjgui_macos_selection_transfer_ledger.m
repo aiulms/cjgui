@@ -1,4 +1,28 @@
-// Bounded transfer identity and legal transition ledger.
+#import "cjgui_macos_selection_transfer_ledger.h"
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+// Selection transfer has one fixed atomic decision cell per native session.
+// The small slot lock protects only its scalar tag/reference metadata; the
+// decision itself remains one acquire/release word shared with input admission.
+enum { kCjguiSelectionTransferCancelBit = 1u << 8 };
+typedef struct CjguiSelectionTransferCell {
+    atomic_flag metadataLock;
+    uint64_t sessionGeneration;
+    uint64_t transferId;
+    _Atomic(uint64_t) decision;
+    uint32_t references;
+    BOOL terminalCreateRefusalRecorded;
+    BOOL installedProof; // Set only by exact main-thread B readback, before the terminal CAS.
+    BOOL restoredProof; // Exact A readback, required before reopening input after installation.
+    CjguiInternalSelectionTransferReceipt candidateSceneReceipt; // Immutable actual terminal; no AppKit read on ACK.
+} CjguiSelectionTransferCell;
+static CjguiSelectionTransferCell gCjguiSelectionTransferCells[kCjguiSessionCapacity] = {
+    {.metadataLock = ATOMIC_FLAG_INIT}, {.metadataLock = ATOMIC_FLAG_INIT},
+    {.metadataLock = ATOMIC_FLAG_INIT}, {.metadataLock = ATOMIC_FLAG_INIT},
+};
+static _Atomic(uint64_t) gCjguiNextSelectionTransferId = 1;
 
 static void CjguiLockSelectionTransferCell(CjguiSelectionTransferCell *cell) {
     while (atomic_flag_test_and_set_explicit(&cell->metadataLock, memory_order_acquire)) { }
@@ -19,8 +43,7 @@ static uint8_t CjguiSelectionTransferCancelled(uint64_t word) {
 static BOOL CjguiSelectionTransferCellMatchesLocked(CjguiSelectionTransferCell *cell,
     uint64_t session, uint64_t transferId) {
     if (!cell || !session || session > kCjguiSessionCapacity || !transferId) return NO;
-    uint64_t generation = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[session - 1],
-        memory_order_acquire);
+    uint64_t generation = CjguiReadLiveSessionGeneration(session - 1);
     return generation && cell->sessionGeneration == generation && cell->transferId == transferId;
 }
 
@@ -39,7 +62,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_selection_transfer_create(
     if (!outTransferId || !session || session > kCjguiSessionCapacity)
         return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
     NSUInteger index = (NSUInteger)(session - 1);
-    uint64_t generation = atomic_load_explicit(&gCjguiCoordinateSessionGeneration[index], memory_order_acquire);
+    uint64_t generation = CjguiReadLiveSessionGeneration(index);
     if (!generation) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
     CjguiSelectionTransferCell *cell = &gCjguiSelectionTransferCells[index];
     CjguiLockSelectionTransferCell(cell);
@@ -97,26 +120,10 @@ static CjguiInternalRendererStatus CjguiSelectionTransferTransition(uint64_t ses
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
-static CjguiInternalRendererStatus CjguiSelectionTransferBeginFinalizingWithPrecheck(
-    uint64_t session, uint64_t transferId, BOOL independentInstall);
-
 CjguiInternalRendererStatus cjgui_internal_renderer_selection_transfer_publish_pending(
     uint64_t session, uint64_t transferId) {
     return CjguiSelectionTransferTransition(session, transferId,
         CJGUI_SELECTION_TRANSFER_PREPARING, CJGUI_SELECTION_TRANSFER_PENDING, YES);
-}
-
-CjguiInternalRendererStatus cjgui_internal_renderer_selection_transfer_begin_finalizing(
-    uint64_t session, uint64_t transferId) {
-#ifdef CJGUI_INTERNAL_TESTING
-    // Split finalization is retained only as a state-machine test seam.
-    // Production must use install_b so FINALIZING cannot span an event turn.
-    return CjguiSelectionTransferBeginFinalizingWithPrecheck(session, transferId, NO);
-#else
-    (void)session;
-    (void)transferId;
-    return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-#endif
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_selection_transfer_request_cancel(
@@ -270,4 +277,110 @@ CjguiInternalRendererStatus cjgui_internal_renderer_selection_transfer_release(
     cell->references -= 1;
     CjguiUnlockSelectionTransferCell(cell);
     return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiSelectionTransferCellState(uint64_t session, uint64_t transferId,
+    uint32_t *outState, uint8_t *outCancelled) {
+    if (!session || session > kCjguiSessionCapacity || !transferId) return NO;
+    CjguiSelectionTransferCell *cell = &gCjguiSelectionTransferCells[session - 1];
+    CjguiLockSelectionTransferCell(cell);
+    if (!CjguiSelectionTransferCellMatchesLocked(cell, session, transferId)) {
+        CjguiUnlockSelectionTransferCell(cell);
+        return NO;
+    }
+    uint64_t word = atomic_load_explicit(&cell->decision, memory_order_acquire);
+    if (outState) *outState = CjguiSelectionTransferStateOf(word);
+    if (outCancelled) *outCancelled = CjguiSelectionTransferCancelled(word);
+    CjguiUnlockSelectionTransferCell(cell);
+    return YES;
+}
+
+CjguiInternalRendererStatus cjgui_internal_renderer_candidate_selection_receipt(uint64_t session,
+    uint64_t sceneVersion, uint64_t transferId, CjguiInternalSelectionTransferReceipt *outReceipt) {
+    if (!outReceipt) return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
+    *outReceipt=(CjguiInternalSelectionTransferReceipt){0};
+    if (!session || session>kCjguiSessionCapacity || !transferId) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
+    CjguiSelectionTransferCell *cell=&gCjguiSelectionTransferCells[session-1];
+    CjguiLockSelectionTransferCell(cell);
+    BOOL matches=CjguiSelectionTransferCellMatchesLocked(cell,session,transferId) && cell->installedProof &&
+        CjguiSelectionTransferStateOf(atomic_load_explicit(&cell->decision,memory_order_acquire))==CJGUI_SELECTION_TRANSFER_COMMITTED &&
+        cell->candidateSceneReceipt.transferId==transferId && cell->candidateSceneReceipt.sceneVersion==sceneVersion;
+    if (matches) *outReceipt=cell->candidateSceneReceipt;
+    CjguiUnlockSelectionTransferCell(cell);
+    return matches ? CJGUI_INTERNAL_RENDERER_OK : CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiInitializeSelectionTransferSlot(NSUInteger index, uint64_t generation) {
+    CjguiSelectionTransferCell *cell = &gCjguiSelectionTransferCells[index];
+    CjguiLockSelectionTransferCell(cell);
+    cell->sessionGeneration = generation;
+    cell->transferId = 0;
+    cell->references = 0;
+    cell->terminalCreateRefusalRecorded = NO;
+    atomic_store_explicit(&cell->decision, CJGUI_SELECTION_TRANSFER_EMPTY, memory_order_release);
+    CjguiUnlockSelectionTransferCell(cell);
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiRetireSelectionTransferSlot(NSUInteger index, uint64_t expectedGeneration) {
+    CjguiSelectionTransferCell *cell = &gCjguiSelectionTransferCells[index];
+    CjguiLockSelectionTransferCell(cell);
+    if (expectedGeneration && cell->sessionGeneration == expectedGeneration) {
+        cell->sessionGeneration = 0;
+        cell->transferId = 0;
+        cell->references = 0;
+        atomic_store_explicit(&cell->decision, CJGUI_SELECTION_TRANSFER_EMPTY, memory_order_release);
+    }
+    CjguiUnlockSelectionTransferCell(cell);
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE CjguiInternalRendererStatus CjguiEnterSelectionTransferFinalizing(uint64_t session,
+    uint64_t transferId) {
+    return CjguiSelectionTransferTransition(session, transferId,
+        CJGUI_SELECTION_TRANSFER_PENDING, CJGUI_SELECTION_TRANSFER_FINALIZING, YES);
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiSelectionTransferProveRestored(uint64_t session, uint64_t transferId) {
+    CjguiSelectionTransferCell *cell = &gCjguiSelectionTransferCells[session - 1];
+    CjguiLockSelectionTransferCell(cell);
+    if (CjguiSelectionTransferCellMatchesLocked(cell, session, transferId)) cell->restoredProof = YES;
+    CjguiUnlockSelectionTransferCell(cell);
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiFinalizeInstalledSelectionTransfer(uint64_t session, uint64_t transferId,
+    void (^restore)(void), uint64_t *outBeforeNs, uint64_t *outAfterNs) {
+    CjguiSelectionTransferCell *cell = &gCjguiSelectionTransferCells[session - 1];
+    CjguiLockSelectionTransferCell(cell);
+    uint64_t word = atomic_load_explicit(&cell->decision, memory_order_acquire);
+    BOOL committed = CjguiSelectionTransferCellMatchesLocked(cell, session, transferId) &&
+        CjguiSelectionTransferStateOf(word) == CJGUI_SELECTION_TRANSFER_FINALIZING &&
+        !CjguiSelectionTransferCancelled(word);
+    if (!committed) {
+        restore();
+        cell->restoredProof = YES;
+    }
+    if (outBeforeNs) *outBeforeNs = cjgui_internal_renderer_owner_clock_ns();
+    atomic_store_explicit(&cell->decision,
+        committed ? CJGUI_SELECTION_TRANSFER_COMMITTED : CJGUI_SELECTION_TRANSFER_ABORTED,
+        memory_order_release);
+    if (outAfterNs) *outAfterNs = cjgui_internal_renderer_owner_clock_ns();
+    CjguiUnlockSelectionTransferCell(cell);
+    return committed;
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiCommitPresentedSelectionTransfer(uint64_t session,
+    CjguiInternalSelectionTransferReceipt receipt) {
+    CjguiSelectionTransferCell *cell = &gCjguiSelectionTransferCells[session - 1];
+    CjguiLockSelectionTransferCell(cell);
+    cell->installedProof = YES;
+    cell->candidateSceneReceipt = receipt;
+    atomic_store_explicit(&cell->decision, CJGUI_SELECTION_TRANSFER_COMMITTED, memory_order_release);
+    CjguiUnlockSelectionTransferCell(cell);
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiAbortPresentedSelectionTransfer(uint64_t session) {
+    CjguiSelectionTransferCell *cell = &gCjguiSelectionTransferCells[session - 1];
+    CjguiLockSelectionTransferCell(cell);
+    cell->restoredProof = YES;
+    atomic_store_explicit(&cell->decision, CJGUI_SELECTION_TRANSFER_ABORTED, memory_order_release);
+    CjguiUnlockSelectionTransferCell(cell);
 }

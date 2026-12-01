@@ -48,8 +48,7 @@
 @property(nonatomic, strong) NSMutableArray<CJGuiInternalComposableSceneNode *> *composableNodes;
 // Exact text texture generations read by each submitted command buffer. A
 // focused input may replace textures on its node in place before GPU completion.
-@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSArray<id<MTLTexture>> *> *submittedTextTextures;
-@property(nonatomic, strong) NSMutableDictionary<NSNumber *, CjguiTextSubmissionCompletion *> *submittedTextCompletionFlags;
+@property(nonatomic, strong) CjguiTextSubmissionLedger *submittedTextLedger;
 @property(nonatomic, assign) uint64_t composableSceneVersion;
 @property(nonatomic, strong) NSMutableArray<CJGuiInternalComposableSceneNode *> *stagedComposableNodes;
 @property(nonatomic, strong) NSMutableIndexSet *stagedComposableGeometryIndices;
@@ -258,7 +257,7 @@
 #endif
 @property(nonatomic, assign) BOOL closeRequested;
 @property(nonatomic, assign) BOOL destroyed;
-@property(nonatomic, strong) NSMutableArray<CJGuiInternalQueuedInteraction *> *pendingInteractions;
+@property(nonatomic, readonly, strong) CjguiInteractionQueue *pendingInteractions;
 // E private ordinary-range provenance. All fields below are main-thread
 // owned; the C ABI dispatches to main and never waits on a Cangjie owner lock.
 @property(nonatomic, strong) CjguiInstalledRangeState *installedRangeCandidate;
@@ -408,10 +407,8 @@
 @property(nonatomic, assign) uint64_t nextCaretRecoveryId;
 @property(nonatomic, assign) uint64_t nextTransferDeliveryOrdinal;
 @property(nonatomic, assign) uint64_t pumpedTransferDeliveryOrdinal;
-@property(nonatomic, strong) NSMutableArray<CJGuiInternalFileTransferOperation *> *pendingFileTransfers;
+@property(nonatomic, readonly, strong) CjguiFileTransferQueue *pendingFileTransfers;
 @property(nonatomic, strong) NSMutableArray<CJGuiInternalQueuedInteraction *> *pendingTransferTerminalFacts;
-@property(nonatomic, assign) NSUInteger pendingFileTransferReservedBytes;
-@property(nonatomic, assign) NSUInteger pendingImageTransferReservedBytes;
 @property(nonatomic, assign) int64_t pumpedDataTransferExpectedOwnerVersion;
 @property(nonatomic, copy) NSData *pumpedDataTransferFormatUtf8;
 @property(nonatomic, copy) NSString *pumpedDataTransferSourceKind;
@@ -521,14 +518,11 @@
 
 static void CjguiTraceWindowInputGeometry(CJGuiInternalSession *session, const char *phase, NSEvent *event);
 static void CjguiPublishWindowBackgroundSnapshot(CJGuiInternalSession *session);
-static void CjguiClearWindowBackgroundSnapshotForSlot(NSUInteger index, uint64_t expectedGeneration);
 static void CjguiPublishViewportSnapshot(CJGuiInternalSession *session);
 static void CjguiFrameCadenceWindowEvent(CJGuiInternalSession *session, uint64_t reason);
 static void CjguiPublishDiagnosticScalarSnapshot(CJGuiInternalSession *session);
 static void CjguiFillDiagnosticDisplayProgress(CJGuiInternalSession *ctx,
     CjguiInternalRendererComposableDisplayProgress *outProgress);
-static void CjguiClearDiagnosticScalarSnapshot(NSUInteger index, uint64_t expectedGeneration);
-static void CjguiClearViewportSnapshotForSlot(NSUInteger index, uint64_t expectedGeneration);
 static void CjguiPublishWorkloadAttemptCounts(CJGuiInternalSession *session);
 static void CjguiClearWorkloadAttemptCounts(NSUInteger index, uint64_t expectedGeneration);
 
@@ -572,6 +566,9 @@ static void CjguiCancelOriginalCommandKeys(CJGuiInternalSession *ctx,
     return self.inputTransactions.retiringSourceProxyPreparations;
 }
 
+- (BOOL)pendingInputQueueFullNotice { return self.pendingInteractions.fullNoticePending; }
+- (void)setPendingInputQueueFullNotice:(BOOL)pending { self.pendingInteractions.fullNoticePending = pending; }
+
 - (CjguiDeferredTextDraft *)deferredTextDraft {
     return self.inputTransactions.openingDraft;
 }
@@ -580,9 +577,9 @@ static void CjguiCancelOriginalCommandKeys(CJGuiInternalSession *ctx,
     self = [super init];
     if (!self) return nil;
     _inputTransactions = [CjguiTextInputTransactions new];
-    self.pendingInteractions = [NSMutableArray array];
+    _pendingInteractions = [CjguiInteractionQueue new];
     self.installedRangeObservedAckVersion = -1;
-    self.pendingFileTransfers = [NSMutableArray array];
+    _pendingFileTransfers = [CjguiFileTransferQueue new];
     self.pendingTransferTerminalFacts = [NSMutableArray array];
     self.rangeTextEditDeltaDeliveryEnabled = NO;
     self.ownedTextSessionEnabled = NO;

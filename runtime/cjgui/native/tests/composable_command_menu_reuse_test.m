@@ -26,7 +26,7 @@ int main(void) { @autoreleasepool {
     NSWindow *window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,400,300)
         styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
     CJGuiInternalSession *ctx=[CJGuiInternalSession new];
-    ctx.window=window; ctx.pendingInteractions=[NSMutableArray array];
+    ctx.window=window; [ctx.pendingInteractions removeAllObjects];
     ctx.composableSceneVersion=1; ctx.sessionGeneration=7;
     CJGuiInternalComposableSceneNode *root=[CJGuiInternalComposableSceneNode new];
     CjguiInternalRendererComposableNode rootRaw={0};rootRaw.nodeId=1;rootRaw.nodeKind=4;

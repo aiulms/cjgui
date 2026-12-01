@@ -128,7 +128,7 @@ static CjguiInternalRendererStatus CjguiAdvanceSelectionTransferBPreparation(
     }
     if (b.ready) { *outReady = 1; return CJGUI_INTERNAL_RENDERER_OK; }
     CjguiComposablePreparation *admission = b.admission;
-    CjguiTextPreparationWorkerJob *job = admission.textLayoutJob;
+    CjguiTextPreparationWorkerJob *job = admission.textWork.job;
     CjguiTextPreparationWorkerInput *input = nil;
     CjguiPreparedTextNodeLayout *source = nil, *painter = nil;
     NSString *failure = nil;
@@ -165,8 +165,8 @@ static CjguiInternalRendererStatus CjguiAdvanceSelectionTransferBPreparation(
         b.measuredExtent = [source.layoutManager usedRectForTextContainer:source.container].size;
         jobState = CjguiTextPreparationWorkerStateReady;
     } else if (!job) {
-        uint64_t reservedBytes = admission.textLayoutPendingBytes;
-        input = admission.textLayoutPendingInput;
+        uint64_t reservedBytes = admission.textWork.pendingBytes;
+        input = admission.textWork.pendingInput;
         if (!input) input = CjguiCreateTextPreparationWorkerInput(ctx, admission, node,
             capsule.bBody, b.encodedRuns, &reservedBytes);
         if (!input || !reservedBytes) {
@@ -185,8 +185,7 @@ static CjguiInternalRendererStatus CjguiAdvanceSelectionTransferBPreparation(
             b.measuredExtent = spare.measuredExtent;
             reusedSpare = YES;
             jobState = CjguiTextPreparationWorkerStateReady;
-            admission.textLayoutPendingInput = nil;
-            admission.textLayoutPendingBytes = 0;
+            CjguiTextWorkClearPendingInput(admission.textWork);
         } else {
             if (spare && getenv("CJGUI_TEXT_PREPARE_TRACE")) fprintf(stderr,
                 "CJGUI_SELECTION_B_SPARE_MISS transfer=%llu in_use=%u identity=%u graph=%u scene=%llu/%llu binding=%llu/%llu projection=%llu/%llu node=%llu/%llu body=%lu/%lu\n",
@@ -200,41 +199,20 @@ static CjguiInternalRendererStatus CjguiAdvanceSelectionTransferBPreparation(
             // A cold/different identity may need the same global bytes held by
             // detached spares. Evict them before it joins the fair worker queue.
             CjguiDiscardIdleSelectionBSpares();
-            CjguiTextPreparationAdmission result = CjguiTextPreparationAdmissionNotAdmitted;
-            job = CjguiTextPreparationReserve(admission, reservedBytes, &result);
-            if (!job) {
-                if (result == CjguiTextPreparationAdmissionWaiting) {
-                    admission.textLayoutPendingInput = input;
-                    admission.textLayoutPendingBytes = reservedBytes;
-                    return CJGUI_INTERNAL_RENDERER_OK;
-                }
+            CjguiTextPreparationAdmission result = CjguiStartTextPreparationWorker(
+                admission, input, reservedBytes, capsule.transferId, CjguiOwnerTraceCurrentTurn(), YES);
+            if (result == CjguiTextPreparationAdmissionNotAdmitted) {
                 CjguiCancelSelectionTransferBPreparation(capsule);
                 return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
             }
-            admission.textLayoutPendingInput = nil;
-            admission.textLayoutPendingBytes = 0;
-            pthread_mutex_lock(&gCjguiTextPreparationWorkerLock);
-            job.input = input;
-            job.workerLive = YES;
-            job.traceTransferId = capsule.transferId;
-            job.traceOwnerTurn = CjguiOwnerTraceCurrentTurn();
-            admission.textLayoutJob = job;
-            pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
-            CjguiSelectionBWorkerTrace(job, input, CJGUI_OWNER_TRACE_OBSERVATION_SCALAR, 320, reservedBytes);
-            dispatch_async(CjguiTextPreparationWorkerQueue(), ^{ CjguiRunTextPreparationWorker(job); });
             return CJGUI_INTERNAL_RENDERER_OK;
         }
     }
+    CjguiTextWorkResult result = {0};
     if (!shortText && !reusedSpare) {
-        pthread_mutex_lock(&gCjguiTextPreparationWorkerLock);
-        jobState = job.state;
-        if (job.workerLive || jobState == CjguiTextPreparationWorkerStateQueued ||
-            jobState == CjguiTextPreparationWorkerStateRunning) {
-            pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
-            return CJGUI_INTERNAL_RENDERER_OK;
-        }
-        input = job.input; source = job.sourceLayout; painter = job.painter; failure = job.failure;
-        pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
+        if (!CjguiTextWorkReadResult(job, &result)) return CJGUI_INTERNAL_RENDERER_OK;
+        jobState = result.state;
+        input = result.input; source = result.source; painter = result.painter; failure = result.failure;
     }
     uint64_t identityPhase = CjguiSelectionMainPhase(ctx, capsule, CJGUI_OWNER_TRACE_PHASE_BEGIN, 331, 0);
     BOOL identityMatches = CjguiSelectionTransferBStillMatches(ctx, capsule, b, &node, &state, NULL) &&
@@ -258,10 +236,8 @@ static CjguiInternalRendererStatus CjguiAdvanceSelectionTransferBPreparation(
     // The worker is fully retired before the main thread adopts either graph.
     // Keep the reservation/slot live while the private B graphs are pending
     // installation; cancellation or commit releases it exactly once.
-    source.positionLease = ++gCjguiNextPreparedTextPositionLease;
-    source.diagnosticSession = ctx;
-    painter.positionLease = ++gCjguiNextPreparedTextPositionLease;
-    painter.diagnosticSession = ctx;
+    CjguiTextLayoutBindPosition(source, ctx);
+    CjguiTextLayoutBindPosition(painter, ctx);
     CJGuiInternalComposableSceneOverlay *accepted = capsule.overlay;
     NSFont *baseFont = input.baseFont ?: CjguiComposableFont(node);
     NSColor *baseColor = [NSColor colorWithSRGBRed:node.node.textRed green:node.node.textGreen
@@ -331,7 +307,7 @@ static CjguiInternalRendererStatus CjguiAdvanceSelectionTransferBPreparation(
     // A warm spare owns the matching extent as well as the complete graph.
     // It has no worker job: reading a struct result from nil would replace
     // the retained extent with zero and erase scrolled text coverage.
-    if (job) b.measuredExtent = job.measuredExtent;
+    if (job) b.measuredExtent = result.extent;
     b.workerStartedMonoNs = job ? job.workerStartedMicros * UINT64_C(1000) : 0;
     b.workerCompletedMonoNs = job ? job.workerCompletedMicros * UINT64_C(1000) : 0;
     b.workerInput = input;
@@ -346,7 +322,6 @@ static CjguiInternalRendererStatus CjguiAdvanceSelectionTransferBPreparation(
     }
     b.preparedOverlay = prepared; b.ready = YES;
     capsule.preparedOverlay = prepared;
-    admission.textLayoutJob = job;
     if (CjguiOwnerPhaseTraceEnabled()) {
         CjguiOwnerTraceAppend(CJGUI_OWNER_TRACE_OBSERVATION_SCALAR, ctx.rendererSessionToken,
             CjguiOwnerTraceCurrentTurn(), capsule.transferId,
@@ -387,12 +362,12 @@ CjguiInternalRendererStatus cjgui_internal_renderer_selection_transfer_prepare_b
             startedMono = b.startedMonoNs;
             b.mainServiceNs = CjguiSaturatingAddU64(b.mainServiceNs, mainSpanNs);
             cumulativeMainNs = b.mainServiceNs;
-            CjguiTextPreparationWorkerJob *job = b.admission.textLayoutJob;
+            CjguiTextPreparationWorkerJob *job = b.admission.textWork.job;
             if (job) {
-                pthread_mutex_lock(&gCjguiTextPreparationWorkerLock);
-                b.workerStartedMonoNs = job.workerStartedMicros * UINT64_C(1000);
-                b.workerCompletedMonoNs = job.workerCompletedMicros * UINT64_C(1000);
-                pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
+                uint64_t startedMicros = 0, completedMicros = 0;
+                CjguiTextWorkTimes(job, &startedMicros, &completedMicros);
+                b.workerStartedMonoNs = startedMicros * UINT64_C(1000);
+                b.workerCompletedMonoNs = completedMicros * UINT64_C(1000);
             }
             workerStartedNs = b.workerStartedMonoNs;
             workerCompletedNs = b.workerCompletedMonoNs;
@@ -802,14 +777,8 @@ static CjguiInternalRendererStatus CjguiInstallSelectionTransferB(
         }
 
         CjguiMovePreparedSelectionTransfer(ctx,c,prepared);
-        CjguiSelectionTransferCell *cell=&gCjguiSelectionTransferCells[session-1];
         traceDecision = getenv("CJGUI_TEXT_PREPARE_TRACE") != NULL;
-        CjguiLockSelectionTransferCell(cell);
-        uint64_t word=atomic_load_explicit(&cell->decision,memory_order_acquire);
-        BOOL commit=CjguiSelectionTransferCellMatchesLocked(cell,session,transferId) &&
-            CjguiSelectionTransferStateOf(word)==CJGUI_SELECTION_TRANSFER_FINALIZING &&
-            !CjguiSelectionTransferCancelled(word);
-        if (!commit) {
+        BOOL commit = CjguiFinalizeInstalledSelectionTransfer(session, transferId, ^{
             [o swapPrivateInputGraphWith:prepared];
             if (bPreparation) node.preparedTextLayout = oldTargetLayout;
             ctx.ownedTextSessionNodeId=c.aOwnedTextSessionNodeId; ctx.ownedTextSessionResourceId=c.aOwnedTextSessionResourceId;
@@ -819,13 +788,7 @@ static CjguiInternalRendererStatus CjguiInstallSelectionTransferB(
             ctx.installedRangeProxyGeneration=c.aProxyGeneration; o.installedRangeSelectionRevision=c.aSelectionRevision;
             ctx.installedRangeBytesUsed=c.aBytesUsed; ctx.installedRangeObservedAckVersion=c.aObservedAckVersion;
             o.sourceInputParked=c.aSourceInputParked; ctx.sourceHandoffInputBlocked=c.aSourceHandoffInputBlocked;
-            cell->restoredProof=YES;
-        }
-        if (traceDecision) decisionBeforeNs=cjgui_internal_renderer_owner_clock_ns();
-        atomic_store_explicit(&cell->decision,commit?CJGUI_SELECTION_TRANSFER_COMMITTED:CJGUI_SELECTION_TRANSFER_ABORTED,
-            memory_order_release);
-        if (traceDecision) decisionAfterNs=cjgui_internal_renderer_owner_clock_ns();
-        CjguiUnlockSelectionTransferCell(cell);
+        }, traceDecision ? &decisionBeforeNs : NULL, traceDecision ? &decisionAfterNs : NULL);
         if (commit) {
             if (o.pointerCaptureContinuation) {
                 (void)[o discardPointerCaptureContinuation:o.pointerCaptureGestureEpoch
@@ -874,18 +837,9 @@ static CjguiInternalRendererStatus CjguiInstallSelectionTransferB(
                 spare.measuredExtent = bPreparation.measuredExtent;
                 spare.inUse = NO;
             }
-            pthread_mutex_lock(&gCjguiTextPreparationWorkerLock);
-            CjguiTextPreparationWorkerJob *job = bPreparation.admission.textLayoutJob;
-            if (job) {
-                job.consumerLive = NO;
-                if (spareEligible && !bPreparation.reusedSpare) {
-                    spare.chargedBytes = CjguiTextPreparationReleaseSlotKeepingChargeLocked(job);
-                } else {
-                    CjguiTextPreparationReleaseSlotLocked(job);
-                }
-                bPreparation.admission.textLayoutJob = nil;
-            }
-            pthread_mutex_unlock(&gCjguiTextPreparationWorkerLock);
+            BOOL keepCharge = spareEligible && !bPreparation.reusedSpare;
+            uint64_t charge = CjguiTextWorkFinish(bPreparation.admission.textWork, keepCharge);
+            if (keepCharge) spare.chargedBytes = charge;
             if (spareEligible && (bPreparation.reusedSpare || spare.chargedBytes)) ctx.selectionBSpare = spare;
             else if (bPreparation.reusedSpare) {
                 bPreparation.reusedSpare.inUse = NO;

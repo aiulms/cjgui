@@ -276,7 +276,7 @@ int main(void) {
         }
         session.composableNodes = [NSMutableArray arrayWithArray:@[slider]];
         session.composableSceneVersion = 1;
-        session.pendingInteractions = [NSMutableArray array];
+        [session.pendingInteractions removeAllObjects];
         if (![sliderAX accessibilityPerformIncrement] ||
             session.pendingInteractions.lastObject.kind != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_NAVIGATE ||
             ![session.pendingInteractions.lastObject.formText isEqualToString:@"right"] ||

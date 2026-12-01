@@ -258,7 +258,7 @@ int main(void) { @autoreleasepool {
     status = cjgui_internal_renderer_advance_composable_preparation(coldToken, 20, 0, &ready);
     BOOL gateReached = CjguiTextPreparationTestWaitForWorkerGate(5000);
     CHECK(status == CJGUI_INTERNAL_RENDERER_OK && !ready && gateReached &&
-        cold.composablePreparation.textLayoutJob.workerLive,
+        cold.composablePreparation.textWork.job.workerLive,
         "cold_worker_started_and_parked_at_real_gate");
     uint64_t waitStart = nowNs();
     status = cjgui_internal_renderer_advance_composable_preparation(coldToken, 20,

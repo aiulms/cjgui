@@ -142,10 +142,10 @@ int main(void) { @autoreleasepool {
     CHECK(hit.textTextureSourceCredential &&
         (hit.textTexture ?: hit.textTileTextures.firstObject) == acceptedTexture,
         "retained_hit_keeps_original_texture_and_credential");
-    CHECK(ctx.composablePreparation.textLayoutJob == nil &&
-        ctx.composablePreparation.textLayoutPendingInput == nil &&
-        ctx.composablePreparation.textLayoutWaitTicket == 0 &&
-        ctx.composablePreparation.textLayoutReservedBytes == 0,
+    CHECK(ctx.composablePreparation.textWork.job == nil &&
+        ctx.composablePreparation.textWork.pendingInput == nil &&
+        ctx.composablePreparation.textWork.waitingTicket == 0 &&
+        ctx.composablePreparation.textWork.reservedBytes == 0,
         "warm_retained_hit_creates_no_cold_text_job_or_ticket");
     (void)cjgui_internal_renderer_cancel_composable_preparation(token, 10);
 

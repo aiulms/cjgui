@@ -116,8 +116,7 @@ static CJGuiInternalSession *gViewportTestSession = nil;
 
 - (void)verifyImageCompletionCase {
     CJGuiInternalComposableImageResourceDomain *domain =
-        [[CJGuiInternalComposableImageResourceDomain alloc]
-            initWithDevice:gViewportTestSession.device];
+        CjguiImageDomainCreate(gViewportTestSession.device, kCjguiSessionCapacity, gCjguiImageSceneHooks);
     CJGuiInternalComposableImageResource *resource = [CJGuiInternalComposableImageResource new];
     resource.cacheKey = @"viewport-cache-test-resource";
     gViewportTestSession.composableImageDomain = domain;

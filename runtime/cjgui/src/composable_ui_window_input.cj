@@ -835,3 +835,66 @@ public enum CjguiVisualNeighborResult {
     | NeedPrepare(String)
     | Rejected(String)
 }
+
+/// The exact native whole-value text and the owner revision that admitted it.
+/// Until presentation catches up, only that same node may reuse the value.
+struct CjguiWindowLocalTextValue {
+    let nodeId: Int64
+    let resourceId: Int64
+    let nodeKind: Int64
+    let value: String
+    let revision: Int64
+
+    init(nodeId: Int64, resourceId: Int64, nodeKind: Int64, value: String, revision: Int64) {
+        this.nodeId = nodeId
+        this.resourceId = resourceId
+        this.nodeKind = nodeKind
+        this.value = value
+        this.revision = revision
+    }
+
+    static func absent(): CjguiWindowLocalTextValue { return CjguiWindowLocalTextValue(-1, -1, -1, "", -1) }
+}
+
+class CjguiWindowLocalTextState {
+    private var pendingValue = CjguiWindowLocalTextValue.absent()
+    private var continuationValue = CjguiWindowLocalTextValue.absent()
+
+    func pending(): CjguiWindowLocalTextValue { return pendingValue }
+    func continuation(): CjguiWindowLocalTextValue { return continuationValue }
+    func clearPending(): Unit { pendingValue = CjguiWindowLocalTextValue.absent() }
+    func clearContinuation(): Unit { continuationValue = CjguiWindowLocalTextValue.absent() }
+
+    func rememberHumanValue(node: CjguiComposableUiLayoutNode, value: String,
+        businessRevision: () -> Int64, declarationVersion: () -> Int64): Unit {
+        pendingValue = CjguiWindowLocalTextValue(node.nodeId, node.resourceId, node.nodeKind, value, businessRevision())
+        continuationValue = CjguiWindowLocalTextValue(node.nodeId, node.resourceId, node.nodeKind, value, declarationVersion())
+    }
+
+    func resolveContinuation(eventKind: Int64, nodeId: Int64, resourceId: Int64, nodeKind: Int64,
+        eventText: String, projectionVersion: Int64, scene: CjguiComposableUiScene,
+        focusedNodeId: Int64, focusedResourceId: Int64, focusedNodeKind: Int64,
+        ownerSceneVersion: () -> Int64): CjguiComposableUiLayoutNode {
+        if (eventKind != 28 || !cjguiEditableTextFocusKind(nodeKind) || projectionVersion + 1 != scene.version ||
+            nodeId != continuation().nodeId || resourceId != continuation().resourceId || nodeKind !=
+            continuation().nodeKind || nodeId != focusedNodeId || resourceId != focusedResourceId || nodeKind !=
+            focusedNodeKind || eventText == continuation().value) {
+            return CjguiComposableUiLayoutNode.missing()
+        }
+        // `scene` is a rendered input snapshot, not the real-time
+        // domain owner.  In particular, an external same-object replacement
+        // can leave its value unchanged while advancing the controller's
+        // declared revision.  Admit this one callback only while the durable
+        // owner still reports exactly the revision that accepted its first
+        // local character.
+        if (ownerSceneVersion() != continuation().revision) {
+            return CjguiComposableUiLayoutNode.missing()
+        }
+        let current = scene.nodeForId(nodeId)
+        if (!current.canReceiveInput() || current.resourceId != resourceId || current.nodeKind != nodeKind ||
+            current.value != continuation().value) {
+            return CjguiComposableUiLayoutNode.missing()
+        }
+        return current
+    }
+}

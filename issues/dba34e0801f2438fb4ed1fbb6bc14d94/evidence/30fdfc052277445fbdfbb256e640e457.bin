@@ -1,0 +1,45 @@
+# capability 'cjgui-load-agent-20261110' -> kind=UI_STRUCTURE count=43
+    1 kind=1   field=-          action=-            semantic=load-root                text='' bounds=0,0,377,749
+    2 kind=3   field=-          action=-            semantic=load-title               text='负载夹具 · 1000 行 / 20' bounds=10,10,357,30
+  301 kind=3   field=-          action=-            semantic=load-status              text='就绪 · 计数 0 · v1 · s' bounds=10,46,357,22
+    3 kind=2   field=-          action=-            semantic=load-images              text='' bounds=10,74,357,54
+  910 kind=9   field=-          action=-            semantic=load-image-0             text='' bounds=10,74,64,54
+  911 kind=9   field=-          action=-            semantic=load-image-1             text='' bounds=82,74,64,54
+  912 kind=9   field=-          action=-            semantic=load-image-2             text='' bounds=154,74,64,54
+  913 kind=9   field=-          action=-            semantic=load-image-3             text='' bounds=226,74,64,54
+  300 kind=8   field=-          action=SCROLL       semantic=load-list                text='' bounds=10,134,357,240
+  310 kind=1   field=-          action=-            semantic=load-list_materialized   text='' bounds=10,134,357,24000
+ 4000 kind=3   field=-          action=-            semantic=load-row-row-0           text='负载行 0' bounds=10,134,357,24
+ 4001 kind=3   field=-          action=-            semantic=load-row-row-1           text='负载行 1' bounds=10,158,357,24
+ 4002 kind=3   field=-          action=-            semantic=load-row-row-2           text='负载行 2' bounds=10,182,357,24
+ 4003 kind=3   field=-          action=-            semantic=load-row-row-3           text='负载行 3' bounds=10,206,357,24
+ 4004 kind=3   field=-          action=-            semantic=load-row-row-4           text='负载行 4' bounds=10,230,357,24
+ 4005 kind=3   field=-          action=-            semantic=load-row-row-5           text='负载行 5' bounds=10,254,357,24
+ 4006 kind=3   field=-          action=-            semantic=load-row-row-6           text='负载行 6' bounds=10,278,357,24
+ 4007 kind=3   field=-          action=-            semantic=load-row-row-7           text='负载行 7' bounds=10,302,357,24
+ 4008 kind=3   field=-          action=-            semantic=load-row-row-8           text='负载行 8' bounds=10,326,357,24
+ 4009 kind=3   field=-          action=-            semantic=load-row-row-9           text='负载行 9' bounds=10,350,357,24
+ 4010 kind=3   field=-          action=-            semantic=load-row-row-10          text='负载行 10' bounds=10,374,357,24
+ 4011 kind=3   field=-          action=-            semantic=load-row-row-11          text='负载行 11' bounds=10,398,357,24
+  302 kind=4   field=-          action=BUMP         semantic=load-bump                text='计数加一' bounds=10,380,357,44
+  200 kind=5   field=f0         action=EDIT_TEXT    semantic=load-field-0             text='字段 0' bounds=10,430,357,34
+  201 kind=5   field=f1         action=EDIT_TEXT    semantic=load-field-1             text='字段 1' bounds=10,470,357,34
+  202 kind=5   field=f2         action=EDIT_TEXT    semantic=load-field-2             text='字段 2' bounds=10,510,357,34
+  203 kind=5   field=f3         action=EDIT_TEXT    semantic=load-field-3             text='字段 3' bounds=10,550,357,34
+  204 kind=5   field=f4         action=EDIT_TEXT    semantic=load-field-4             text='字段 4' bounds=10,590,357,34
+  205 kind=5   field=f5         action=EDIT_TEXT    semantic=load-field-5             text='字段 5' bounds=10,630,357,34
+  206 kind=5   field=f6         action=EDIT_TEXT    semantic=load-field-6             text='字段 6' bounds=10,670,357,34
+  207 kind=5   field=f7         action=EDIT_TEXT    semantic=load-field-7             text='字段 7' bounds=10,710,357,34
+  208 kind=5   field=f8         action=EDIT_TEXT    semantic=load-field-8             text='字段 8' bounds=10,750,357,34
+  209 kind=5   field=f9         action=EDIT_TEXT    semantic=load-field-9             text='字段 9' bounds=10,790,357,34
+  210 kind=5   field=f10        action=EDIT_TEXT    semantic=load-field-10            text='字段 10' bounds=10,830,357,34
+  211 kind=5   field=f11        action=EDIT_TEXT    semantic=load-field-11            text='字段 11' bounds=10,870,357,34
+  212 kind=5   field=f12        action=EDIT_TEXT    semantic=load-field-12            text='字段 12' bounds=10,910,357,34
+  213 kind=5   field=f13        action=EDIT_TEXT    semantic=load-field-13            text='字段 13' bounds=10,950,357,34
+  214 kind=5   field=f14        action=EDIT_TEXT    semantic=load-field-14            text='字段 14' bounds=10,990,357,34
+  215 kind=5   field=f15        action=EDIT_TEXT    semantic=load-field-15            text='字段 15' bounds=10,1030,357,34
+  216 kind=5   field=f16        action=EDIT_TEXT    semantic=load-field-16            text='字段 16' bounds=10,1070,357,34
+  217 kind=5   field=f17        action=EDIT_TEXT    semantic=load-field-17            text='字段 17' bounds=10,1110,357,34
+  218 kind=5   field=f18        action=EDIT_TEXT    semantic=load-field-18            text='字段 18' bounds=10,1150,357,34
+  219 kind=5   field=f19        action=EDIT_TEXT    semantic=load-field-19            text='字段 19' bounds=10,1190,357,34
+# capability 'wrong-token-xyz' -> unauthorized_caller

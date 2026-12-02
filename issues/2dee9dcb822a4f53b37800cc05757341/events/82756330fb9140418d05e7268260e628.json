@@ -1,0 +1,55 @@
+{
+  "id": "82756330fb9140418d05e7268260e628",
+  "timestamp": "2026-11-10T09:31:18.717545+00:00",
+  "data": {
+    "goal": "让文本提示在鸿蒙上可见（不靠应用记得声明高度）。",
+    "expected": "主题里的校验/提示角色直接可用。",
+    "actual": "实测三种声明：只有 fontSize/growX → 高度 0（不可见）；minHeight 18 → 18；fixedHeight 20 → 20。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110j"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "同一段文字三种高度声明，看接受高度：0 / 18 / 20"
+    ],
+    "attempts": [
+      "主题 validation 角色默认带 fixedHeight 20（有效）",
+      "未做框架级自动量高（仍需平台测量契约）"
+    ],
+    "classification": "framework-defect",
+    "hypotheses": [
+      "鸿蒙不自动量高文本节点"
+    ],
+    "usability": [
+      "角色默认值应可直接用在目标平台；否则每个应用都要踩一次高度为 0"
+    ],
+    "workaround": {
+      "state": "fixed-in-source",
+      "detail": "CjguiComposableUiTheme.validation 默认 fixedHeight 20；两个内置主题同值"
+    },
+    "evidence": [
+      {
+        "file": "21922ac8a25b476f9f6e8a6dc407207e.bin",
+        "original_name": "measurements.md",
+        "sha256": "b99e9b8d7b4efa05c6b47dc47d2471457e6bce904f1a3d96ae241fe252abc52a",
+        "size": 982
+      },
+      {
+        "file": "84e69f1f7fc243928759dbd3cd750277.bin",
+        "original_name": "REPORT.md",
+        "sha256": "64e15dda8ebfa7e9b90f6baf5ff961175324117d552fcff05a7b463d7612fcc1",
+        "size": 52196
+      }
+    ],
+    "links": [],
+    "source_fix": "mitigated",
+    "sdk_inclusion": "included:20261110j",
+    "consumer_verification": "夹具错误行显示正常（浅色/深色截图各一）",
+    "supersedes": null,
+    "triage": {
+      "decision": "framework_fix",
+      "reason": "角色默认值按平台差异补齐；自动量高仍缺"
+    }
+  },
+  "record_sha256": "a157b78d604f252187b7e474a558f6681893d17db445feb31c1194b572c2434d"
+}

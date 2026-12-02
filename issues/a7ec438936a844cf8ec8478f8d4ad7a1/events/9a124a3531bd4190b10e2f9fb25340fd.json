@@ -1,0 +1,50 @@
+{
+  "id": "9a124a3531bd4190b10e2f9fb25340fd",
+  "timestamp": "2026-11-10T11:22:06.162223+00:00",
+  "data": {
+    "goal": "发现并跟踪消费者工程相对模板的页面漂移。",
+    "expected": "有可用工具在消费者工程里检查页面/代理文件漂移。",
+    "actual": "此前只有手工发现；现已提供只读检查器 platforms/ohos/scripts/check_consumer_pages.sh：proxy 逐字节比对 + 三个关键片段（nodeId 数值化、无障碍投影挂载、系统外观声明）。实测 reading list v2 漂移（缺 setSystemAppearance）→ 该应用不跟随系统外观。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110l"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "bash platforms/ohos/scripts/check_consumer_pages.sh '<消费者工程>'",
+      "load 夹具/lab 返回 OK；reading list v2 返回 DRIFT 并指出缺失片段"
+    ],
+    "attempts": [
+      "新增只读检查器（有效，三种工程都已验证退出码）",
+      "未做自动覆盖（应用页面属消费方，框架不应改写）"
+    ],
+    "classification": "sdk-docs",
+    "hypotheses": [
+      "消费者页面是快照，需要显式检查/迁移步骤"
+    ],
+    "usability": [
+      "建项后框架更新应能一键检查漂移；检查器已提供，建议纳入 SDK tools 与 README"
+    ],
+    "workaround": {
+      "state": "fixed-in-source",
+      "detail": "新增 check_consumer_pages.sh（advisory，退出码 1 表示有漂移）"
+    },
+    "evidence": [
+      {
+        "file": "d61ef75d9abf447297b95663db642111.bin",
+        "original_name": "REPORT.md",
+        "sha256": "3d5423df3e0ab93f3b7b7cd3dc55e118b7817a595470cb808e712f141b44d5c4",
+        "size": 64612
+      }
+    ],
+    "links": [],
+    "source_fix": "mitigated",
+    "sdk_inclusion": "pending",
+    "consumer_verification": "三个工程实测：load OK、lab OK、reading list DRIFT",
+    "supersedes": null,
+    "triage": {
+      "decision": "usability_improvement",
+      "reason": "已提供检查器，仍需纳入 SDK 文档/流程"
+    }
+  },
+  "record_sha256": "65459b04adac1f174c659045c5e021a4f486cffd4c9c50404386646d21261dd0"
+}

@@ -1,0 +1,22 @@
+{
+  "packageInformation": {
+    "cjgui.demo_support": {
+      "rootPackageName": "cjgui",
+      "fileNameHash": "8768470646025374393",
+      "timeStamp": 1794100849,
+      "isBuilt": true,
+      "exeName": "",
+      "hasSubPkgs": false
+    },
+    "cjgui": {
+      "rootPackageName": "cjgui",
+      "fileNameHash": "-5529819274443541425",
+      "timeStamp": 1794363798,
+      "isBuilt": false,
+      "exeName": "",
+      "hasSubPkgs": true
+    }
+  },
+  "jsonHash": "3033173053160207349",
+  "rootPackageName": "cjgui"
+}

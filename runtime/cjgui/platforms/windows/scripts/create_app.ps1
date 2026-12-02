@@ -9,7 +9,7 @@
   pair can be moved together and a different SDK cannot be substituted
   silently. The SDK itself is never modified.
 
-  Three starters are available:
+  Starters (-Template) and what the created project contains:
     ui-only            plain hand-written interface; no public operation
                        listener, no runtime generated region, no example
                        business library.
@@ -19,6 +19,16 @@
     document-workbench single-window document workbench over the same-version
                        CjguiTextDocumentWorkspace (open/edit/save/undo,
                        read-only view, typed document client).
+    workspace-workbench two real windows over one shared document owner with a
+                       runtime generated region per window; ships its resources
+                       folder (beacon image), a workspace.cfg and two sample
+                       documents, so the created project builds and runs as is.
+    asset-library      the rule-set consumer (images, tree, table, views).
+    prototype-host     the prototype host (single window and declared
+                       multi-window v2 workspaces) with two sample projects.
+
+  The new project is complete as the template ships it: create_app only copies
+  the template and substitutes the package placeholders.
 #>
 [CmdletBinding()]
 param(
@@ -108,6 +118,19 @@ foreach ($entry in Get-ChildItem -Force -Recurse -LiteralPath $templateRoot) {
 }
 if (-not (Test-Path -LiteralPath (Join-Path $Destination 'cjpm.toml'))) { throw 'The template did not produce cjpm.toml' }
 if (-not (Test-Path -LiteralPath (Join-Path $Destination 'cjgui-app.json'))) { throw 'The template did not produce cjgui-app.json' }
+
+# A declared working directory must be part of the starter: the application
+# resolves its relative resources there at launch. An incomplete SDK template is
+# reported, never patched with an empty directory or a placeholder file.
+$appManifest = Get-Content -Raw -LiteralPath (Join-Path $Destination 'cjgui-app.json') | ConvertFrom-Json
+if ($appManifest.PSObject.Properties['workingDirectory'] -and $appManifest.workingDirectory -and
+    $appManifest.workingDirectory -ne 'app') {
+    $resourcesRoot = Join-Path $Destination ([string] $appManifest.workingDirectory)
+    if (-not (Test-Path -LiteralPath $resourcesRoot -PathType Container)) {
+        throw ("The template declares workingDirectory='{0}' but ships no such folder; the SDK starter is incomplete: {1}" -f
+            $appManifest.workingDirectory, $templateRoot)
+    }
+}
 
 # Project rule entry: a relative pointer to the bundled skill snapshot. An
 # existing AGENTS.md is preserved and appended to, never replaced.

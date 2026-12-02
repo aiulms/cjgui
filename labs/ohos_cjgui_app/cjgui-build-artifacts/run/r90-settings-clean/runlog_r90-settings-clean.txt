@@ -1,0 +1,423 @@
+11-12 13:33:59.910 10593 10593 I A00000/CjguiApp: [a92ab14fc7d8a72, 1cf71c4, 3e44e08] onBackground
+11-12 13:33:59.910 10593 10593 I A00000/CjguiHost: [a92ab14fc7d8a72, 1cf71c4, 3e44e08] foreground=<private>
+11-12 13:33:59.981  4790  4790 I A00000/CjguiHost: Init call #1
+11-12 13:33:59.981  4790  4790 I A00000/CjguiHost: Init: xcomponent prop rc=0 type=0
+11-12 13:33:59.981  4790  4790 I A00000/CjguiHost: ref release threadsafe function: status=0 handle=ready
+11-12 13:33:59.981  4790  4790 I A00000/CjguiHost: surface classify threadsafe function: status=0 handle=ready
+11-12 13:33:59.981  4790  4790 I A00000/CjguiHost: entry preparation thread started
+11-12 13:33:59.981  4790  4790 I A00000/CjguiHost: napi variant rc=0 component=0000000000000000
+11-12 13:33:59.982  4790  4957 W A00000/CjguiHost: prepare: dlopen libcjgui_app.so failed: Error loading shared library libohos.ark_interop.so: (needed by /data/storage/el1/bundle/libs/arm64/libcjgui_app.so)
+11-12 13:33:59.982  4790  4957 W A00000/CjguiHost: prepare: dlopen /data/storage/el1/bundle/libs/arm64/libcjgui_app.so failed: Error loading shared library libohos.ark_interop.so: (needed by /data/storage/el1/bundle/libs/arm64/libcjgui_app.so)
+11-12 13:33:59.982  4790  4957 W A00000/CjguiHost: prepare: dlopen /data/storage/el1/bundle/libs/arm64/cjbins/cjgui_app/libcjgui_app.so failed: Error loading shared library /data/storage/el1/bundle/libs/arm64/cjbins/cjgui_app/libcjgui_app.so: No such file or directory
+11-12 13:33:59.982  4790  4957 E A00000/CjguiHost: prepare: entry points unresolved (library load failed?); startHost will retry inline
+11-12 13:33:59.992  4790  4790 I A00000/CjguiApp: onCreate
+11-12 13:33:59.992  4790  4790 I A00000/CjguiHost: foreground=<private>
+11-12 13:34:00.006  4790  4790 I A00000/CjguiApp: onWindowStageCreate
+11-12 13:34:00.008  4790  4790 I A00000/CjguiApp: onForeground
+11-12 13:34:00.008  4790  4790 I A00000/CjguiHost: foreground=<private>
+11-12 13:34:00.037  4790  4790 I A00000/CjguiApp: loadContent ok
+11-12 13:34:00.139  4790  4790 I A00000/CjguiHost: system appearance declaration held until the application library is ready
+11-12 13:34:00.139  4790  4790 I A00000/CjguiApp: system appearance declared: colorMode=1 fontScale=1.000
+11-12 13:34:00.142  4790  4790 W A00000/CjguiHost: resolvePlatformEntryPoints: no library handle
+11-12 13:34:00.145  4790  4790 I A00000/CjguiApp: host state: phase=idle appInstance=0 ownerReady=0 ownerExited=0 rendererDone=-1 seam=0 refs=0 unrefs=0 refsPending=0 surfacesUnclosed=0 surfacesActive=0 permits=-1/-1 boundGen=0 sessions=-1 unacked=-1 pendingTickets=-1 refCap=undetermined created=0 destroyed=0 fenceTimeouts=0 oldGenRejected=0
+11-12 13:34:00.147  4790  4790 I A00000/CjguiHost: Init call #2
+11-12 13:34:00.147  4790  4790 I A00000/CjguiHost: Init: xcomponent prop rc=0 type=6
+11-12 13:34:00.148  4790  4790 I A00000/CjguiHost: ref release threadsafe function: status=0 handle=ready
+11-12 13:34:00.148  4790  4790 I A00000/CjguiHost: surface classify threadsafe function: status=0 handle=ready
+11-12 13:34:00.148  4790  4790 I A00000/CjguiHost: napi variant rc=0 component=0000000000000000
+11-12 13:34:00.148  4790  4790 I A00000/CjguiHost: unwrap path: component=0000007F9550FC98
+11-12 13:34:00.148  4790  4790 I A00000/CjguiHost: xcomponent callbacks registered
+11-12 13:34:00.148  4790  4790 I A00000/CjguiHost: surface created before entry points resolved; classification deferred id=cjgui_surface 1320x2622
+11-12 13:34:00.148  4790  4790 I A00000/CjguiApp: XComponent loaded
+11-12 13:34:00.161  4790  4790 I A00000/CjguiApp: image asset installed cjgui_image_v1.png bytes=511
+11-12 13:34:00.162  4790  4790 I A00000/CjguiApp: image asset installed cjgui_image_v2.png bytes=513
+11-12 13:34:00.162  4790  4790 I A00000/CjguiHost: image asset directory bound: /data/storage/el2/base/haps/entry/files
+11-12 13:34:00.162  4790  4790 I A00000/CjguiHost: startHost accepted: phase=starting appInstance=1
+11-12 13:34:00.162  4790  4988 I A00000/CjguiHost: owner thread started (appInstance=1)
+11-12 13:34:00.163  4790  4988 I A00000/CjguiHost: cangjie library loaded (owner retry): libcjgui_app.so
+11-12 13:34:00.163  4790  4988 I A00000/CjguiRenderer: system appearance color_mode=1 font_scale_milli=1000 (was -1/1000)
+11-12 13:34:00.163  4790  4988 I A00000/CjguiHost: system appearance declaration delivered after library load: colorMode=1 fontScaleMilli=1000
+11-12 13:34:00.163  4790  4988 I A00000/CjguiHost: transport verify seam: absent (normal product)
+11-12 13:34:00.163  4790  4988 I A00000/CjguiHost: dispatching deferred surface classification on UI thread
+11-12 13:34:00.163  4790  4988 I A00000/CjguiHost: renderer test gate entry: symbol present (rc 语义: 0=测试产物生效, -1=普通产物不可用)
+11-12 13:34:00.163  4790  4988 I A00000/CjguiHost: platform entry points resolved (ime_context_json=<private>)
+11-12 13:34:00.163  4790  4988 I A00000/CjguiRenderer: renderer instance observations reset for new owner start
+11-12 13:34:00.163  4790  4988 I A00000/CjguiHost: calling cjgui_ohos_app_main (appInstance=1; entry blocks until owner exits)
+11-12 13:34:00.163  4790  4988 I A00000/CjguiRenderer: ingress registered; starting cangjie app loop
+11-12 13:34:00.163  4790  4790 I A00000/CjguiHost: ref capability decided: resolved=1 transportPresent=0 capability=VerifiedNativeRef provider=/system/lib64/chipset-pub-sdk/libsurface.z.so rc=0
+11-12 13:34:00.163  4790  4790 I A00000/CjguiHost: ref abi probe obj=547963925216 rc=0 rcIsObjLow32=0 provider=/system/lib64/chipset-pub-sdk/libsurface.z.so held=1 degradedActive=0
+11-12 13:34:00.163  4790  4790 I A00000/CjguiHost: surface created id=cjgui_surface 1320x2622 gen=1 comp=1 app=1 nativeref rc=0 published=1 refs=1
+11-12 13:34:00.163  4790  4988 I A00000/CjguiRenderer: owner trace marker code=101
+11-12 13:34:00.163  4790  4988 I A00000/CjguiApp: app_main_cangjie: ingress registered, running owner loop synchronously
+11-12 13:34:00.163  4790  4988 I A00000/CjguiRenderer: owner trace marker code=102
+11-12 13:34:00.163  4790  4988 I A00000/CjguiRenderer: owner trace marker code=103
+11-12 13:34:00.163  4790  4988 I A00000/CjguiRenderer: owner trace marker code=201
+11-12 13:34:00.163  4790  4988 I A00000/CjguiRenderer: owner trace marker code=202
+11-12 13:34:00.163  4790  4978 I A00000/CjguiTransport: listen begin port=7856 identity=ohos_transport_1
+11-12 13:34:00.164  4790  4988 I A00000/CjguiApp: settings state: settings_state_loaded version=110 count=43
+11-12 13:34:00.164  4790  4978 E A00000/CjguiTransport: listen failed port=7856 identity=ohos_transport_1 reason=Failed to bind 98: Address in use.
+11-12 13:34:00.164  4790  4978 I A00000/CjguiTransport: listener exited
+11-12 13:34:00.165  4790  4988 I A00000/CjguiApp: ui document startup: startup applied=true reason=submitted token=1 version=-1 path=/data/storage/el2/base/haps/entry/files/settings_counter.state.ui-document
+11-12 13:34:00.165  4790  4988 I A00000/CjguiRenderer: owner trace marker code=203
+11-12 13:34:00.165  4790  4988 I A00000/CjguiRenderer: owner trace marker code=205
+11-12 13:34:00.165  4790  4988 I A00000/CjguiApp: surface ready; starting settings-counter host
+11-12 13:34:00.166  4790  4988 I A00000/CjguiRenderer: owner trace marker code=206
+11-12 13:34:00.166  4790  4988 I A00000/CjguiRenderer: viewport 377x749 gen=1 geo=1 resize=1 density=3.500000
+11-12 13:34:00.167  4790  4988 I A00000/CjguiRenderer: owner trace marker code=208
+11-12 13:34:00.167  4790  4988 I A00000/CjguiApp: host started; pumping turns
+11-12 13:34:00.167  4790  4988 I A00000/CjguiApp: scroll physics declared=true declared_token=experimental_exponential effective=experimental_exponential support=supported
+11-12 13:34:00.167  4790  4988 I A00000/CjguiApp: generated_work phase=host_started fields=0 structure=0 instances=0 samples=0 decodes=1 validations=1 builds=1 commits=0 rollbacks=0 decode_ns=32584 validation_ns=8417 build_ns=139625 commit_ns=0 rollback_ns=0
+11-12 13:34:00.167  4790  4988 I A00000/CjguiRenderer: owner app ready declared
+11-12 13:34:00.167  4790  4988 I A00000/CjguiHost: owner declared ready: host phase=running (appInstance=1)
+11-12 13:34:00.167  4790  4988 I A00000/CjguiApp: owner declared app ready; entering pump loop
+11-12 13:34:00.177  4790  4988 I A00000/CjguiApp: ui document settled: 界面文件 /data/storage/el2/base/haps/entry/files/settings_counter.state.ui-document
+11-12 13:34:00.177  4790  4988 I A00000/CjguiApp: 保存 尚未保存
+11-12 13:34:00.177  4790  4988 I A00000/CjguiApp: 当前 accepted v0 5bba9dcc7cb0… · 界面尚未保存
+11-12 13:34:00.177  4790  4988 I A00000/CjguiApp: 操作 无待处理操作
+11-12 13:34:00.177  4790  4988 I A00000/CjguiApp: 最后结果 载入被拒：layout_or_native
+11-12 13:34:00.192  4790  4988 I A00000/CjguiRenderer: text runs cleared node=906
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=1
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=10
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=34
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=895
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=896
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000000
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=900
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=901
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=902
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=952
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=944
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=946
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=951
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=961
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=898
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=899
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=905
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=910
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=911
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=912
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=913
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=930
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=940
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=941
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=914
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=915
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=916
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=917
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=942
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=945
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=943
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=950
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=953
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000001
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000002
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000003
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000004
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000005
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000006
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000007
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000008
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000009
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=954
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=955
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000026
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000027
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000028
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000029
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000030
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000031
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000032
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000033
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000034
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000035
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000036
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000037
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000038
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000039
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000040
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000041
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=960
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=966
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=967
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=963
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=964
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=965
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=970
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000010
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000011
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000012
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=980
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=981
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000042
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000043
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000044
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000045
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000046
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000047
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000048
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000049
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000050
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000051
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000052
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000053
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=982
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=897
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000013
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000014
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000015
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000016
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000017
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000018
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000019
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000020
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000021
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000022
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000023
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000024
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000025
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=15
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=12
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=29
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=31
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=32
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=20
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=21
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=22
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=23
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=24
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=25
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=30
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=40
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=41
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=42
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=43
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=48
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=44
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=45
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=49
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=46
+11-12 13:34:00.193  4790  4988 I A00000/CjguiRenderer: text runs cleared node=47
+11-12 13:34:00.195  4790  4988 I A00000/CjguiRenderer: scene geometry staged first index=0 node=906 clipCount=1 translateX=0.000000 translateY=0.000000 scaleX=1.000000 scaleY=1.000000
+11-12 13:34:00.195  4790  4990 I A00000/CjguiRenderer: image-provider imageSource=/system/lib64/ndk/libimage_source.so drawingBitmap=/system/lib64/libnative_drawing.so
+11-12 13:34:00.195  4790  4988 I A00000/CjguiRenderer: text diagnostics startup deep=0 policy=process-start-v1
+11-12 13:34:00.195  4790  4988 I A00000/CjguiRenderer: present wait enter session=1 ticket=1 seq=1
+11-12 13:34:00.196  4790  4991 I A00000/CjguiRenderer: ensureSurface dispatch gen=1 sessBackend=0 armed=0 want=1
+11-12 13:34:00.196  4790  4991 I A00000/CjguiRenderer: text render-only phase=teardown released_slots=0 released_units=0 remaining=0
+11-12 13:34:00.196  4790  4991 I A00000/CjguiRenderer: font generations teardown live=0 created=0 destroyed=0 destroy_us=0 work_units=0 refused=0 sealed=0 retired=0 max_seal_age_us=0 typography_live=0 typography_created=0 typography_destroyed=0 typography_complete=1
+11-12 13:34:00.196  4790  4991 I A00000/CjguiRenderer: presentation lease cleared on teardown released_slots=0 released_units=0 remaining=0
+11-12 13:34:00.196  4790  4990 I A00000/CjguiRenderer: image-alpha-sample x=24 y=0 b=81 g=62 r=8 a=120
+11-12 13:34:00.196  4790  4990 I A00000/CjguiRenderer: image-alpha-inference mode=sdk-observed-premul witnessX=0 witnessY=0 translucentSample=1
+11-12 13:34:00.196  4790  4990 I A00000/CjguiRenderer: image-cost stage=decode entry=1 version=1 encoded=511 readUs=117 decodeUs=1068 owned=61440 ok=1 failure=none resident=61440
+11-12 13:34:00.227  4790  4991 I A00000/CjguiRenderer: surface permit acquired gen=1 app=1 comp=1 geo=1
+11-12 13:34:00.236  4790  4991 I A00000/CjguiRenderer: surface bound gen=1 1320x2622 density=3.500 backend=1
+11-12 13:34:00.236  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=1 job=1 kind=2 textHash=8616918846797926579 utf8=15 utf16=5 width=339.0 fontSize=17.0 runs=0 sourceMatched=0
+11-12 13:34:00.236  4790  4991 I A00000/CjguiRenderer: font lifetime phase=created id=1 workUnits=0 mono_us=238249459456 job=1
+11-12 13:34:00.236  4790  4991 I A00000/CjguiRenderer: text layout count layout=1 font=1 built=1
+11-12 13:34:00.236  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=2 job=1 kind=2 textHash=11657700775346144488 utf8=24 utf16=16 width=339.0 fontSize=12.0 runs=3 sourceMatched=0
+11-12 13:34:00.237  4790  4991 I A00000/CjguiRenderer: text layout count layout=2 font=1 built=2
+11-12 13:34:00.237  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=3 job=1 kind=2 textHash=10874964700096326589 utf8=100 utf16=100 width=339.0 fontSize=11.0 runs=2 sourceMatched=0
+11-12 13:34:00.237  4790  4991 I A00000/CjguiRenderer: text layout count layout=3 font=1 built=3
+11-12 13:34:00.237  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=4 job=1 kind=2 textHash=2821992198078926074 utf8=14 utf16=6 width=150.0 fontSize=13.0 runs=0 sourceMatched=0
+11-12 13:34:00.237  4790  4991 I A00000/CjguiRenderer: text layout count layout=4 font=1 built=4
+11-12 13:34:00.237  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=5 job=1 kind=2 textHash=15553988378590832704 utf8=39 utf16=13 width=323.0 fontSize=13.0 runs=0 sourceMatched=0
+11-12 13:34:00.238  4790  4991 I A00000/CjguiRenderer: text layout count layout=5 font=1 built=5
+11-12 13:34:00.238  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=6 job=1 kind=2 textHash=1503290620687720701 utf8=18 utf16=6 width=100.0 fontSize=13.0 runs=0 sourceMatched=0
+11-12 13:34:00.238  4790  4991 I A00000/CjguiRenderer: text layout count layout=6 font=1 built=6
+11-12 13:34:00.238  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=7 job=1 kind=2 textHash=12381572160927037715 utf8=18 utf16=6 width=100.0 fontSize=13.0 runs=0 sourceMatched=0
+11-12 13:34:00.238  4790  4991 I A00000/CjguiRenderer: text layout count layout=7 font=1 built=7
+11-12 13:34:00.238  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=8 job=1 kind=2 textHash=6847337445535442777 utf8=15 utf16=5 width=100.0 fontSize=13.0 runs=0 sourceMatched=0
+11-12 13:34:00.238  4790  4991 I A00000/CjguiRenderer: text layout count layout=8 font=1 built=8
+11-12 13:34:00.238  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=9 job=1 kind=2 textHash=9098983048509436757 utf8=18 utf16=6 width=100.0 fontSize=13.0 runs=0 sourceMatched=0
+11-12 13:34:00.238  4790  4991 I A00000/CjguiRenderer: text layout count layout=9 font=1 built=9
+11-12 13:34:00.239  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=10 job=1 kind=2 textHash=12151484085772355279 utf8=18 utf16=6 width=100.0 fontSize=13.0 runs=0 sourceMatched=0
+11-12 13:34:00.239  4790  4991 I A00000/CjguiRenderer: text layout count layout=10 font=1 built=10
+11-12 13:34:00.239  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=11 job=1 kind=2 textHash=10098288436226825032 utf8=12 utf16=4 width=100.0 fontSize=13.0 runs=0 sourceMatched=0
+11-12 13:34:00.239  4790  4991 I A00000/CjguiRenderer: text layout count layout=11 font=1 built=11
+11-12 13:34:00.239  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=12 job=1 kind=2 textHash=7293525861006970880 utf8=77 utf16=27 width=323.0 fontSize=12.0 runs=0 sourceMatched=0
+11-12 13:34:00.239  4790  4991 I A00000/CjguiRenderer: text layout count layout=12 font=1 built=12
+11-12 13:34:00.239  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=13 job=1 kind=2 textHash=7540092182754587497 utf8=77 utf16=27 width=323.0 fontSize=12.0 runs=0 sourceMatched=0
+11-12 13:34:00.239  4790  4991 I A00000/CjguiRenderer: text layout count layout=13 font=1 built=13
+11-12 13:34:00.241  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=14 job=1 kind=2 textHash=16640669481949807017 utf8=11 utf16=5 width=291.0 fontSize=54.0 runs=0 sourceMatched=0
+11-12 13:34:00.241  4790  4991 I A00000/CjguiRenderer: text layout count layout=14 font=1 built=14
+11-12 13:34:00.241  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=15 job=1 kind=2 textHash=8829623975322295517 utf8=12 utf16=4 width=140.0 fontSize=15.0 runs=0 sourceMatched=0
+11-12 13:34:00.241  4790  4991 I A00000/CjguiRenderer: text layout count layout=15 font=1 built=15
+11-12 13:34:00.241  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=16 job=1 kind=2 textHash=12886260377499782294 utf8=6 utf16=2 width=130.0 fontSize=26.0 runs=0 sourceMatched=0
+11-12 13:34:00.241  4790  4991 I A00000/CjguiRenderer: text layout count layout=16 font=1 built=16
+11-12 13:34:00.241  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=17 job=1 kind=2 textHash=1428996189693357605 utf8=6 utf16=2 width=130.0 fontSize=26.0 runs=0 sourceMatched=0
+11-12 13:34:00.241  4790  4991 I A00000/CjguiRenderer: text layout count layout=17 font=1 built=17
+11-12 13:34:00.241  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=18 job=1 kind=2 textHash=8831977709998871698 utf8=17 utf16=9 width=305.0 fontSize=26.0 runs=0 sourceMatched=0
+11-12 13:34:00.241  4790  4991 I A00000/CjguiRenderer: text layout count layout=18 font=1 built=18
+11-12 13:34:00.278  4790  4991 I A00000/CjguiRenderer: present frame ok (nodes=124) layouts=18 layoutBytes=497
+11-12 13:34:00.278  4790  4991 I A00000/CjguiRenderer: text feedback session=1 ticket=1 projection=1 node=0 binding=0 context=0 owner=-1 units=0 layouts=18 layoutBytes=497 liveSlots=0 liveUnits=0 interactionCurrent=0 layoutSourceCtx=0 paintSeq=1 choiceNode=0 choiceBinding=0 choiceOwner=-1 choiceRevision=-1 choiceAnchor=-1 choiceFocus=-1 choiceBasis= choiceTargetBinding=0
+11-12 13:34:00.278  4790  4991 I A00000/CjguiRenderer: image-cost stage=bitmap-create entry=1 version=1 us=4 ok=1 resident=61440
+11-12 13:34:00.278  4790  4988 W A00000/CjguiRenderer: present wait exit session=1 ticket=1 status=0 seq=2
+11-12 13:34:00.278  4790  4988 I A00000/CjguiRenderer: image-lease stage=accepted-swap seq=1 session=1 ticket=1 cause=commit oldProjection=0 newProjection=1 rows=1 omitted=0 wrapped=0
+11-12 13:34:00.278  4790  4988 I A00000/CjguiRenderer: image-lease stage=accepted-entry seq=1 epoch=1 entry=1 keyHex=73657474696e67732d626561636f6e version=1 oldCount=0 newCount=2 session=1 ticket=1 oldProjection=0 newProjection=1 keyBytes=15 keyTruncated=0
+11-12 13:34:00.278  4790  4988 I A00000/CjguiRenderer: accepted commit v=1 ticket=1 nodes=124 semantic=2519198585311406397
+11-12 13:34:00.278  4790  4988 I A00000/CjguiRenderer: image-cost stage=frame starts=1 encoded=511 readUs=117 decodeUs=1068 hits=0
+11-12 13:34:00.278  4790  4988 I A00000/CjguiRenderer: image-cost stage=frame resident=61440 idle=0 activeBytes=0 peakActiveBytes=61951 reservations=37748736 peakTracked=37748736 running=0 queued=0 bitmapCreates=1 bitmapDestroys=0 bitmapCreateUs=4 bitmapDestroyUs=0
+11-12 13:34:00.278  4790  4988 I A00000/CjguiRenderer: present terminal session=1 ticket=1 status=0 phase=3
+11-12 13:34:00.278  4790  4991 I A00000/CjguiRenderer: image-lease stage=bitmap-create epoch=1 entry=1 keyHex=73657474696e67732d626561636f6e version=1 ok=1 published=1 keyBytes=15 keyTruncated=0
+11-12 13:34:00.278  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=19 job=3 kind=3 textHash=11657700775346144488 utf8=24 utf16=16 width=339.0 fontSize=12.0 runs=3 sourceMatched=0
+11-12 13:34:00.278  4790  4991 I A00000/CjguiRenderer: text layout count layout=19 font=1 built=19
+11-12 13:34:00.278  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=20 job=3 kind=3 textHash=10874964700096326589 utf8=100 utf16=100 width=339.0 fontSize=11.0 runs=2 sourceMatched=0
+11-12 13:34:00.278  4790  4991 I A00000/CjguiRenderer: text layout count layout=20 font=1 built=20
+11-12 13:34:00.279  4790  4991 I A00000/CjguiRenderer: image-lease stage=draw epoch=1 entry=1 keyHex=73657474696e67732d626561636f6e version=1 projection=1 node=940 keyBytes=15 keyTruncated=0
+11-12 13:34:00.279  4790  4991 I A00000/CjguiRenderer: image-lease stage=draw epoch=1 entry=1 keyHex=73657474696e67732d626561636f6e version=1 projection=1 node=31 keyBytes=15 keyTruncated=0
+11-12 13:34:00.279  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=21 job=3 kind=3 textHash=8831977709998871698 utf8=17 utf16=9 width=305.0 fontSize=26.0 runs=0 sourceMatched=0
+11-12 13:34:00.279  4790  4991 I A00000/CjguiRenderer: text layout count layout=21 font=1 built=21
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=906
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=1
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=10
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=34
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=895
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=896
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000000
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=900
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=901
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=902
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=952
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=944
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=946
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=951
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=961
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=898
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=899
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=905
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=910
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=911
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=912
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=913
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=930
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=940
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=941
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=914
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=915
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=916
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=917
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=942
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=945
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=943
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=950
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=953
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000001
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000002
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000003
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000004
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000005
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000006
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000007
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000008
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000009
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=954
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=955
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000026
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000027
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000028
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000029
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000030
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000031
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000032
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000033
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000034
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000035
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000036
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000037
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000038
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000039
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000040
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000041
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=960
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=966
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=967
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=963
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=964
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=965
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=970
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000010
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000011
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000012
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=980
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=981
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000042
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000043
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000044
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000045
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000046
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000047
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000048
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000049
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000050
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000051
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000052
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000053
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=982
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=897
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000013
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000014
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000015
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000016
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000017
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000018
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000019
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000020
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000021
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000022
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000023
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000024
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=8000000000000000025
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=15
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=12
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=29
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=31
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=32
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=20
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=21
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=22
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=23
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=24
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=25
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=30
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=40
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=41
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=42
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=43
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=48
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=44
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=45
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=49
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=46
+11-12 13:34:00.281  4790  4988 I A00000/CjguiRenderer: text runs cleared node=47
+11-12 13:34:00.282  4790  4988 I A00000/CjguiRenderer: present wait enter session=1 ticket=2 seq=3
+11-12 13:34:00.294  4790  4991 I A00000/CjguiRenderer: text feedback session=1 ticket=1 projection=1 node=0 binding=0 context=0 owner=-1 units=0 layouts=21 layoutBytes=638 liveSlots=0 liveUnits=0 interactionCurrent=0 layoutSourceCtx=0 paintSeq=2 choiceNode=0 choiceBinding=0 choiceOwner=-1 choiceRevision=-1 choiceAnchor=-1 choiceFocus=-1 choiceBasis= choiceTargetBinding=0
+11-12 13:34:00.294  4790  4991 I A00000/CjguiRenderer: redraw frame ok session=1 gen=1 geometry=1 seq=1 layouts=21 layoutBytes=638
+11-12 13:34:00.294  4790  4991 I A00000/CjguiRenderer: ensureSurface dispatch gen=1 sessBackend=0 armed=0 want=1
+11-12 13:34:00.294  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=22 job=4 kind=2 textHash=11657700775346144488 utf8=24 utf16=16 width=339.0 fontSize=12.0 runs=3 sourceMatched=0
+11-12 13:34:00.294  4790  4991 I A00000/CjguiRenderer: text layout count layout=22 font=1 built=22
+11-12 13:34:00.294  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=23 job=4 kind=2 textHash=10874964700096326589 utf8=100 utf16=100 width=339.0 fontSize=11.0 runs=2 sourceMatched=0
+11-12 13:34:00.295  4790  4991 I A00000/CjguiRenderer: text layout count layout=23 font=1 built=23
+11-12 13:34:00.295  4790  4991 I A00000/CjguiRenderer: image-lease stage=draw epoch=1 entry=1 keyHex=73657474696e67732d626561636f6e version=1 projection=2 node=940 keyBytes=15 keyTruncated=0
+11-12 13:34:00.295  4790  4991 I A00000/CjguiRenderer: image-lease stage=draw epoch=1 entry=1 keyHex=73657474696e67732d626561636f6e version=1 projection=2 node=31 keyBytes=15 keyTruncated=0
+11-12 13:34:00.295  4790  4991 I A00000/CjguiRenderer: text layout phase=begin layout=24 job=4 kind=2 textHash=8831977709998871698 utf8=17 utf16=9 width=305.0 fontSize=26.0 runs=0 sourceMatched=0
+11-12 13:34:00.295  4790  4991 I A00000/CjguiRenderer: text layout count layout=24 font=1 built=24
+11-12 13:34:00.311  4790  4991 I A00000/CjguiRenderer: present frame ok (nodes=124) layouts=24 layoutBytes=779
+11-12 13:34:00.311  4790  4991 I A00000/CjguiRenderer: text feedback session=1 ticket=2 projection=2 node=0 binding=0 context=0 owner=-1 units=0 layouts=24 layoutBytes=779 liveSlots=0 liveUnits=0 interactionCurrent=0 layoutSourceCtx=0 paintSeq=3 choiceNode=0 choiceBinding=0 choiceOwner=-1 choiceRevision=-1 choiceAnchor=-1 choiceFocus=-1 choiceBasis= choiceTargetBinding=0
+11-12 13:34:00.311  4790  4988 W A00000/CjguiRenderer: present wait exit session=1 ticket=2 status=0 seq=4
+11-12 13:34:00.311  4790  4988 I A00000/CjguiRenderer: image-lease stage=accepted-swap seq=2 session=1 ticket=2 cause=commit oldProjection=1 newProjection=2 rows=1 omitted=0 wrapped=0
+11-12 13:34:00.311  4790  4988 I A00000/CjguiRenderer: image-lease stage=accepted-entry seq=2 epoch=1 entry=1 keyHex=73657474696e67732d626561636f6e version=1 oldCount=2 newCount=2 session=1 ticket=2 oldProjection=1 newProjection=2 keyBytes=15 keyTruncated=0
+11-12 13:34:00.311  4790  4988 I A00000/CjguiRenderer: accepted commit v=2 ticket=2 nodes=124 semantic=2519198585311406397
+11-12 13:34:00.311  4790  4988 I A00000/CjguiRenderer: image-cost stage=frame starts=1 encoded=511 readUs=117 decodeUs=1068 hits=2
+11-12 13:34:00.311  4790  4988 I A00000/CjguiRenderer: image-cost stage=frame resident=61440 idle=0 activeBytes=0 peakActiveBytes=61951 reservations=0 peakTracked=37748736 running=0 queued=0 bitmapCreates=1 bitmapDestroys=0 bitmapCreateUs=4 bitmapDestroyUs=0
+11-12 13:34:00.311  4790  4988 I A00000/CjguiRenderer: present terminal session=1 ticket=2 status=0 phase=3
+11-12 13:34:00.745  4790  4790 I A00000/CjguiApp: accessibility projection: nodes=77 sample=[role=108]设置与计数 [role=108]混排 Mixed 0129 样例 [role=108]0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 [role=5]样式阶段 0 
+11-12 13:34:01.376 15911 17182 I A00000/CjguiApp: generated_work tick=3811200 fields=0 structure=0 instances=0 samples=0 decodes=0 validations=0 builds=3 commits=2 rollbacks=1 decode_ns=0 validation_ns=0 build_ns=23000 commit_ns=25333 rollback_ns=458
+11-12 13:34:01.817 10593 10808 I A00000/CjguiApp: inertia check: active=false bindings=3 declared=experimental_exponential effective=experimental_exponential
+11-12 13:34:01.817 10593 10808 I A00000/CjguiApp: generated_work tick=87000 
+11-12 13:34:01.904 17129 17292 I A00000/CjguiApp: generated_work tick=3818800 
+11-12 13:34:03.375  4790  4988 I A00000/CjguiApp: generated_work tick=200 fields=0 structure=0 instances=0 samples=0 decodes=1 validations=1 builds=4 commits=2 rollbacks=2 decode_ns=32584 validation_ns=8417 build_ns=145333 commit_ns=22458 rollback_ns=8708
+11-12 13:34:04.736 15911 17182 I A00000/CjguiApp: generated_work tick=3811400 fields=0 structure=0 instances=0 samples=0 decodes=0 validations=0 builds=3 commits=2 rollbacks=1 decode_ns=0 validation_ns=0 build_ns=23000 commit_ns=25333 rollback_ns=458
+11-12 13:34:05.152 10593 10808 I A00000/CjguiApp: generated_work tick=87200 
+11-12 13:34:05.234 17129 17292 I A00000/CjguiApp: inertia check: active=false bindings=1 declared=experimental_exponential effective=experimental_exponential
+11-12 13:34:05.235 17129 17292 I A00000/CjguiApp: generated_work tick=3819000 
+11-12 13:34:06.396 15911 17182 I A00000/CjguiApp: inertia check: active=false bindings=4 declared=experimental_exponential effective=experimental_exponential
+11-12 13:34:06.724  4790  4988 I A00000/CjguiApp: generated_work tick=400 fields=0 structure=0 instances=0 samples=0 decodes=1 validations=1 builds=4 commits=2 rollbacks=2 decode_ns=32584 validation_ns=8417 build_ns=145333 commit_ns=22458 rollback_ns=8708

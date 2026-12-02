@@ -1,0 +1,46 @@
+- generic [ref=f2e3]:
+  - heading "章节详情" [level=2] [ref=f2e4]
+  - generic [ref=f2e5]:
+    - generic [ref=f2e7]:
+      - generic [ref=f2e8]: 章节详情（选中项见左侧列表）
+      - generic [ref=f2e9]: 《雾岛算法》虚构书目 · 共 26 章；编辑写入当前选中章节，应用后生效。
+      - generic [ref=f2e10]:
+        - generic [ref=f2e11]:
+          - generic [ref=f2e12]: 章节标题
+          - generic [ref=f2e13]: 列表行与详情共用。
+        - textbox [ref=f2e14]: 第 1 章 迷雾
+      - generic [ref=f2e15]:
+        - generic [ref=f2e16]:
+          - generic [ref=f2e17]: 摘要
+          - generic [ref=f2e18]: 本章概要，最多 200 字。
+        - textbox [ref=f2e19]: 迷雾一章的推进：设定推进与人物线索在群岛间展开（虚构示例摘要 1）。
+      - generic [ref=f2e20]:
+        - generic [ref=f2e21]:
+          - generic [ref=f2e22]: 字数
+          - generic [ref=f2e23]: 0–200000 的整数。
+        - generic [ref=f2e24]:
+          - textbox [ref=f2e25]: "4704"
+          - button "−" [ref=f2e26]
+          - button "+" [ref=f2e27]
+      - generic [ref=f2e28]:
+        - generic [ref=f2e29]:
+          - generic [ref=f2e30]: 完成状态
+          - generic [ref=f2e31]: 草稿 / 修订中 / 已完成。
+        - generic [ref=f2e32]:
+          - button "草稿" [ref=f2e33]
+          - button "修订中" [ref=f2e34]
+          - button "已完成" [ref=f2e35]
+      - generic [ref=f2e36]:
+        - generic [ref=f2e37]:
+          - generic [ref=f2e38]: 备注
+          - generic [ref=f2e39]: 可选；修订意见或待查内容。
+        - textbox "备注" [ref=f2e40]
+      - generic [ref=f2e41]:
+        - generic [ref=f2e42]:
+          - generic [ref=f2e43]: 关键词
+          - generic [ref=f2e44]: 逗号分隔（模型补充：用于书稿检索）。
+        - textbox "关键词" [ref=f2e45]
+    - generic [ref=f2e46]:
+      - button "恢复默认" [ref=f2e47] [cursor=pointer]
+      - button "取消草稿" [ref=f2e48] [cursor=pointer]
+      - button "应用草稿" [ref=f2e49] [cursor=pointer]

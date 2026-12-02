@@ -947,6 +947,7 @@ Inspector 选择文字节点时读取同一入口。内容框是左上为原点�
     zsh native/scripts/verify_composable_scene_renderer.sh
     zsh native/scripts/verify_composable_ui_window_controller.sh
     zsh native/scripts/verify_composable_ui_appkit_text.sh
+    zsh native/scripts/verify_composable_structural_history_once.sh
 
 根包的普通 `cjpm test` 会先运行 `build.cj`，生成并链接内部 AppKit/Metal/MetalKit
 sidecar；`cjpm build --skip-script` 只在该 archive 已存在时用于复核源码构建。此机器的

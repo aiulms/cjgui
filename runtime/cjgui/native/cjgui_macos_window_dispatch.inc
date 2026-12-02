@@ -61,6 +61,7 @@
 }
 - (void)deliverOriginalWindowEvent:(NSEvent *)event {
     CJGuiInternalSession *ctx = self.cjguiSession;
+    CjguiTrackPointerPresentationEvent(ctx, self, event);
     CjguiEarlyKeyTrace(ctx, event, "window_receive", 0);
     CjguiOwnedPointerTrace(ctx,event,"window_receive",NO);
     if(event.type==NSEventTypeLeftMouseDown)CjguiCancelOriginalCommandKeys(ctx,nil,"independent_pointer_choice");
@@ -82,7 +83,8 @@
         o.window == self && !o.detachedSourcePreparation && CjguiInputProxyIsFirstResponder(o) &&
         ctx.nextPointerGestureEpoch != UINT64_MAX) {
         NSPoint point = [o convertPoint:event.locationInWindow fromView:nil];
-        CJGuiInternalComposableSceneNode *hit = [o primaryDownNodeAtPoint:point];
+        CjguiMacPointerPresentationEvent origin = CjguiReadPointerPresentationEvent(event);
+        CJGuiInternalComposableSceneNode *hit = [o primaryDownNodeAtPoint:point presentation:&origin];
         if (hit && hit.node.isInteractive && !hit.node.isReadOnly &&
             CjguiComposableNodeIsPressable(hit.node.nodeKind)) {
             CjguiCaptureButtonCommandContext(ctx, hit, ctx.nextPointerGestureEpoch + 1);

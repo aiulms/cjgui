@@ -1,0 +1,20 @@
+HAP: /Users/jiangxuanyang/Desktop/cangjie/labs/ohos reading list/entry/build/default/outputs/default/entry-default-unsigned.hap
+sha256: 89ea9ddd491302241601473c84fa3d79d4fe418848f34cb119514eb2d83bd2d9
+HAP 内 libs/arm64-v8a 库数: 33
+
+== 应用自身产物 ==
+  OK   libentry.so
+  OK   libcjgui_app.so
+  OK   libcjgui.so
+  OK   libcjgui_shared_operation_core.so
+  OK   libcjgui_reading_list_application.so
+  OK   libcjgui_ohos_transport.so
+
+== 闭包校验（每个 HAP 内 .so 的每条 NEEDED 必须自包含或属系统白名单）==
+  依赖闭包完整（自包含 + 系统白名单成立）
+  OK   HAP 不携带 libnative_window.so（运行时仍需核对系统符号来源）
+  OK   HAP 不携带 libnative_drawing.so（运行时仍需核对系统符号来源）
+  OK   HAP 不携带 libimage_source.so（运行时仍需核对系统符号来源）
+  OK   HAP 不携带 libpixelmap.so（运行时仍需核对系统符号来源）
+
+RESULT: PASS

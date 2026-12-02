@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,10 @@ LINK_FLAGS = ("--gc-sections -ld3d11 -ld3dcompiler -ldxgi -ldxguid -ldwrite -lim
               "-luuid -luser32 -lgdi32 -ladvapi32 -lole32 -lwindowscodecs -lws2_32")
 SKIP_DIR_NAMES = {"__pycache__", ".git", "target", ".cjgui"}
 SKIP_FILE_SUFFIXES = {".pyc", ".pyo"}
+TEMPLATE_FILE_SUFFIXES = (".template", ".cj", ".py", ".md", ".txt", ".json", ".toml", ".cfg",
+                          ".png", ".jpg", ".jpeg", ".gif")
+TEMPLATE_IMAGE_NAME = re.compile(r"\"([A-Za-z0-9_.-]+\.(?:png|jpe?g|gif))\"")
+TEMPLATE_RUNTIME_STATE = frozenset({"session.json"})
 
 # Files that are part of the verified common source but NOT part of the pinned
 # common-core commit this exporter froze. They come from the current working
@@ -73,12 +78,12 @@ COMMON_OVERLAYS = (
      "he3-locked bounded work-session envelope; equal bytes verified"),
     ("framework/src/composable_ui_view_context.cj",
      f"{FRAMEWORK}/src/composable_ui_view_context.cj",
-     "49f0e3768e3de0cad27b72e0e4740af10822cecde7849071c6dd2c2472eba5bd",
-     "workspace-collaboration per-view context (new common module)"),
+     "af00a4bccf5aaacbbced81cf61d110a4b3a3383c83bcb457027f5a6438cc9eed",
+     "workspace-collaboration per-view context (new common module); 2026-11-29 retire-generation fix"),
     ("framework/src/windows_workspace_host.cj",
      f"{FRAMEWORK}/src/windows_workspace_host.cj",
-"f9693905dea7a341a8b99df6ac93def2a3fced80dbd297b7df5850838fc2d5e2",
-     "workspace-collaboration Windows multi-window host (new common module)"),
+     "b7271daaf8ab59264187db4a264ebcda081dc5dc9f1d483f5c845e34c648e5b9",
+     "workspace-collaboration Windows multi-window host (new common module); 2026-11-29 deferred-reopen fix"),
     ("framework/shared_operation_core/cjgui_generated_client.py",
      f"{SHARED}/cjgui_generated_client.py",
      "f2641413fb8ecb683eec1d86a2844eb1a40076e7ca1c6d18f6261fbdcb65e93e",
@@ -96,9 +101,9 @@ COMMON_OVERLAYS = (
      "fe4f97ab7765ddb25e928b8a48c1bc21c430b7a08909710494b40c6771702a0e",
      "he3-locked runtime-edit example; equal bytes verified"),
     ("framework/shared_operation_core/GENERATED_EDITING.md",
-     f"{SHARED}/GENERATED_EDITING.md",
+     "runtime/cjgui/platforms/windows/scripts/frozen-overlays/GENERATED_EDITING.md",
      "a8ee0ff6ce688535f640dca33470c67cb2a0f9756a0a525aae84018a6a4ac2c9",
-     "he3-locked generated-editing guide; equal bytes verified"),
+     "preview27-approved generated-editing guide, frozen bytes; the main-tree guide changed afterwards and is not re-approved for this package"),
     ("framework/shared_operation_core/DOCUMENT_CLIENT.md",
      f"{SHARED}/DOCUMENT_CLIENT.md",
      "8e11ecde65ac6ca4520db48b647fc96b8950e5654e2d978ad7e2215cdc6df62d",
@@ -234,10 +239,52 @@ class SharedSnapshot:
 def manifest_source_list(data):
     names = data.decode().splitlines()
     if len(names) != len(set(names)) or any(
-            not name.endswith(".cj") or name.endswith("_test.cj") or Path(name).name != name
-            for name in names):
+        not name.endswith(".cj") or name.endswith("_test.cj") or Path(name).name != name
+        for name in names):
         raise ValueError("expected unique production source basenames in framework source list")
     return names
+
+
+def template_resource_root(working):
+    """Folder of a template that its relative resource paths resolve against."""
+    return working.rstrip("/") if working else ""
+
+
+def verify_template_resource_closure(files):
+    """A starter must carry every file its normal launch needs.
+
+    `create_app.ps1` only copies the template. A relative image path in a
+    template source resolves against the `workingDirectory` the template's
+    manifest declares, so that directory and every referenced image must be in
+    the package. Otherwise a normally created project starts without them and
+    only a hand-completed project would show the picture.
+    """
+    templates = {}
+    for path, (data, _) in files.items():
+        if not path.startswith("templates/"):
+            continue
+        parts = path.split("/", 2)
+        if len(parts) < 3:
+            continue  # the templates/README.md entry, not a starter
+        templates.setdefault(parts[1], {})[parts[2]] = data
+    for name, entries in sorted(templates.items()):
+        if "cjgui-app.json.template" not in entries:
+            continue
+        manifest = json.loads(entries["cjgui-app.json.template"].decode("utf-8-sig"))
+        working = manifest.get("workingDirectory") or ""
+        if working == "app":
+            continue
+        root = template_resource_root(working)
+        if root and not any(entry.startswith(root + "/") for entry in entries):
+            raise ValueError(f"template {name} declares workingDirectory={working!r} but ships no such folder")
+        for source_name, data in entries.items():
+            if (not source_name.startswith("src/") or not source_name.endswith(".cj") or
+                    source_name.endswith("_test.cj")):
+                continue
+            for image in TEMPLATE_IMAGE_NAME.findall(data.decode("utf-8-sig")):
+                resource = f"{root}/{image}" if root else image
+                if resource not in entries:
+                    raise ValueError(f"template {name} references {image!r} but ships no {resource}")
 
 
 def framework_manifest(sdk_version):
@@ -441,8 +488,13 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
     # Starter templates: the placeholder SDK path is resolved by create_app.ps1.
     for origin in source.list_live(TEMPLATES):
         relative = origin.removeprefix(TEMPLATES + "/")
-        if relative.endswith((".template", ".cj", ".py", ".md", ".txt", ".json", ".toml", ".png", ".jpg", ".jpeg", ".gif")):
+        if Path(relative).name in TEMPLATE_RUNTIME_STATE:
+            # A saved work session is runtime state of a previous run, never a
+            # starter input: a normally created project must open clean.
+            continue
+        if relative.endswith(TEMPLATE_FILE_SUFFIXES):
             files[f"templates/{relative}"] = (source.read_live(origin), origin)
+    verify_template_resource_closure(files)
 
     # Full cjgui-app-dev snapshot: scripts, references and assets travel with
     # the package so an external consumer can identify/lookup with this version.
@@ -485,6 +537,8 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
         "shared_public_client": "framework/shared_operation_core/client.py from the approved r17 snapshot; Windows owner/private-DACL descriptor verification retained in that client",
         "shared_public_client_collection_helpers": ["collection_index_declaration", "collection_index_offscreen", "collection_index_unescape", "parse_collection_index", "read_collection_index"],
         "sdk_entry_source": "working tree at export time (tools, templates, skill, docs); recorded per file",
+        "template_resources": "each starter ships the workingDirectory folder and every relative image its sources reference; the exporter refuses an incomplete template",
+        "templates_runtime_state_excluded": sorted(TEMPLATE_RUNTIME_STATE),
         "document_capability": "shared_operation_core shared_text_document*.cj + framework composable_ui_ui_document*.cj from the pinned common-source commit; typed document client overlay recorded per file",
         "document_client_entry": "templates/document_workbench/client.py (copied by create_app.ps1 into every workbench app; validates the recorded SDK manifest pin and uses the SDK typed client)",
         "workspace_capability": "multi-window Windows host + per-view context + targeted generated-UI provider/transport + bounded work session; common overlays recorded per file",
@@ -492,6 +546,7 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
                                       "framework/shared_operation_core/cjgui_generated_edit.py",
                                       "framework/shared_operation_core/cjgui_ui_document.py"],
         "window_host": "framework/src/windows_workspace_host.cj (CjguiWindowsWorkspaceHost, experimental)",
+        "workspace_v2": "prototype-host template ships the Windows platform branch for declared multi-window workspaces (prototype.json windows[]): shared PrototypeWorkspaceSession/PrototypeWorkspaceMultiHost over CjguiWindowsWorkspaceHost, one single-window host per declared window, public connection started after the windows open; sample project templates/prototype_host/workspace-project; see docs/SUPPORT.md for the verified scope",
         "common_overlay_sha256": {row[1]: row[2] for row in COMMON_OVERLAYS},
         "shared_client_overlays": ["framework/shared_operation_core/cjgui_document_client.py",
                                     "framework/shared_operation_core/cjgui_generated_client.py",

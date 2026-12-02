@@ -1,0 +1,53 @@
+- generic [ref=f3e2]:
+  - generic [ref=f3e3]:
+    - heading "记录 · title" [level=3] [ref=f3e4]
+    - generic [ref=f3e5]:
+      - textbox "筛选记录" [ref=f3e6]: 无匹配词xyz
+      - button "清除" [ref=f3e7] [cursor=pointer]
+    - generic [ref=f3e8]: 没有匹配的记录（无匹配词xyz）
+  - generic [ref=f3e10]:
+    - heading "章节详情" [level=2] [ref=f3e11]
+    - generic [ref=f3e12]:
+      - generic [ref=f3e14]:
+        - generic [ref=f3e15]: 章节详情（选中项见左侧列表）
+        - generic [ref=f3e16]: 《雾岛算法》虚构书目 · 共 26 章；编辑写入当前选中章节，应用后生效。
+        - generic [ref=f3e17]:
+          - generic [ref=f3e18]:
+            - generic [ref=f3e19]: 章节标题
+            - generic [ref=f3e20]: 列表行与详情共用。
+          - textbox [ref=f3e21]: 第 1 章 迷雾
+        - generic [ref=f3e22]:
+          - generic [ref=f3e23]:
+            - generic [ref=f3e24]: 摘要
+            - generic [ref=f3e25]: 本章概要，最多 200 字。
+          - textbox [ref=f3e26]: 迷雾一章的推进：设定推进与人物线索在群岛间展开（虚构示例摘要 1）。
+        - generic [ref=f3e27]:
+          - generic [ref=f3e28]:
+            - generic [ref=f3e29]: 字数
+            - generic [ref=f3e30]: 0–200000 的整数。
+          - generic [ref=f3e31]:
+            - textbox [ref=f3e32]: "4704"
+            - button "−" [ref=f3e33]
+            - button "+" [ref=f3e34]
+        - generic [ref=f3e35]:
+          - generic [ref=f3e36]:
+            - generic [ref=f3e37]: 完成状态
+            - generic [ref=f3e38]: 草稿 / 修订中 / 已完成。
+          - generic [ref=f3e39]:
+            - button "草稿" [ref=f3e40]
+            - button "修订中" [ref=f3e41]
+            - button "已完成" [ref=f3e42]
+        - generic [ref=f3e43]:
+          - generic [ref=f3e44]:
+            - generic [ref=f3e45]: 备注
+            - generic [ref=f3e46]: 可选；修订意见或待查内容。
+          - textbox "备注" [ref=f3e47]
+        - generic [ref=f3e48]:
+          - generic [ref=f3e49]:
+            - generic [ref=f3e50]: 关键词
+            - generic [ref=f3e51]: 逗号分隔（模型补充：用于书稿检索）。
+          - textbox "关键词" [ref=f3e52]
+      - generic [ref=f3e53]:
+        - button "恢复默认" [ref=f3e54] [cursor=pointer]
+        - button "取消草稿" [ref=f3e55] [cursor=pointer]
+        - button "应用草稿" [ref=f3e56] [cursor=pointer]

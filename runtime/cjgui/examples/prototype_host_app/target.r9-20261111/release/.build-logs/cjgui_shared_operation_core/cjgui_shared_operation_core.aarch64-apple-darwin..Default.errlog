@@ -1,0 +1,231 @@
+[33mwarning[0m: unused import 'std.collection.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_field_write_rule.cj:3:1:
+  [36m| [0m
+[36m3[0m [36m| [0mimport std.collection.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.sync.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_snapshot_lease.cj:5:1:
+  [36m| [0m
+[36m5[0m [36m| [0mimport std.sync.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.collection.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_text_document_snapshot.cj:3:1:
+  [36m| [0m
+[36m3[0m [36m| [0mimport std.collection.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: function 'chmod' is deprecated.
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_transport.cj:2131:17:
+     [36m| [0m
+[36m2131[0m [36m| [0m            if (chmod(directory.toString(), 0o700u32) != 0) {[0m
+     [36m| [0m                [33m^^^^^ deprecated[0m
+     [36m| [0m
+     [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff deprecated`
+
+[33mwarning[0m: function 'chmod' is deprecated.
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_transport.cj:2145:17:
+     [36m| [0m
+[36m2145[0m [36m| [0m            if (chmod(socketPath, 0o600u32) != 0) {[0m
+     [36m| [0m                [33m^^^^^ deprecated[0m
+     [36m| [0m
+     [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff deprecated`
+
+[33mwarning[0m: function 'chmod' is deprecated.
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_transport.cj:2158:17:
+     [36m| [0m
+[36m2158[0m [36m| [0m            if (chmod(descriptorPath, 0o600u32) != 0) {[0m
+     [36m| [0m                [33m^^^^^ deprecated[0m
+     [36m| [0m
+     [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff deprecated`
+
+[33mwarning[0m: unused variable:'state'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_field_write_rule.cj:47:28:
+   [36m| [0m
+[36m47[0m [36m| [0m    func stateRejectionFor(state: CjguiSharedFieldState): String {[0m
+   [36m| [0m                           [33m^^^^^ unused variable[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'systemClock'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_snapshot_lease.cj:158:5:
+    [36m| [0m
+[36m158[0m [36m| [0m      func systemClock(): CjguiSharedOperationSnapshotClock {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m159[0m [36m| [0m[33m|[0m         return this.clock[0m
+[36m160[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'target'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_contract.cj:381:26:
+    [36m| [0m
+[36m381[0m [36m| [0m    func targetedResolve(target: String): ?CjguiSharedOperationGeneratedUiProvider { None }[0m
+    [36m| [0m                         [33m^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'cancelIfUnclaimed'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_transport.cj:385:5:
+    [36m| [0m
+[36m385[0m [36m| [0m      func cancelIfUnclaimed(): Bool {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m386[0m [36m| [0m[33m|[0m         return synchronized(lifecycleLock) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m396[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'action'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_contract.cj:392:34:
+    [36m| [0m
+[36m392[0m [36m| [0m    func submitUiDocumentHistory(action: String, expectedVersion: Int64, expectedDigest: String,[0m
+    [36m| [0m                                 [33m^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'expectedVersion'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_contract.cj:392:50:
+    [36m| [0m
+[36m392[0m [36m| [0m    func submitUiDocumentHistory(action: String, expectedVersion: Int64, expectedDigest: String,[0m
+    [36m| [0m                                                 [33m^^^^^^^^^^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'expectedDigest'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_contract.cj:392:74:
+    [36m| [0m
+[36m392[0m [36m| [0m    func submitUiDocumentHistory(action: String, expectedVersion: Int64, expectedDigest: String,[0m
+    [36m| [0m                                                                         [33m^^^^^^^^^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'surfaceIdentity'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_contract.cj:393:9:
+    [36m| [0m
+[36m393[0m [36m| [0m        surfaceIdentity: Int64, historyEpoch: Int64): CjguiSharedOperationGeneratedUiSubmit {[0m
+    [36m| [0m        [33m^^^^^^^^^^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'historyEpoch'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_contract.cj:393:33:
+    [36m| [0m
+[36m393[0m [36m| [0m        surfaceIdentity: Int64, historyEpoch: Int64): CjguiSharedOperationGeneratedUiSubmit {[0m
+    [36m| [0m                                [33m^^^^^^^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'token'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_contract.cj:452:33:
+    [36m| [0m
+[36m452[0m [36m| [0m    func candidateTicketPayload(token: Int64): String {[0m
+    [36m| [0m                                [33m^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'streamEpoch'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_contract.cj:465:25:
+    [36m| [0m
+[36m465[0m [36m| [0m    func changesPayload(streamEpoch: Int64, cursor: Int64): String {[0m
+    [36m| [0m                        [33m^^^^^^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'cursor'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_contract.cj:465:45:
+    [36m| [0m
+[36m465[0m [36m| [0m    func changesPayload(streamEpoch: Int64, cursor: Int64): String {[0m
+    [36m| [0m                                            [33m^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'section'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_contract.cj:472:25:
+    [36m| [0m
+[36m472[0m [36m| [0m    func sectionPayload(section: String, expectedCursor: Int64): String {[0m
+    [36m| [0m                        [33m^^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'expectedCursor'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_contract.cj:472:42:
+    [36m| [0m
+[36m472[0m [36m| [0m    func sectionPayload(section: String, expectedCursor: Int64): String {[0m
+    [36m| [0m                                         [33m^^^^^^^^^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'waitForResponse'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_transport.cj:484:5:
+    [36m| [0m
+[36m484[0m [36m| [0m      func waitForResponse(): ?String {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m485[0m [36m| [0m[33m|[0m         if (let Some(reply) <- waitForResponseWork()) { let body = reply.wire; reply.discard(); return body }[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m487[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'takeReadyRequest'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_transport.cj:829:5:
+    [36m| [0m
+[36m829[0m [36m| [0m      func takeReadyRequest(timeoutMs: UInt32): ?CjguiSharedOperationPendingClientRequest {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m830[0m [36m| [0m[33m|[0m         let batch = readyBatch(timeoutMs)[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m835[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'configureDetachedReadCounter'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_transport.cj:1683:5:
+     [36m| [0m
+[36m1683[0m [36m| [0m      internal func configureDetachedReadCounter(enabled: Bool, probe: ?CjguiDetachedReadEncodingProbe): Bool {[0m
+     [36m| [0m [33m_[0m[33m____^[0m
+[36m1684[0m [36m| [0m[33m|[0m         return synchronized(transportLock) {[0m
+     [36m| [0m[33m|[0m ...[0m
+[36m1687[0m [36m| [0m[33m|[0m     }[0m
+     [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+     [36m| [0m
+     [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'configureDetachedReadCapacity'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_transport.cj:1688:5:
+     [36m| [0m
+[36m1688[0m [36m| [0m      internal func configureDetachedReadCapacity(bytes: Int64): Bool {[0m
+     [36m| [0m [33m_[0m[33m____^[0m
+[36m1689[0m [36m| [0m[33m|[0m         return synchronized(transportLock) { if (server.isSome()) { false } else { detachedReadBudget.configure(bytes) } }[0m
+[36m1690[0m [36m| [0m[33m|[0m     }[0m
+     [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+     [36m| [0m
+     [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'detachedReadAccounting'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_transport.cj:1691:5:
+     [36m| [0m
+[36m1691[0m [36m| [0m    internal func detachedReadAccounting(): Array<Int64> { return detachedReadBudget.snapshot() }[0m
+     [36m| [0m    [33m^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unused function[0m
+     [36m| [0m
+     [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unreachable block in 'if' expression
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/shared_operation_core/src/shared_operation_transport.cj:2658:68:
+     [36m| [0m
+[36m2658[0m [36m| [0m                                            finally { if (!handed) { reservation.release() } }[0m
+     [36m| [0m                                                                   [33m^^^^^^^^^^^^^^^^^^^^^^^^^ unreachable block in 'if' expression[0m
+     [36m| [0m
+     [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+26 warnings generated, 26 warnings printed.

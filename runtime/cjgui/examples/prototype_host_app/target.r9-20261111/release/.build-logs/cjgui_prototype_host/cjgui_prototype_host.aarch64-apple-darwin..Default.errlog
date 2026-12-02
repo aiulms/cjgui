@@ -1,0 +1,697 @@
+[33mwarning[0m: unused import 'std.collection.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_ai_connection.cj:3:1:
+  [36m| [0m
+[36m3[0m [36m| [0mimport std.collection.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.convert.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_declaration.cj:5:1:
+  [36m| [0m
+[36m5[0m [36m| [0mimport std.convert.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.unicode.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_declaration.cj:7:1:
+  [36m| [0m
+[36m7[0m [36m| [0mimport std.unicode.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'cjgui.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_domain.cj:3:1:
+  [36m| [0m
+[36m3[0m [36m| [0mimport cjgui.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.convert.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_project_creator.cj:4:1:
+  [36m| [0m
+[36m4[0m [36m| [0mimport std.convert.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'cjgui_shared_operation_core.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_runtime.cj:4:1:
+  [36m| [0m
+[36m4[0m [36m| [0mimport cjgui_shared_operation_core.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.convert.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_runtime.cj:6:1:
+  [36m| [0m
+[36m6[0m [36m| [0mimport std.convert.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.env.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_runtime.cj:7:1:
+  [36m| [0m
+[36m7[0m [36m| [0mimport std.env.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.convert.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_session.cj:6:1:
+  [36m| [0m
+[36m6[0m [36m| [0mimport std.convert.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.fs.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_session.cj:7:1:
+  [36m| [0m
+[36m7[0m [36m| [0mimport std.fs.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.env.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_welcome.cj:6:1:
+  [36m| [0m
+[36m6[0m [36m| [0mimport std.env.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.convert.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_session.cj:4:1:
+  [36m| [0m
+[36m4[0m [36m| [0mimport std.convert.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'prototypeOptionText'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_declaration.cj:11:1:
+   [36m| [0m
+[36m11[0m [36m| [0m  func prototypeOptionText(value: ?PrototypeJson): String {[0m
+   [36m| [0m [33m_[0m[33m^[0m
+[36m12[0m [36m| [0m[33m|[0m     if (let Some(found) <- value) {[0m
+   [36m| [0m[33m|[0m ...[0m
+[36m18[0m [36m| [0m[33m|[0m }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'workSessionPath'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_runtime.cj:30:9:
+   [36m| [0m
+[36m30[0m [36m| [0m    var workSessionPath = ""[0m
+   [36m| [0m        [33m^^^^^^^^^^^^^^^ unused variable[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'workspaceDeclaration'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_controller.cj:52:5:
+   [36m| [0m
+[36m52[0m [36m| [0m      func workspaceDeclaration(): PrototypeWorkspace {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m53[0m [36m| [0m[33m|[0m         return workspace[0m
+[36m54[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'isNull'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_json.cj:56:5:
+   [36m| [0m
+[36m56[0m [36m| [0m      func isNull(): Bool {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m57[0m [36m| [0m[33m|[0m         return kind == KIND_NULL[0m
+[36m58[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'hostController'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_welcome.cj:57:5:
+   [36m| [0m
+[36m57[0m [36m| [0m      func hostController(): ?PrototypeHostController {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m58[0m [36m| [0m[33m|[0m         return host[0m
+[36m59[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'bindingDeclarations'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_domain.cj:63:5:
+   [36m| [0m
+[36m63[0m [36m| [0m      func bindingDeclarations(): CjguiSharedFormBinding {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m64[0m [36m| [0m[33m|[0m         return declarations[0m
+[36m65[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'projectDeclaration'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_domain.cj:67:5:
+   [36m| [0m
+[36m67[0m [36m| [0m      func projectDeclaration(): PrototypeProject {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m68[0m [36m| [0m[33m|[0m         return project[0m
+[36m69[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'overflow'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_measurement.cj:68:5:
+   [36m| [0m
+[36m68[0m [36m| [0m      func overflow(): Int64 {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m69[0m [36m| [0m[33m|[0m         return overflowCount[0m
+[36m70[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'statusText'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_multiwindow.cj:71:5:
+   [36m| [0m
+[36m71[0m [36m| [0m      func statusText(): String {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m72[0m [36m| [0m[33m|[0m         return status[0m
+[36m73[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'at'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_json.cj:72:5:
+   [36m| [0m
+[36m72[0m [36m| [0m      func at(index: Int64): ?PrototypeJson {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m73[0m [36m| [0m[33m|[0m         if (kind != KIND_ARRAY || index < 0 || index >= items.size) {[0m
+   [36m| [0m[33m|[0m ...[0m
+[36m77[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'isDark'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_multiwindow.cj:75:5:
+   [36m| [0m
+[36m75[0m [36m| [0m      func isDark(): Bool {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m76[0m [36m| [0m[33m|[0m         return dark[0m
+[36m77[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'bandFirstStructLine'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_bridge.cj:78:5:
+   [36m| [0m
+[36m78[0m [36m| [0m      private func bandFirstStructLine(text: String): String {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m79[0m [36m| [0m[33m|[0m         let marker = "STRUCTURE "[0m
+   [36m| [0m[33m|[0m ...[0m
+[36m94[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'setStatus'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_multiwindow.cj:79:5:
+   [36m| [0m
+[36m79[0m [36m| [0m      func setStatus(text: String): Unit {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m80[0m [36m| [0m[33m|[0m         status = text[0m
+[36m81[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'currentOwner'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_session.cj:80:5:
+   [36m| [0m
+[36m80[0m [36m| [0m      func currentOwner(): Int64 {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m81[0m [36m| [0m[33m|[0m         return boundObject().ownerId[0m
+[36m82[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'referenceSelectBindings'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_session.cj:84:5:
+   [36m| [0m
+[36m84[0m [36m| [0m      func referenceSelectBindings(): ArrayList<CjguiSelectFieldBinding> {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m85[0m [36m| [0m[33m|[0m         return selectBindings[0m
+[36m86[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'asStringOr'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_json.cj:86:5:
+   [36m| [0m
+[36m86[0m [36m| [0m      func asStringOr(alternate: String): String {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m87[0m [36m| [0m[33m|[0m         if (let Some(value) <- asString()) {[0m
+   [36m| [0m[33m|[0m ...[0m
+[36m91[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'clearNotice'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_domain.cj:88:5:
+   [36m| [0m
+[36m88[0m [36m| [0m      func clearNotice(): Unit {[0m
+   [36m| [0m [33m_[0m[33m____^[0m
+[36m89[0m [36m| [0m[33m|[0m         notice = ""[0m
+[36m90[0m [36m| [0m[33m|[0m     }[0m
+   [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'result'
+  [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_controller.cj:89:17:
+   [36m| [0m
+[36m89[0m [36m| [0m            let result = runtime.workspace.beginStartup(runtime.declaration.uiDocumentPath)[0m
+   [36m| [0m                [33m^^^^^^ unused variable[0m
+   [36m| [0m
+   [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'asIntegerOr'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_json.cj:104:5:
+    [36m| [0m
+[36m104[0m [36m| [0m      func asIntegerOr(alternate: Int64): Int64 {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m105[0m [36m| [0m[33m|[0m         if (let Some(value) <- asInteger()) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m109[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'result'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_controller.cj:106:17:
+    [36m| [0m
+[36m106[0m [36m| [0m            let result = runtime.workspace.finish()[0m
+    [36m| [0m                [33m^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'startupStatus'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_welcome.cj:113:5:
+    [36m| [0m
+[36m113[0m [36m| [0m      func startupStatus(): String {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m114[0m [36m| [0m[33m|[0m         if (let Some(controller) <- host) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m118[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'projectName'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_controller.cj:117:5:
+    [36m| [0m
+[36m117[0m [36m| [0m      func projectName(): String {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m118[0m [36m| [0m[33m|[0m         return session.project.title[0m
+[36m119[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'bridgeParseInt'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_bridge.cj:119:5:
+    [36m| [0m
+[36m119[0m [36m| [0m      private func bridgeParseInt(token: String): Int64 {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m120[0m [36m| [0m[33m|[0m         return try {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m125[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'projectsPanelVisible'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_welcome.cj:127:5:
+    [36m| [0m
+[36m127[0m [36m| [0m      func projectsPanelVisible(): Bool {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m128[0m [36m| [0m[33m|[0m         if (let Some(controller) <- host) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m132[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'projectDomain'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_controller.cj:134:5:
+    [36m| [0m
+[36m134[0m [36m| [0m      func projectDomain(): PrototypeProjectDomain {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m135[0m [36m| [0m[33m|[0m         return bridge.currentSession().domain[0m
+[36m136[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'sdkIdentityLine'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_controller.cj:138:5:
+    [36m| [0m
+[36m138[0m [36m| [0m      func sdkIdentityLine(): String {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m139[0m [36m| [0m[33m|[0m         return "project=${session.project.id} root=${session.project.root}"[0m
+[36m140[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'findRuntime'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_controller.cj:149:5:
+    [36m| [0m
+[36m149[0m [36m| [0m      private func findRuntime(regionId: String): ?PrototypeWorkspaceRegionRuntime {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m150[0m [36m| [0m[33m|[0m         return session.region(regionId)[0m
+[36m151[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'draftBooleanValue'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_domain.cj:164:5:
+    [36m| [0m
+[36m164[0m [36m| [0m      func draftBooleanValue(fieldId: String): ?Bool {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m165[0m [36m| [0m[33m|[0m         let index = indexOfField(fieldId)[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m170[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'appliedBooleanValue'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_domain.cj:172:5:
+    [36m| [0m
+[36m172[0m [36m| [0m      func appliedBooleanValue(fieldId: String): ?Bool {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m173[0m [36m| [0m[33m|[0m         let index = indexOfField(fieldId)[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m178[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'availabilityOf'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_domain.cj:186:5:
+    [36m| [0m
+[36m186[0m [36m| [0m      func availabilityOf(fieldId: String): CjguiSharedAvailability {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m187[0m [36m| [0m[33m|[0m         if (indexOfField(fieldId) < 0) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m191[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'actionAvailabilityOf'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_domain.cj:193:5:
+    [36m| [0m
+[36m193[0m [36m| [0m      func actionAvailabilityOf(actionName: String): CjguiSharedAvailability {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m194[0m [36m| [0m[33m|[0m         if (actionName == "APPLY_DRAFT") {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m205[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'region'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace.cj:205:5:
+    [36m| [0m
+[36m205[0m [36m| [0m      func region(regionId: String): ?PrototypeWorkspaceRegion {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m206[0m [36m| [0m[33m|[0m         for (region in regions) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m212[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'windowClosedByIdentifier'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_multiwindow.cj:234:5:
+    [36m| [0m
+[36m234[0m [36m| [0m      private func windowClosedByIdentifier(identifier: CjguiMacosApplicationWindowIdentifier): ?String {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m235[0m [36m| [0m[33m|[0m         for (window in workspace.windows) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m243[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'prototypeWorkspaceFromLegacy'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace.cj:235:1:
+    [36m| [0m
+[36m235[0m [36m| [0m  func prototypeWorkspaceFromLegacy(project: PrototypeProject): PrototypeWorkspace {[0m
+    [36m| [0m [33m_[0m[33m^[0m
+[36m236[0m [36m| [0m[33m|[0m     let groups = ArrayList<PrototypeGroupDeclaration>(project.groups)[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m249[0m [36m| [0m[33m|[0m }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'groupTitle'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_declaration.cj:261:5:
+    [36m| [0m
+[36m261[0m [36m| [0m      func groupTitle(groupId: String): String {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m262[0m [36m| [0m[33m|[0m         for (group in groups) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m268[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'kind'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_multiwindow.cj:266:31:
+    [36m| [0m
+[36m266[0m [36m| [0m    public func rejectUiEvent(kind: Int64, nodeId: Int64): CjguiComposableUiDispatchResult {[0m
+    [36m| [0m                              [33m^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'nodeId'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_multiwindow.cj:266:44:
+    [36m| [0m
+[36m266[0m [36m| [0m    public func rejectUiEvent(kind: Int64, nodeId: Int64): CjguiComposableUiDispatchResult {[0m
+    [36m| [0m                                           [33m^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'record'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_declaration.cj:274:5:
+    [36m| [0m
+[36m274[0m [36m| [0m      func record(key: String): ?PrototypeRecordDeclaration {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m275[0m [36m| [0m[33m|[0m         for (record in recordSet.records) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m281[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'assetPath'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_declaration.cj:287:5:
+    [36m| [0m
+[36m287[0m [36m| [0m      func assetPath(key: String): String {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m288[0m [36m| [0m[33m|[0m         for (asset in assetDeclarations) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m294[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'isFocused'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_session.cj:357:9:
+    [36m| [0m
+[36m357[0m [36m| [0m        isFocused: Bool): CjguiComposableUiNode {[0m
+    [36m| [0m        [33m^^^^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'kind'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_multiwindow.cj:415:31:
+    [36m| [0m
+[36m415[0m [36m| [0m    public func rejectUiEvent(kind: Int64, nodeId: Int64): CjguiComposableUiDispatchResult {[0m
+    [36m| [0m                              [33m^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'nodeId'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_multiwindow.cj:415:44:
+    [36m| [0m
+[36m415[0m [36m| [0m    public func rejectUiEvent(kind: Int64, nodeId: Int64): CjguiComposableUiDispatchResult {[0m
+    [36m| [0m                                           [33m^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'invocation'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_multiwindow.cj:464:34:
+    [36m| [0m
+[36m464[0m [36m| [0m    public func executeFromHuman(invocation: CjguiSharedOperationActionInvocation): CjguiSharedOperationActionResult {[0m
+    [36m| [0m                                 [33m^^^^^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'invocation'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_multiwindow.cj:467:37:
+    [36m| [0m
+[36m467[0m [36m| [0m    public func executeFromExternal(invocation: CjguiSharedOperationActionInvocation): CjguiSharedOperationActionResult {[0m
+    [36m| [0m                                    [33m^^^^^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'entityIds'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace.cj:593:5:
+    [36m| [0m
+[36m593[0m [36m| [0m      func entityIds(): ArrayList<String> {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m594[0m [36m| [0m[33m|[0m         return ArrayList<String>(entityOrder)[0m
+[36m595[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'hasRelation'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace.cj:633:5:
+    [36m| [0m
+[36m633[0m [36m| [0m      func hasRelation(sourceReference: String, targetReference: String): Bool {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m634[0m [36m| [0m[33m|[0m         for (relation in workspace.relations) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m640[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'beginStartupDocument'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace.cj:693:5:
+    [36m| [0m
+[36m693[0m [36m| [0m      func beginStartupDocument(): Bool {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m694[0m [36m| [0m[33m|[0m         let result = workspace.beginStartup(declaration.uiDocumentPath)[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m696[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'finishStartupDocument'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace.cj:698:5:
+    [36m| [0m
+[36m698[0m [36m| [0m      func finishStartupDocument(): Unit {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m699[0m [36m| [0m[33m|[0m         let _ = workspace.finish()[0m
+[36m700[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'eventKind'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_multiwindow.cj:708:31:
+    [36m| [0m
+[36m708[0m [36m| [0m    public func rejectUiEvent(eventKind: Int64, nodeId: Int64): CjguiComposableUiDispatchResult {[0m
+    [36m| [0m                              [33m^^^^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'nodeId'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace_multiwindow.cj:708:49:
+    [36m| [0m
+[36m708[0m [36m| [0m    public func rejectUiEvent(eventKind: Int64, nodeId: Int64): CjguiComposableUiDispatchResult {[0m
+    [36m| [0m                                                [33m^^^^^^ unused variable[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'close'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_workspace.cj:737:5:
+    [36m| [0m
+[36m737[0m [36m| [0m      func close(): Unit {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m738[0m [36m| [0m[33m|[0m         for (runtime in regions) {[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m741[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'selectPosition'
+   [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_domain.cj:896:5:
+    [36m| [0m
+[36m896[0m [36m| [0m      func selectPosition(position: Int64): Bool {[0m
+    [36m| [0m [33m_[0m[33m____^[0m
+[36m897[0m [36m| [0m[33m|[0m         rebuildVisibleIfNeeded()[0m
+    [36m| [0m[33m|[0m ...[0m
+[36m909[0m [36m| [0m[33m|[0m     }[0m
+    [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+    [36m| [0m
+    [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'performDeclaredAction'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_domain.cj:1098:5:
+     [36m| [0m
+[36m1098[0m [36m| [0m      func performDeclaredAction(actionName: String): (Bool, String) {[0m
+     [36m| [0m [33m_[0m[33m____^[0m
+[36m1099[0m [36m| [0m[33m|[0m         return performDeclaredActionFor(activeObject(), actionName)[0m
+[36m1100[0m [36m| [0m[33m|[0m     }[0m
+     [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+     [36m| [0m
+     [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused variable:'ok'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_domain.cj:1170:17:
+     [36m| [0m
+[36m1170[0m [36m| [0m            let ok = setQuery(prototypeArgument(invocation, "query"))[0m
+     [36m| [0m                [33m^^ unused variable[0m
+     [36m| [0m
+     [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'enableTrace'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_controller.cj:1172:5:
+     [36m| [0m
+[36m1172[0m [36m| [0m      func enableTrace(): Unit {[0m
+     [36m| [0m [33m_[0m[33m____^[0m
+[36m1173[0m [36m| [0m[33m|[0m         traceEnabled = true[0m
+[36m1174[0m [36m| [0m[33m|[0m     }[0m
+     [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+     [36m| [0m
+     [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused function:'diagnosticsPayload'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_controller.cj:1180:5:
+     [36m| [0m
+[36m1180[0m [36m| [0m      func diagnosticsPayload(): String {[0m
+     [36m| [0m [33m_[0m[33m____^[0m
+[36m1181[0m [36m| [0m[33m|[0m         return "project=${session.project.root} ui=${session.project.uiDocumentPath} " +[0m
+     [36m| [0m[33m|[0m ...[0m
+[36m1183[0m [36m| [0m[33m|[0m     }[0m
+     [36m| [0m[33m|[0m[33m_[0m[33m____^ unused function[0m
+     [36m| [0m
+     [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+68 warnings generated, 68 warnings printed.

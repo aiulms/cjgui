@@ -29,6 +29,7 @@ static void CjguiOwnerPumpTicketService(uint64_t session, NSUInteger index,
     uint32_t inputEventKind = 0;
     CjguiInternalInputTrace inputTrace = {0};
     CjguiInternalRendererPointerEventGeometry pointerGeometry = {0};
+    CjguiMacPointerPresentationEvent pointerPresentation = {0};
     CjguiInternalActivationPrefix activationPrefix = {0};
     CjguiInternalCommandSource commandSource = {0};
     uint64_t serviceWorkRevision = 0;
@@ -123,6 +124,8 @@ static void CjguiOwnerPumpTicketService(uint64_t session, NSUInteger index,
             ctx.pumpedPointerGeometry.kind == event.kind) {
             pointerGeometry = ctx.pumpedPointerGeometry;
         }
+        if (status == CJGUI_INTERNAL_RENDERER_OK && ctx.pumpedPointerPresentation.eventKind == event.kind)
+            pointerPresentation = ctx.pumpedPointerPresentation;
         (void)cjgui_internal_renderer_main_pumped_pointer_coordinate_lifetime(
             session, &pointerGeneration, &pointerCoordinateEpoch);
         CjguiClearMainPumpedPointerCoordinateLifetime(ctx);
@@ -170,6 +173,7 @@ static void CjguiOwnerPumpTicketService(uint64_t session, NSUInteger index,
         ticket->inputPreviousSequence = inputPreviousSequence;
         ticket->inputEventKind = inputEventKind;
         ticket->pointerGeometry = pointerGeometry;
+        ticket->pointerPresentation = pointerPresentation;
         ticket->activationPrefix = activationPrefix;
         ticket->commandSource = commandSource;
         ticket->servicedWorkRevision = serviceWorkRevision;
@@ -303,8 +307,10 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
     cjgui_internal_renderer_publish_owner_consumed_input_provenance(session, 0, 0, 0, 0);
     if (!gCjguiOwnerPumpServicingAsyncTicket)
         CjguiClearOwnerConsumedPointerGeometry(session);
-    if (!gCjguiOwnerPumpServicingAsyncTicket)
+    if (!gCjguiOwnerPumpServicingAsyncTicket) {
+        CjguiMacPublishOwnerConsumedPointerPresentation(session, 0, (CjguiMacPointerPresentationEvent){0});
         CjguiPublishConsumedCommandSource(session,(CjguiInternalCommandSource){0});
+    }
     if (!CjguiIsMainThread()) {
         if (!gCjguiMainThreadDispatchEnabled) {
             return CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD;
@@ -351,6 +357,7 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
         uint64_t deliveredInputPreviousSequence = 0;
         uint32_t deliveredInputEventKind = 0;
         CjguiInternalRendererPointerEventGeometry deliveredGeometry = {0};
+        CjguiMacPointerPresentationEvent deliveredPresentation = {0};
         CjguiInternalActivationPrefix deliveredActivationPrefix = {0};
         CjguiInternalCommandSource deliveredCommandSource = {0};
 
@@ -395,6 +402,7 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
             deliveredInputPreviousSequence = ticket->inputPreviousSequence;
             deliveredInputEventKind = ticket->inputEventKind;
             deliveredGeometry = ticket->pointerGeometry;
+            deliveredPresentation = ticket->pointerPresentation;
             deliveredActivationPrefix = ticket->activationPrefix;
             deliveredCommandSource = ticket->commandSource;
             CjguiOwnerPumpRememberEmptyLocked(index,ticket);
@@ -487,6 +495,8 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
                 CjguiClearOwnerConsumedPointerGeometry(session);
             }
             CjguiPublishConsumedActivationPrefix(session, sessionGeneration, deliveredActivationPrefix);
+            if (result == CJGUI_INTERNAL_RENDERER_OK && deliveredPresentation.eventKind == deliveredEvent.kind)
+                CjguiMacPublishOwnerConsumedPointerPresentation(session, deliveredEvent.bindingEpoch, deliveredPresentation);
             CjguiPublishConsumedCommandSource(session,deliveredCommandSource);
             CjguiOwnerPumpTraceReturn(session, traceTurn, traceDispatch, sessionGeneration, tracePhase);
             CjguiTraceOwnerPhase(session, "pump.before_idle.consume", phaseStarted);
@@ -554,6 +564,7 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
             deliveredInputPreviousSequence = ticket->inputPreviousSequence;
             deliveredInputEventKind = ticket->inputEventKind;
             deliveredGeometry = ticket->pointerGeometry;
+            deliveredPresentation = ticket->pointerPresentation;
             deliveredActivationPrefix = ticket->activationPrefix;
             deliveredCommandSource = ticket->commandSource;
             CjguiOwnerPumpRememberEmptyLocked(index,ticket);
@@ -601,6 +612,8 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
                 CjguiClearOwnerConsumedPointerGeometry(session);
             }
             CjguiPublishConsumedActivationPrefix(session, sessionGeneration, deliveredActivationPrefix);
+            if (result == CJGUI_INTERNAL_RENDERER_OK && deliveredPresentation.eventKind == deliveredEvent.kind)
+                CjguiMacPublishOwnerConsumedPointerPresentation(session, deliveredEvent.bindingEpoch, deliveredPresentation);
             CjguiPublishConsumedCommandSource(session,deliveredCommandSource);
             CjguiOwnerPumpTraceReturn(session, traceTurn, traceDispatch, sessionGeneration, tracePhase);
             CjguiTraceOwnerPhase(session, "pump.before_idle.consume", phaseStarted);
@@ -626,6 +639,7 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
     CjguiRetireComposablePreparationUnit(ctx);
     CjguiRetireSourceProxyPreparationUnit(ctx);
     ctx.pumpedPointerGeometry = (CjguiInternalRendererPointerEventGeometry){0};
+    ctx.pumpedPointerPresentation = (CjguiMacPointerPresentationEvent){0};
     ctx.pumpedActivationPrefix = (CjguiInternalActivationPrefix){0};
     ctx.pumpedInstalledRangeInteraction = nil;
     NSTimeInterval timeoutSeconds = (NSTimeInterval)timeoutMs / 1000.0;
@@ -865,6 +879,7 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
         outEvent->nodeKind = interaction.nodeKind;
         outEvent->pointerX = interaction.pointerX;
         outEvent->pointerY = interaction.pointerY;
+        ctx.pumpedPointerPresentation = interaction.pointerPresentationEvent;
         if (interaction.hasPrecisePointer) {
             ctx.pumpedPointerGeometry = (CjguiInternalRendererPointerEventGeometry){
                 .present = 1, .kind = interaction.kind, .nodeId = interaction.nodeId,
@@ -921,6 +936,9 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
 
     if (!gCjguiOwnerPumpServicingAsyncTicket) {
         CjguiPublishConsumedCommandSource(session,ctx.pumpedCommandSource);
+        if (outEvent && ctx.pumpedPointerPresentation.eventKind == outEvent->kind)
+            CjguiMacPublishOwnerConsumedPointerPresentation(
+            session, outEvent->bindingEpoch, ctx.pumpedPointerPresentation);
         uint64_t pointerGeneration = 0;
         uint64_t pointerCoordinateEpoch = 0;
         int hasPointerLifetime = cjgui_internal_renderer_main_pumped_pointer_coordinate_lifetime(

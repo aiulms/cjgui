@@ -99,12 +99,16 @@ python -X utf8 <SDK>\skill\cjgui-app-dev\scripts\lookup.py --app D:\work\my-app 
 
 ```powershell
 pwsh -NoProfile -File <SDK>\tools\create_app.ps1 -Template workspace-workbench -Destination D:\work\my-workspace -Name my_workspace
-$env:CJGUI_WORKSPACE_CONFIG = "D:\work\my-workspace\workspace.cfg"   # A|path / B|path
-$env:CJGUI_WORKSPACE_SESSION = "D:\work\my-workspace\workspace.session"
-$env:CJGUI_DESCRIPTOR_FILE = "D:\work\my-workspace\descriptor.txt"
 pwsh -NoProfile -File <SDK>\tools\build_app.ps1 -AppRoot D:\work\my-workspace -WorkRoot D:\work\ascii-build
 pwsh -NoProfile -File <SDK>\tools\run_app.ps1 -AppRoot D:\work\my-workspace -WorkRoot D:\work\ascii-build -RunName ws-1
 ```
+
+新建的项目已经可以运行：`resources\` 里是主窗显示的图片，`workspace.cfg`（一行
+`LABEL|路径`）指向 `docs\a.txt` 与 `docs\b.txt`，会话与界面文档写在应用根。要换成自己的
+文档，编辑 `workspace.cfg`：相对路径以该文件所在目录为准，绝对路径按原样使用。
+`run_app.ps1` 把应用根作为 `CJGUI_APP_ROOT` 传给应用；`CJGUI_WORKSPACE_CONFIG` /
+`CJGUI_WORKSPACE_SESSION` / `CJGUI_WORKSPACE_UI_DOCUMENT` 与 `CJGUI_DESCRIPTOR_FILE` 仍可用
+绝对路径覆盖默认位置。
 
 同一进程内有两个真实顶层窗口、两个独立文档和两个可寻址运行时生成区域。正文/版本/
 撤销历史/文件绑定仍只有一份 `CjguiTextDocumentWorkspace`；窗口/视图只持有绑定文档、
@@ -114,6 +118,29 @@ pwsh -NoProfile -File <SDK>\tools\run_app.ps1 -AppRoot D:\work\my-workspace -Wor
 文档版本 CAS。`client.py` 的 `windows` / `window-context` / `targets` /
 `target-*` / `doc-*` 命令只依赖本 SDK 与应用 descriptor。会话文件保存文档关系、窗口
 开关与各视图绑定，重启产生新的窗口/区域目标身份。
+
+## 7a. 原型宿主 v2 声明式工作区（prototype-host）
+
+```powershell
+pwsh -NoProfile -File <SDK>\tools\create_app.ps1 -Template prototype-host -Destination "D:\work\我的原型" -Name my_prototype
+# 打开随包的 v2 示例项目：编辑 D:\work\我的原型\cjgui-app.json，把 arguments 改成
+#   "arguments": ["--project", "workspace-project"]
+pwsh -NoProfile -File <SDK>\tools\build_app.ps1 -AppRoot "D:\work\我的原型" -WorkRoot D:\work\ascii-proto
+pwsh -NoProfile -File <SDK>\tools\run_app.ps1 -AppRoot "D:\work\我的原型" -WorkRoot D:\work\ascii-proto -RunName v2-1
+```
+
+`prototype.json` 声明多个 `windows` 时，项目由共同的 `PrototypeWorkspaceSession` /
+`PrototypeWorkspaceMultiHost` 打开：每个窗口只组合自己声明的区域，业务 owner、区域 target
+和关闭策略与 macOS 相同，Windows 只提供窗口生命周期。随包的 `workspace-project` 有两个窗口
+（`library`：`navigation` + `detail`；`review`：`shared` + `separate`）、一个 `notes` 实体
+两条记录：`detail` 跟随当前记录，`shared` / `separate` 分别固定绑定 `first` / `second`。
+
+公开客户端先用 `ui_targets()` / `get_window_targets()` 发现窗口与区域 target（token 含窗口的
+真实会话身份，重开后换成新的），再用目标所属 owner 与表单状态版本调用 `EDIT_DRAFT_TEXT`、
+`APPLY_DRAFT`、`CANCEL_DRAFT`（参数 `region` = 区域 target）；`WORKSPACE_REOPEN_<窗口>`、
+`WS_SAVE_SESSION`、`WS_SAVE_UI` 走普通 INVOKE。`--project` 给相对路径时以应用根为准
+（仓颉 1.1.5 运行时不能解码非 ASCII argv，应用根含中文时不要传绝对路径）。
+只校验声明可运行 `main.exe --workspace-check workspace-project`，不开窗口。
 
 ## 8. 文档工作台（document-workbench）
 

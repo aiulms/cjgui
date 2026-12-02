@@ -1,0 +1,57 @@
+{
+  "id": "e897408c1f164aba83ac1853ec0f7755",
+  "timestamp": "2026-11-10T11:06:35.081658+00:00",
+  "data": {
+    "goal": "让已存在的消费者工程拿到模板页面的修复（例如 transferAuthority 的 nodeId 数值化）。",
+    "expected": "模板页修复后，消费者重跑同步或按文档升级即可获得同样的修复。",
+    "actual": "sync_platform.sh 只同步框架拥有目录（core/shared/cpp/transport），不同步 pages/Index.ets 等消费者拥有的 ArkTS 页面；结果模板里已修好的 Number(target.nodeId) 在老消费者工程里仍缺失，结构化转移被原生按 askedNode=0 拒绝，表现为输入丢失。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110l"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "用旧 SDK 建消费者工程",
+      "模板页修好 nodeId 数值化后只跑 sync_platform.sh",
+      "老工程 pages/Index.ets 仍旧 → 交错焦点+外改后 refused:authority、输入丢失"
+    ],
+    "attempts": [
+      "手工把 Number(target.nodeId) 补进消费者页面（有效）",
+      "未做自动同步/升级机制（消费者页面属应用代码，框架不应覆盖）"
+    ],
+    "classification": "sdk-docs",
+    "hypotheses": [
+      "消费者页面是快照，框架更新需要显式迁移步骤"
+    ],
+    "usability": [
+      "SDK 需要页面迁移/升级说明或检查脚本，否则框架修复到不了存量应用"
+    ],
+    "workaround": {
+      "state": "documented",
+      "detail": "手工同步页面；需要在 SDK README 增加升级检查清单"
+    },
+    "evidence": [
+      {
+        "file": "db66363bcc154993b5e42779c9af321b.bin",
+        "original_name": "interleaved_ime_fixed.log",
+        "sha256": "e6c6ede2880ad11f9b87eb4bc2d9e866cb11016a66afd8bb1925e9a323347658",
+        "size": 1138
+      },
+      {
+        "file": "0dd61907a7ab4f4b974086e71655bc2f.bin",
+        "original_name": "REPORT.md",
+        "sha256": "36446e2b3864a82c729167f639b38eb4d4b1b3e100d93518fdf3d0a775ce6059",
+        "size": 61559
+      }
+    ],
+    "links": [],
+    "source_fix": "unknown",
+    "sdk_inclusion": "pending",
+    "consumer_verification": "补上后交错场景 verdict=accepted、输入落到 owner",
+    "supersedes": null,
+    "triage": {
+      "decision": "usability_improvement",
+      "reason": "需要消费者升级路径，不是单一代码缺陷"
+    }
+  },
+  "record_sha256": "eb423bb1a54bafead3dc3def784a68c1999d1358dee10db1948a82a9451da88d"
+}

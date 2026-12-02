@@ -7,7 +7,9 @@
   Runs the executable published by `build_app.ps1` after re-verifying the
   receipt, the executable hash and the application/SDK identity. Each run gets a
   fresh evidence directory (stdout/stderr, resources, launch and result JSON) and
-  a private process-scoped TEMP directory that is retired afterwards.
+  a private process-scoped TEMP directory that is retired afterwards. The child
+  receives CJGUI_APP_ROOT (the application root) next to the working directory
+  and arguments recorded in cjgui-app.json.
 
   The normal interactive desktop runs this directly. A remote session may start
   the same command through the existing desktop bridge; that does not change the
@@ -101,6 +103,12 @@ $info.RedirectStandardOutput = $true
 $info.RedirectStandardError = $true
 $info.Environment['TEMP'] = $privateTemp
 $info.Environment['TMP'] = $privateTemp
+# The public application root. A starter may keep its process working directory
+# on a resources folder (cjgui-app.json `workingDirectory`) while its
+# configuration, session and documents belong to the application root; it reads
+# them through this variable instead of guessing from the working directory.
+# Starters that do not use it are unaffected.
+$info.Environment['CJGUI_APP_ROOT'] = $AppRoot
 if ($TraceTiming) { $info.Environment['CJGUI_WINDOWS_TRACE_TIMING'] = '1' }
 else { [void]$info.Environment.Remove('CJGUI_WINDOWS_TRACE_TIMING') }
 $stdout = [IO.FileStream]::new((Join-Path $run 'stdout.log'), 'Create', 'Write', 'Read')

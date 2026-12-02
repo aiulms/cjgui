@@ -1,0 +1,26 @@
+{
+  "format": "cjgui.ui-document",
+  "format_version": 1,
+  "requirements": {
+    "actions": [
+      "APPLY_DRAFT",
+      "CANCEL_DRAFT"
+    ],
+    "components": [
+      "action",
+      "textInput",
+      "vertical"
+    ],
+    "fields": [
+      "body",
+      "title"
+    ],
+    "fonts": [],
+    "image_resources": [],
+    "runtime_compositions": [],
+    "styles": []
+  },
+  "structure": "GENERATED_UI_STRUCTURE 1\nNODE 0 workspace-form vertical\nPROPERTY 0 workspace-form gap 8\nPROPERTY 0 workspace-form padding 8\nPROPERTY 0 workspace-form growX 1\nNODE 1 title textInput field=title\nPROPERTY 1 title label 标题\nPROPERTY 1 title growX 1\nPROPERTY 1 title fixedHeight 30\nNODE 1 body textInput field=body\nPROPERTY 1 body label 正文\nPROPERTY 1 body growX 1\nPROPERTY 1 body fixedHeight 30\nNODE 1 apply action action=APPLY_DRAFT\nPROPERTY 1 apply label 应用\nPROPERTY 1 apply fixedHeight 32\nNODE 1 cancel action action=CANCEL_DRAFT\nPROPERTY 1 cancel label 取消草稿\nPROPERTY 1 cancel fixedHeight 32\nEND",
+  "structure_format": 1,
+  "structure_sha256": "7f0c43b0188c291cdf2c002c776209e6ae2ee90bd9a3a98d5b1acfd6e80060aa"
+}

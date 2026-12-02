@@ -1,0 +1,3 @@
+82dcb85baa4e0097900a8ab1a176eb2fb81fa2c03500f5567c012142b9abe0c6
+renderer_lib=9f778a3bd1761d13aa9ede83036d1de89baa98cb3dbf2f5615d1fdf85af498c4
+app_link_so=/Users/jiangxuanyang/Desktop/cangjie/labs/ohos reading list/entry/build/default/intermediates/cj/build/default/aarch64-linux-ohos/release/cjgui_app/libcjgui_app.so mtime=1794464260

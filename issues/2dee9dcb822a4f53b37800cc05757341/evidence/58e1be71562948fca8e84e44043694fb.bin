@@ -1,0 +1,24 @@
+# 第 47 轮：文本可见高度（框架级修复）
+
+## 定位过程
+1. 三个同尺寸探针：`fontSize+growX`→0、`fontSize`→0、`minHeight 18`→18 ⇒ 与 growX 无关，
+   **只要没有高度声明就是 0**。
+2. 直接问生产 measurer：`measure probe w=52 h=15 lh=15 env=cjgui-native-text-session-1-…`
+   ⇒ **原生测量在鸿蒙上可用**；同期渲染器只有 1 条 `measure ok`（就是这次探针），
+   说明布局从未为这些节点调用测量。
+3. 结论：不是平台测量缺失，而是共享布局对"无高度声明文本"给 0。
+
+## 修复（共享构建器）
+`cjguiComposableText` 在 `fixedHeight/minHeight/idealHeight` 全未声明时，按字号推导最小高度
+`max(8, fontSize*1.3+4)`（13pt → 20）；显式声明仍然优先。新增公共辅助
+`cjguiComposableUiStyleWithMinHeight(style, minHeight)`。
+
+## 实测（同一夹具，修复后）
+| 节点 | 声明 | 修复前高度 | 修复后高度 |
+|---|---|---|---|
+| 955 | fontSize 13 + growX | 0 | **20** |
+| 957 | fontSize 13 | 0 | **20** |
+| 956 | fontSize 13 + minHeight 18 | 18 | 18（显式优先） |
+| 951 | 主题 validation（fixedHeight 20） | 20 | 20 |
+
+截图 `text_min_height_fixed.png` 中三个探针与错误行均可见。

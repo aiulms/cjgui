@@ -207,9 +207,64 @@ class WorkspaceSwitchSelection {
     }
 }
 
+// The process working directory is the RESOURCES root (`workingDirectory` in
+// cjgui-app.json): relative image paths resolve there. The workspace
+// configuration, session and UI document belong to the APPLICATION root, which
+// the package run entry passes as CJGUI_APP_ROOT. An explicit CJGUI_WORKSPACE_*
+// value stays authoritative; without CJGUI_APP_ROOT the former cwd-relative
+// names are kept.
+private func workspaceTrimSeparators(path: String): String {
+    let bytes = path.toArray()
+    var end = bytes.size
+    // A bare drive root (`C:\`) keeps its separator.
+    while (end > 1 && (bytes[end - 1] == b'\\' || bytes[end - 1] == b'/') &&
+        !(end == 3 && bytes[1] == b':')) {
+        end -= 1
+    }
+    return path[..end]
+}
+
+private func workspaceAppRoot(): ?String {
+    if (let Some(root) <- getVariable("CJGUI_APP_ROOT")) {
+        let trimmed = workspaceTrimSeparators(root)
+        if (trimmed.size > 0) { return Some(trimmed) }
+    }
+    return None
+}
+
+/// `X:…` and `\\server\share` are absolute; anything else is relative.
+private func workspaceIsAbsolutePath(path: String): Bool {
+    let bytes = path.toArray()
+    if (bytes.size >= 2 && bytes[1] == b':') { return true }
+    return bytes.size > 0 && (bytes[0] == b'\\' || bytes[0] == b'/')
+}
+
+private func workspaceJoinPath(root: String, name: String): String {
+    if (root.size == 0 || workspaceIsAbsolutePath(name)) { return name }
+    return "${root}\\${name}"
+}
+
+/// Directory of a configuration path; "" when the configuration itself is a
+/// bare cwd-relative name (its documents then stay cwd-relative as before).
+private func workspaceConfigDirectory(configPath: String): String {
+    let bytes = configPath.toArray()
+    var index = bytes.size - 1
+    while (index >= 0) {
+        if (bytes[index] == b'\\' || bytes[index] == b'/') {
+            return workspaceTrimSeparators(configPath[..index + 1])
+        }
+        index -= 1
+    }
+    return ""
+}
+
 private func workspaceConfigPath(): String {
     if (let Some(path) <- getVariable("CJGUI_WORKSPACE_CONFIG")) {
         if (path.size > 0) { return path }
+    }
+    if (let Some(root) <- workspaceAppRoot()) {
+        let candidate = "${root}\\workspace.cfg"
+        if (exists(candidate)) { return candidate }
     }
     if (exists("workspace.cfg")) { return "workspace.cfg" }
     return ""
@@ -219,6 +274,7 @@ private func workspaceSessionPath(): String {
     if (let Some(path) <- getVariable("CJGUI_WORKSPACE_SESSION")) {
         if (path.size > 0) { return path }
     }
+    if (let Some(root) <- workspaceAppRoot()) { return "${root}\\workspace.session" }
     return "workspace.session"
 }
 
@@ -552,6 +608,15 @@ class WorkspaceApplication {
     private var sessionValue: ?CjguiComposableUiWorkSession = None
     private var secondWindowOpenValue: Bool = false
     private var restoredActive: HashMap<String, String> = HashMap<String, String>()
+    // A window reopened while the application runs owes the same startup steps as
+    // the windows opened at startup (see startReopenedWindows): -1 waits for the
+    // first accepted scene, then two turns let the restored selection settle.
+    private var reopenedStartup: HashMap<String, Int64> = HashMap<String, Int64>()
+    // Logical window id -> the window whose click asked for it. A reopen queued
+    // during a turn reports its real result later, so the requesting window is
+    // needed to show "opened" or "failed" where the user clicked.
+    private var pendingReopenRequesters: HashMap<String, String> = HashMap<String, String>()
+    private var startupSeeded: Bool = false
     private var sessionStatus: String = "new"
     private var statusMessage: String = ""
 
@@ -595,13 +660,18 @@ class WorkspaceApplication {
             statusMessage = "配置文件读取失败：${configPath}"
             return
         }
+        // A relative document path is resolved against the configuration
+        // file's directory, so a restored session always compares the same
+        // absolute path and the file binding never depends on the resources
+        // working directory.
+        let configDirectory = workspaceConfigDirectory(configPath)
         for (rawLine in text.split("\n")) {
             let line = if (rawLine.contains("\r")) { rawLine.split("\r")[0] } else { rawLine }
             if (line.size == 0 || line.startsWith("#")) { continue }
             let parts = line.split("|")
             if (parts.size != 2 || parts[0].size == 0 || parts[1].size == 0) { continue }
-            let entry = WorkspaceDocumentEntry(parts[0], parts[1], workspaceBaseName(parts[1]))
-            documents.add(entry)
+            let documentPath = workspaceJoinPath(configDirectory, parts[1])
+            documents.add(WorkspaceDocumentEntry(parts[0], documentPath, workspaceBaseName(documentPath)))
         }
         if (documents.size == 0) { statusMessage = "配置中没有可用文档" }
     }
@@ -1556,16 +1626,74 @@ class WorkspaceApplication {
         return ""
     }
 
-    func reopenWindow(id: String): Bool {
+    /// Ask the host to reopen one logical window. Returns the live generation
+    /// when the window was created and started in this call, 0 when the request
+    /// was queued for the turn boundary, and -1 when it failed. The layout is
+    /// persisted only for a confirmed live window; a queued request is resolved
+    /// by consumeReopenOutcomes() once the host reports the native result.
+    func reopenWindow(id: String, requesterId: String): Int64 {
         let host = match (hostValue) {
             case Some(value) => value
-            case None => return false
+            case None => return -1
         }
-        if (host.isWindowOpen(id)) { return false }
-        if (!host.reopenWindow(id)) { return false }
+        if (host.isWindowOpen(id)) { return -1 }
+        if (!host.reopenWindow(id)) { return -1 }
+        if (!host.isWindowOpen(id)) {
+            pendingReopenRequesters.add(id, requesterId)
+            return 0
+        }
         if (id == WINDOW_SECOND) { layoutSecondOpenValue = true } else { layoutMainOpenValue = true }
         saveSession()
-        return true
+        return host.windowGeneration(id)
+    }
+
+    /// Apply the actual results of reopen requests the host queued during a
+    /// turn. A failed creation is recorded as a closed window (and its prepared
+    /// targets are retired) instead of keeping the request's wish in the saved
+    /// layout. One outcome per logical id; duplicate clicks share it.
+    func consumeReopenOutcomes(): Unit {
+        let host = match (hostValue) {
+            case Some(value) => value
+            case None => return
+        }
+        let outcomes = host.takeReopenOutcomes()
+        if (outcomes.size == 0) { return }
+        for (outcome in outcomes) {
+            let requester = match (pendingReopenRequesters.remove(outcome.id)) {
+                case Some(value) => value
+                case None => ""
+            }
+            if (outcome.opened) {
+                if (outcome.id == WINDOW_SECOND) { layoutSecondOpenValue = true } else { layoutMainOpenValue = true }
+            } else {
+                if (outcome.id == WINDOW_SECOND) { layoutSecondOpenValue = false } else { layoutMainOpenValue = false }
+                // The prepared callback already registered targets and bound a
+                // controller for a window that never opened; retire them so no
+                // stale generation or region answers for this logical id.
+                retireWindowTargets(outcome.id)
+                views.retireWindow(outcome.id)
+                let _ = controllers.remove(outcome.id)
+            }
+            let text = if (outcome.opened) {
+                "已重开 ${outcome.id}：窗口代次 ${outcome.generation}"
+            } else {
+                "重开失败：${outcome.id}（布局仍记为关闭）"
+            }
+            if (requester.size > 0) {
+                if (let Some(controller) <- controllers.get(requester)) {
+                    controller.setStatusText(text)
+                }
+            }
+            println("CJGUI_WORKSPACE_WINDOW_REOPEN id=${outcome.id} " +
+                "opened=${if (outcome.opened) { 1 } else { 0 }} generation=${outcome.generation} " +
+                "layout_main=${if (layoutMainOpenValue) { 1 } else { 0 }} " +
+                "layout_second=${if (layoutSecondOpenValue) { 1 } else { 0 }}")
+        }
+        // The saved layout follows the confirmed live window set, so a failed
+        // reopen is persisted as closed instead of as an open wish.
+        saveSession()
+        requestAllWindowsRefresh()
+        getStdOut().flush()
     }
 
     func restoredActiveLabel(windowId: String, fallback: String): String {
@@ -1801,14 +1929,15 @@ class WorkspaceApplication {
 
     /// Called when the host created one window object (initial or reopen). The
     /// controller binds the exact window, the generated region attaches to it,
-    /// and one target token for this window generation is registered.
+    /// and one target token for this window generation is registered. The saved
+    /// layout is NOT changed here: an object exists before the native window
+    /// does, so only the actual open result persists `*_open=1`.
     func onWindowPrepared(windowId: String, window: CjguiComposableUiWindow): Unit {
         let controller = match (controllers.get(windowId)) {
             case Some(value) => value
             case None => return
         }
         controller.bindWindow(window)
-        if (windowId == WINDOW_MAIN) { layoutMainOpenValue = true } else { layoutSecondOpenValue = true }
         let host = match (hostValue) {
             case Some(value) => value
             case None => return
@@ -1818,6 +1947,63 @@ class WorkspaceApplication {
             controller.regionBindingGeneration(), controller.regionValue(), window)
         registerTaskRegionTarget(windowId, windowGeneration,
             controller.regionBindingGeneration(), controller.taskRegionBValue(), window)
+        if (startupSeeded) { reopenedStartup.add(windowId, -1) }
+    }
+
+    /// Called once the windows opened at startup were seeded; every window the
+    /// host prepares afterwards is a reopened one.
+    func markStartupSeeded(): Unit { startupSeeded = true }
+
+    /// A window reopened while the application runs goes through the same steps
+    /// as the windows opened at startup in main: once its first scene is
+    /// accepted its saved view position is restored, two turns later its task
+    /// structures are seeded and its UI document startup begins. Without this
+    /// the reopened window keeps an empty generated region ("结构 v0") and shows
+    /// none of the selected object's details. The keyboard focus is not moved.
+    func startReopenedWindows(): Unit {
+        if (reopenedStartup.isEmpty()) { return }
+        let host = match (hostValue) {
+            case Some(value) => value
+            case None => return
+        }
+        let finished = ArrayList<String>()
+        let updates = ArrayList<(String, Int64)>()
+        for (windowId in reopenedStartup.keys()) {
+            let window = match (host.window(windowId)) {
+                case Some(value) => value
+                case None =>
+                    finished.add(windowId)
+                    continue
+            }
+            let controller = match (controllerFor(windowId)) {
+                case Some(value) => value
+                case None =>
+                    finished.add(windowId)
+                    continue
+            }
+            if (window.windowProgress().acceptedSceneVersion < 1) { continue }
+            let turns = reopenedStartup.get(windowId) ?? -1
+            if (turns < 0) {
+                controller.tryRestorePosition()
+                println("CJGUI_WORKSPACE_WINDOW id=${windowId} generation=${host.windowGeneration(windowId)} " +
+                    "active=${controller.activeLabel()} target=${host.windowTargetToken(windowId)}")
+                updates.add((windowId, 2))
+                continue
+            }
+            if (turns > 0) {
+                updates.add((windowId, turns - 1))
+                continue
+            }
+            controller.seedTaskStructures()
+            println("CJGUI_UI_DOC_STARTUP window=${windowId} ${controller.beginUiDocumentStartup()}")
+            println("CJGUI_WORKSPACE_REGION window=${windowId} region=${controller.regionId} " +
+                "structure_version=${controller.regionValue().acceptedStructureVersion()}")
+            let _ = window.requestRefresh()
+            finished.add(windowId)
+        }
+        for ((windowId, turns) in updates) { reopenedStartup.add(windowId, turns) }
+        for (windowId in finished) { let _ = reopenedStartup.remove(windowId) }
+        getStdOut().flush()
     }
 
     /// A retired window stays retired in the logical layout only while the
@@ -2040,6 +2226,16 @@ class WorkspaceWindowController <: CjguiComposableUiController & CjguiComposable
     let regionId: String
     private let isMainWindow: Bool
     private var windowValue: ?CjguiComposableUiWindow = None
+    // Last native text-scroll observation for this window's active editor. The
+    // multiline view scrolls itself (a wheel over it is not a composable scroll
+    // event), so the accepted viewport is sampled and a record is written only
+    // when the window, document, binding, observed content version or offset
+    // really changed — the same offset under a new binding or version is a real
+    // new position and must not be skipped.
+    private var lastEditorScroll: Int64 = -1
+    private var lastEditorScrollVersion: Int64 = -1
+    private var lastEditorScrollBinding: UInt64 = 0
+    private var lastEditorScrollLabel: String = ""
     private var activeLabelValue: String
     private let form: CjguiGeneratedUiFormBinding
     private let region: CjguiGeneratedUiWindowRegion
@@ -2103,6 +2299,34 @@ class WorkspaceWindowController <: CjguiComposableUiController & CjguiComposable
     /// Focus is installed only when the exact editor node is accepted in the
     /// current scene; main installs it between pumps so a button activation
     /// cannot leave the native focus on the control that was just clicked.
+    /// Record the REAL visible position of the active editor. The native
+    /// multiline view owns its text scroll; `ownedMultilineViewport` reads the
+    /// accepted viewport of the exact node, and the work session stores the
+    /// offset with the window, the document and the document version.
+    /// An unavailable read keeps the previous real state: it is never turned
+    /// into a zero observation.
+    func sampleEditorScroll(window: CjguiComposableUiWindow): Unit {
+        let label = activeLabelValue
+        let nodeId = if (label == DOC_LABEL_A) { NODE_EDITOR_A } else { NODE_EDITOR_B }
+        let viewport = match (window.ownedMultilineViewport(nodeId)) {
+            case Some(value) => value
+            case None => return
+        }
+        let offset = Int64(viewport.offset)
+        if (label == lastEditorScrollLabel && viewport.bindingEpoch == lastEditorScrollBinding &&
+            viewport.contentVersion == lastEditorScrollVersion && offset == lastEditorScroll) {
+            return
+        }
+        if (let Some(entry) <- app.documentEntry(label)) {
+            if (app.recordScroll(windowId, entry, offset)) {
+                lastEditorScrollLabel = label
+                lastEditorScrollBinding = viewport.bindingEpoch
+                lastEditorScrollVersion = viewport.contentVersion
+                lastEditorScroll = offset
+            }
+        }
+    }
+
     func pendingFocusNodeId(): Int64 { return pendingFocusNode }
 
     func clearPendingFocus(): Unit { pendingFocusNode = -1 }
@@ -2154,6 +2378,10 @@ class WorkspaceWindowController <: CjguiComposableUiController & CjguiComposable
     func releaseOnRetire(): Unit {
         releaseTextSurface()
     }
+
+    /// Show a deferred outcome (for example a queued reopen that failed) in the
+    /// status line of the window where the user asked for it.
+    func setStatusText(text: String): Unit { status = text }
 
     private func switchTo(label: String): Bool {
         if (label != DOC_LABEL_A && label != DOC_LABEL_B) { return false }
@@ -2486,7 +2714,17 @@ class WorkspaceWindowController <: CjguiComposableUiController & CjguiComposable
             result += line
             lines += 1
         }
-        if (result.size > 120) { return result[0..120] + "…" }
+        if (result.size > 120) {
+            // 120 is a byte offset and can fall inside a multi-byte character;
+            // cut at the last character boundary that is not after it.
+            var end: Int64 = 0
+            for (rune in result.runes()) {
+                let next = end + rune.toString().size
+                if (next > 120) { break }
+                end = next
+            }
+            return result[0..end] + "…"
+        }
         return result
     }
 
@@ -2676,10 +2914,16 @@ class WorkspaceWindowController <: CjguiComposableUiController & CjguiComposable
         if (nodeId == NODE_BTN_REOPEN) {
             let targetId = app.reopenableWindowId(windowId)
             if (targetId.size == 0) { return CjguiComposableUiDispatchResult(false) }
-            let reopened = app.reopenWindow(targetId)
-            status = if (reopened) { "已请求重开 ${targetId}（新窗口代次与新目标身份）" } else { "重开失败" }
+            let generation = app.reopenWindow(targetId, windowId)
+            if (generation > 0) {
+                status = "已重开 ${targetId}：窗口代次 ${generation}"
+            } else if (generation == 0) {
+                status = "已请求重开 ${targetId}，等待窗口创建"
+            } else {
+                status = "重开失败"
+            }
             localRevision += 1
-            return CjguiComposableUiDispatchResult(reopened)
+            return CjguiComposableUiDispatchResult(generation >= 0)
         }
         if (nodeId == NODE_BTN_SAVE_CLOSE || nodeId == NODE_BTN_DISCARD_CLOSE ||
             nodeId == NODE_BTN_CANCEL_CLOSE) {
@@ -2997,8 +3241,11 @@ main(args: Array<String>): Int64 {
             "structure_version=${controller.regionValue().acceptedStructureVersion()}")
     }
     getStdOut().flush()
+    app.markStartupSeeded()
     while (host.isOpen()) {
         let _ = host.pumpOneTurn()
+        app.consumeReopenOutcomes()
+        app.startReopenedWindows()
         app.refreshViewVersions()
         for (id in host.windowIds()) {
             let window = match (host.window(id)) {
@@ -3012,6 +3259,7 @@ main(args: Array<String>): Int64 {
             }
             if (controller.settleUiDocument()) { let _ = window.requestRefresh() }
             controller.refreshPendingStructureCandidate()
+            controller.sampleEditorScroll(window)
             let node = controller.pendingFocusNodeId()
             if (node > 0 && window.focusAcceptedNodeById(node)) {
                 controller.clearPendingFocus()

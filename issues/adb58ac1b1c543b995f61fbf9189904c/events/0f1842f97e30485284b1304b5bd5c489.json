@@ -1,0 +1,58 @@
+{
+  "id": "0f1842f97e30485284b1304b5bd5c489",
+  "timestamp": "2026-11-10T07:26:05.057561+00:00",
+  "data": {
+    "goal": "改完宿主 cpp / ArkTS 页面后重新构建 HAP。",
+    "expected": "devecocli build 重新编译改动文件。",
+    "actual": "sync_platform.sh 用 rsync -a 保留源文件 mtime，hvigor 认为 cpp/ets 未变（`UP-TO-DATE`、整次构建 2s），HAP 里仍是旧代码；表现为改了没生效、需要人工 touch。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110h"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "sync_platform.sh 同步宿主 cpp",
+      "直接 devecocli build（2s，UP-TO-DATE）",
+      "反编译/解包 HAP 看到旧符号或旧页面字符串"
+    ],
+    "attempts": [
+      "touch 源文件后重建（有效）",
+      "touch entry/src/main/cangjie/ohos_app.cj 触发应用库重链（有效）"
+    ],
+    "classification": "toolchain",
+    "hypotheses": [
+      "hvigor 增量按 mtime 判定",
+      "rsync -a 保留旧 mtime"
+    ],
+    "usability": [
+      "同步脚本应在复制后 touch 被同步的 cpp/ets，或在 README 写明需要 touch"
+    ],
+    "workaround": {
+      "state": "documented",
+      "detail": "同步后 touch entry/src/main/cpp/*.cpp 与改动的 ets，再 devecocli build"
+    },
+    "evidence": [
+      {
+        "file": "e090e0f316754e9b880e3e90f56b7cb2.bin",
+        "original_name": "appearance_light_1.00x.png",
+        "sha256": "b76a3bee08795109344e2d0dcf298fbcb139341b9bd9135ba8150ab4a14dac12",
+        "size": 696112
+      },
+      {
+        "file": "64123ce535334449b567cccf65b1f95d.bin",
+        "original_name": "REPORT.md",
+        "sha256": "b9d239032dbaf11dc00a4259c0bb08c7efb32ec4f569697d4c7e68895950da44",
+        "size": 37703
+      }
+    ],
+    "links": [],
+    "source_fix": "unknown",
+    "sdk_inclusion": "pending",
+    "consumer_verification": "touch 后 HAP 内 ets/modules.abc 出现新字符串，设备行为随之改变",
+    "supersedes": null,
+    "triage": {
+      "decision": "usability_improvement",
+      "reason": "待决定是否让 sync_platform.sh 自动 touch"
+    }
+  },
+  "record_sha256": "8c571a4137ccd91e754c819c80956c195991cbf8791783a4080de1a760a03c9a"
+}

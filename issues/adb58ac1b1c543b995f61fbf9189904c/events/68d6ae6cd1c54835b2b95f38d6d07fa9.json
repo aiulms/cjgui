@@ -1,0 +1,52 @@
+{
+  "id": "68d6ae6cd1c54835b2b95f38d6d07fa9",
+  "timestamp": "2026-11-10T08:36:12.295947+00:00",
+  "data": {
+    "goal": "同步脚本同步框架 cpp 后，增量构建必须真的重编（而不是被 mtime 判 UP-TO-DATE）。",
+    "expected": "执行 sync_platform.sh 后紧接着 devecocli build 会用新宿主代码构建 HAP。",
+    "actual": "rsync -a 保留 mtime → hvigor 判 UP-TO-DATE，构建 2s 结束、HAP 内仍是旧代码；本轮两次实测需要人工 touch。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110i"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "sync_platform.sh 同步宿主 cpp",
+      "直接 devecocli build（2s，UP-TO-DATE）",
+      "解包 HAP 看到旧符号/旧页面字符串"
+    ],
+    "attempts": [
+      "人工 touch 后重建（有效）",
+      "在 sync_platform.sh 里同步后统一 touch 框架拥有的 cpp/*.cpp|h（有效，已落地）"
+    ],
+    "classification": "toolchain",
+    "hypotheses": [
+      "hvigor 增量按 mtime 判定",
+      "rsync -a 保留旧 mtime"
+    ],
+    "usability": [
+      "框架同步脚本应自带 touch，避免每个消费者都要记住这一条"
+    ],
+    "workaround": {
+      "state": "fixed-in-source",
+      "detail": "sync_platform.sh 4b 段：find cpp -maxdepth 1 -name '*.cpp|h' -exec touch；验证 mtime=同步时刻"
+    },
+    "evidence": [
+      {
+        "file": "3e6421a1c677442e8843ebfb4aec89d8.bin",
+        "original_name": "REPORT.md",
+        "sha256": "7915ed18dfabcdf35f9e2172a84885dd6fca3bb3e259ecefe66a009a88564758",
+        "size": 47041
+      }
+    ],
+    "links": [],
+    "source_fix": "fixed",
+    "sdk_inclusion": "pending",
+    "consumer_verification": "同步后 mtime 为同步时刻；随后构建行为需下游构建验证",
+    "supersedes": null,
+    "triage": {
+      "decision": "usability_improvement",
+      "reason": "同步脚本自己 touch，消除消费者侧的人工步骤"
+    }
+  },
+  "record_sha256": "a954e85b1c281fc9ee52236266b563c6083e6ac01521e02f80e6ef8886facb20"
+}

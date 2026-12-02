@@ -1,0 +1,17 @@
+[33mwarning[0m: unused import 'std.fs.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_bridge_test.cj:6:1:
+  [36m| [0m
+[36m6[0m [36m| [0mimport std.fs.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+[33mwarning[0m: unused import 'std.collection.*'
+ [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/application/src/prototype_restore_binding_test.cj:3:1:
+  [36m| [0m
+[36m3[0m [36m| [0mimport std.collection.*[0m
+  [36m| [0m[33m^^^^^^^^^^^^^^^^^^^^^^^ unused import[0m
+  [36m| [0m
+  [36m#[0m [0mnote[0m: this warning can be suppressed by setting the compiler option `-Woff unused`
+
+2 warnings generated, 2 warnings printed.

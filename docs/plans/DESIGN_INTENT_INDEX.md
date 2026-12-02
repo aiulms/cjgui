@@ -1,6 +1,6 @@
 # CJGUI 设计意图与资产导航
 
-更新：2026-11-13（补 Windows 多文档/多区域/多窗口接续入口；其他资产抽查沿原记录）。回答为什么做、已有东西在哪里、接续时要辨别什么。当前阶段和运行证据仍只在 [ACTIVE_DIRECTION.md](../../runtime/cjgui/ACTIVE_DIRECTION.md) 维护。
+更新：2026-11-28（补录超大文件存储/懒加载/异步索引 4 个本地只读参考入口：HexFiend、fresh、vscode-textbuffer、klogg；其他资产抽查沿原记录）。回答为什么做、已有东西在哪里、接续时要辨别什么。当前阶段和运行证据仍只在 [ACTIVE_DIRECTION.md](../../runtime/cjgui/ACTIVE_DIRECTION.md) 维护。
 
 ## 怎样使用
 
@@ -48,7 +48,7 @@
 
 **仅借鉴实现思路，由 CJGUI 在现有架构内实现；不引用、链接或集成这些第三方框架。** 用途边界统一见 [AGENTS.md 的工程边界](../../AGENTS.md#工程边界)。下表是问题到源码的只读导航，不是依赖、后端选型或迁移清单。
 
-本机参考根目录为 `/Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库`。入口曾于 2026-09-28 在以下 checkout 核对：Zed `1a28cff4b409`、Slint `e9debbd05c94`、Flutter `8db55268667c`、SDL `1ce4c5bc2916`、CangjieGUI `3a4cc3431816`。这些版本是来源记录，不锁定未来查阅版本，也不表示上游始终最新。实际使用时核实本地路径、符号和相关文件版本；不能把入口存在当作方案已适用或行为已验证。
+本机参考根目录为 `/Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库`。入口曾于 2026-09-28 核对 Zed `1a28cff4b409`、Slint `e9debbd05c94`、Flutter `8db55268667c`、SDL `1ce4c5bc2916`、CangjieGUI `3a4cc3431816`，并于 2026-11-28 补充核对 HexFiend `32cb2ef`、fresh `fb1ec76f3`、vscode-textbuffer `39f24ea`、klogg `25c7de6d`。这些版本是来源记录，不锁定未来查阅版本，也不表示上游始终最新。实际使用时核实本地路径、符号和相关文件版本；不能把入口存在当作方案已适用或行为已验证。
 
 下表按长期机制分类，只列已定位的示例入口，不是完整目录或阶段必读清单。以后出现未列出的机制或问题，仍按 AGENTS 的触发规则主动选择参考；无需等待指导补表或在任务里点名。
 
@@ -61,6 +61,10 @@
 | 失效传播、绘制范围与局部重绘 | [Slint partial_renderer.rs](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/slint/internal/core/partial_renderer.rs>)：`compute_dirty_regions`、文件内测试；必要时对照 [CUI retained_damage.cj](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/cangjiegui/CangjieGUI/src/core/retained_damage.cj>) 和[对应测试](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/cangjiegui/CangjieGUI/src/core/retained_damage_test.cj>) | 区分状态依赖、旧新输出范围、缓冲内容保留与全帧回退；参考结论不等于 CJGUI 已有局部重绘或必然获得收益。 |
 | 声明/布局留存与依赖失效 | [GPUI view.rs](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/ZED/zed/crates/gpui/src/view.rs>)：`Entity::cached`、`request_layout_view`、`prepaint_view` | 2026-11-03核本地`1a28cff4b4`。entity-backed缓存依赖notify/dirty、bounds/content mask/text style；定尺寸缓存不按子内容测量，stateless视图缺失失效契约时不缓存。只借鉴归属/失效边界；CJGUI需保自己的多owner、pending/accepted与身份事务，不直接复用GPUI输出或引入其依赖。 |
 | 平台窗口与 Surface 生命周期（鸿蒙示例） | [SDL_openharmony.c](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/SDL/SDL/src/core/openharmony/SDL_openharmony.c>)：`SDL_XComponent_OnSurfaceCreatedCallback`、`SDL_XComponent_OnSurfaceDestroyedCallback`；[平台窗口](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/SDL/SDL/src/video/openharmony/SDL_openharmonywindow.c>) | 对照平台回调与宿主职责，不接入 SDL 后端。上述 SDL 快照的已查输入链主要注册 `insertText`/`deleteLeft`；这只是该版本的抽查边界，研究组字/取消或其他平台输入问题时须另核相应实现。 |
+| 超大文件磁盘底本、分块编辑与低内存回写 | [HexFiend HFBTreeByteArray.m](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/HexFiend/framework/sources/HFBTreeByteArray.m>)：`HFBTreeByteArray`、`insertByteSlice:atOffset:`、`insertByteSlice:inRange:`；[HFFileByteSlice.m](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/HexFiend/framework/sources/HFFileByteSlice.m>)、[HFByteArray_FileWriting.m](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/HexFiend/framework/sources/HFByteArray_FileWriting.m>)：`writeToFile:trackingProgress:error:`；[测试](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/HexFiend/framework/tests/Framework_Tests.m>) | 2026-11-28核对HexFiend `32cb2ef`。借鉴只读文件底本 + 改动补丁 B-Tree 与大文件安全回写规划，避免把 GiB 文件整份读入内存；保留 CJGUI 文本 UTF-8/行坐标与共享文档 owner 契约，不引入 HexFiend 依赖。 |
+| 超大文本懒加载 Piece Tree 与按范围补取 | [fresh piece_tree.rs](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/fresh/crates/fresh-editor-core/src/model/piece_tree.rs>)：`BufferData`、`StringBuffer::new_unloaded`、`StringBuffer::load`、`PieceTree`；[buffer/mod.rs](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/fresh/crates/fresh-editor-core/src/model/buffer/mod.rs>)：`load_from_file`、`get_text_range_mut`、`insert_bytes` | 2026-11-28核对fresh `fb1ec76f3`。借鉴“未加载分片占位 + 按视口范围按需读取 + 增删只改补丁树”的双轨大文件模型，补足 Zed 全量 `load_bytes` + 128B Chunk 在 GiB 级文件上的内存放大短板；按 CJGUI `shared_operation_core` 契约落地，不接入 fresh 运行时。 |
+| 分块 Piece Tree、换行索引与边界测试 | [vscode-textbuffer pieceTreeBase.ts](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/vscode-textbuffer/src/pieceTreeBase.ts>)：`PieceTreeBase`、`insert`、`delete`、`getLineContent`、`createLineStartsFast`；[pieceTreeBuilder.ts](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/vscode-textbuffer/src/pieceTreeBuilder.ts>)；[测试](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/vscode-textbuffer/src/test/piecetree.test.ts>) | 2026-11-28核对vscode-textbuffer `39f24ea`。借鉴大块分片、红黑树节点汇总与 CRLF/LF 跨片换行边界处理及其单测设计；对照仓颉内存模型实现，不搬运 TS 运行时。 |
+| 超大文件异步行号索引与不卡 UI 搜索 | [klogg logdataworker.cpp](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/klogg/src/logdata/src/logdataworker.cpp>)：`IndexOperation::doIndex`、`LogDataWorker`；[linepositionarray.h](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/klogg/src/logdata/include/linepositionarray.h>)；[logfiltereddataworker.cpp](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/klogg/src/logdata/src/logfiltereddataworker.cpp>)：`SearchOperation::doSearch`；[行索引测试](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/klogg/tests/unit/linepositionarray_test.cpp>)、[数据测试](</Users/jiangxuanyang/Desktop/仓颉GUI 开发工具仓库/klogg/tests/ui/logdata_test.cpp>) | 2026-11-28核对klogg `25c7de6d`。借鉴后台渐进式扫换行、压缩行偏移数组与独立线程检索机制，解决 GiB 文件打开与搜索阻塞主线程问题；结合 CJGUI/Pharos 自身并发与版本契约实现，不接入 Qt/klogg 依赖。 |
 
 查阅与维护按以下方式落地，适用于当前及后续阶段：
 

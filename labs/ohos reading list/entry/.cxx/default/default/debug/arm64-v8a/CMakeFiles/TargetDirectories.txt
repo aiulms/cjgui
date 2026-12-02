@@ -1,0 +1,3 @@
+/Users/jiangxuanyang/Desktop/cangjie/labs/ohos reading list/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/entry.dir
+/Users/jiangxuanyang/Desktop/cangjie/labs/ohos reading list/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/edit_cache.dir
+/Users/jiangxuanyang/Desktop/cangjie/labs/ohos reading list/entry/.cxx/default/default/debug/arm64-v8a/CMakeFiles/rebuild_cache.dir

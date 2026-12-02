@@ -621,6 +621,9 @@ CjguiInternalRendererStatus cjgui_internal_renderer_release_installed_range(
             ctx.selectionPaintTransferId = 0;
             ctx.selectionPaintStagedScene = 0;
         }
+        if (ctx.selectionPaintWindowToken == windowInstanceToken && ctx.selectionReceiptBindingEpoch == bindingEpoch) {
+            ctx.retiredSelectionReceiptTransferId = ctx.selectionReceiptTransferId;
+        }
         if (ctx.installedRangeCandidate.candidate.windowInstanceToken==windowInstanceToken &&
             ctx.installedRangeCandidate.candidate.bindingEpoch==bindingEpoch) ctx.installedRangeCandidate=nil;
         if (ctx.installedRangeProvisional.candidate.windowInstanceToken==windowInstanceToken &&

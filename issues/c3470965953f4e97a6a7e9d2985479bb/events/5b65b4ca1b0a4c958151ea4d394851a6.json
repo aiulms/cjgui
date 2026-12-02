@@ -1,0 +1,58 @@
+{
+  "id": "5b65b4ca1b0a4c958151ea4d394851a6",
+  "timestamp": "2026-11-10T11:00:05.214792+00:00",
+  "data": {
+    "goal": "查清交错焦点+外改后 IME 结构转移被拒（refused:qualify）的真正前置条件。",
+    "expected": "转移被拒的原因在转移逻辑或上下文代际。",
+    "actual": "原生决定性日志：`ime context query rejected: proxy_not_visible ctx=2 node=200 overlay=1621 rect=10,640,357,34 proxy=…,-177`——目标字段在软键盘下方（640vp ≈2377px，键盘上沿 1621px），可见高度 −177，原生按代理不可见拒绝给出会话；refused:qualify 只是后果。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110l"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "聚焦低处字段使键盘弹出（overlay 1621px）",
+      "该字段 rect y=640vp 在键盘下方",
+      "页面请求上下文快照时被 proxy_not_visible 拒绝"
+    ],
+    "attempts": [
+      "页面侧按目标上下文新建代理（未触发：快照读不到，因不可见）",
+      "把页面根改成滚动区以触发 reveal（实验：accepted 场景只剩滚动节点，内容子树未被投影，已回退）"
+    ],
+    "classification": "framework-defect",
+    "hypotheses": [
+      "框架只对滚动区做键盘避让，非滚动容器的低处字段在键盘下方即不可编辑",
+      "根级滚动区的子内容当前未被 accepted 投影"
+    ],
+    "usability": [
+      "软键盘弹出后主要操作应仍可达（A 类判据）；应用不该被迫自己实现避让"
+    ],
+    "workaround": {
+      "state": "pending",
+      "detail": "夹具回退为原布局；避让与滚动区内容投影待修"
+    },
+    "evidence": [
+      {
+        "file": "4478b309e3204f4aac401b2bc7286a6e.bin",
+        "original_name": "README.md",
+        "sha256": "672949790eeac832e736fa9ae1a9c8024815e9e2562fa9c3e3afd4943f3fa4ec",
+        "size": 1499
+      },
+      {
+        "file": "d91371a84fe544d5b8930d0be731f30b.bin",
+        "original_name": "REPORT.md",
+        "sha256": "eb91e2681ec55e3176eda00bdd912d9938c9e892174d5f4e7d9e4291718affa6",
+        "size": 59782
+      }
+    ],
+    "links": [],
+    "source_fix": "unknown",
+    "sdk_inclusion": "pending",
+    "consumer_verification": "复现脚本 + 原生日志（overlay/rect/proxy 数值）；滚动区实验回退后恢复 56 节点",
+    "supersedes": null,
+    "triage": {
+      "decision": "needs_evidence",
+      "reason": "两个独立缺口（避让、滚动区内容投影）需分别定位"
+    }
+  },
+  "record_sha256": "f9ed47d8f465d6bf22e38154038c50490f01f15441dd03885bb598aa5e3e77b1"
+}

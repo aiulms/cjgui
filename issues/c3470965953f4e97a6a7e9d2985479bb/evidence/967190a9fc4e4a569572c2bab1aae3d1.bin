@@ -1,0 +1,25 @@
+# 第 50 轮：交错焦点 + 外改后的 IME 结构转移失败（真实失败证据）
+
+## 复现（`ime_interleave2.py`，负载夹具）
+1. 聚焦字段 0（原生上下文 ctx1，页面挂载 `app1/s1/c1/e1/m1`）；
+2. 外部 `EDIT_FIELD(0,"外改B")`；
+3. 聚焦字段 1，外部 `EDIT_FIELD(1,"外改C")`；
+4. 重新聚焦字段 0（原生新上下文 ctx2）；
+5. **不重新聚焦**直接输入（`ui text Q`）。
+
+## 结果
+- `ime original structural transfer verdict=refused:qualify ctx=2`
+- `ime transfer-refuse detail reason=refused:qualify srcCtx=1 srcEdit=1 srcMount=1 focus=1 target=2/1 field=load-field-0`
+- `ime transfer-refuse mount ctx=1 edit=1 mount=1 focus=1 field=load-field-0`
+  → 页面仍挂在**旧上下文 ctx1** 上。
+- 之后没有 `ime proxy mounted`、没有 `CjguiLoad: apply`：输入没有落到 owner（版本只由两次外部写入推进 1→3）。
+
+## 追加的防御性回退（未解决问题）
+在 `refused` 分支尝试"目标上下文仍活着就按真实快照新建代理"（不伪造转移、不重新聚焦）。
+实测该分支**没有触发**：`readEditingSnapshot(target.context=2)` 返回 null，说明原生在页面处理前
+已不再提供该目标上下文的快照——页面既不能转移也不能新建。
+
+## 结论与下一步（给原生会话归属）
+缺陷在**原生编辑上下文生命周期**：结构转移的目标上下文在页面读取前就不可读了。
+下一步要在原生侧确认"转移目标上下文的存活窗口"（谁在何时 retire 了 ctx2），
+再决定是延长存活到转移裁决完成，还是让页面在转移前一次性取得目标快照。

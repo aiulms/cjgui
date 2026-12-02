@@ -1,0 +1,14 @@
+{
+  "packageInformation": {
+    "cjgui_prototype_host": {
+      "rootPackageName": "cjgui_prototype_host",
+      "fileNameHash": "-4049553375420486708",
+      "timeStamp": 1794363798,
+      "isBuilt": false,
+      "exeName": "main",
+      "hasSubPkgs": false
+    }
+  },
+  "jsonHash": "-4971667533778486005",
+  "rootPackageName": "cjgui_prototype_host"
+}

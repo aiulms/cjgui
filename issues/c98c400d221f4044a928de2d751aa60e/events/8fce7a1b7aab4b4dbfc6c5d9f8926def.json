@@ -1,0 +1,54 @@
+{
+  "id": "8fce7a1b7aab4b4dbfc6c5d9f8926def",
+  "timestamp": "2026-11-10T09:31:18.766377+00:00",
+  "data": {
+    "goal": "校验文字在浅色与深色主题下都达到 AA。",
+    "expected": "校验色跟随主题，两个主题都 ≥4.5:1。",
+    "actual": "旧固定红 3.96:1（不达 AA）。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110j"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "用 cjguiComposableFormValidationStyle() 在浅色页显示红字 → 3.96:1"
+    ],
+    "attempts": [
+      "主题 validation 角色（浅 5.49:1 / 深 6.42:1，有效）"
+    ],
+    "classification": "framework-defect",
+    "hypotheses": [
+      "校验色没有跟主题走"
+    ],
+    "usability": [
+      "错误反馈可读性应由主题角色决定"
+    ],
+    "workaround": {
+      "state": "fixed-in-source",
+      "detail": "CjguiComposableUiTheme.validation + cjguiComposableFormValidationStyle(theme)"
+    },
+    "evidence": [
+      {
+        "file": "884e655d3c6446589f9fed722ac4a218.bin",
+        "original_name": "measurements.md",
+        "sha256": "b99e9b8d7b4efa05c6b47dc47d2471457e6bce904f1a3d96ae241fe252abc52a",
+        "size": 982
+      },
+      {
+        "file": "4e9370bf3e46493bb30087c00d991f5f.bin",
+        "original_name": "REPORT.md",
+        "sha256": "64e15dda8ebfa7e9b90f6baf5ff961175324117d552fcff05a7b463d7612fcc1",
+        "size": 52196
+      }
+    ],
+    "links": [],
+    "source_fix": "fixed",
+    "sdk_inclusion": "included:20261110j",
+    "consumer_verification": "夹具两主题实测 5.49:1 / 6.42:1",
+    "supersedes": null,
+    "triage": {
+      "decision": "framework_fix",
+      "reason": "已提供主题角色并实测两主题达标"
+    }
+  },
+  "record_sha256": "1ef9bdaf594ed1e6077aa83c4c042a78d53405cb4115e8d5811ccf4997b6fbfe"
+}

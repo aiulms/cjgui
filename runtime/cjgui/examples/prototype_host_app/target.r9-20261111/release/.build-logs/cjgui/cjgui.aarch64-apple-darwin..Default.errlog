@@ -1,0 +1,37 @@
+[31merror[0m: conditional compilation have not supported this condition: 'cjgui_ohos_slider_capture'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/framework/src/runtime_renderer_session.cj:1333:47:
+     [36m| [0m
+[36m1333[0m [36m| [0m    @When[os == "macOS" || os == "Windows" || cjgui_ohos_slider_capture == "on"][0m
+     [36m| [0m                                              [31m^ [0m
+     [36m| [0m
+
+[31merror[0m: conditional compilation have not supported this condition: 'cjgui_ohos_slider_capture'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/framework/src/runtime_renderer_session.cj:2229:7:
+     [36m| [0m
+[36m2229[0m [36m| [0m@When[cjgui_ohos_slider_capture == "on"][0m
+     [36m| [0m      [31m^ [0m
+     [36m| [0m
+
+[31merror[0m: conditional compilation have not supported this condition: 'cjgui_ohos_slider_capture'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/framework/src/runtime_renderer_session.cj:2232:7:
+     [36m| [0m
+[36m2232[0m [36m| [0m@When[cjgui_ohos_slider_capture != "on"][0m
+     [36m| [0m      [31m^ [0m
+     [36m| [0m
+
+[31merror[0m: conditional compilation have not supported this condition: 'cjgui_ohos_slider_capture'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/framework/src/runtime_renderer_session.cj:2297:7:
+     [36m| [0m
+[36m2297[0m [36m| [0m@When[cjgui_ohos_slider_capture == "on"][0m
+     [36m| [0m      [31m^ [0m
+     [36m| [0m
+
+[31merror[0m: conditional compilation have not supported this condition: 'cjgui_ohos_slider_capture'
+    [36m==>[0m /Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui/examples/prototype_host_app/.cjgui/macos-build/framework/src/runtime_renderer_session.cj:2311:24:
+     [36m| [0m
+[36m2311[0m [36m| [0m@When[os == "Linux" && cjgui_ohos_slider_capture != "on"][0m
+     [36m| [0m                       [31m^ [0m
+     [36m| [0m
+
+5 errors generated, 5 errors printed.
+Error: failed to compile package `cjgui`, return code is 1

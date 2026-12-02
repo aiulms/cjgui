@@ -1,0 +1,58 @@
+{
+  "id": "da3dcb2e12b24df58e98b4834a3aba55",
+  "timestamp": "2026-11-10T08:21:03.062555+00:00",
+  "data": {
+    "goal": "让纯手写 CJGUI 鸿蒙应用的界面能被授权外部客户端发现（新增 GET_UI_STRUCTURE 只读端点）。",
+    "expected": "作用域里声明 GET_UI_STRUCTURE 后，客户端能读到窗口已提交场景的逐节点事实。",
+    "actual": "两种失败：(1) 把 GET_UI_STRUCTURE 加进作用域后，hasSafeAuthorization 因'作用域必须是真实业务动作'判整份授权不安全，连 GET_CONTEXT 都统一回 unauthorized_caller；(2) 请求帧按其它端点的习惯带上 END 终结行，被 validatePayload 判 invalid_request（读端按 lines.size==3 精确匹配）。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110i",
+      "core_manifest": "80e01c10ae6f89f98269d050861264f9143142a7247146239ebc62614d825859"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "在 Authorization 作用域里加非业务动作名 GET_UI_STRUCTURE → 所有外部调用回 unauthorized_caller",
+      "请求 PROTOCOL/AUTH/GET_UI_STRUCTURE/END → invalid_request；去掉 END → 正常返回 KIND UI_STRUCTURE"
+    ],
+    "attempts": [
+      "改能力串（无效，问题不在 capability）",
+      "在 hasSafeAuthorization 里把 GET_UI_STRUCTURE 与 GET_CONTEXT 并列特批 + 读帧去掉 END（有效）"
+    ],
+    "classification": "framework-defect",
+    "hypotheses": [
+      "只读端点必须与业务动作区分，否则授权自检把整份授权判不安全",
+      "读端命令匹配要求恰好三行"
+    ],
+    "usability": [
+      "框架应内置只读端点白名单并把'帧不带 END'写进协议文档；不要让应用踩一次才发现整份授权失效"
+    ],
+    "workaround": {
+      "state": "fixed-in-source",
+      "detail": "hasSafeAuthorization 对 GET_CONTEXT/GET_UI_STRUCTURE 特批；SDK README 写明读帧不带 END"
+    },
+    "evidence": [
+      {
+        "file": "30fdfc052277445fbdfbb256e640e457.bin",
+        "original_name": "ui_structure_load_app.txt",
+        "sha256": "82729f455bcfb2e53e1b5203a9822cff7b518cbaaaeb4183c37c12d14c65f119",
+        "size": 5442
+      },
+      {
+        "file": "9a5cb0f6dbaf4247b6acbd1245aff677.bin",
+        "original_name": "REPORT.md",
+        "sha256": "3c54d5b9f0e98c89b623a4ace143fb7139629be7cb3bba0a4c796650ca1a8677",
+        "size": 42675
+      }
+    ],
+    "links": [],
+    "source_fix": "fixed",
+    "sdk_inclusion": "included:20261110i",
+    "consumer_verification": "负载夹具（纯手写）返回 COUNT 43 且字段/动作可发现；错误能力串回 unauthorized_caller",
+    "supersedes": null,
+    "triage": {
+      "decision": "framework_fix",
+      "reason": "只读端点需要与业务动作区分，且协议帧格式需文档化"
+    }
+  },
+  "record_sha256": "a4e6cf88826e460e083b68b97867155eda48c4dab44ef44a67baf49779a244a8"
+}

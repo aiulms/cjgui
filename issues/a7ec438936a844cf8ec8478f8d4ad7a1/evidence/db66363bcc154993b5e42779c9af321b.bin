@@ -1,0 +1,9 @@
+11-10 19:04:54.288 28431 28431 I A00000/CjguiApp: proxy mounted key=app1/s1/c1/e1/m1 field=load-field-1
+11-10 19:04:54.288 28431 28431 I A00000/CjguiApp: ime proxy mounted ctx=1 field=load-field-1 node=201 gen=1 base=5 font=17 layout_vp=13,63 351x44 vp=13.0,63.0 351.0x44.0 density=3.50 text=v1
+11-10 19:04:54.291 28431 28431 I A00000/CjguiApp: ime proxy onChange len=2 verdict=ok mount=app1/s1/c1/e1/m1
+11-10 19:04:55.342 28431 28431 I A00000/CjguiApp: ime original structural transfer verdict=accepted ctx=2
+11-10 19:04:55.429 28431 28431 I A00000/CjguiApp: proxy mounted key=app1/s1/c2/e1/m2 field=load-field-1
+11-10 19:04:55.429 28431 28431 I A00000/CjguiApp: ime proxy mounted ctx=2 field=load-field-1 node=201 gen=1 base=6 font=17 layout_vp=13,63 351x44 vp=13.0,63.0 351.0x44.0 density=3.50 text=外改C
+11-10 19:04:55.432 28431 28431 I A00000/CjguiApp: ime proxy onChange len=3 verdict=ok mount=app1/s1/c2/e1/m2
+11-10 19:04:57.821 28431 28431 I A00000/CjguiApp: ime proxy onChange len=4 verdict=ok mount=app1/s1/c2/e1/m2
+11-10 19:04:57.828 28431 28576 I A00000/CjguiLoad: apply seq=1 kind=28 node=201 us=15 accepted=true version=4

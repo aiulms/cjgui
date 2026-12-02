@@ -1,0 +1,57 @@
+{
+  "id": "e6e5481ae58b45219c8577a287e00f4c",
+  "timestamp": "2026-11-10T07:26:04.986249+00:00",
+  "data": {
+    "goal": "在 HarmonyOS 应用页面上把系统深色模式与文字缩放声明给自绘框架（aboutToAppear 里调 napi setSystemAppearance）。",
+    "expected": "声明到达原生层，仓颉 owner 建场景时读到 colorMode/fontScale。",
+    "actual": "日志出现 `system appearance declaration dropped: application library has no appearance entry`：页面首帧早于应用库（libcjgui_app.so）加载，napi 里 dlsym 的入口还是空指针，声明被丢，画面保持默认外观。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110h",
+      "core_manifest": "5bba46133d573fefde648d44a5e983ce464f06d664e5ed5fd29c365281159f75"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "在 Index.ets 的 aboutToAppear 调 entryNapi.setSystemAppearance(1, 1.5)",
+      "启动应用并抓 hilog：出现 dropped 警告，业务读到的仍是默认 -1/1.0"
+    ],
+    "attempts": [
+      "页面重试一次（无效：不知道库何时就绪）",
+      "桥内保留最后声明 + 库入口解析成功后补投一次（有效）"
+    ],
+    "classification": "framework-defect",
+    "hypotheses": [
+      "页面生命周期早于原生库入口解析（实测成立）"
+    ],
+    "usability": [
+      "声明类通道应自带重放语义，不应要求页面轮询或延后调用"
+    ],
+    "workaround": {
+      "state": "fixed-in-source",
+      "detail": "桥内保存最后一份声明，resolveEntryPoints 解析出 ohos_renderer_set_system_appearance 后补投一次并记日志"
+    },
+    "evidence": [
+      {
+        "file": "25ba66c295f241099d4668022d9aec96.bin",
+        "original_name": "appearance_light_1.00x.png",
+        "sha256": "b76a3bee08795109344e2d0dcf298fbcb139341b9bd9135ba8150ab4a14dac12",
+        "size": 696112
+      },
+      {
+        "file": "f236e1746c124510ac8e986662696552.bin",
+        "original_name": "REPORT.md",
+        "sha256": "b9d239032dbaf11dc00a4259c0bb08c7efb32ec4f569697d4c7e68895950da44",
+        "size": 37703
+      }
+    ],
+    "links": [],
+    "source_fix": "fixed",
+    "sdk_inclusion": "included:20261110h",
+    "consumer_verification": "load fixture HAP e4bcb219… 启动即按系统浅色渲染，日志出现 delivered after library load",
+    "supersedes": null,
+    "triage": {
+      "decision": "framework_fix",
+      "reason": "平台桥补投声明"
+    }
+  },
+  "record_sha256": "2b18d4e22ef94035030ae412566b8310d0d10c7d8d77344c371db536872495b0"
+}

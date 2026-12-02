@@ -1,0 +1,7 @@
+core_profile=main
+core_profile_source=cli:--core-profile
+core_source=/Users/jiangxuanyang/Desktop/cangjie/work/harmonyos-port-20261109/sdk/cjgui-ohos-sdk-20261112ab-final/cjgui-ohos-sdk-20261112ab/runtime/cjgui/platforms/ohos/main_core/src
+core_manifest=/Users/jiangxuanyang/Desktop/cangjie/work/harmonyos-port-20261109/sdk/cjgui-ohos-sdk-20261112ab-final/cjgui-ohos-sdk-20261112ab/runtime/cjgui/platforms/ohos/main_core/MANIFEST.sha256
+core_manifest_sha256=81a1a58aee45ed8c92d0507a45438937faafad937c54c1cf888e10dfa13ddb86
+core_source_revision=2258623f6c77b77717afd0ae678cf54b12bc87ff
+host_source=/Users/jiangxuanyang/Desktop/cangjie/work/harmonyos-port-20261109/sdk/cjgui-ohos-sdk-20261112ab-final/cjgui-ohos-sdk-20261112ab/runtime/cjgui/platforms/ohos/host_main

@@ -1,0 +1,12 @@
+run_id=r90-reading
+hap_sha256=e1c5b5fd5faa853ffada007126cee6b8c5043d3d24ec917d538ca09b1af14f21
+build_variant=normal
+log_cleared=ok
+launch_pid=18538
+launch_id=AA0D6D38-C683-4F17-9DAF-7205EF7E2BD5
+launch_ts=2026-11-12T13:46:49+0800
+  OK   marker 归属本轮 PID（pid=18538）
+  OK   owner 启动（host started; pumping turns）
+  OK   场景提交（present frame ok）
+  OK   宿主导入仓颉入口（CJGUI 核心装载）
+  OK   普通产物无验证接缝（seam absent）

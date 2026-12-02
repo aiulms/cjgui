@@ -77,11 +77,14 @@ public class CjguiComposableUiViewContext {
     }
 
     /// Explicit unbind (retire this view's document binding). The last valid
-    /// selection and scroll observation are dropped. The next bind must carry a
-    /// strictly newer allocation than the retired generation.
+    /// selection and scroll observation are dropped. The retired generation is
+    /// kept as this view's last binding instead of being advanced here: the
+    /// registry is the single allocator, and a value this view invented would
+    /// make the next allocation equal to it (a reopened window's first bind
+    /// would then be rejected as "not newer"). The next bind must still carry a
+    /// strictly newer allocation, so an old generation stays rejected.
     public func unbind(): Bool {
         boundDocumentId = -1
-        bindingGenerationValue = bindingGenerationValue + 1
         selectionValidValue = false
         selectionVersionValue = -1
         scrollValue = 0
@@ -174,6 +177,15 @@ public class CjguiComposableUiViewRegistry {
         return nextGenerationValue
     }
 
+    /// Keep the allocator strictly ahead of every binding it must retire. The
+    /// allocator already handed these values out, so this normally does
+    /// nothing; it makes the "next allocation is newer than any retired
+    /// binding" invariant hold even when a caller bound a value that did not
+    /// come from this instance.
+    private func noteRetiredGeneration(generation: Int64): Unit {
+        if (generation > nextGenerationValue) { nextGenerationValue = generation }
+    }
+
     public func register(windowId: String, viewId: String): Bool {
         let key = "${windowId}/${viewId}"
         if (entries.contains(key)) { return false }
@@ -220,14 +232,18 @@ public class CjguiComposableUiViewRegistry {
     /// itself retires; a later bind must use a new generation.
     public func retireView(windowId: String, viewId: String): Unit {
         if (let Some(view) <- entries.get("${windowId}/${viewId}")) {
+            noteRetiredGeneration(view.bindingGeneration())
             let _ = view.unbind()
         }
     }
 
     /// Retire every view of one closing window so a reopened window can never
-    /// inherit old document bindings, focus or selection anchors.
+    /// inherit old document bindings, focus or selection anchors. The allocator
+    /// is advanced past every retired generation, which makes the first bind of
+    /// the reopened window strictly newer.
     public func retireWindow(windowId: String): Unit {
         for (view in viewsForWindow(windowId)) {
+            noteRetiredGeneration(view.bindingGeneration())
             let _ = view.unbind()
         }
     }
@@ -236,6 +252,7 @@ public class CjguiComposableUiViewRegistry {
     /// selection; the caller rebinds explicitly after reopening.
     public func retireDocument(documentId: Int64): Unit {
         for (view in viewsForDocument(documentId)) {
+            noteRetiredGeneration(view.bindingGeneration())
             let _ = view.unbind()
         }
     }

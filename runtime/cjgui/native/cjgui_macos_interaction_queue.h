@@ -1,5 +1,7 @@
 #pragma once
 
+#import "cjgui_macos_presented_scene.h"
+
 #import "cjgui_internal_renderer.h"
 #import <Foundation/Foundation.h>
 
@@ -10,6 +12,7 @@ enum { kCjguiPendingInteractionCapacity = 64 };
 @class CjguiOwnerSelectionHandoff, CJGuiInternalTransferDeliveryIdentity, CjguiInstalledRangeIntentState;
 
 @interface CJGuiInternalQueuedInteraction : NSObject
+@property(nonatomic, assign) CjguiMacPointerPresentationEvent pointerPresentationEvent;
 @property(nonatomic, assign) CjguiInternalCommandSource commandSource;
 @property(nonatomic, assign) uint64_t originalHistoryDeclarationToken;
 @property(nonatomic, assign) uint64_t commandFocusScope;

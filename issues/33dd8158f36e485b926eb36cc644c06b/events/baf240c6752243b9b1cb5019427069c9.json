@@ -1,0 +1,60 @@
+{
+  "id": "baf240c6752243b9b1cb5019427069c9",
+  "timestamp": "2026-11-10T11:38:02.596894+00:00",
+  "data": {
+    "goal": "用 SDK 创建/重建一个消费者工程并构建出 HAP。",
+    "expected": "新建工程可直接构建（模板自带全部配置）。",
+    "actual": "新工程在 hvigor sync 阶段报 buildOption.cangjieOptions 非法（allowedValues 只有 resOptions/externalNativeOptions/...），说明 @ohos/cangjie-build-support 未向 build-profile schema 注册；把可构建工程整树复制到新路径也失败，原路径因 sync 被判定 unchanged（热缓存）而仍可构建。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110l"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "bash tools/create-ohos-application.sh <新目录> --bundle ... --business ...",
+      "同步核心与渲染器后 devecocli build",
+      "hvigor sync 报 cangjieOptions 非法"
+    ],
+    "attempts": [
+      "逐字节比对可构建工程的全部配置（无差异）",
+      "清 ~/.hvigor/project_caches、~/.hvigor/caches、项目 build/.cxx/.hvigor",
+      "重启 hvigor daemon、导出 DEVECO_SDK_HOME 后重试",
+      "均无效"
+    ],
+    "classification": "toolchain",
+    "hypotheses": [
+      "Cangjie 插件依赖 @ohos/hvigor，daemon 环境变量决定加载；当前 daemon/IDE 环境不满足",
+      "插件安装或在环境更新后未重新注册 schema"
+    ],
+    "usability": [
+      "建项器应当验证“新工程能构建”，否则 SDK 交付无法被消费方验证"
+    ],
+    "workaround": {
+      "state": "blocked",
+      "detail": "需环境侧恢复：重开 DevEco Studio 让 IDE 用正确环境起 daemon，或修复 Cangjie 插件后重建验证"
+    },
+    "evidence": [
+      {
+        "file": "f882bec099e84e9e956ac8154069ce2b.bin",
+        "original_name": "round55_build_blocker.md",
+        "sha256": "cb98617ffe33c15627333ae18a5c1bdaaa4641ef9d72da7b1cedb65a10b0264c",
+        "size": 2144
+      },
+      {
+        "file": "705a0bf767c349ba803af77639fb5c73.bin",
+        "original_name": "REPORT.md",
+        "sha256": "2bd7842c0ff4ac8878fc0670ca2a29025bc3b911beff98647906804a5bd36cc6",
+        "size": 67517
+      }
+    ],
+    "links": [],
+    "source_fix": "unknown",
+    "sdk_inclusion": "pending",
+    "consumer_verification": "load 夹具原路径仍可构建（热缓存）；新路径/新工程全部失败",
+    "supersedes": null,
+    "triage": {
+      "decision": "needs_evidence",
+      "reason": "环境级阻塞，需要 DevEco 侧恢复后才能验证"
+    }
+  },
+  "record_sha256": "2509b1323b971ceb7dbbae25db626dce5250b89d6cc9c3d388bde23ceda9ece0"
+}

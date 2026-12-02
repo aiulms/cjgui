@@ -1,0 +1,11 @@
+{
+  "runtime": "/Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui",
+  "workspace": "/Users/jiangxuanyang/Desktop/cangjie/Users/jiangxuanyang/Desktop/cangjie/work/windows-shared-core-migration-20261115/evidence/s10-mainline/tests/owner",
+  "evidence_output": "/Users/jiangxuanyang/Desktop/cangjie/Users/jiangxuanyang/Desktop/cangjie/work/windows-shared-core-migration-20261115/evidence/s10-mainline/tests/owner/evidence-keep2",
+  "package": "/Users/jiangxuanyang/Desktop/cangjie/Users/jiangxuanyang/Desktop/cangjie/work/windows-shared-core-migration-20261115/evidence/s10-mainline/tests/owner/package",
+  "consumer": null,
+  "filters": [
+    "*tooltipFixKeepsInteractiveModalFocusReturn*"
+  ],
+  "created_at_ns": 1795939326037220000
+}

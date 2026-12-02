@@ -5635,6 +5635,7 @@ static CjguiWindowsSceneNode *scene_node_by_id(CjguiWindowsScene *scene, uint64_
     return NULL;
 }
 
+
 static CjguiWindowsTextRunDeclaration *text_runs_by_id(CjguiWindowsRendererSession *s,
     uint64_t nodeId) {
     for (uint32_t i = 0; s && i < s->textRunDeclarationCount; ++i)
@@ -9402,8 +9403,9 @@ static void windows_test_probe_tick_locked(CjguiWindowsRendererSession *s) {
                 layoutHeight = metrics.height;
         }
         fprintf(stateOut,
-            "SCROLL_STATE node=%llu kind=%d scene=%llu height=%.2f scrollY=%.2f layoutHeight=%.2f canvas=%.2f top=%.2f\n",
-            (unsigned long long)stateEntry->node.nodeId, (int)stateEntry->node.nodeKind,
+            "SCROLL_STATE node=%llu hwnd=%llu kind=%d scene=%llu height=%.2f scrollY=%.2f layoutHeight=%.2f canvas=%.2f top=%.2f\n",
+            (unsigned long long)stateEntry->node.nodeId, (unsigned long long)(uintptr_t)s->hwnd,
+            (int)stateEntry->node.nodeKind,
             (unsigned long long)s->acceptedScene.version, (double)stateEntry->node.height,
             stateEntry->multilineScrollY, layoutHeight,
             (double)stateEntry->node.height + stateEntry->multilineScrollY,
@@ -11671,6 +11673,82 @@ CjguiInternalRendererStatus cjgui_internal_renderer_restore_composable_selection
     uint32_t start = 0u, end = 0u;
     return windows_restore_dispatch(token, nodeId, resourceId, nodeKind, sceneVersion,
         expectedValue, selectionStart, selectionEnd, &start, &end, bindingEpoch, requestId, outFacts);
+}
+
+/* Context for reading the accepted owned multiline viewport on the window's
+   own thread. Only scalars cross the dispatch boundary. */
+typedef struct CjguiWindowsMultilineViewportCtx {
+    uint64_t scene;
+    uint64_t nodeId;
+    int64_t resourceId;
+    uint64_t bindingEpoch;
+    uint8_t available;
+    double offset;
+    double extent;
+    double content;
+} CjguiWindowsMultilineViewportCtx;
+
+static void cjgui_windows_multiline_viewport_free(void *raw) {
+    free(raw);
+}
+
+static CjguiInternalRendererStatus cjgui_windows_multiline_viewport_proc(
+    CjguiWindowsRendererSession *s, void *raw) {
+    CjguiWindowsMultilineViewportCtx *c = (CjguiWindowsMultilineViewportCtx *)raw;
+    c->available = 0u;
+    if (!s || s->retiring) return CJGUI_INTERNAL_RENDERER_OK;
+    if (c->scene == 0u || s->acceptedScene.version != c->scene) return CJGUI_INTERNAL_RENDERER_OK;
+    if (c->bindingEpoch == 0u || s->ownedTextSessionBindingEpoch != c->bindingEpoch)
+        return CJGUI_INTERNAL_RENDERER_OK;
+    if (s->ownedTextSessionNodeId != c->nodeId ||
+        s->ownedTextSessionResourceId != c->resourceId ||
+        s->ownedTextSessionNodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT)
+        return CJGUI_INTERNAL_RENDERER_OK;
+    CjguiWindowsSceneNode *node = scene_node_by_id(&s->acceptedScene, c->nodeId);
+    if (!node || node->node.resourceId != c->resourceId ||
+        node->node.nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT)
+        return CJGUI_INTERNAL_RENDERER_OK;
+    if (!node->textLayout || node->node.height <= 0.0) return CJGUI_INTERNAL_RENDERER_OK;
+    DWRITE_TEXT_METRICS metrics = {0};
+    if (FAILED(IDWriteTextLayout_GetMetrics(node->textLayout, &metrics)))
+        return CJGUI_INTERNAL_RENDERER_OK;
+    c->offset = node->multilineScrollY;
+    c->extent = node->node.height;
+    c->content = (double)metrics.height;
+    c->available = 1u;
+    return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+/* Read-only viewport of the accepted owned multiline node, marshalled onto the
+   renderer's own window thread like every other scalar read: the caller never
+   touches acceptedScene or DWrite state. A stale scene, binding, node or layout
+   is "no observation"; a node at the top is a valid zero. */
+uint8_t cjgui_internal_renderer_owned_multiline_viewport(uint64_t session, uint64_t scene,
+    uint64_t nodeId, int64_t resource, uint64_t binding, double *offset, double *extent,
+    double *content) {
+    if (!offset || !extent || !content) return 0;
+    CjguiWindowsMultilineViewportCtx *ctx =
+        (CjguiWindowsMultilineViewportCtx *)calloc(1u, sizeof(CjguiWindowsMultilineViewportCtx));
+    if (!ctx) return 0;
+    ctx->scene = scene;
+    ctx->nodeId = nodeId;
+    ctx->resourceId = resource;
+    ctx->bindingEpoch = binding;
+    uint64_t cmdId = 0u;
+    CjguiInternalRendererStatus st = windows_dispatch_sync(session, "read_multiline_viewport",
+        CJGUI_WINDOWS_CMD_GENERIC, cjgui_windows_multiline_viewport_proc, ctx,
+        cjgui_windows_multiline_viewport_free, CJGUI_WINDOWS_CMD_TIMEOUT_MS, &cmdId);
+    uint8_t available = 0u;
+    if (st == CJGUI_INTERNAL_RENDERER_OK && ctx->available) {
+        *offset = ctx->offset;
+        *extent = ctx->extent;
+        *content = ctx->content;
+        available = 1u;
+    }
+    if (st != CJGUI_INTERNAL_RENDERER_COMMAND_TIMEOUT &&
+        st != CJGUI_INTERNAL_RENDERER_COMMAND_IN_FLIGHT)
+        cjgui_windows_multiline_viewport_free(ctx);
+    return available;
 }
 
 static CjguiInternalRendererStatus cjgui_windows_read_sel_proc(

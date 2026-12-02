@@ -1,0 +1,4 @@
+11-10 18:52:31.627 13326 13326 I A00000/CjguiApp: proxy mounted key=app1/s1/c1/e1/m1 field=load-field-0
+11-10 18:52:31.627 13326 13326 I A00000/CjguiApp: ime proxy mounted ctx=1 field=load-field-0 node=200 gen=1 base=3 font=13 layout_vp=10,640 357x34 vp=10.0,640.0 357.0x34.0 density=3.50 text=v0
+11-10 18:52:32.636 13326 13326 I A00000/CjguiApp: ime original structural transfer verdict=refused:qualify ctx=2
+11-10 18:52:32.636 13326 13326 I A00000/CjguiApp: ime transfer-refuse detail reason=refused:qualify srcCtx=1 srcEdit=1 srcMount=1 focus=1 target=2/1 field=load-field-0

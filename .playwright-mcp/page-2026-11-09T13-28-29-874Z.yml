@@ -1,0 +1,131 @@
+- generic [ref=f1e2]:
+  - generic [ref=f1e3]:
+    - heading "记录 · title" [level=3] [ref=f1e4]
+    - generic [ref=f1e5]:
+      - textbox "筛选记录" [ref=f1e6]
+      - button "清除" [ref=f1e7] [cursor=pointer]
+    - generic [ref=f1e8]:
+      - generic [ref=f1e9]:
+        - button "第 1 章 迷雾" [ref=f1e10] [cursor=pointer]
+        - generic [ref=f1e11]: ch01 · 字数 4704
+      - generic [ref=f1e12]:
+        - button "第 2 章 信号" [ref=f1e13] [cursor=pointer]
+        - generic [ref=f1e14]: ch02 · 字数 3589
+      - generic [ref=f1e15]:
+        - button "第 3 章 潮汐" [ref=f1e16] [cursor=pointer]
+        - generic [ref=f1e17]: ch03 · 字数 7212
+      - generic [ref=f1e18]:
+        - button "第 4 章 灯塔" [ref=f1e19] [cursor=pointer]
+        - generic [ref=f1e20]: ch04 · 字数 5576
+      - generic [ref=f1e21]:
+        - button "第 5 章 暗礁" [ref=f1e22] [cursor=pointer]
+        - generic [ref=f1e23]: ch05 · 字数 8271
+      - generic [ref=f1e24]:
+        - button "第 6 章 季风" [ref=f1e25] [cursor=pointer]
+        - generic [ref=f1e26]: ch06 · 字数 4330
+      - generic [ref=f1e27]:
+        - button "第 7 章 回声" [ref=f1e28] [cursor=pointer]
+        - generic [ref=f1e29]: ch07 · 字数 6674
+      - generic [ref=f1e30]:
+        - button "第 8 章 群岛" [ref=f1e31] [cursor=pointer]
+        - generic [ref=f1e32]: ch08 · 字数 6242
+      - generic [ref=f1e33]:
+        - button "第 9 章 航海图" [ref=f1e34] [cursor=pointer]
+        - generic [ref=f1e35]: ch09 · 字数 4693
+      - generic [ref=f1e36]:
+        - button "第 10 章 罗盘" [ref=f1e37] [cursor=pointer]
+        - generic [ref=f1e38]: ch10 · 字数 3266
+      - generic [ref=f1e39]:
+        - button "第 11 章 风暴" [ref=f1e40] [cursor=pointer]
+        - generic [ref=f1e41]: ch11 · 字数 7015
+      - generic [ref=f1e42]:
+        - button "第 12 章 港湾" [ref=f1e43] [cursor=pointer]
+        - generic [ref=f1e44]: ch12 · 字数 3981
+      - generic [ref=f1e45]:
+        - button "第 13 章 浮标" [ref=f1e46] [cursor=pointer]
+        - generic [ref=f1e47]: ch13 · 字数 4880
+      - generic [ref=f1e48]:
+        - button "第 14 章 海雾" [ref=f1e49] [cursor=pointer]
+        - generic [ref=f1e50]: ch14 · 字数 7239
+      - generic [ref=f1e51]:
+        - button "第 15 章 盐场" [ref=f1e52] [cursor=pointer]
+        - generic [ref=f1e53]: ch15 · 字数 4951
+      - generic [ref=f1e54]:
+        - button "第 16 章 灯塔看守人" [ref=f1e55] [cursor=pointer]
+        - generic [ref=f1e56]: ch16 · 字数 6253
+      - generic [ref=f1e57]:
+        - button "第 17 章 漂流瓶" [ref=f1e58] [cursor=pointer]
+        - generic [ref=f1e59]: ch17 · 字数 4521
+      - generic [ref=f1e60]:
+        - button "第 18 章 船长日志" [ref=f1e61] [cursor=pointer]
+        - generic [ref=f1e62]: ch18 · 字数 5808
+      - generic [ref=f1e63]:
+        - button "第 19 章 星图" [ref=f1e64] [cursor=pointer]
+        - generic [ref=f1e65]: ch19 · 字数 4168
+      - generic [ref=f1e66]:
+        - button "第 20 章 海图室" [ref=f1e67] [cursor=pointer]
+        - generic [ref=f1e68]: ch20 · 字数 2739
+      - generic [ref=f1e69]:
+        - button "第 21 章 信风" [ref=f1e70] [cursor=pointer]
+        - generic [ref=f1e71]: ch21 · 字数 2161
+      - generic [ref=f1e72]:
+        - button "第 22 章 海岬" [ref=f1e73] [cursor=pointer]
+        - generic [ref=f1e74]: ch22 · 字数 3017
+      - generic [ref=f1e75]:
+        - button "第 23 章 浅滩" [ref=f1e76] [cursor=pointer]
+        - generic [ref=f1e77]: ch23 · 字数 3235
+      - generic [ref=f1e78]:
+        - button "第 24 章 深海" [ref=f1e79] [cursor=pointer]
+        - generic [ref=f1e80]: ch24 · 字数 609
+      - generic [ref=f1e81]:
+        - button "第 25 章 归航" [ref=f1e82] [cursor=pointer]
+        - generic [ref=f1e83]: ch25 · 字数 422
+      - generic [ref=f1e84]:
+        - button "第 26 章 新大陆" [ref=f1e85] [cursor=pointer]
+        - generic [ref=f1e86]: ch26 · 字数 792
+  - generic [ref=f1e87]:
+    - heading "章节详情" [level=2] [ref=f1e88]
+    - generic [ref=f1e89]:
+      - generic [ref=f1e91]:
+        - generic [ref=f1e92]: 章节详情（选中项见左侧列表）
+        - generic [ref=f1e93]: 《雾岛算法》虚构书目 · 共 26 章；编辑写入当前选中章节，应用后生效。
+        - generic [ref=f1e94]:
+          - generic [ref=f1e95]:
+            - generic [ref=f1e96]: 章节标题
+            - generic [ref=f1e97]: 列表行与详情共用。
+          - textbox [ref=f1e98]: 第 1 章 迷雾
+        - generic [ref=f1e99]:
+          - generic [ref=f1e100]:
+            - generic [ref=f1e101]: 摘要
+            - generic [ref=f1e102]: 本章概要，最多 200 字。
+          - textbox [ref=f1e103]: 迷雾一章的推进：设定推进与人物线索在群岛间展开（虚构示例摘要 1）。
+        - generic [ref=f1e104]:
+          - generic [ref=f1e105]:
+            - generic [ref=f1e106]: 字数
+            - generic [ref=f1e107]: 0–200000 的整数。
+          - generic [ref=f1e108]:
+            - textbox [ref=f1e109]: "4704"
+            - button "−" [ref=f1e110]
+            - button "+" [ref=f1e111]
+        - generic [ref=f1e112]:
+          - generic [ref=f1e113]:
+            - generic [ref=f1e114]: 完成状态
+            - generic [ref=f1e115]: 草稿 / 修订中 / 已完成。
+          - generic [ref=f1e116]:
+            - button "草稿" [ref=f1e117]
+            - button "修订中" [ref=f1e118]
+            - button "已完成" [ref=f1e119]
+        - generic [ref=f1e120]:
+          - generic [ref=f1e121]:
+            - generic [ref=f1e122]: 备注
+            - generic [ref=f1e123]: 可选；修订意见或待查内容。
+          - textbox "备注" [ref=f1e124]
+        - generic [ref=f1e125]:
+          - generic [ref=f1e126]:
+            - generic [ref=f1e127]: 关键词
+            - generic [ref=f1e128]: 逗号分隔（模型补充：用于书稿检索）。
+          - textbox "关键词" [ref=f1e129]
+      - generic [ref=f1e130]:
+        - button "恢复默认" [ref=f1e131] [cursor=pointer]
+        - button "取消草稿" [ref=f1e132] [cursor=pointer]
+        - button "应用草稿" [ref=f1e133] [cursor=pointer]

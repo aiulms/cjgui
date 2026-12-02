@@ -40,6 +40,7 @@ python3 "$SKILL/scripts/lookup.py" --app "$APP" --query "工作会话保存" --q
 | Inspector、布局诊断、显示质量审查、正常应用验证 | [诊断与验证](references/diagnostics.md) |
 | 首次遇到可复用障碍、追加证据或修订归因 | [反馈记录与筛选（feedback.py）](references/feedback.md) |
 | 认领框架/应用问题、接手失活修复、提交或执行复核 | [本机修复闭环](references/feedback-workflow.md) |
+| 走一遍认领、attempt、提交、复核，或不确定何时用 check / amend-scope | [反馈闭环速查卡](references/feedback-quickcard.md) |
 
 指南中的 `FRAMEWORK` 始终指报告定位的**实际依赖**；`SDK` 是导出包根，
 不是技能的安装目录。缺失某份公开文档时记录缺口，必要时查看该版本对应公开声明；

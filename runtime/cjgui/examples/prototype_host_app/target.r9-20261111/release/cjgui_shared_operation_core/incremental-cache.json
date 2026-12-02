@@ -1,0 +1,14 @@
+{
+  "packageInformation": {
+    "cjgui_shared_operation_core": {
+      "rootPackageName": "cjgui_shared_operation_core",
+      "fileNameHash": "-8536596677942764196",
+      "timeStamp": 1794360646,
+      "isBuilt": true,
+      "exeName": "",
+      "hasSubPkgs": false
+    }
+  },
+  "jsonHash": "-88611563205649062",
+  "rootPackageName": "cjgui_shared_operation_core"
+}

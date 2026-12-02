@@ -1,0 +1,28 @@
+# 第 55 轮：新消费者工程无法构建（环境级阻塞，诊断记录）
+
+## 现象
+- `reading list v2`（原可构建，今天 12:11 出过 HAP）：`devecocli build` 在 hvigor **sync** 阶段报
+  `Schema validate failed … buildOption.cangjieOptions`（allowedValues 只含 resOptions/externalNativeOptions/…），
+  即 `@ohos/cangjie-build-support` 插件没有把 `cangjieOptions` 注入 schema。
+- 用当前 SDK 重新创建 `reading list v3` 并同步核心/渲染器后：**同样失败**。
+- **把可构建的 `load fixture app` 整树复制到新路径后也失败**（排除工程内容差异）。
+- `load fixture app` 原路径仍可构建，但日志显示 `[hvigor sync] Skipped (configurations unchanged)`——
+  它走的是**热缓存**，真正跑 sync 的工程都会失败。
+
+## 已排除
+根/模块 `build-profile.json5`、`hvigorfile.ts`（根+模块）、`hvigor/hvigor-config.json5`、`oh-package.json5`、
+`AppScope/app.json5`、`oh_modules/@ohos` 链接、`entry/src/main/cangjie/types`、`.idea`、`.hvigor` 内容：
+与可构建工程逐字节相同（`AppScope` 仅 bundleName 不同）。
+清理 `~/.hvigor/project_caches/*`、`~/.hvigor/caches/*`、项目 `build/`/`.cxx`/`.hvigor`、重启 hvigor daemon 后现象不变。
+
+## 线索
+插件位于 `~/Library/Application Support/Huawei/DevEcoStudio26.0/plugins/devecostudio-cangjie-plugin-mac-arm-26.0.0.821/lib/hvigor/cangjie-build-support`，
+其 `index.js` 依赖 `@ohos/hvigor`（由 hvigor 运行时提供）。手工以 `NODE_PATH` 运行 sync 又报
+`Invalid value of 'DEVECO_SDK_HOME'`，说明 **daemon 的环境变量决定插件能否加载**。
+
+## 结论与下一步（环境问题，不是本轮代码引入）
+新工程/需要真正 sync 的工程都拿不到 Cangjie 插件 schema；恢复手段需在环境侧：
+1) 关闭所有 hvigor daemon 与 DevEco Studio 后重新打开 IDE（让 IDE 用正确环境起 daemon）；
+2) 或重新安装/修复 DevEco 的 Cangjie 插件；
+3) 之后用 `tools/create-ohos-application.sh` 重建工程验证。
+**未完成**：书籍应用重建与其 HAP 刷新（仍 `128b7c5f…`）。

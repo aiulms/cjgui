@@ -1,0 +1,58 @@
+{
+  "id": "d22cd91e54f341c48ad78f54d99828d9",
+  "timestamp": "2026-11-10T10:03:35.083100+00:00",
+  "data": {
+    "goal": "让无高度声明的文本节点在鸿蒙上可见（框架级修复）。",
+    "expected": "cjguiComposableText 的最简用法在目标平台可见。",
+    "actual": "定位：同尺寸探针（fontSize+growX / fontSize）接受高度都是 0，加 minHeight 18 → 18；宿主直接调生产 measurer 得 w=52 h=15 lh=15，说明原生测量可用、布局从未调用它。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110k",
+      "core_manifest": "250082bce60ae146aecf07b057516e73b45e88a2c55cb540160c2f95732ec770"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "三个探针节点看接受高度 0/0/18",
+      "窗口 measureComposableText 返回 h=15（原生可用）"
+    ],
+    "attempts": [
+      "构建器默认最小高度 max(8,fontSize*1.3+4)（有效：955/957 由 0→20）",
+      "未改布局内部的 intrinsic 路径（仍待共享布局修）"
+    ],
+    "classification": "framework-defect",
+    "hypotheses": [
+      "共享布局对无高度声明文本直接给 0",
+      "平台测量本身没问题"
+    ],
+    "usability": [
+      "构建器默认值应保证最简用法可见；平台测量能力不应被布局浪费"
+    ],
+    "workaround": {
+      "state": "fixed-in-source",
+      "detail": "cjguiComposableText 在 fixedHeight/minHeight/idealHeight 全缺时注入最小高度；新增 cjguiComposableUiStyleWithMinHeight"
+    },
+    "evidence": [
+      {
+        "file": "58e1be71562948fca8e84e44043694fb.bin",
+        "original_name": "measurements.md",
+        "sha256": "acbeaef96874b05e37dd9948677ed84b7ca548a3ba93a28f62dc648db7f7e2e6",
+        "size": 1261
+      },
+      {
+        "file": "f2d76aa5f17b40899359d866a112485d.bin",
+        "original_name": "REPORT.md",
+        "sha256": "8cc00f2f9dd1e983f99341f122b8be59968de52f6ab51a48f705572060235150",
+        "size": 53804
+      }
+    ],
+    "links": [],
+    "source_fix": "mitigated",
+    "sdk_inclusion": "included:20261110k",
+    "consumer_verification": "夹具 955/957 由 0→20，956 显式 18 保持，截图可见",
+    "supersedes": null,
+    "triage": {
+      "decision": "framework_fix",
+      "reason": "构建器默认值修复最简用法；布局 intrinsic 仍待修"
+    }
+  },
+  "record_sha256": "ed68b0fcb5a4f630e5bf68b657005a8a6cc4dfd40036b60f99de2fac615e4ad2"
+}

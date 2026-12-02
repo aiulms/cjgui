@@ -11,16 +11,30 @@ documentId 的正文、版本、撤销历史与文件绑定只有一份；窗口
 pwsh -NoProfile -File <SDK>\tools\create_app.ps1 -Template workspace-workbench -Destination D:\work\my-workspace
 $env:CJGUI_MINGW_BIN = "D:\cjgui\tools\mingw64-15.2.0\mingw64\bin"
 pwsh -NoProfile -File <SDK>\tools\build_app.ps1 -AppRoot D:\work\my-workspace -WorkRoot D:\work\ascii-build-root
-# workspace.cfg：一行一份 A/B 文档（UTF-8，`LABEL|绝对路径`）
-$env:CJGUI_WORKSPACE_CONFIG = "D:\work\my-workspace\workspace.cfg"
-$env:CJGUI_WORKSPACE_SESSION = "D:\work\my-workspace\workspace.session"
-$env:CJGUI_DESCRIPTOR_FILE = "D:\work\my-workspace\descriptor.txt"
 pwsh -NoProfile -File <SDK>\tools\run_app.ps1 -AppRoot D:\work\my-workspace -WorkRoot D:\work\ascii-build-root -RunName ws-1
 ```
 
 `-WorkRoot` 必须是 ASCII 路径。应用与 SDK 目录可以包含空格或中文。启动后主窗与
 次窗各显示一份文档；`打开A/打开B/切到A/切到B/保存/关闭文档/关闭窗口/重开次窗`
 为手写入口；`运行时生成区域` 是公开可定向的结构。
+
+新建的项目开箱即可构建运行，自带：
+
+- `resources/workspace-beacon.png`：主窗任务区显示的图片（与框架
+  `resources/composable-beacon.png` 同一字节，SHA-256
+  `9844e79644ffd9e8c77f4fdae1ed3a142f2223bef757fb46970ecf3e809f3b21`）。
+- `workspace.cfg`：一行一份文档（UTF-8，`LABEL|路径`）。相对路径以该文件所在目录
+  为准（默认即应用根），绝对路径按原样使用；默认指向下面的两份示例文档。
+- `docs/a.txt`、`docs/b.txt`：示例文档。
+
+### 应用根与资源根
+
+`cjgui-app.json` 的 `workingDirectory: "resources"` 指定**资源根**：进程工作目录，
+相对图片路径在这里解析。`workspace.cfg`、`workspace.session` 与界面文档
+`workspace.session.ui.json` 属于**应用根**：包内 `tools/run_app.ps1` 把应用根作为
+`CJGUI_APP_ROOT` 传给应用。显式的 `CJGUI_WORKSPACE_CONFIG` / `CJGUI_WORKSPACE_SESSION`
+/ `CJGUI_WORKSPACE_UI_DOCUMENT` / `CJGUI_DESCRIPTOR_FILE` 仍然优先（给绝对路径）；
+不经包内入口、也没有 `CJGUI_APP_ROOT` 时，沿用按工作目录解析的旧行为。
 
 ## 窗口、区域与所有权
 

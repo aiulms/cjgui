@@ -1,0 +1,805 @@
+# CJGUI 鸿蒙移植 · 集中报告（2026-11-09 → 11-10，第 1–30 轮）
+
+施工文档：[2026-11-09-harmonyos-framework-port.md](../../docs/plans/2026-11-09-harmonyos-framework-port.md)
+分轮证据：[ROUND1](evidence/ROUND1.md) · [ROUND2](evidence/ROUND2.md) · [ROUND3](evidence/ROUND3.md) · [ROUND4_5](evidence/ROUND4_5.md) · [ROUND6](evidence/ROUND6.md) · [ROUND7](evidence/ROUND7.md) · [ROUND8](evidence/ROUND8.md) · [ROUND9](evidence/ROUND9.md) · [ROUND10](evidence/ROUND10.md) · [ROUND11](evidence/ROUND11.md) · [ROUND12](evidence/ROUND12.md) · [ROUND13](evidence/ROUND13.md) · [ROUND14](evidence/ROUND14.md) · [ROUND16](evidence/ROUND16.md) · [ROUND17](evidence/ROUND17.md) · [ROUND18](evidence/ROUND18.md) · [ROUND19](evidence/ROUND19.md) · [ROUND20](evidence/ROUND20.md) · [ROUND21](evidence/ROUND21.md) · [ROUND22](evidence/ROUND22.md) · [ROUND23](evidence/ROUND23.md) · [ROUND24](evidence/ROUND24.md) · [ROUND25](evidence/ROUND25.md) · [ROUND26](evidence/ROUND26.md) · [ROUND27](evidence/ROUND27.md) · [ROUND28](evidence/ROUND28.md) · [ROUND29](evidence/ROUND29.md)
+（第 15 轮结论并入 ROUND14 §5；第 30 轮为交付件重装验证，记入本报告 §1.1 与 §7）
+
+## 0. 结论摘要
+
+- **部分候选成立，施工尚未完成**：现有 SDK（63MB / 2211 清单项）和两个模拟器演示 HAP 的身份已复核；
+  既有仓库外含空格路径的建项、构建、安装、运行证据保留。SDK 建项器存在目录越界删除风险，
+  使用说明与新应用技能触发入口也待修，当前不能按可对外分发的 SDK 收口。指导复核及接续见 [§8](#guidance-review-20261110)。
+- **框架能力**：同一份仓颉共同核心在鸿蒙上跑通自绘组件/布局/输入/生命周期/保存重开；
+  公共连接、运行时生成与组合、界面文档会话在设备上实测通过；无障碍节点投影建立、名称与角色到达平台层。
+- **性能保留为局部观测**：原静置样本按脚本假定的 100 ticks/s 换算为 **0.67%/单核**；滚动日志间隔
+  p50/p95 为 **17/18ms**，p99/max 为 **526/543ms**，尚未区分手势间等待与活动期停顿。
+  点击仅 45 样本，计时从应用处理入口开始，不是输入入队时间；完整组合负载及原性能门尚未通过。
+- **主要剩余**：IME 外改后不重聚焦续写失败、组合内联预览未通过、主题/密度/字体比例与禁用视觉未接齐、
+  部分 A 类控件缺正常消费证据、纯手写公开发现与端口失败诊断、组合负载/资源计数、真实读屏、真机签名与性能。
+  图片 4/4 与 Surface 探针已有后续修复证据；`llc` 崩溃仍未解决，不能混写为所有项目的统计失败率。
+
+## 1. 交付路径与复现命令
+
+```sh
+# SDK（含核心、平台桥、模板、工具、技能、公开客户端）
+work/harmonyos-port-20261109/sdk/cjgui-ohos-sdk-20261110e-final
+
+# 建项（仓库外、路径含空格已实测）
+bash "<SDK>/tools/create-ohos-application.sh" "/Users/…/my app" \
+     --bundle com.example.mine --app-name 我的应用 \
+     [--business <业务源码目录> --business-package <包名> --business-dir app_application]
+
+# 构建 + 安装 + 启动断言（普通入口，非验收专用路线）
+bash "<SDK>/tools/build-and-run.sh" "<APP_DIR>" --core-profile main
+bash "<SDK>/tools/build-and-run.sh" "<APP_DIR>" --core-profile main --build-only
+
+# 只读诊断（同版技能）
+python3 "<SDK>/runtime/cjgui/skills/cjgui-app-dev/scripts/identify.py" --app "<APP_DIR>/entry"
+
+# 演示 HAP（模拟器未签名包）
+work/harmonyos-port-20261109/delivery/cjgui-settings-counter-unsigned.hap
+work/harmonyos-port-20261109/delivery/cjgui-reading-list-unsigned.hap
+```
+
+以上为已有入口说明，尖括号须替换为实际路径。建项器须先完成 §8 的路径约束修复再作为分发入口使用；本次复核未执行危险参数。
+
+### 1.1 交付件安装验证（第 30 轮，从 delivery 目录重装）
+
+| 交付件 | 结果 |
+| --- | --- |
+| `cjgui-reading-list-unsigned.hap`（`08a019cb…`，38.0MB） | `hdc install -r` 成功；启动 `host started; pumping turns` + `present frame ok (nodes=23)` |
+| `cjgui-settings-counter-unsigned.hap`（`f2c0453e…`，39.0MB） | `hdc install -r` 成功；启动 `host started` + `present frame ok (nodes=133/134)` |
+| SDK `cjgui-ohos-sdk-20261110e-final` | `shasum -c MANIFEST.sha256` 通过（2211 项）；`identify.py` 报 `export_sdk/reported/ohos-main` 且内容哈希一致 |
+
+## 2. 身份
+
+| 项 | 值 |
+| --- | --- |
+| 共同源 | `runtime/cjgui/src` 600 `.cj` + `shared_operation_core` 35 `.cj`，冻结时工作树见 `main_core/SOURCE_REVISION.txt`（git `2258623f…`） |
+| 冻结核心清单 | `6731d77fdaf237176b2be861674cbea11162da9990a60c16c7ee329bd8ee7f71`（639 项，`shasum -c` 通过） |
+| 当前 SDK | `cjgui-ohos-sdk-20261110e-final`；`MANIFEST.sha256` 自身 SHA-256 为 `779369ab591bda7920d8d410ef85a7452f17404169190cc279f4781d6802647f`，2211 项逐文件复核通过 |
+| 主消费者 HAP | `f2c0453ee33456da986c8abbcb590f4961b361b1832b14a341c41e7c4318a2d0`（39,001,787 字节，bundle `com.example.cjguiapp`） |
+| 包外消费者 HAP | `08a019cbdc568c4eb937a906f4c1187a54a60d2b6ddbbfbea9eabbbaa8327c5b`（38,022,836 字节，bundle `com.example.cjgui_reading`；原构建使用 d-final） |
+| 工具链 | HarmonyOS 仓颉 `harmonyos-cangjie-26.0.0.105`；DevEco Studio + `devecocli`；OpenHarmony native SDK `default` |
+| 目标 | `aarch64-linux-ohos`，`targetSdkVersion 26.0.0` / `compatibleSdkVersion 6.1.1(24)` |
+| 设备 | 模拟器 `127.0.0.1:5555`，`Pura 90`，系统 `6.1.0.117`，密度 3.5，视口 377×749vp，60Hz |
+
+## 3. 实际解决的框架/平台问题
+
+1. **同源重冻与旧 llc 阻塞**：新增 `freeze_main_core.sh`（`--check`/写入）从当前共同源重冻 639 项；
+   当前源冷编可出 HAP（`m1_core_source`）。**但 llc 偶发崩溃未消失**（第 6 轮同一核心冷编 2/2 exit 139，
+   第 1/4/5 轮同类冷编成功），按目标工具链实际编译判定，不宣布修复。
+2. **脚本 locale 脆弱展开**：4 个脚本 14 处 `$VAR（` 在 `LANG=C.UTF-8` 的 bash 3.2 崩溃 → `${VAR}`。
+3. **ABI 镜像门与 snapshot 交付副本落后**（ABI 6 的 9 个 append-only 字段）→ 补齐后 8/8 绿。
+4. **重复裁剪占满 4 层容量**：与上一层几何/圆角完全相同的裁剪不再压栈；真实溢出仍被拒。
+5. **消费者竖屏整页不可滚 + 生成区 1.09:1 不可读**：页面级滚动 + 浅色生成画布（约 14:1）。
+6. **无障碍层双重触发**（一次点击同时进画布与覆盖层）→ `HitTestMode.None`；AX 名称/值重复回填修复。
+7. **宿主与业务解耦**：`ohos_app.cj` 只调 `cjguiOhosConsumer*` 接缝，生成区可选（纯手写应用合法）。
+8. **图片路径白名单只认发布目录**：本镜像发布 `/data/storage/el2/base/haps/entry/files`，
+   应用惯用的 `/data/storage/el2/base/files` 被一律拒绝 → 两种拼写都接受（规则不放松）。
+9. **图片资产永久缺失导致无限重解码与连续重绘**：渲染器原按"失败即重排"重试，探针页缺资产时
+   数分钟 6905 次解码、持续 20–30fps 重绘、10.9% 单核；加 `kImageMaxAttempts=3` 终态失败后为
+   3 次解码、1 帧、0.9% 单核（ROUND19）。
+10. **hvigor**：拒绝非 ASCII 项目路径（空格可用，已写进验收路径）；守护进程 cwd 失效时 `uv_cwd`
+   被误报为产品失败 → 现打 `ENV-BLOCK`。
+11. **SDK 分发**：导出器 + 模板 + 建项器 + 消费方业务自持声明（同步不覆盖业务源码）+ 闭包按包名推导；
+    同步写 `source-manifest.json` 使 `identify.py` 从 unknown 变 `export_sdk/reported`（600 文件哈希）。
+
+## 4. A/B 能力与验收结果
+
+| A 类项 | 结果 |
+| --- | --- |
+| 组件与布局（row/column、尺寸、padding/gap、滚动裁剪、文本换行） | 已用；竖屏整页可达（页面滚动）；裁剪夹具与真实输入验证 |
+| 普通控件（文本/数字/布尔/按钮/图片） | 文本/布尔/按钮已有 owner 回读；图片修复见下一行。原 A 类范围中的滑块、可搜索选择器、树/网格、多选等须逐项引用实际消费证据；未提供的不能从基础控件通过推定 |
+| 集合与导航（1000 行虚拟集合、表头/选择） | 1000 行视口物化有证据；滚动计时边界见 §8。表格/集合旧候选结果只保留原版本范围；1000 行 + 20 字段 + 4 图片的组合门未过 |
+| 绘制与资源 | 文字/裁剪/变换/层级已用；图片 4/4 按 key/version 绘制、fit/fill 区分、替换后旧位图转 idle 待回收（需求驱动，非定时）、缺资产终态（ROUND12/13/16/19/21） |
+| 主题与反馈 | 系统主题/密度/字体比例**未接平台事实**；禁用态只有 owner 拦截、无视觉降级 |
+| 输入与编辑 | 执行记录已有真实触摸、软键盘、中文提交、emoji/混排、非空选择替换、取消组合与切焦点拒绝链。ROUND26 报告外改后不重聚焦续写丢失、重聚焦可继续；属于已报告失败，不能用 workaround 判绿。`action=end` 的具体产生原因及共同核心是否需改仍待原始链路定位；内联预览尚未通过，不能仅因业务 API 未暴露预览串就断言缺新公共 API |
+| 生命周期 | 正常关闭链、保存重开通过；**Surface 卸载→重建已验**（独立探针应用：gen=1 退役→`host kept`→gen=2 重建→续帧，ROUND18）；10 轮周期见 ROUND11 |
+| 人与 AI 共同操作 | 公开连接 + 能力发现 + 生成/续改 + 拒绝语义 + 组合双实例/子定义热改/多定义事务 + 文档重开，全部设备实测 |
+| 基本无障碍 | AX 节点/名称/角色/bounds 到达平台层（85 节点日志）；系统读屏包已安装且显示 enabled，实际朗读与读屏动作未验。已有脚本启用尝试失败，不代表所有正常系统设置入口不可用 |
+| B 类（macOS 专有） | 未提供，保持平台差异，未宣称 supported |
+
+## 5. 失败与未验边界（如实保留）
+
+- 图片第 4 张空白：**已修**（ROUND12）。真因是渲染器只"暂存时请求一次解码"，
+  被容量/时机推迟后不再重试，且绘制路径缺位图时只画占位、不请求 → 自锁。修复：有界 deferred
+  队列 + 每次预留释放补排 + 入队唤醒解码线程 + 绘制缺位图补请求。实测 4/4 图片绘制
+  （`evidence/imgprobe/images_4of4.png`）。
+  过程教训：前几轮用 SDK 入口构建，读的是 **SDK 内的框架快照**，修复未生效；已把该点写进 SDK README。
+- 变高列表源 `indexForKey` 恒返回 -1 会抛异常被宽 catch 吞成 `prepared_candidate_exception`
+  （应用侧可规避；框架应具名拒绝并带出异常信息）。
+- 点击诊断（ROUND20，45 样本）：**应用处理函数执行耗时** p50/p95 为 335/698µs；
+  **处理结束日志→后续首条 accepted commit 日志差**为 2/8ms。原采集没有绑定 PID/事件/帧，
+  也没有输入入队时间，不能据此宣称入队→owner/提交达标或“12 倍余量”；原要求至少 100 个有效样本尚未满足。
+- 资源计数未取到；RSS 漂移未归因。10 轮前后台周期已测（ROUND11）：RSS 215.8→223.1MB、线程 39→39，
+  另有静置 +3MB/40s，但缺等时对照、逐周期趋势与资源计数，尚不能判定周期无额外增长。Surface 卸载/重建已在独立探针应用上验证
+  （ROUND18）；探针页把按钮放在自绘区之上时出现持续重绘（10.9%/单核 vs 交付应用 0.6%），
+  归因于该页布局，列为待查，不作为交付应用结论。
+- 纯手写消费者的能力/字段/快照**发现**不可用（无生成提供者即无 `GET_GENERATED_UI`），但**动作调用**已实测
+  (`ADVANCE` APPLIED + 画面同步，ROUND29)；生成侧发现走设置示例（已验证）。
+- 同设备两个 CJGUI 应用争用 7856 时，后启动者静默无外部通道（建议改成具名状态）。
+- 系统读屏真实朗读与 AX 动作未验。**IME 组合内联预览尚未通过**；ROUND22 的“须新增业务公共 API”判断
+  未被源码支持：当前 OHOS 已有 `previewActive/markedActive`、`composedBuffer` 与 Native/Frozen/Reject 文字源选择。
+  先定位现有投影的接通条件，保留组合态归平台编辑会话的边界。取消/切焦点已有后续记录；外改后续写已有失败报告。
+- 系统主题/密度/字体比例、禁用视觉与未覆盖的 A 类控件仍须补齐或取得同版证据，不能从收口列表省略。
+- **真机**：未使用；签名包、真实 IME/读屏、物理性能均未验（模拟器未签名包 ≠ 真机包）。
+- `llc` 偶发崩溃（见 §3.1）。
+
+## 6. 技能（cjgui-app-dev）反馈状态
+
+- `identify.py` 对代码同步后的消费方目录可报 `export_sdk/reported` 并逐文件校验；
+  仍保留 `mixed cjgui_shared_operation_core source paths` 告警（工具既有局限），未改工具方法。
+- 本轮新增两条可复用障碍（已写入证据，未改技能通用方法）：
+  1) hvigor 项目路径字符集限制（含中文即失败，空格可用）；
+  2) 普通变高列表源的行必须给唯一 `nodeId`，`-1` 会触发 `duplicate_node_id`。
+
+上述两条为原执行记录，尚未在本报告给出结构化 issue/event ID。指导复核另通过同版技能建立两项观察，
+保全实际脚本与导出说明原件，处理入口为 §8；源码修复、进入 SDK、新消费者验证均尚未完成：
+
+| 观察 | issue / event |
+| --- | --- |
+| 建项业务目录越界 | `269d65e533ed4805864b0a3ea60904a7` / `727522cdf72f4515ad27e5c91fe600da`（补精确反例；初始事件保留） |
+| SDK 说明损坏与技能触发缺失 | `b700ba18304d490a89051e3808f127a8` / `026971373d094ff182b97b250c6ac897` |
+
+记录根目录：`evidence/feedback/`；2026-11-10 本次 `list/show` 核对 2 个 issue、3 个事件及复制原件完整性通过。
+后续修复在原 issue 追加同版证据，不覆盖初始观察。
+
+## 6.5 历史候选的端到端冷建项（第 17 轮）
+
+用 `cjgui-ohos-sdk-20261110-final` 在仓库外新建 `fresh sdk app`（`com.example.cjgui_fresh`），
+冷编译（核心全量）→ 安装 → 启动断言 5/5，HAP `70ab1ff5443b0b6f…`，源码清单 1111 项，
+画面 `evidence/fresh_app.png`。该候选的独立建项与运行成立。指导复核原构建清单：600 个框架源与 35 个共同操作源
+仍与 e-final 一致；15 个 C++/头文件中 14 个一致，`ohos_renderer.cpp` 后续改变。因此复用共同核心冷编证据，
+平台差异须结合最终候选构建记录，不把这一轮称为 e-final 全量冷建项。
+成功与失败发生在不同消费者/构建条件；可确认 llc 崩溃尚未解决，不能推导受控重复实验的 50% 失败率。
+
+## 6.9 收口结论（第 30 轮）
+
+- **部分候选成立**：两份演示 HAP 的重装启动记录与 SDK 身份可保留；这不等于 P0–P5 已执行完成，
+  也不等于当前 SDK 建项入口可安全分发。对外引用以本报告修订后的范围为准。
+- **已报告失败/待修**：IME 外改后续写、组合负载启动、SDK 目录约束与说明/技能接入；
+  **尚未接齐或未有充分证据**：主题/反馈、部分 A 类控件、组合预览、纯手写发现、性能与资源门；
+  **环境或未执行**：实际读屏、真机签名和物理性能；**工具链未解决**：llc 崩溃。
+- **验收不降级**：较轻消费者的局部结果不能替代 1000 行 + 20 字段 + 4 图片组合负载；可把等价完整负载放入正常消费者。
+  根因假设、源码存在、执行者报告、原始运行证据和本次只读复核分别标明，不统一改名为“未验”。
+
+## 7. 空间账
+
+| 项 | 量 |
+| --- | --- |
+| 本线工作目录 `work/harmonyos-port-20261109` | 复核后实际分配 609,800,192 字节，约 581.6MiB；本次净增 77,824 字节，其中反馈与原件 69,632 字节，未新增构建产物 |
+| 仓库外消费者工程 | `reading list v2` 227,176,448 字节、`lifecycle probe app` 214,175,744 字节；三目录合计约 0.979GiB，不含复用 lab 中已有产物。原执行记录：`fresh sdk app` 已归档 HAP 后退役，`perf load app` 已退役（夹具源留在 work） |
+| SDK 代次 | 只保留最终一代（h1/h2/h3 中间导出已退役） |
+| 构建目录 | 复用 `labs/ohos_cjgui_app` 与 `~/Desktop/cjgui sdk consumer/reading list v2`（无第二套整树） |
+| 宿主可用空间 | 指导复核时约 224GiB；本次未构建、复制整包或清理产物，释放 0 字节 |
+| 未清理 | 包外消费者工程的 `entry/build` 中间产物（可再现，未删以免破坏当前设备实例的可重建性） |
+
+无 stage/commit/push；未删除用户或其他任务产物。原执行者报告工作树 123 项，属于当时统计，
+不能当本次落库范围。`runtime/cjgui/examples/prototype_host_app/src` 属**并行任务在途**，继续保护；
+本线改动集中在 `platforms/ohos/{scripts,host_main,main_core,arkts,templates}`、
+`runtime/cjgui/src/composable_ui.cj`（含新增 `composable_ui_clip_dedup_test.cj`）、examples 与工作目录证据。
+
+<a id="guidance-review-20261110"></a>
+## 8. 指导复核与限域接续（2026-11-10）
+
+本次读取源码、构建清单、原始采样与代表画面，重算哈希/统计；没有重新构建、操作设备或执行框架实现。
+原 ROUND 文档与已封装 SDK 保持不变，下面修订的是验收判断与下一轮施工范围。
+本次文档差异、文档本地链接及 ACTIVE 的新链接检查通过，`git diff --check` 通过；
+复核前已记录的源码哈希无变化。其他线程同时改动的原型工作流文档和 E 状态保持原样，本次仅修改 H 相关文档与反馈记录。
+
+### 8.1 可保留的交付证据
+
+- 当前 SDK 2211 项均匹配清单，两个 delivery HAP 的完整哈希/字节数与 §2 一致。
+- `evidence/sdk-consumer/run/sdk_d_final/source_manifest_sdk_d_final.txt` 与
+  `evidence/lab/run/lab_final/source_manifest_lab_final.txt` 中，两消费者各自 600 个框架源、35 个共同操作源、
+  15 个平台 C++/头文件的记录哈希均与 e-final 对应源一致。它们支持源码衔接，不代表两个 HAP 的二进制完全相同。
+- 图片缺失的有界重试、缺资产终态、Surface 探针及正常消费者的共同操作链按原件范围保留；
+  无新改动或疑点时不重开已绿旧矩阵。
+
+### 8.2 阻止当前收口的具体问题
+
+1. **P1，建项器可越界删除。** `create_ohos_application.sh:39` 接受任意 `--business-dir`，
+   第 99 行将其拼入递归删除。纯路径计算表明 `../../SIBLING` 可指向项目外的相邻目录，且无需 `--force`。
+   这是源码可确认的风险，本次没有实际删除复现。首先限制合法单段目录名，并在任何改动前核实际路径、
+   符号链接与输出归属；错误输入必须在接触目标/邻居文件前拒绝。
+2. **P1，性能结论不匹配采集。** `tools/perf_probe.py` 读取全设备日志、未过滤目标 PID，
+   点击取应用处理结束后第一条 commit，没有事件/owner/帧配对；`reading_controller.cj` 的计时起点在
+   `applyUiEvent` 内。5 份 tap JSON 合计 45 样本，335/698µs 与 2/8ms 数值可复算，含义须按 §5 限定。
+   `evidence/perf/sample3/perf_report.json` 有 631 间隔，p99 526ms、max 543ms、16 个超过 33.4ms；
+   脚本分段 fling 和等待可能形成长间隔，不能直接认定全是掉帧，也不能只报 p95 宣称接近满帧。
+3. **P2，分发说明与技能接入未闭合。** `export_ohos_sdk.sh:86` 的未引用 heredoc 将新增文案中的反引号
+   当命令替换，实际 SDK README 的 import、capabilities/fields/snapshot 等代码名已缺失。
+   新项目只有 `CJGUI-APP.md`，没有被宿主读取的 `cjgui-app-dev` 触发规则；包内有技能不等于自动接入。
+4. **P1，遗漏 A 类门并提前裁定 IME 根因。** 主题/密度/字体比例、禁用视觉及若干组件消费证据仍缺；
+   ROUND26 的不重聚焦续写失败须修。已查到的原始日志没有该次完整拒绝→结束→丢提交链，分轮摘要不能替代它。
+   `ohos_renderer.cpp` 已有 `pushPendingEndLocked` 及 Native/Frozen/Reject 文字源分支、`composedBuffer`；
+   `action=end` 在原生层构造。仅凭出现该动作，不能认定由共同仓颉核心发出，也不能提前要求新增公共预览 API。
+
+### 8.3 下一轮完整施工包
+
+本段给用户交给原执行 AI 的接续范围；指导本次不启动开发。继续原施工文档，不重跑 P0–P5 已有绿线，不设轮数目标。
+**必须加载实际依赖的 `cjgui-app-dev`**；纯框架按 AGENTS，消费者/模板/导出说明与反馈按技能，SDK 原包保持只读。
+
+1. **先修分发入口。** 建项目录约束用隔离目录里的邻居哨兵、越界/绝对路径/符号链接输入与正常含空格建项作反例；
+   不在用户目录触发危险删除。修文案生成并核实际导出文字，复用技能激活入口写入新项目真实宿主规则，保留原有规则。
+   同一候选导出一次并更新清单；文档/建项脚本改动本身不要求重编无关 native/HAP。
+2. **修系统编辑连续性与可见组合态。** 一条最小反例同时记录目标 node/owner/binding/version、projection/frame、
+   editContext/focus/mount、转移拒绝条件和 end 的生产原因。沿已有编辑会话、文字源选择及预览投影定位，
+   对仍存在且可编辑的同一字段完成外改后的协调；删除、只读、失焦、关闭应终止，旧回调应拒绝，均不得串写。
+   不以重聚焦绕过；不在业务层复制编辑状态机。确须改共同契约时在共同归属实现，核 macOS 受影响路径，
+   不整树同步并行改动。验收同字段外改后无重聚焦续写、可见组合/取消、选择替换、切换/删除拒绝与 owner 读回。
+3. **补齐普通消费缺口。** 平台主题/密度/字体比例接既有共同主题与布局，补 disabled/read-only 可见反馈；
+   对原 A 类尚缺证据的控件用现有消费者补正常操作，已有同版证据直接引用。纯手写消费者的公共能力/字段/快照发现
+   先复用共同 provider/transport 入口，不强迫创建假生成区；端口占用应给出可诊断结果。功能通过后按技能只读审查完整画面。
+4. **只做一次有解释力的合流验收。** 修复或用正常消费者承载同语义的 1000 行 + 20 编辑字段 + 4 图片完整负载，
+   先确认真实状态与画面，再采至少 100 个有效操作。绑定设备/PID/会话/事件/owner版本/提交帧，用单调时间分别量
+   入队→owner、入队→软件提交；无法观测屏幕呈现就明示边界。保全慢样本、拒绝与超时，不能取任意后续 commit 配对。
+   滚动按预先定义的连续活动窗口统计并保留完整原序列；核实际计时频率，再做 60s 静置与 10 次生命周期/资源观测。
+   本轮最终变更汇合后才构建/采样；不为每个小修复重复整包。
+5. **处理环境边界并集中交付。** 系统设置中的正常读屏入口可用时做一次有界尝试，记录实际朗读/动作；
+   仍无法操作则保留具体阻塞，不把某脚本不可用扩大为所有入口不可用。无真机时明确保留签名与物理门。
+   llc 下次必要冷建时核完整输入，失败保全配置/产物与退出码；无新证据不随机重复构建刷通过。
+
+沿 [AGENTS 容量规则](../../AGENTS.md#artifact-space-budget) 复用目录，峰后至少 20GiB、新增保留默认不超过 10GiB；
+保留本候选及必要 RED 原件，新候选核验后才退役本线冗余副本。新增反馈在原 issue 追加源码/SDK/消费三层状态。
+结尾更新本报告与 ACTIVE 的一段 H 摘要，报实际完成、未过门、完整身份及空间账；不得 stage/commit/push、
+自动启动其他模型或改动 E/W/Linux 状态。只在有证据的重大契约/资源风险或具体外部阻塞时集中升级。
+
+## 9. 接续实施（2026-11-10，第 31 轮起）
+
+按 §8.3 顺序推进，逐项记录"已修/未修完/未验"。分轮证据见 `evidence/ROUND31.md` 起。
+
+### 9.1 第 31 轮
+
+- **已修（P1）建项器越界删除**：`--business-dir` 只接受单段目录名；`TARGET` 规范成物理绝对路径；
+  `entry/` 或目标目录为符号链接时拒绝。隔离目录反例：`../../NEIGH`、绝对路径、`..` 全部在
+  创建任何文件前拒绝且邻居哨兵完好；正常含空格路径建项成功。
+- **已修（P2）导出说明缺字**：README heredoc 改为引用式 + 占位符替换（`@TAG@` 等），
+  重新导出的 `README.md` 已含 `libcjgui_app.so`、`capabilities()/fields()/snapshot()` 等代码名。
+- **已修（P2）新项目技能触发**：建项器调用包内 `activate.py` 写入 `<app>/AGENTS.md` 的有界规则块，
+  实测生成成功且链接指向所选技能源。
+- **未修完（P1）IME 外部更新后续写**：把失败链追到**挂载准入契约**（`refused:payload` →
+  `reserveProxy` 因 `gen=0` 且转移未登记而拒绝）。三种页面/原生兜底全部实测无效并已回退；
+  修复需在原生 `CjguiOhosFocusAuthority` 的 reserve/register 语义与页面准入调用之间统一，
+  并核 macOS 路径；本轮不猜改。原始日志与三项无效尝试保留在 `ROUND31.md` §4。
+- 本轮 SDK：`cjgui-ohos-sdk-20261110f-final`（2211 项，清单校验通过），旧 e-final 退役。
+- 本轮新增诊断日志（`edit-transfer emit`、`edit-end push site=`、页面 `refused:<reason>` 与
+  `transfer-refuse detail`）为有界输出，暂留以便下一轮继续；行为改动已全部回退。
+
+### 9.2 第 32 轮
+
+- **已修（P2）端口占用可诊断**：`transport` 的 `listen()` 在绑定/接受失败时打 **Error** 级
+  `listen failed port=… identity=… reason=…`；模板与 lab 宿主都捕获 `OhosTransportBridge.start()`
+  的返回值，`false` 时打 Warn 说明外部通道不会建立。设备现场（设置示例占住 7856、书籍清单后启动）
+  抓到 `listen failed port=7856 … reason=Failed to bind 98: Address in use.`。
+- 记录 lab 宿主与模板宿主的代际差异（直连 settings 域 vs `cjguiOhosConsumer*` 接缝），
+  一次误覆盖已还原、仅保留 5 行改动，避免后续按模板整文件覆盖 lab 宿主。
+
+### 9.3 第 33 轮
+
+- **已修（P1）冻结校验自证一致**：`freeze_main_core.sh` 的清单改为从共同源计算；旧实现拿镜像和自己比，
+  永远通过。修复后暴露真实漂移（`composable_ui.cj`/`composable_ui_window.cj`/`runtime_renderer_session.cj`），
+  重新冻结为 **640 项 / `c582bcfa…`**。
+- **已修（P1）重新冻结后的 ABI 缺符号**：共同源含 macOS-only 的用户协助桥，鸿蒙渲染器缺
+  `choose_directory`/`copy_to_pasteboard` → `libcjgui.so` 重定位失败、应用起不来。补两个**具名拒绝**实现后
+  `llvm-nm` 无差集、启动断言 5/5 恢复。
+- **已修（P2）disabled 可见反馈**：未声明 disabled paint 的组件按默认压暗（alpha×0.45、去阴影/渐变）；
+  设备实测禁用计数后 **215,099 像素**变化，按钮明显变淡而可编辑字段保持原亮度。
+- **已修（P2）read-only 可见反馈**：新增 `READ_ONLY` 交互态（文字 ×0.78、无焦点/按下高亮、不进输入通道）；
+  示例让 `别名` 在禁用时只读，设备实测文字暗一档且点击不出键盘。
+
+### 9.4 第 34 轮
+
+- **已做**：手写滚动区新增多行文本编辑器（`cjguiComposableMultilineTextInput`，绑定既有
+  `scrollNote`/`EDIT_SCROLL_NOTE`）+ 显式导航按钮「定位多行备注」。设备验证：导航可 reveal、
+  多行框获焦并弹出键盘、出现 caret（`evidence/multiline_reveal.png`）。字符提交到 owner 未验。
+- **核实**：应用发布的生成目录只有 10 种 kind、3 个字段、3 个动作；数字输入/选择/滑块/标签页/
+  树/网格/表单错误等共同核心已实现的家族**没有消费者或目录证据**，清单与缺口见 `ROUND34.md` §2。
+
+### 9.5 第 35 轮
+
+- **已做**：用 SDK 建项 + 已验证业务范式重建**负载消费者**（仓库外含空格路径，bundle
+  `com.example.cjgui_load`）：20 字段 + `BUMP`/`EDIT_FIELD` 动作 + 4 图片行 + 1000 行虚拟集合 +
+  20 个输入。冷编 ≈9 分钟，启动断言 **5/5**，首屏 4 图全绘、1000 行可见、真实点击
+  `apply seq=1 us=89 version=2` → `accepted commit v=4`。HAP 归档
+  `delivery/cjgui-load-fixture-unsigned.hap`（`f834fcda…`）。
+- 旧夹具（`perf-fixture`/`perf-min`）不再作为负载验收载体，仅留作差异定位。
+- **下一步**：补"输入入队时刻"的框架侧日志后执行 ≥100 次真实操作，按 hilog 单调时间统计
+  入队→owner、入队→软件提交两段，保留慢样本/拒绝/超时。
+
+### 9.6 第 36 轮：完整负载测量
+
+- **100 次真实点击**（计数按钮，同一候选）：投递/apply/commit 各 100，accepted 100、rejected 0，
+  owner 版本 v4→v103（1:1）。**投递→owner p50 10ms / p95 16ms / max 18ms**；
+  **投递→软件提交 p50 12ms / p95 19ms / max 20ms**；应用侧处理 p50 9µs / p95 11µs；
+  慢样本（>50ms）0、超时 0。
+- **1000 行滚动**：667 个间隔按"连续活动窗口"过滤后 12 段 656 个间隔，
+  p50 17.0ms / p95 18.0ms / p99 18.0ms / max 21.0ms，**活动期间 0 帧 >33ms**；
+  未过滤时的 11 个 ~740ms 长间隔是 fling 之间的空闲（脚本分段所致，已在报告中区分）。
+- **资源**：静置 60s CPU 0.55%/单核、RSS −4.0MB、线程 39→39；10 次前后台 RSS +3.6MB、线程稳定、同 PID。
+- 原始数据：`evidence/load-measure/`（点击原始日志、滚动全序列、三个测量脚本）。
+- 边界：软件投递/提交口径，不含物理呈现；模拟器 60Hz，无真机。
+
+### 9.7 第 37 轮
+
+- **IME 续写**：脚本化复现出**两种可区分的拒绝模式**——A（代理已被 end 卸下，`refused:payload`，
+  随后普通 focus 挂载被拒 `admission_or_superseded`）与 B（代理仍挂载，`refused:authority`）。
+  本轮尝试"end 时清陈旧转移/挂载"只把 A 变成 B（不是修复），**已回退**，核心重新冻结为
+  `c582bcfa…`（`--check` 通过）。**判断**：根因是"编辑中 owner 外部更新"时原生与页面对
+  上下文/挂载顺序无一致裁决；可选方向（保持上下文只 rebase 缓冲，或原子化转移握手）都改公共契约，
+  需同步核 macOS，按 AGENTS 不在无设计时猜改。
+- **只读显示质量审查**：负载夹具首屏标题 17.09:1、状态 13.22:1、列表 13.22:1、按钮 17.51:1、
+  字段 16.82:1，只读值 7.80:1；标题无右截断；禁用仅按钮变淡、可编辑字段对比度不变。未发现新的显示缺陷。
+- 诊断日志（`edit-transfer emit` / `edit-end push site=` / 页面 `refused:<reason>`）保留供下轮继续。
+
+### 9.8 第 38 轮
+
+- **新反例（更严）**：聚焦字段 → 客户端外部写入 → **不重新聚焦**直接输入 —— 仍不提交
+  （`纯外改A` v96 原地不动），且本轮诊断里**没有** transfer/rebase 记录：缺陷发生在提交闸门，
+  不是只在"外改与点选交错"时出现。
+- **尝试**：在镜像窗口变化分支加"就地 rebase（同上下文 + AutomaticRebase 票据）"，
+  实测**没有命中该路径**（无 `editing rebase` 日志），已回退并重新冻结（`c582bcfa…`，`--check` 通过）。
+- **下一步**：先在提交入口加有界诊断（stale context / 绑定 / 值 / 版本哪一条拒绝），再改契约。
+
+### 9.9 第 39 轮
+
+- **更正 §9.8 的表述**：外改后续写失败的现场是**输入派发阶段的具名拒绝**（接口显示
+  「输入未应用：事件 37 的原控件已刷新（节点 895）· v97」），不是"提交闸门丢弃"；
+  本轮日志中 `editorCommitPlainChangeLocked` 从未被调用。
+- **机制**：外部写入 → 场景重建（字段 incarnation 变化）→ 代理仍绑旧身份 → 后续输入被具名拒绝
+  → 需重新聚焦（重建代理）才能续写。
+- **修复方向收敛**：外改后为同一字段**重建代理但保持焦点与上下文**（同一 `editingContextId`，
+  新 incarnation，缓冲 rebase），不产生结构转移；下一轮实现并用两个既有脚本验收。
+
+### 9.10 第 40 轮：IME 续写缺陷修复
+
+- **根因**：页面桥把 `target.nodeId`（十进制字符串）直接传给按 int64 解析的原生授权入口 →
+  原生读到 **0**，与 `editingNodeId=24` 比较失败 → 结构转移被拒 → 外改后输入通道失效。
+- **修复**：桥内 `Number(target.nodeId)`（模板页 + lab 页），并注释原因。
+- **设备实测**：外改 `'修复后外改' v103` → 不重新聚焦直接输入 → `'修复后外改Z' v104`，
+  日志 `verdict=accepted ctx=3` + `proxy mounted ctx=3`。**纯场景通过**。
+- **剩余**：交错场景（多次切换焦点后）仍有 `refused:payload`；可见组合态仍是能力缺口。
+- 新 SDK `20261110g-final`；交付 HAP 刷新为 `128b7c5f…`（书籍）/`2570ce0c…`（设置）。
+
+### 9.11 第 41 轮：系统外观（深色模式 / 系统文字缩放）
+
+**能力（新增公开 API）**
+- `cjguiComposableUiStyleWithTextScale(style, ratio)` 与 `CjguiComposableUiTheme.withTextScale(ratio)`：
+  系统文字缩放的**唯一**换算点——字号、行高、padding、gap、固定/最小/最大高度同步缩放；
+  颜色、边框、圆角、对齐、标识不动；倍率夹在 [0.8, 2.0]，`1.0` 直接返回入参（零几何变化），
+  未声明的 0 度量保持 0（0 表示"未声明"，缩小时不能被读成"更小"）。
+- 平台外观通道（三段，单一数据源）：ArkUI 页面读真实 `Configuration.colorMode` /
+  `fontSizeScale`（旧运行时退回 `scaledDensity / densityPixels`）→ napi `setSystemAppearance`
+  → 应用库内 `ohos_renderer_set_system_appearance` 保存 → 宿主循环每轮
+  `cjguiOhosPublishSystemAppearance()` 发布到平台包 → 业务经 `cjguiOhosSystemAppearance()`
+  读取。未声明时 `-1 / 1.0`，与历史行为完全一致。
+
+**这轮踩到并修掉的两个真实障碍（都写进技能反馈）**
+1. 页面在 `aboutToAppear` 声明时应用库还没加载完（实测 `dlopen` 符号解析晚于页面首帧），
+   声明被丢。修法：桥内保留最后一份声明，库入口解析成功后**补投一次**，不让页面轮询重试。
+2. 业务包（独立 `.so`）直接声明 `foreign func` 调应用库符号 → `Error relocating
+   libcjgui_load_app_application.so: ... symbol not found`，整个应用起不来。修法：把读取入口
+   放进平台包（`cjgui_ohos_transport`）的普通仓颉函数，业务只依赖平台包，不跨库引用未定义符号。
+
+**设备实测（模拟器 127.0.0.1:5555，系统当前为浅色）**
+- 启动：`system appearance declared: colorMode=1` → `system appearance declaration held until
+  the application library is ready` → `delivered after library load: colorMode=1` →
+  owner `load fixture: ... appearance=浅色 1.00x`。
+- 画面：改动前该夹具写死深色配色；现在按系统浅色渲染（浅底、白卡片、深字），见
+  `evidence/round41/appearance_light_1.00x.png`。
+- 文字缩放（同一通道的另一分支，用夹具探针改声明后 owner 下一轮自动重建，无第二条重建路径）：
+  1.50x 时 accepted 场景几何 **列表行 24→36vp、输入框 34→51vp、标题 30→45vp**
+  （a11y 投影实测像素 84→126 / 119→179 / 158；`layout_1.00x.json` vs `layout_1.50x.json`），
+  截图 `appearance_light_1.50x.png`；回到深色 1.00x 见 `appearance_dark_1.00x.png`。
+- 未验：**系统级**深色开关与字体大小滑块的切换路径——本模拟器的系统 Settings 应用是空白页
+  （只有返回箭头，无控件），无法点开关；因此系统→页面的一半只用启动时真实
+  `colorMode=1 / fontScale=1.000` 读数取证，页面→owner→画面的一半用同一条声明通道的两个分支取证。
+
+**工具链事实（如实保留）**
+- `devecocli build` 期间 `cjc` 进程 37 分钟 0% CPU 挂死一次（已知间歇故障），kill 后重建成功；
+  `llc` 段错误一次（历史累计 3/6 失败），重试通过。
+- 本机 macOS 单测**无法链接**：`libcjgui_internal_renderer.a` 缺 `cjgui_internal_renderer_test_*`
+  入口符号（既有状态，与本轮改动无关），因此新公共换算的验证取 `cjpm build` 编译通过 +
+  设备端几何取证；单测文件 `src/composable_ui_text_scale_test.cj` 已随源码落盘，待该链接缺口修复后可直接跑。
+
+**交付**
+- 新 SDK：`sdk/cjgui-ohos-sdk-20261110h-final/cjgui-ohos-sdk-20261110h`（2215 文件 / 63M /
+  `shasum -c` OK；核心清单 `5bba46133d573fefde648d44a5e983ce464f06d664e5ed5fd29c365281159f75`，641 项，
+  `freeze_main_core.sh --check` 一致；平台指纹 `b88d2df15e5b`）。
+- 刷新负载夹具 HAP：`delivery/cjgui-load-fixture-unsigned.hap` = `e4bcb2194af7b0d28de0ba4c3bac2593…`。
+  书籍/设置 HAP 本轮未重建（行为不变），仍为 `128b7c5f…` / `2570ce0c…`。
+
+**空间与反馈（第 41 轮收尾）**
+- 本轮新增：`evidence/round41/`（约 2.3MB 截图与布局树）、SDK `20261110h-final`（63M；上一轮
+  `20261110g-final` 作为最近一个可用交付保留）、负载夹具工程内构建产物（约 166M，可随时清理）。
+  未新增整套副本；`work/harmonyos-port-20261109` 合计约 992MB，宿主余 218GiB，峰值后仍满足 ≥20GiB。
+- 技能反馈（`cjgui-app-dev` 本地库，3 条）：`4f11c02b…`（页面声明早于应用库加载被丢）、
+  `094943e4…`（业务包跨库 `foreign func` 致 `dlopen` 失败）、`adb58ac1…`（`sync_platform.sh` 保留
+  mtime 导致 hvigor 增量跳过 cpp/ets，需 touch）。均已在源码修复或写入 SDK README。
+
+### 9.12 第 42 轮：可见组合态的框架侧取证（IME 侧受环境限制）
+
+**做法**：在负载夹具页加一个**仅开发用**的按钮（生产模板不含它），把一个待选拼音经
+`entryNapi.imePreviewRange('nihao', 0, 5, ctx)` 送给原生——这与 ArkUI 代理收到真实组合时
+走的**同一个入口**（`CjguiTextProxyBridge.previewRange`），只做视觉预览、不写 owner。
+
+**结果（负载夹具，字段 0 聚焦，ctx=1）**
+- 渲染器接受组合：`ime preview_range entry: bytes=5 marked=0:5 owns=0` + `ime composition
+  ctx=1 marked=1 start=0 end=5 bytes=5`，`composition probe ctx=1 rc=0`。
+- 画面：聚焦字段内**直接显示组合串 `nihao` 并带插入符**（不是只出现在系统键盘候选条），
+  见 `evidence/round42/composition_inline_full.png` 与字段裁剪 `composition_field_crop.png`。
+  → 组合段在字段内的绘制路径（`previewActive` → `composedBuffer` → 绘制）**成立**。
+
+**IME 侧未验（环境限制，有证据）**：本模拟器只装了一个输入法（`com.huawei.hmos.inputmethod`），
+点 `中/英` 键切到中文后输入拉丁字母仍**逐字直提交**（5 次编辑、状态行 `已处理 seq 5→10`、
+`v6→v11`，字段值变化 `v0→v0nifao→v0nifaonihao`，见 `ime_direct_commit_no_composition.png`），
+hilog 全程**没有** `ime composition` / `ime preview_range` 行。因此"真实拼音组合 → 字段内可见"
+这一半无法在本环境取证，保留为未验门；框架侧入口到画面的一半已验。
+
+**产物**：`labs/ohos_cjgui_app` 与负载夹具各有一个"组合探针"按钮（仅开发/夹具，模板无）；
+夹具 HAP 重装验证用，未进交付清单（交付 HAP 由模板构建）。
+
+### 9.13 第 42 轮：纯手写应用的公开界面发现（`GET_UI_STRUCTURE`）
+
+**能力**：授权外部客户端可以读窗口**已提交**场景的逐节点事实，手写与生成界面同一条路径——
+纯手写应用不再"只能盲调动作"。
+
+- 协议：`PROTOCOL / AUTH <capability> / GET_UI_STRUCTURE`（**不带** `END`，与 `GET_WINDOW_PROGRESS` 同型）。
+  响应 `KIND UI_STRUCTURE` + `COUNT n` + 每节点一行
+  `nodeId|kind|semanticId|label|value|fieldId|action|operation|…|x,y,w,h`；行数上限 4096，超限带 `TRUNCATED 1`。
+- 框架侧：`CjguiSharedOperationUiStructureProvider` 接口 + `connection.enableUiStructureRead(window)`；
+  窗口自身实现（直接复用 `acceptedSceneDump()` 的同一份投影，不另建第二份场景视图）。
+- 授权：作用域加 `CjguiSharedOperationExternalActionScope("GET_UI_STRUCTURE", ids, true)`。它与
+  `GET_CONTEXT` 一样是**只读端点**，`hasSafeAuthorization` 特批（不要求同名业务动作），其余作用域规则不变。
+  未启用提供者时回 `ui_structure_unavailable`，不回空结构。
+
+**设备实测（负载夹具，纯手写，未注册生成提供者）**
+- `GET_UI_STRUCTURE` → `COUNT 43`；字段/动作可直接发现：
+  `200 kind=5 field=f0 action=EDIT_TEXT semantic=load-field-0 bounds=10,430,357,34`、…、
+  `302 kind=4 action=BUMP semantic=load-bump`、`300 kind=8 action=SCROLL`、1000 行集合只投影可见行
+  （4000…4010 共 11 行，`load-list_materialized` 高度 24000）。
+- 负向对照：错误能力串 → `unauthorized_caller`（未授权调用拿不到任何结构）。
+- 证据：`evidence/round42/ui_structure_load_app.txt`。工具：`tools/ui_structure.py`（只读，自动探能力串）。
+
+**这轮踩到的两个协议细节（已写进技能与 SDK README）**
+1. 作用域里放非业务动作名会让 `hasSafeAuthorization` 判整份授权不安全 → 所有调用统一
+   `unauthorized_caller`（实测：加 `GET_UI_STRUCTURE` 后连 `GET_CONTEXT` 都被拒）。只读端点必须同时
+   在 `hasSafeAuthorization` 里特批。
+2. 请求帧带 `END` 会被 `invalid_request` 拒绝：读端按 `lines[2]` 精确匹配且校验 `lines.size == 3`。
+
+**交付**：新 SDK `20261110i-final`（2215 文件 / 63M / 清单 OK；核心清单 `80e01c10…` 641 项，
+`--check` 一致）；负载夹具 HAP 刷新为 `4b8db0d5…`。模板宿主已默认启用该端点。
+
+### 9.14 第 43 轮：A 类补齐——数字输入 + 表单错误（同一 owner 事实的两个投影）
+
+**实现**（负载夹具，业务源码 `load-business/load_app_application`）
+- owner 新增动作 `SET_COUNT(value INTEGER)`：范围 0–999 由 **domain** 判定，越界具名拒绝
+  `count_out_of_range`，域不变；不新增编辑状态机。
+- 界面新增 `cjguiComposableIntegerInput(950, "load-count-input", fieldId "count", action "SET_COUNT")`
+  与一行表单错误 `cjguiComposableText(951, …, cjguiComposableFormValidationStyle())`；错误文案是
+  **owner 拒绝原因**的投影，清除也由成功写入触发。
+
+**设备实测（负载夹具，浅色 1.00x）**
+- 结构：新端点可见 `950 kind=6 field=count action=EDIT_INTEGER`（kind token `integerInput`）。
+- **控件 → owner**：清空后编辑 → `apply seq=2 kind=28 node=950 us=37 accepted=false version=2`，
+  画面出现 `请输入整数（当前输入""）`（owner 拒绝 + 可见表单错误，域未变）。
+- **owner → 控件**：点「计数加一」→ `apply seq=3 kind=27 node=302 us=10 accepted=true version=3`，
+  数字输入随即显示 `2`（owner 值投影，不是控件自造）。
+- 证据：`evidence/round43/`（两张截图、`ui_structure_with_numeric.txt`、`numeric_input_log.txt`）。
+
+**未验（如实保留）**
+- 本模拟器上"软键盘数字键 → 数字输入的成功提交"没有取到：中文 IME 下数字键与 `ui text` 注入
+  都未产生编辑事件（只有退格产生了一次，且被 owner 合法拒绝）。同一写入路径的**接受**分支
+  由 `SET_COUNT` 在外部协议层可复现，但本轮没有为夹具授权该动作，故记为未验。
+- 滑块、可搜索选择器、树/网格、多选仍缺同版消费证据：OHOS 渲染器无 slider 专有代码，
+  共享核心只在指针捕获里提供 slider 事实，尚无 OHOS 消费者驱动它。
+
+### 9.15 第 43 轮附：`sync_platform.sh` 同步后 touch（消除"改了没生效"）
+
+`rsync -a` 保留源 mtime，hvigor 按 mtime 判增量，于是刚同步的 `cpp/*.cpp|h` 会被判 UP-TO-DATE
+（本轮两次实测：构建 2s 结束、HAP 里仍是旧宿主代码，必须人工 touch）。框架是这些文件的唯一
+写入者，脚本现在在同步后把这些文件 mtime 提到当前时间（只动框架拥有的文件）。
+验证：同步后 `ls -la entry/src/main/cpp/*.cpp` 的 mtime 为同步时刻。
+对应技能反馈 `adb58ac1…`（此前记 `pending`，现已在脚本落实）。
+
+### 9.16 第 44 轮：数字输入两个方向闭合 + A 类滑块的**具名缺口**
+
+**数字输入（A 类"数字输入 + 表单错误"闭合）**
+- 授权：负载夹具作用域加入 `SET_COUNT`（真实 domain 动作，`hasSafeAuthorization` 天然通过）。
+- 外部协议实测（`tools/set_count_probe.py`，同一 AUTH/INVOKE/版本契约）：
+  - `SET_COUNT(42)` → `APPLIED true` + `REASON count_set`，版本 3→4；
+  - `SET_COUNT(5000)` → `APPLIED false` + `REASON count_out_of_range`，版本不变（域未被写）；
+  - 之后 `GET_CONTEXT` 读回 `FIELD 9950 count INTEGER 42`；
+  - 画面：数字输入显示 `42`（owner 值投影），状态行 `就绪 · 计数 42 · v4`。
+- 结合第 43 轮：控件→owner（编辑被 owner 合法拒绝 + 可见错误）与 owner→控件（BUMP / 外部 SET_COUNT）
+  两个方向都有实测，`SET_COUNT` 的**接受**分支不再是未验项。
+- 证据：`evidence/round44/`（probe 输出 + 截图）。
+
+**A 类滑块：OHOS 侧确认缺口（不再推定可用）**
+- OHOS 渲染器 `ohos_renderer.cpp` 中 **slider 命中为 0 处**（`grep -c -i slider` = 0）；
+  核心的 slider 拖动捕获走 `InternalRendererPumpResult` + `sliderCaptureMapping` 提供者
+  （`sliderIntentFor`），即 **macOS 原生泵**路径。
+- 因此鸿蒙上 slider 只能画（`cjguiSliderThumbBounds`/`cjguiSliderValueForPointer` 是纯函数），
+  **没有框架级拖动捕获**；要么消费者自己按 POINTER_* 事件算值（夹具私有做法，不算框架证据），
+  要么补平台泵等价实现。本轮按后者记为缺口，不实现夹具私有 slider。
+- 仍未验：select/segmented/radioGroup 的 OHOS 消费证据（框架有 `CjguiSelect` 与生成组件规格，
+  但无鸿蒙消费者实测）、树/网格/多选。
+
+### 9.17 第 45 轮：在当前候选上重跑完整负载（100 次点击 ×2、滚动、3 分钟资源）
+
+**对象**：本轮交付候选（含系统外观、`GET_UI_STRUCTURE`、数字输入/表单错误的夹具 HAP
+`50691e70…`），不是第 36 轮的旧候选。
+
+**点击（两次独立 100 次，同一进程，事件/owner/提交帧逐条绑定）**
+
+| 运行 | 点击/送达/输入/apply/commit | accepted/rejected | app 处理 p50/p95/max | 送达→owner p50/p95/max | 送达→提交 p50/p95/max | >50ms | 版本 |
+|---|---|---|---|---|---|---|---|
+| 1 | 100/100/100/100/100 | 100/0 | 10/15/55µs | 11/17/19ms | 13/20/21ms | 0 | 2→101 |
+| 2 | 100/100/100/100/100 | 100/0 | 10/16/46µs | 10/18/21ms | 12/20/23ms | 0 | 102→201 |
+
+**滚动（12 次 fling）**：694 个帧间隔，其中 **11 个 ~0.77–0.80s 是两次 fling 之间的空闲间隔**
+（不计入活动帧），**683 个活动间隔：p50 17.0 / p95 18.0 / p99 18.0ms，max 39.0ms，
+>33ms 有 1 个（0.15%）**。如实记录这个离群，不写成"零慢帧"。
+
+**资源（3 分钟空闲采样 + 10 次前后台）**
+- CPU：0.63% 单核（510−408 jiffies / 162.7s）。
+- RSS 呈**锯齿**：235.7→243.6MB 后在 ~90s 回收到 233.5MB，再回升到 242.5MB；
+  163s 净 +6.8MB 但**非单调增长**（有 GC 回收），不宣称无泄漏也不宣称泄漏。
+- 线程 39→39 稳定；10 次 Home/前后台后 RSS +2.1MB、线程 39→39、PID 不变。
+- 备注：旧脚本 `load_res.py` 的 CPU 百分比公式多乘了 10（37 ticks/60s 打印成 6.17%，
+  实际 0.617%），本轮改用 ticks×10/窗口秒 的算式并在证据里保留原始 jiffies 采样。
+
+**证据**：`evidence/load-measure-round45/`（两次点击 JSON、滚动间隔与活动统计、资源采样）。
+
+### 9.18 第 45 轮：只读显示质量审查（含第 43 轮一处更正）
+
+**更正**：第 43 轮写的"画面出现 `请输入整数（…）`"**不成立**——该文本节点没有高度声明，
+在鸿蒙上 `bounds` 高度为 0，文字不可见（第 43 轮只看到了发现端点里的节点，没核实画面）。
+本轮加显式 `fixedHeight: 20` 后错误行真实可见（`evidence/round45/validation_error_visible_light.png`）。
+
+**平台差异（新发现）**：无高度声明的文本节点在鸿蒙侧**不会自动量高**（节点高度 0 → 不可见）；
+macOS 侧会按内容测量。应用需要给文本节点声明高度或最小高度。已记入技能反馈。
+
+**对比度实测（浅色 1.00x，页面底 239,241,246）**
+| 元素 | 比值 | 判定 |
+|---|---|---|
+| 标题 | 17.4:1 | 通过 |
+| 状态行 | 12.0:1 | 通过 |
+| 列表行 | 17.7:1 | 通过 |
+| 主按钮标签（白/蓝） | 7.9:1 | 通过 |
+| 数字输入文字 | 20.7:1 | 通过 |
+| 表单错误（框架原色 229,71,63） | **3.96:1** | **不通过 AA** |
+| 表单错误（本轮按外观取色 183,35,30，实测模态 178,35,25） | **5.90:1** | 通过 |
+
+**框架缺陷（如实记录，未在本轮改核心）**：`cjguiComposableFormValidationStyle()` 用固定红
+(0.9,0.28,0.25)：浅色卡片 3.96:1（AA 需 4.5:1）、深色页面 4.42:1。正确修法是**主题化校验色**
+（`CjguiComposableUiTheme` 增 `validation` 角色），需要改核心与所有主题；本轮只在夹具按外观取色，
+并把该缺陷记入反馈，不宣称框架已修。
+
+**夹具自身的显示问题**：三个外观探针按钮压在标题上（仅夹具调试控件，交付 HAP 即夹具），如实保留。
+
+### 9.19 第 46 轮：两处框架缺陷的框架级修复（主题校验色 + 文本高度契约）
+
+**1. 主题化校验色（框架新增公共角色）**
+- `CjguiComposableUiTheme` 新增 `validation` 样式角色（带默认值，向后兼容）；`beaconDark()`
+  给亮红 (0.95,0.45,0.42)，`paperLight()` 给深红 (0.72,0.14,0.12)；`withTextScale()` 一并缩放。
+- 新增 `cjguiComposableFormValidationStyle(theme)` 重载：校验文字直接取主题角色。
+  旧的无参版本保留兼容，但注释写明它在浅色底只有 3.96:1，新代码应使用重载。
+- **两主题实测**：浅色 (186,38,32) / 页面底 (239,241,246) = **5.49:1**；
+  深色 (241,113,108) / (14,20,32) = **6.42:1**。错误行在两个主题下都可见（截图）。
+
+**2. 文本高度契约（新发现，已写进角色默认值）**
+- 同尺寸探针实测：只有 `fontSize/growX` 的文本节点接受高度 **0**（不可见）；
+  加 `minHeight: 18` → **18**；主题 `validation` 角色因此自带 `fixedHeight: 20`，
+  应用直接用主题角色即可得到可见错误行，不必再自己记住这条平台差异。
+- 这是平台差异（macOS 自动量高、鸿蒙不量），不是"主题化"能掩盖的：角色默认值里带上高度是
+  本轮选择的契约，文档与反馈都记了这条。
+
+**交付**：SDK `20261110j-final`（2215 文件/63M/清单 OK；核心清单 `d367ff29…` 641 项、`--check` 一致；
+导出包里 `main_core` 与 `src` 两份核心都含 `validation` 角色）；夹具 HAP `9dbc8737…`。
+旧候选 `h-final` 已退役（保留 `i-final` 作最近一次可用交付）。
+
+### 9.20 第 47 轮：文本可见高度（框架级修复，含测量定位）
+
+**定位**（三步，全部有实测）
+1. 三个同尺寸探针：`fontSize+growX`→高度 0、`fontSize`（无 growX）→高度 0、`minHeight 18`→18
+   ⇒ 与 growX 无关，**只要没有高度声明就是 0**。
+2. 直接向生产 measurer 提问（夹具宿主里加一行诊断）：
+   `measure probe w=52 h=15 lh=15 env=cjgui-native-text-session-1-…` ⇒ **原生文字测量在鸿蒙上可用**；
+   同期渲染器只有 1 条 `measure ok`（就是这次探针），说明布局从未为这些节点调用测量。
+3. 结论：不是平台测量缺失，而是**共享布局对"无高度声明的文本"给 0**。
+   （更正第 45 轮"macOS 会按内容测量"的推断：本轮没有 macOS 运行证据，只说鸿蒙实测行为。）
+
+**修复**：`cjguiComposableText` 在 `fixedHeight/minHeight/idealHeight` 全未声明时，按字号推导最小高度
+`max(8, fontSize*1.3+4)`（13pt → 20），显式声明仍然优先；新增公共辅助
+`cjguiComposableUiStyleWithMinHeight(style, minHeight)`。这样最简用法在所有后端都可见。
+
+**实测（同一夹具）**：955（`fontSize+growX`）0→**20**；957（`fontSize`）0→**20**；
+956（显式 `minHeight 18`）保持 **18**；951（主题 validation）保持 **20**。三个探针与错误行全部可见
+（`evidence/round47/`）。
+
+**交付**：SDK `20261110k-final`（2215 文件/63M/清单 OK）；夹具 HAP `29ade829…`。
+`j-final` 保留作最近一次可用交付，`h-final`/`i-final` 中更旧的按预算退役。
+
+### 9.21 第 48 轮：A 类“选择（分段/单选组）”接通 + 两个框架缺陷修复
+
+**消费者改动（负载夹具）**：owner 新增 `level` 字段与 `SET_LEVEL(value STRING)`（只接受 low/mid/high，
+越界具名拒绝），界面用框架的 `CjguiSelectFieldBinding` + `segmentedNode` 呈现“级别（选择）”。
+
+**实测链路**：发现端点可见 `load-level`/`load-level-group`/`load-level-option-*`（action `load-level-choose:*`）；
+点击“高”→ `apply … accepted=true wrote=true version=2`；`GET_CONTEXT` 读回
+`FIELD 9950 level STRING 4 68696768`（"high"）；画面“高”为选中态，与 owner 值一致。
+
+**修掉的两个框架缺陷（有反例、有复测）**
+1. `CjguiSelect.applyUiEvent` 在弹出选择**关闭**时把 `choose:` 动作当自己的并回 `Some(false)`，
+   于是常驻的分段/单选组点击被吞（实测 `accepted=false`、owner 值不变）。改为 `return None`，
+   交给 `applyChoiceEvent`。修复后同一点击 `accepted=true wrote=true`。
+2. `buildChoiceGroupPresentation` 的容器没有高度声明 → 布局给 0 高，标签与选项互相重叠（截图）。
+   改为按“标签 18 + 间隔 4 + 行数×行高（分段 1 行、单选组按选项数）+ 可选错误行”计算 `fixedHeight`；
+   修复后容器高度 50、画面无重叠。
+
+**交付**：SDK `20261110l-final`（2215 文件/63M/清单 OK）；夹具 HAP `6a955483…`；证据 `evidence/round48/`。
+
+### 9.22 第 49 轮：A 类“滑块”拖动在鸿蒙可用（含第 44 轮结论更正）
+
+**结构**：`952 kind=14 field=count action=SLIDER_VALUE bounds=10,470,357,32`（kind 14 = SLIDER）。
+
+**实测**（`devecocli ui drag 300 1838 → 900 1838`）：收到 **69 个指针事件**（`kind=38` 更新、`kind=39` 结束），
+节点 952；每个事件用框架**公开纯函数** `cjguiSliderValueForPointer(pointerX, bounds, 0, 999, 1)` 换算后
+走 owner `SET_COUNT`，全部 `accepted=true`；读回 `VERSION 70`、`FIELD 9950 count INTEGER 700`。
+耗时口径同其它事件（每事件 ~12µs 应用处理）。
+
+**更正第 44 轮**：此前记“滑块拖动属平台泵缺口”只对**框架捕获契约**成立——鸿蒙上指针事件确实到达
+滑块节点，消费方用公开纯函数即可完成“拖动→值→owner 写入”，且绘制本身是值驱动的。
+
+**绘制是值驱动的（更正本轮最初的怀疑）**：同一画面里 value=700/999 时实测填充 x=63..927、
+轨道 35..1284，填充占比 **69.2%** 与 700/999=**70.1%** 一致，拇指在填充末端随之移动。
+因此 A 类“滑块”在鸿蒙上**交互、owner 写入与可见反馈三者都成立**（截图 `evidence/round49/`）。
+
+**仍缺**：框架级的滑块**捕获契约**（拖出节点后的持续拖动由消费方自己按指针事件维持），
+以及触控外的旋钮/键盘路径；这些不影响本轮已证的三段链路。
+
+**交付**：夹具 HAP `31c7de77…`；本轮无核心改动，SDK 仍为 `20261110l-final`。
+
+### 9.23 第 50 轮：交错焦点 + 外改后的 IME 转移失败（真实失败证据 + 定位收窄）
+
+**复现**（`evidence/round50/ime_interleave_repro.py`）：聚焦字段 0 → 外部 `EDIT_FIELD(0)` → 聚焦字段 1 →
+外部 `EDIT_FIELD(1)` → 重新聚焦字段 0（原生新 ctx2）→ **不重新聚焦**直接输入。
+
+**结果（可重复）**
+- `ime original structural transfer verdict=refused:qualify ctx=2`
+- `ime transfer-refuse detail … srcCtx=1 srcEdit=1 srcMount=1 focus=1 target=2/1 field=load-field-0`
+- `ime transfer-refuse mount ctx=1 …` → 页面仍挂在**旧上下文 ctx1**；之后无 `proxy mounted`、无 `apply`，
+  输入没有落到 owner（版本只被两次外部写入从 1 推到 3）。
+
+**本轮加过的防御性回退（未解决问题，保留代码）**：在 `refused` 分支若目标上下文仍可读，就按真实快照
+新建代理（不伪造转移、不重新聚焦）。实测**没有触发**：`readEditingSnapshot(2)` 返回 null —— 原生在
+页面处理前已不再提供该目标上下文的快照。
+
+**定位收窄**：缺陷在**原生编辑上下文生命周期**——结构转移的目标上下文在页面读取前就不可读了。
+下一步需要在原生侧确认"转移目标上下文的存活窗口"（谁在何时 retire 了 ctx2），再决定：
+延长存活到转移裁决完成，或让页面在转移前一次性取到目标快照。本轮不再猜改。
+
+**交付**：夹具 HAP `292d6cad…`（含防御性回退）；本轮无核心改动，SDK 仍 `20261110l-final`；证据 `evidence/round50/`。
+
+### 9.24 第 51 轮：交错 IME 的前提条件查清（键盘遮挡）+ 根级滚动区内容不被接受
+
+**决定性日志**（`evidence/round51/`）：
+`ime context query rejected: proxy_not_visible ctx=2 node=200 … overlay=1621 rect=10,640,357,34 clips=1 proxy=…,-177.000000`
+—— 软键盘上沿 1621px（≈463vp），目标字段在 **640vp（≈2377px）**，完全在键盘下方；
+可见高度算成 −177，原生据此拒绝给出编辑会话，页面拿不到快照，输入丢失。
+
+**结论修正**：第 50 轮记的 `refused:qualify` 是**后果**（不可见 → 快照不可读），不是转移逻辑本身出错。
+真实缺陷是**可达性**：夹具表单在非滚动竖直容器里，键盘弹出后低处字段没有被避让；
+框架提供键盘上沿与滚动区 reveal，但没有为非滚动容器提供等价避让。
+
+**新发现（框架侧，未修）**：把页面根改为 `cjguiComposableScrollArea` + 竖直内容子节点后，
+accepted 场景只剩滚动节点（`count=1`），**内容子树没有被投影**。该实验已回退，现象与复现步骤留在
+`evidence/round51/`，需要单独排查“根级滚动区内容不被接受”。
+
+**交付**：夹具回退到竖直根并重装（56 节点，HAP `750248e5…`）；本轮无核心改动，SDK 仍 `20261110l-final`。
+
+### 9.25 第 52 轮：交错 IME 缺陷已修复（消费者页面漂移 + 键盘可达性）
+
+**根因（两层，都有实测）**
+1. **消费者页面漂移**：`transferAuthority` 把 `target.nodeId`（十进制字符串，64 位身份）直接传给按 int64
+   解析的原生入口 → 原生读到 `askedNode=0`，与 `nativeNode=201` 比较失败 → 结构转移被拒
+   （第 41 轮已在**模板/lab** 页面修为 `Number(...)`，但**消费者工程的 `pages/Index.ets` 是快照**，
+   `sync_platform.sh` 不更新它，于是老消费者一直带着这个 bug）。
+2. **键盘遮挡**：低处字段在软键盘下方时原生按 `proxy_not_visible` 拒绝给出会话（第 51 轮的记录）。
+   本轮把表单放进**嵌套滚动区**（200vp 视口，字段在最上方），字段始终在键盘上方；同时实测
+   “根位置不能直接放滚动区（内容不投影，`count=1`），嵌套位置正常（内容/子节点坐标都正确）”。
+
+**修复与实测**
+- 消费者页面 `Number(target.nodeId)`；表单进嵌套滚动区。
+- 交错场景（外改→切字段→外改→回切→不重聚焦输入）：`ime original structural transfer verdict=accepted ctx=2`
+  → `proxy mounted …/c2/…` → 输入 `apply … accepted=true version=4`；**无 refused 行**。
+- 纯场景（聚焦→外改→不重聚焦续写）：`verdict=accepted ctx=3` → `apply … accepted=true version=6`。
+- 证据：`evidence/round52/interleaved_ime_fixed.log|png`。
+
+**交付**：夹具 HAP `8e6d101f…`（含两处修复）。SDK 模板页面已含 `Number(...)`，但**已存在的消费者工程需要
+手工同步页面**——这条已记入反馈（消费者页面漂移）。本轮无核心改动，SDK 仍 `20261110l-final`。
+
+### 9.26 第 53 轮：当前候选上的负载复测（含一次"假数据"的更正）
+
+**对象**：交付 HAP `8e6d101f…`（交错 IME 修复 + 嵌套表单滚动区 + 滑块 + 分段选择），深色 1.00x。
+
+**点击（两次各 100 次，全部命中 owner）**
+
+| 运行 | 送达/输入/apply/commit | accepted/rejected | app p50/p95/max | 送达→owner p50/p95/max | 送达→提交 p50/p95/max | >50ms |
+|---|---|---|---|---|---|---|
+| 1 | 100/100/100/100 | 100/0 | 12/17/24µs | 11/18/20ms | 12/20/21ms | 0 |
+| 2 | 100/100/100/100 | 100/0 | 12/17/24µs | 10/18/19ms | 12/19/21ms | 0 |
+
+**更正**：本轮第一次跑的 30/100 是**假数据**——软键盘还开着，点击落在键盘上（同一位置连点也无 apply）。
+关掉键盘后两次都满额。这条同时印证 A 类“软键盘出现后主要操作仍可达”：夹具里放在滚动表单之外的
+下方按钮在键盘弹出时确实不可达，只有滚动区内的字段会被 reveal——**应用应把整块内容放进滚动区**
+（框架只对滚动区做避让）。
+
+**滚动**：801 间隔 → 11 个 fling 间空闲；790 个活动间隔 p50 17.0 / p95 18.0 / p99 19.0ms、max 25ms、
+>33ms **0 个**（第 45 轮曾有 1 个 39ms 离群，本轮未复现）。
+
+**资源**：CPU 0.63% 单核；RSS 锯齿 253–263MB（约 100s 时 GC 回收，非单调）；线程 42→42；
+10 次前后台后 RSS −10.5MB、线程 42→42、PID 不变。
+
+**证据**：`evidence/round53_README.md`、`evidence/load-measure-round53.json`、`evidence/load-res-round53.json`。
+
+### 9.27 第 53 轮附：消费者页面漂移检查器（`check_consumer_pages.sh`）
+
+**问题**（第 52 轮踩到）：框架修复常落在**模板**的 `pages/Index.ets` 与 `proxy/*.ets`，消费者工程里
+这些文件是**建项快照**，`sync_platform.sh` 不覆盖应用页面 → 存量应用长期带着旧缺陷。
+
+**新增只读检查器**：`platforms/ohos/scripts/check_consumer_pages.sh <APP_ROOT>`
+1. 框架拥有的 `proxy/*.ets` 与 `platforms/ohos/arkts/` **逐字节比对**；
+2. 页面关键片段：`Number(target.nodeId)`（结构转移授权的 nodeId 必须是数值）、
+   `CjguiAccessibilityOverlay()`（读屏投影挂载）、`setSystemAppearance(`（系统外观声明）。
+退出码 0=无漂移、1=有漂移（advisory，框架不覆盖应用页面）、2=输入不合法。
+
+**实测三个消费者**
+| 工程 | 结果 |
+|---|---|
+| `load fixture app` | OK 无漂移 |
+| `labs/ohos_cjgui_app` | OK 无漂移 |
+| `reading list v2` | **DRIFT**：`pages/Index.ets` 缺少 `setSystemAppearance(` —— 该应用建于外观通道之前，**至今忽略系统深色模式/字体缩放**（其交付 HAP 也是旧候选） |
+
+**发现**：已交付的**书籍清单 HAP（`128b7c5f…`）不跟随系统外观**；要修正需要同步平台核心 + 补页面片段
++ 重建，本轮只记录，下一轮按需处理。
+
+**工具状态**：脚本为纯 ASCII（首次写入时中文注释被写坏，已重写并验证三个工程退出码）。
+
+### 9.28 第 54 轮：书籍应用接入系统外观（源码已改）+ 检查器进 SDK；构建受阻
+
+**源码改动（`reading list v2`，未构建）**
+- `reading_controller.cj`：新增 `dark/fontScale` 入参、`scaled()` 与 `buildPalette()`，深/浅两套语义色
+  （暖黑 ↔ 纸白），字号经 `cjguiComposableUiStyleWithTextScale` 统一换算。
+- `reading_seam.cj`：经平台包读 `cjguiOhosSystemAppearance()`，把 `dark/fontScale` 传给控制器，
+  启动说明里带 `appearance=…`。
+- `pages/Index.ets`：加 `declareSystemAppearance()` + `aboutToAppear()`（与模板同一条声明通道）。
+- 漂移检查器对它的结论已变为 **OK 无漂移**。
+
+**构建受阻（如实记录）**：该工程 `devecocli build` 在 hvigor **sync** 阶段失败：
+`build-profile.json5` 的 `buildOption.cangjieOptions` 被判非法（schema 只允许
+resOptions/externalNativeOptions/…），说明 `@ohos/cangjie-build-support` 插件未生效。
+同机、同文件内容、同插件清单的 `load fixture app` 构建正常；已排除（逐字节比对）根/模块
+`build-profile.json5`、`hvigorfile.ts`、`hvigor-config.json5`、`oh-package.json5`、`AppScope/app.json5`、
+`oh_modules/@ohos` 链接、`entry/src/main/cangjie/types`，并清空项目构建目录与 `~/.hvigor/project_caches`，
+现象不变。**下一步**：用当前 SDK 的 `create-ohos-application.sh` 重建该应用，再把
+`entry/app_application/src` 与页面片段搬过去（framework 不覆盖应用页面这条已在反馈 `a7ec4389…`）。
+
+**交付**：SDK `20261110l-final` 重导出（2217 文件，新增 `tools/check-consumer-pages.sh`，清单 OK）；
+书籍 HAP 仍为 `128b7c5f…`（**未重建**，因此仍不跟随系统外观——这条不写成已完成）。
+
+### 9.29 第 55 轮：新工程构建受阻（环境级），书籍应用未能重建
+
+`reading list v2` 的 hvigor sync 报 `buildOption.cangjieOptions` 非法（Cangjie 插件未注入 schema）。
+用当前 SDK 新建 `reading list v3`（同日同步核心/渲染器）**同样失败**；把可构建的 `load fixture app`
+整树复制到新路径后**也失败**——说明与工程内容无关。`load fixture app` 原路径仍可构建，但它的
+`[hvigor sync] Skipped (configurations unchanged)` 表明只是**热缓存**，任何真正跑 sync 的工程都会失败。
+
+已逐字节排除配置差异，并清理 `~/.hvigor` 的 project/global 缓存、项目构建目录、重启 daemon，现象不变；
+插件依赖 `@ohos/hvigor` 且 daemon 环境（如 `DEVECO_SDK_HOME`）影响加载，属**环境/工具链恢复问题**。
+证据与排查步骤：`evidence/round55_build_blocker.md`。
+
+**因此本轮没有新 HAP**：书籍 HAP 仍 `128b7c5f…`（源码已改但未构建，仍不跟随系统外观）；
+夹具 HAP 仍 `8e6d101f…`；SDK 仍 `20261110l-final`（2217 文件）。

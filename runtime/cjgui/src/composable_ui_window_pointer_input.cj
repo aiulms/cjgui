@@ -86,9 +86,11 @@ class CjguiWindowPointerInput {
     private var macSliderTestFifo: ?CjguiMacSliderPointerFifo = None
     private var macTextCaptureSerial: UInt64 = 0u64
     private let macTextPointerBeginFrames = ArrayList<CjguiMacTextPointerBeginFrame>()
+    private let presentedText = CjguiWindowPresentedText()
     private var macTextPointerBeginPublication: UInt64 = 0u64
     private var macTextPointerBeginPublished: UInt64 = 0u64
     private var macTextPointerBeginRejection: String = ""
+    private let macTextBeginLookupEnabled = getVariable("CJGUI_MAC_TEXT_BEGIN_LOOKUP") != Some("0")
     private var macTextTestCoordinateActive: Bool = false
     private var macTextTestGeneration: UInt64 = 0u64
     private var macTextTestCoordinate: UInt64 = 0u64
@@ -142,6 +144,48 @@ class CjguiWindowPointerInput {
     func retireBeginFrames(): Unit {
         macTextPointerBeginFrames.clear()
         macTextPointerBeginPublished = 0u64
+        presentedText.clear()
+    }
+
+    func presentedTextAt(x: Float64, y: Float64, acceptedScene: Int64): ?CjguiWindowPresentedTextEvent {
+        return presentedText.forPoint(x, y, acceptedScene)
+    }
+
+    func nearestTextNode(scene: CjguiComposableUiScene, candidates: Array<Int64>, x: Float64, y: Float64): ?Int64 {
+        return presentedText.nearestTextNode(scene, candidates, x, y)
+    }
+
+    func mapPresentedTextPoint(context: CjguiWindowPointerContext, presentation: CjguiWindowPresentedTextEvent,
+        nodeId: Int64, clampToVisible: Bool): ?(Float64, Float64) {
+        let prior = match (presentation.target(nodeId)) { case Some(value) => value; case None => return None }
+        let scene = context.scene()
+        let current = scene.nodeForId(nodeId)
+        let geometry = match (scene.visualGeometryForId(nodeId)) { case Some(value) => value; case None => return None }
+        if (!mayMapPresentedText(context, prior, current, geometry)) { return None }
+        return presentation.mapPoint(prior, current, geometry, clampToVisible)
+    }
+
+    // A disclosed old frame supplies a hit point only. The current binding
+    // is still the authority for the selection we will install. Reuse its
+    // local TextKit positions only when the glyph layout and source agree.
+    func mayMapPresentedText(context: CjguiWindowPointerContext, facts: CjguiMacTextCaptureFacts,
+        current: CjguiComposableUiLayoutNode, geometry: CjguiComposableUiVisualGeometry): Bool {
+        let old = facts.node
+        if (current.nodeId < 0 || current.nodeId != old.nodeId || current.nodeKind != old.nodeKind ||
+            current.resourceId != old.resourceId || current.identityKey != old.identityKey ||
+            current.semanticId != old.semanticId || current.semanticIncarnation != old.semanticIncarnation ||
+            current.inputScopeId != old.inputScopeId || current.layerId != old.layerId ||
+            current.value != old.value || current.bounds.width != old.bounds.width ||
+            current.bounds.height != old.bounds.height || (current.nodeKind != CJGUI_COMPOSABLE_UI_TEXT) ||
+            !cjguiWindowPointerCapturable(current) || geometry.scaleX != 1.0 || geometry.scaleY != 1.0 ||
+            facts.geometry.scaleX != 1.0 || facts.geometry.scaleY != 1.0 ||
+            !CjguiComposableUiProjectionComparison.sameStyle(current.style, facts.style) ||
+            !CjguiComposableUiProjectionComparison.sameStyle(current.declaredStyle, facts.declaredStyle) ||
+            !sameMacTextCaptureRuns(facts.runs, current.textStyleRuns)) { return false }
+        let (generation, coordinate) = internalRendererCoordinateLifetime(context.session())
+        return generation == facts.nativeGeneration && coordinate == facts.coordinateGeneration &&
+            context.layerFocus.modalLayerId() == facts.modalLayer && context.bindingEpoch(current) == facts.bindingEpoch &&
+            context.ownerVersion(current) == facts.ownerRevision
     }
 
     func dispatchTestCoordinate(context: CjguiWindowPointerContext, event: InternalRendererPumpResult,
@@ -269,8 +313,39 @@ class CjguiWindowPointerInput {
         let (generation, coordinate) = consumedMacTextPointerCoordinate(context)
         return freezeMacTextCaptureTarget(context, node, event.bindingEpoch, generation, coordinate)
     }
+    private func currentMacTextBeginLookup(scene: CjguiComposableUiScene,
+        lookup: ?CjguiMacTextBeginLookup): ?CjguiMacTextBeginLookup {
+        if (let Some(value) <- lookup) {
+            if (refEq(value.scene, scene)) { return lookup }
+        }
+        return None
+    }
+
+    private func macTextBeginNodeForId(scene: CjguiComposableUiScene, id: Int64,
+        lookup: ?CjguiMacTextBeginLookup): CjguiComposableUiLayoutNode {
+        return if (let Some(value) <- currentMacTextBeginLookup(scene, lookup)) { value.nodeForId(id) }
+            else { scene.nodeForId(id) }
+    }
+
+    private func macTextBeginGeometryForId(scene: CjguiComposableUiScene, id: Int64,
+        lookup: ?CjguiMacTextBeginLookup): ?CjguiComposableUiVisualGeometry {
+        return if (let Some(value) <- currentMacTextBeginLookup(scene, lookup)) { value.geometryForId(id) }
+            else { scene.visualGeometryForId(id) }
+    }
+
+    private func macTextBeginSingleViewportAncestor(scene: CjguiComposableUiScene, node: CjguiComposableUiLayoutNode,
+        lookup: ?CjguiMacTextBeginLookup, clips!: ?ArrayList<CjguiComposableUiClipConstraint> = None
+    ): ?CjguiComposableUiLayoutNode {
+        if (let Some(value) <- currentMacTextBeginLookup(scene, lookup)) {
+            return value.singleViewportAncestor(clips ?? node.clipConstraints())
+        }
+        let ancestors = cjguiWindowViewportAncestorsInScene(scene, node)
+        return if (ancestors.size == 1) { Some(ancestors[0]) } else { None }
+    }
+
     func freezeMacTextCaptureTarget(context: CjguiWindowPointerContext, node: CjguiComposableUiLayoutNode, gesture: UInt64,
-        originGeneration: UInt64, originCoordinate: UInt64, publication!: Bool = false): ?CjguiMacTextCaptureFacts {
+        originGeneration: UInt64, originCoordinate: UInt64, publication!: Bool = false,
+        publicationLookup!: ?CjguiMacTextBeginLookup = None): ?CjguiMacTextCaptureFacts {
         if (!context.windowOpen() || (!publication && gesture == 0u64) || node.value.size > 65536 || node.textStyleRuns.size >
             2048 || macTextCaptureSerial == UInt64.Max) {
             traceSliderBeginRefusal(context, node, "window_gesture_or_capacity",
@@ -300,7 +375,7 @@ class CjguiWindowPointerInput {
                     "owner=${owner} binding=${binding} gesture=${gesture} publication=${publication}")
             return None
         }
-        let geometry = match (context.scene().visualGeometryForId(node.nodeId)) {
+        let geometry = match (macTextBeginGeometryForId(context.scene(), node.nodeId, publicationLookup)) {
             case Some(value) => value
             case None =>
                 traceSliderBeginRefusal(context, node, "visual_geometry_missing", "gesture=${gesture}")
@@ -332,12 +407,18 @@ class CjguiWindowPointerInput {
                 clipIndex += 1
                 continue
             }
-            var ownerNode = CjguiComposableUiLayoutNode.missing()
-            for (candidate in context.scene().nodes()) {
-                if (candidate.identityKey == clip.ownerIdentity) {
-                    ownerNode = candidate
-                    break
+            let scene = context.scene()
+            let ownerNode = if (let Some(lookup) <- currentMacTextBeginLookup(scene, publicationLookup)) {
+                lookup.clipOwner(clip.ownerIdentity)
+            } else {
+                var found = CjguiComposableUiLayoutNode.missing()
+                for (candidate in scene.nodes()) {
+                    if (candidate.identityKey == clip.ownerIdentity) {
+                        found = candidate
+                        break
+                    }
                 }
+                found
             }
             let ownerEpoch = context.bindingEpoch(ownerNode)
             if (ownerNode.nodeId < 0 || ownerEpoch == 0u64) {
@@ -350,9 +431,7 @@ class CjguiWindowPointerInput {
             clipIndex += 1
         }
         var scroll: ?CjguiMacTextCaptureScrollFacts = None
-        let ancestors = cjguiWindowViewportAncestorsInScene(context.scene(), node)
-        if (ancestors.size == 1) {
-            let container = ancestors[0]
+        if (let Some(container) <- macTextBeginSingleViewportAncestor(context.scene(), node, publicationLookup, clips: Some(clips))) {
             for (bindingIndex in 0..context.scroll.acceptedScrollBindingCount()) {
                 let record = context.scroll.acceptedBindingAt(bindingIndex)
                 if (record.nodeId == container.nodeId && record.resourceId == container.resourceId &&
@@ -384,6 +463,11 @@ class CjguiWindowPointerInput {
         if (!internalRendererSupportsPointerBeginOrigin() ||
             (context.controller as CjguiComposableUiPointerCaptureVersionProvider).isNone() ||
             macTextPointerBeginPublication == UInt64.Max) { return }
+        // A synchronous owner callback may change the accepted scene. Every
+        // lookup rechecks its identity and uses the original search otherwise.
+        let lookup: ?CjguiMacTextBeginLookup = if (macTextBeginLookupEnabled) {
+            Some(CjguiMacTextBeginLookup(context.scene()))
+        } else { None }
         let kept = ArrayList<CjguiMacTextPointerBeginFrame>()
         for (frame in macTextPointerBeginFrames) {
             // A down event can still pin the current publication while
@@ -395,7 +479,7 @@ class CjguiWindowPointerInput {
                 // Once replaced, even an identical later target cannot revive
                 // the queued original origin or its intervening coordinates.
                 for (basis in frame.targets) {
-                    let reason = macTextPointerBeginBasisMismatch(context, basis)
+                    let reason = macTextPointerBeginBasisMismatch(context, basis, lookup: lookup)
                     if (reason.size > 0) { basis.revoke(reason) }
                     if (basis.revokedReason.size == 0) { let _ = basis.certify(context.scene().version) }
                 }
@@ -408,7 +492,7 @@ class CjguiWindowPointerInput {
         let targets = ArrayList<CjguiMacTextCaptureFacts>()
         for (node in context.scene().nodes()) {
             if (node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT || !node.style.pointerInteractive) { continue }
-            if (let Some(facts) <- freezeMacTextCaptureTarget(context, node, 0u64, generation, coordinate, publication: true)) {
+            if (let Some(facts) <- freezeMacTextCaptureTarget(context, node, 0u64, generation, coordinate, publication: true, publicationLookup: lookup)) {
                 targets.add(facts)
             }
         }
@@ -420,15 +504,17 @@ class CjguiWindowPointerInput {
                 frame.publication, frame.scene)
             if (status == CJGUI_INTERNAL_RENDERER_OK) {
                 macTextPointerBeginPublished = frame.publication
+                presentedText.remember(frame)
             } else {
                 for (basis in targets) { basis.revoke("begin_source_publication_failed") }
             }
         }
     }
-    private func macTextPointerBeginBasisMismatch(context: CjguiWindowPointerContext, basis: CjguiMacTextCaptureFacts): String {
-        let reason = macTextCaptureMismatch(context, basis, checkSourceChoice: false)
+    private func macTextPointerBeginBasisMismatch(context: CjguiWindowPointerContext, basis: CjguiMacTextCaptureFacts,
+        lookup!: ?CjguiMacTextBeginLookup = None): String {
+        let reason = macTextCaptureMismatch(context, basis, checkSourceChoice: false, publicationLookup: lookup)
         if (reason.size > 0) { return reason }
-        let current = context.scene().nodeForId(basis.node.nodeId)
+        let current = macTextBeginNodeForId(context.scene(), basis.node.nodeId, lookup)
         // No installed continuation exists before the first BEGIN. Every
         // accepted geometry in its retained history must match its origin.
         if (!CjguiComposableUiProjectionComparison.sameRect(current.bounds, basis.node.bounds) || !CjguiComposableUiProjectionComparison.sameRect(current.clip, basis.node.clip)) {
@@ -605,11 +691,12 @@ class CjguiWindowPointerInput {
             else { internalRendererConsumedPointerCoordinateLifetime(context.session()) }
     }
     private func macTextCaptureAcceptedScrollY(context: CjguiWindowPointerContext, facts: CjguiMacTextCaptureFacts,
-        current: CjguiComposableUiLayoutNode): Bool {
+        current: CjguiComposableUiLayoutNode, lookup: ?CjguiMacTextBeginLookup): Bool {
         let frozen = match (facts.scroll) { case Some(value) => value; case None => return false }
-        let ancestors = cjguiWindowViewportAncestorsInScene(context.scene(), current)
-        if (ancestors.size != 1) { return false }
-        let container = ancestors[0]
+        let container = match (macTextBeginSingleViewportAncestor(context.scene(), current, lookup)) {
+            case Some(value) => value
+            case None => return false
+        }
         if (container.nodeId != frozen.binding.nodeId || container.resourceId != frozen.binding.resourceId ||
             !CjguiComposableUiProjectionComparison.sameRect(container.bounds, frozen.containerBounds)) { return false }
         for (bindingIndex in 0..context.scroll.acceptedScrollBindingCount()) {
@@ -641,6 +728,13 @@ class CjguiWindowPointerInput {
         let prior = macTextPointerSelectionDispatch
         macTextPointerSelectionDispatch = None
         let capture = if (beginCapture.isSome()) { beginCapture } else { macTextCapture }
+        let presentation: ?CjguiWindowPresentedTextEvent = if (capture.isSome()) {
+            match (nativeOrigin) {
+                case Some(original) => presentedText.read(context.session(), original)
+                case None => None
+            }
+        } else { None }
+        let previousPresentation = presentedText.setDispatch(presentation)
         if (let Some(facts) <- capture) {
             if (facts.revokedReason.size == 0 && macTextPointerDispatchSequence < UInt64.Max &&
                 (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN || context.capture.isActive())) {
@@ -667,7 +761,10 @@ class CjguiWindowPointerInput {
                 this.finishOriginalPointerEndDispatch(context, macTextPointerSelectionDispatch, result.didApply)
             }
             return result
-        } finally { macTextPointerSelectionDispatch = prior }
+        } finally {
+            presentedText.setDispatch(previousPresentation)
+            macTextPointerSelectionDispatch = prior
+        }
     }
     private func finishOriginalPointerEndDispatch(context: CjguiWindowPointerContext, dispatch: ?CjguiMacTextPointerSelectionDispatch,
         accepted: Bool): Unit {
@@ -964,14 +1061,14 @@ class CjguiWindowPointerInput {
         traceMacTextCapture(context, "continuation_installed", successor, eventScene: context.scene().version)
     }
     func macTextCaptureMismatch(context: CjguiWindowPointerContext, facts: CjguiMacTextCaptureFacts, compareContent!: Bool = true,
-        checkSourceChoice!: Bool = true): String {
+        checkSourceChoice!: Bool = true, publicationLookup!: ?CjguiMacTextBeginLookup = None): String {
         if (facts.revokedReason.size > 0) { return facts.revokedReason }
         if (checkSourceChoice && !this.macTextSourceChoiceIsCurrent(context)) { return "source_selection_superseded" }
         if (!context.windowOpen() || context.session() != facts.nativeSession) { return "window_lifetime" }
         let (generation, coordinate) = internalRendererCoordinateLifetime(context.session())
         if (generation == 0u64 || generation != facts.nativeGeneration ||
             coordinate == 0u64 || coordinate != facts.coordinateGeneration) { return "coordinate_lifetime" }
-        let current = context.scene().nodeForId(facts.node.nodeId)
+        let current = macTextBeginNodeForId(context.scene(), facts.node.nodeId, publicationLookup)
         let old = facts.node
         if (context.ownerVersion(current) != facts.ownerRevision) { return "owner_or_source_binding" }
         if (context.layerFocus.modalLayerId() != facts.modalLayer) { return "modal_binding" }
@@ -1007,7 +1104,7 @@ class CjguiWindowPointerInput {
             return "text_or_style"
         }
         if (!CjguiComposableUiProjectionComparison.sameRect(context.scene().viewport, facts.viewport) ||
-            (if (facts.scroll.isSome()) { !macTextCaptureAcceptedScrollY(context, facts, current) }
+            (if (facts.scroll.isSome()) { !macTextCaptureAcceptedScrollY(context, facts, current, publicationLookup) }
              else { !CjguiComposableUiProjectionComparison.sameRect(current.bounds, old.bounds) || !CjguiComposableUiProjectionComparison.sameRect(current.clip, old.clip) })) {
             if (getVariable("CJGUI_TRACE_IME_PUMP") == Some("1")) {
                 let scrollIdentity = if (let Some(value) <- facts.scroll) { value.binding.viewportIdentity } else { -1 }
@@ -1022,7 +1119,7 @@ class CjguiWindowPointerInput {
             }
             return "layout_bounds"
         }
-        let geometry = match (context.scene().visualGeometryForId(current.nodeId)) {
+        let geometry = match (macTextBeginGeometryForId(context.scene(), current.nodeId, publicationLookup)) {
             case Some(value) => value
             case None => return "missing_geometry"
         }
@@ -1049,7 +1146,7 @@ class CjguiWindowPointerInput {
                 index += 1
                 continue
             }
-            let owner = context.scene().nodeForId(facts.clipOwners[index].nodeId)
+            let owner = macTextBeginNodeForId(context.scene(), facts.clipOwners[index].nodeId, publicationLookup)
             if (owner.identityKey != facts.clipOwners[index].identityKey ||
                 owner.semanticIncarnation != facts.clipOwners[index].semanticIncarnation ||
                 context.bindingEpoch(owner) != facts.clipEpochs[index]) { return "clip_binding_or_geometry" }

@@ -1,0 +1,57 @@
+{
+  "id": "6b1599afe6be45b68c7e3f25ecd5bf42",
+  "timestamp": "2026-11-10T08:51:24.309836+00:00",
+  "data": {
+    "goal": "用框架的表单校验样式显示错误提示。",
+    "expected": "错误文字在浅色与深色主题下都能读（AA 4.5:1）。",
+    "actual": "cjguiComposableFormValidationStyle() 固定用 (0.9,0.28,0.25)：浅色卡片 3.96:1（不达标）、深色页面 4.42:1（勉强）。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110i"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "在浅色页面上用该样式显示一行 13pt 红字",
+      "实测对比度 3.96:1"
+    ],
+    "attempts": [
+      "夹具按外观取色（浅 5.90:1、深 ≈4.7:1，有效）",
+      "主题化校验色未做（需改核心主题契约）"
+    ],
+    "classification": "framework-defect",
+    "hypotheses": [
+      "校验色没有跟主题走",
+      "固定红色只对深色底合适"
+    ],
+    "usability": [
+      "错误反馈的可读性应由主题角色决定，不能硬编码一个红"
+    ],
+    "workaround": {
+      "state": "documented",
+      "detail": "应用按背景自行取色；框架修正待主题化 validation 角色"
+    },
+    "evidence": [
+      {
+        "file": "a9d5e5bddba74db485c847d0aa6361ff.bin",
+        "original_name": "validation_error_visible_light.png",
+        "sha256": "ac635194d7cc0627bbe6f7b120ea67962f95a190d8982f9a8c9f368899f77349",
+        "size": 809222
+      },
+      {
+        "file": "21bf89d82bda4c449b17bd876f76b058.bin",
+        "original_name": "REPORT.md",
+        "sha256": "041e7d05679b115de151df8cbb8f1b597070bf593d8634ee794f34684f5fa788",
+        "size": 50553
+      }
+    ],
+    "links": [],
+    "source_fix": "unknown",
+    "sdk_inclusion": "pending",
+    "consumer_verification": "夹具浅色页实测 5.90:1（模态色 178,35,25）",
+    "supersedes": null,
+    "triage": {
+      "decision": "framework_fix",
+      "reason": "无障碍对比度不达标，需要主题化"
+    }
+  },
+  "record_sha256": "004bfb08efeaae5251ca9aea4a1667750e96f7f5c4774456c80befd95fe27bc9"
+}

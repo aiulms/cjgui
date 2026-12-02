@@ -1,0 +1,12 @@
+run_id=r90-settings-clean
+hap_sha256=de99ffbf76a3e6de1fb8e5a3d96fdd7a4614711c091342039f9d8777b375d5c6
+build_variant=normal
+log_cleared=ok
+launch_pid=4790
+launch_id=D81485DD-6A28-400A-A46E-06B0D267B0A0
+launch_ts=2026-11-12T13:33:59+0800
+  OK   marker 归属本轮 PID（pid=4790）
+  OK   owner 启动（host started; pumping turns）
+  OK   场景提交（present frame ok）
+  OK   宿主导入仓颉入口（CJGUI 核心装载）
+  OK   普通产物无验证接缝（seam absent）

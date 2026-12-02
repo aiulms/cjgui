@@ -320,6 +320,12 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
     /// close policy stays in the rule domain.
     private let uiCloseGuard: CjguiUiDocumentCloseGuard = CjguiUiDocumentCloseGuard()
     private var uiCloseGuardActive: Bool = false
+    // The person already chose "discard UI changes and close". The guard's
+    // discard is one-shot and the automatic close re-entry is a second call:
+    // without this flag that second call would see the still-unsaved UI
+    // document, block again, and the window could never leave through the
+    // ordinary discard path.
+    private var uiCloseDiscardArmed: Bool = false
     private var uiCloseGuardNotice: String = ""
     /// Set when the user settled the document facts and the business close
     /// agreed; the host turn loop performs the real window close.
@@ -2458,6 +2464,7 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
                 getStdOut().flush()
                 return CjguiComposableUiDispatchResult(false)
             }
+            uiCloseDiscardArmed = false
             uiCloseGuardActive = false
             localRevision += 1
             getStdOut().writeln("RULE_SET_UI_CLOSE save_all=done")
@@ -2471,6 +2478,7 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             // domain's own close policy still runs below. The one-shot flag
             // releases only THIS close attempt.
             uiCloseGuard.discardUnsaved()
+            uiCloseDiscardArmed = true
             uiCloseGuardActive = false
             localRevision += 1
             getStdOut().writeln("RULE_SET_UI_CLOSE discard_ui")
@@ -2480,6 +2488,8 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
         }
         if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE &&
             event.node.actionName == "RULE_UI_CLOSE_CANCEL") {
+            uiCloseDiscardArmed = false
+            uiCloseGuard.cancelDiscard()
             uiCloseGuardActive = false
             uiCloseGuardNotice = ""
             localRevision += 1
@@ -3292,6 +3302,12 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
     }
 
     public func requestWindowClose(): CjguiComposableUiDispatchResult {
+        if (uiCloseDiscardArmed) {
+            // Same close attempt: the discard decision was already taken, the
+            // UI guard must not re-ask while the auto re-entry runs.
+            uiCloseDiscardArmed = false
+            return this.finishCloseWithBusinessPolicy()
+        }
         // UI-document facts settle first and become visible through the
         // ordinary refresh; only a clean document state reaches the business
         // close policy. The system close button, ⌘W and ⌘Q all arrive here.
@@ -3308,6 +3324,14 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             getStdOut().flush()
             return CjguiComposableUiDispatchResult(false, shouldClose: false)
         }
+        return this.finishCloseWithBusinessPolicy()
+    }
+
+    /// The UI decision is settled for this close attempt; only the business
+    /// document policy decides now. A refusal keeps the window and clears the
+    /// pending discard so the next close asks again instead of silently
+    /// skipping the guard.
+    private func finishCloseWithBusinessPolicy(): CjguiComposableUiDispatchResult {
         let result = domain.requestCloseFromHuman();
         // UI clean does not imply the RULE document is clean. A business
         // refusal must be visible in the same refresh and must keep the window
@@ -3315,6 +3339,8 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
         getStdOut().writeln("RULE_SET_UI_CLOSE business applied=${result.applied} reason=${result.reason}")
         getStdOut().flush()
         if (!result.applied) {
+            uiCloseDiscardArmed = false
+            uiCloseGuard.cancelDiscard()
             inputNotice = "未关闭：${result.reason}"
             let _ = rootViewport.requestOffset(0)
             if (let Some(value) <- panelWindow) { value.requestRefresh() }

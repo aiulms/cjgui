@@ -43,6 +43,7 @@ typedef struct CjguiOwnerPumpTicket {
     uint64_t inputPreviousSequence;
     uint32_t inputEventKind;
     CjguiInternalRendererPointerEventGeometry pointerGeometry;
+    CjguiMacPointerPresentationEvent pointerPresentation;
     CjguiInternalActivationPrefix activationPrefix;
     CjguiInternalCommandSource commandSource;
 } CjguiOwnerPumpTicket;

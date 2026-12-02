@@ -1,0 +1,65 @@
+{
+  "id": "8499f2346c1b4bdc8a8d7d9fb02e1cfd",
+  "timestamp": "2026-11-10T10:54:09.764973+00:00",
+  "data": {
+    "goal": "外部写入后切走再切回同一字段，不重新聚焦即可继续输入。",
+    "expected": "结构转移被接受或页面能按目标上下文新建代理，输入落到 owner。",
+    "actual": "refused:qualify ctx=2；页面仍挂旧上下文 ctx1；之后无 proxy mounted、无 apply，输入丢失。追加的防御性回退未触发：readEditingSnapshot(target.context=2) 返回 null，原生在页面处理前已不再提供目标上下文快照。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110l",
+      "core_manifest": "5ea59d1111cf066674ebbcb69bd6b4093fe4aea3955dbd5aac2697b16c95c53c"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "聚焦字段0 → 外部 EDIT_FIELD(0) → 聚焦字段1 → 外部 EDIT_FIELD(1) → 重聚焦字段0 → 不重聚焦输入",
+      "hilog: verdict=refused:qualify ctx=2 / target=2/1 / transfer-refuse mount ctx=1",
+      "之后无 apply，GET_CONTEXT 版本只被两次外部写入推进"
+    ],
+    "attempts": [
+      "refused 分支按目标上下文新建代理（未触发：目标快照读不到）",
+      "未改原生上下文生命周期（本轮仅收窄定位）"
+    ],
+    "classification": "framework-defect",
+    "hypotheses": [
+      "原生在结构转移裁决完成前就 retire/隐藏了目标编辑上下文",
+      "页面侧拿到的是过期 ctx id"
+    ],
+    "usability": [
+      "外改 + 切焦点是普通用户序列，不能要求重新聚焦才能续写"
+    ],
+    "workaround": {
+      "state": "pending",
+      "detail": "暂无；已收窄到原生上下文存活窗口"
+    },
+    "evidence": [
+      {
+        "file": "878eee60631441dda79529ff41cde4d0.bin",
+        "original_name": "interleaved_ime_failure.log",
+        "sha256": "5572378f26310f69ac859f58029e93e9dcdfb15bb0f6157c65f1508dc05c0671",
+        "size": 578
+      },
+      {
+        "file": "967190a9fc4e4a569572c2bab1aae3d1.bin",
+        "original_name": "README.md",
+        "sha256": "bc5166fd6101124e50293ffa19c133852e51eb5195945906f8055643cffdebb0",
+        "size": 1658
+      },
+      {
+        "file": "9e1b7ef27f9d4e979fb6bffd273f4735.bin",
+        "original_name": "REPORT.md",
+        "sha256": "f2bf91c179b052c7a0891ef21884d9639a327520a3c67c76f7ce012a45362030",
+        "size": 58447
+      }
+    ],
+    "links": [],
+    "source_fix": "unknown",
+    "sdk_inclusion": "pending",
+    "consumer_verification": "复现脚本稳定复现；防御性回退实测不触发",
+    "supersedes": null,
+    "triage": {
+      "decision": "needs_evidence",
+      "reason": "需要原生侧确认目标上下文的 retire 时机后再改"
+    }
+  },
+  "record_sha256": "22b6b8235784cf77aa7904390804eef6b420a274d604ff1bd5448bacbaa6c252"
+}

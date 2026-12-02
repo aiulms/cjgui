@@ -45,6 +45,26 @@ private class CjguiWindowsWorkspaceWindowEntry {
     }
 }
 
+/// Actual result of one reopen request that had to be queued because the host
+/// was pumping a turn. The request's immediate `true` answer only means the
+/// request was accepted; an application must persist an "open" layout only
+/// after this outcome reports `opened`.
+public class CjguiWindowsWorkspaceWindowReopenOutcome {
+    /// The registered logical window id.
+    public let id: String
+    /// True only when a live window (newly created, or already open for a
+    /// duplicate request) now answers this logical id.
+    public let opened: Bool
+    /// Generation of the live window when `opened`; 0 when creation failed.
+    public let generation: Int64
+
+    public init(id: String, opened: Bool, generation: Int64) {
+        this.id = id
+        this.opened = opened
+        this.generation = generation
+    }
+}
+
 @When[os == "Windows"]
 public class CjguiWindowsWorkspaceHost <: CjguiSharedOperationWindowProjectionTargetProvider &
     CjguiSharedOperationWindowProgressTargetProvider {
@@ -52,6 +72,8 @@ public class CjguiWindowsWorkspaceHost <: CjguiSharedOperationWindowProjectionTa
     private var externalConnection: ?CjguiSharedOperationExternalConnection
     private let entries: ArrayList<CjguiWindowsWorkspaceWindowEntry> = ArrayList<CjguiWindowsWorkspaceWindowEntry>()
     private let deferredReopens: ArrayList<String> = ArrayList<String>()
+    private let deferredReopenOutcomes: ArrayList<CjguiWindowsWorkspaceWindowReopenOutcome> =
+        ArrayList<CjguiWindowsWorkspaceWindowReopenOutcome>()
     private let retiredWindowIdsValue: ArrayList<String> = ArrayList<String>()
     private var nextWindowGeneration: Int64 = 0
     private var prepared: Bool = false
@@ -269,7 +291,14 @@ public class CjguiWindowsWorkspaceHost <: CjguiSharedOperationWindowProjectionTa
             if (window.isOpen()) { return false }
         }
         if (pumping) {
-            deferredReopens.add(id)
+            // One logical request per window while a turn is running: native
+            // window creation is never nested inside another window's turn.
+            // The actual result is reported through `takeReopenOutcomes()`.
+            var alreadyQueued = false
+            for (queued in deferredReopens) {
+                if (queued == id) { alreadyQueued = true; break }
+            }
+            if (!alreadyQueued) { deferredReopens.add(id) }
             return true
         }
         if (!entryExists(entry.id)) { return false }
@@ -365,6 +394,16 @@ public class CjguiWindowsWorkspaceHost <: CjguiSharedOperationWindowProjectionTa
     public func takeRetiredWindowIds(): ArrayList<String> {
         let result = ArrayList<String>(retiredWindowIdsValue)
         retiredWindowIdsValue.clear()
+        return result
+    }
+
+    /// Consume the actual results of reopen requests that were queued during a
+    /// turn, in request order. A queued `reopenWindow` only accepted the
+    /// request; the application must read the outcome before recording the
+    /// window as open in its own saved layout.
+    public func takeReopenOutcomes(): ArrayList<CjguiWindowsWorkspaceWindowReopenOutcome> {
+        let result = ArrayList<CjguiWindowsWorkspaceWindowReopenOutcome>(deferredReopenOutcomes)
+        deferredReopenOutcomes.clear()
         return result
     }
 
@@ -524,15 +563,40 @@ public class CjguiWindowsWorkspaceHost <: CjguiSharedOperationWindowProjectionTa
         let pending = ArrayList<String>(deferredReopens)
         deferredReopens.clear()
         for (id in pending) {
-            if (let Some(entry) <- entryFor(id)) {
-                if (let Some(window) <- entry.window) {
-                    if (!window.isOpen()) {
-                        if (createEntryWindow(entry, openWindowCount() > 0)) {
-                            let _ = startEntryWindow(entry, openWindowCount() > 0)
-                        }
-                    }
+            let entry = match (entryFor(id)) {
+                case Some(value) => value
+                case None =>
+                    deferredReopenOutcomes.add(
+                        CjguiWindowsWorkspaceWindowReopenOutcome(id, false, 0))
+                    continue
+            }
+            var open = false
+            if (let Some(window) <- entry.window) {
+                open = window.isOpen()
+            }
+            if (!open) {
+                // A window registered with initiallyOpen=false (or one whose
+                // last live window was retired in an earlier run) has no window
+                // object yet. A deferred reopen must create and start it exactly
+                // like the immediate path, not skip it because there is no
+                // object to reuse.
+                let deferInitialProjection = openWindowCount() > 0
+                var started = false
+                if (createEntryWindow(entry, deferInitialProjection)) {
+                    started = startEntryWindow(entry, deferInitialProjection)
+                }
+                if (started) {
+                    open = true
+                } else {
+                    // Named failure cleanup: leave no half-built window object
+                    // behind, so a later reopen starts from a fresh generation
+                    // and the application can record this window as closed.
+                    entry.window = None
+                    entry.controller = None
                 }
             }
+            let generation = if (open) { entry.generation } else { 0 }
+            deferredReopenOutcomes.add(CjguiWindowsWorkspaceWindowReopenOutcome(id, open, generation))
         }
     }
 

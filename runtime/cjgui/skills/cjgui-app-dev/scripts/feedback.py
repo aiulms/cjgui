@@ -87,10 +87,30 @@ def verify(p):
     return sorted(events, key=lambda e: (e['timestamp'], e['id']))
 
 
-def write_event(p, data):
+def share_attachment(path, objects, checksum):
+    """Share only a verified, hub-owned archive file. Keep its original directory entry."""
+    obj = objects/checksum
+    if obj.is_symlink(): raise ValueError('unsafe archive object')
+    try:
+        os.link(path,obj)
+        return False, True
+    except FileExistsError:
+        if not obj.is_file(): raise ValueError('unsafe archive object')
+    if path.samefile(obj): return False, False
+    if file_digest(obj) != checksum: raise ValueError('archive object integrity check failed')
+    tmp = path.with_name('.'+uuid.uuid4().hex+'.tmp')
+    try:
+        os.link(obj,tmp)
+        os.replace(tmp,path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return True, False
+
+
+def write_event(p, data, objects=None):
     previous=verify(p)
     if data.get('supersedes') and not any(e['id']==data['supersedes'] for e in previous): raise ValueError('supersedes event not found')
-    files=[]; created=[]; published=False; tmp=None; total=0
+    files=[]; created=[]; new_objects=[]; published=False; tmp=None; total=0
     try:
         for value in data['evidence']:
             src=Path(value).expanduser()
@@ -113,12 +133,18 @@ def write_event(p, data):
         event['record_sha256']=digest(canonical(event))
         tmp=p/'events'/('.'+eid+'.tmp'); final=p/'events'/(eid+'.json')
         with tmp.open('xb') as f: f.write(json.dumps(event,ensure_ascii=False,indent=2).encode()+b'\n'); f.flush(); os.fsync(f.fileno())
+        if objects is not None:
+            for item in files:
+                _, new = share_attachment(p/'evidence'/item['file'],objects,item['sha256'])
+                if new: new_objects.append(objects/item['sha256'])
         os.link(tmp,final); published=True
         return eid
     finally:
         if tmp is not None: tmp.unlink(missing_ok=True)
         if not published:
             for dst in created: dst.unlink(missing_ok=True)
+            for obj in new_objects:
+                if obj.stat().st_nlink == 1: obj.unlink()
 
 
 def main():

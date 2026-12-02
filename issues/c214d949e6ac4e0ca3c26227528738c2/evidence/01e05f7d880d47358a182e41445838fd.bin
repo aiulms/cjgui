@@ -1,0 +1,18 @@
+# 第 48 轮：A 类"选择（分段/单选组）"接通 + 两个框架缺陷
+
+## 实测链路（负载夹具，owner 动作 `SET_LEVEL`）
+| 步骤 | 结果 |
+|---|---|
+| 发现端点 | `load-level`(kind 1)、`load-level-group`、选项 `load-level-option-{low,mid,high}`（kind 4，action `load-level-choose:*`） |
+| 点击"高" | `apply seq=1 kind=27 node=8000000000000000006 accepted=true wrote=true version=2` |
+| owner 读回 | `FIELD 9950 level STRING 4 68696768`（hex = "high"），`VERSION 2` |
+| 画面 | 标签"级别（选择）"独占一行、三选项一行、**高**为选中态（蓝底蓝框），与 owner 值一致 |
+
+## 修掉的两个框架缺陷
+1. `CjguiSelect.applyUiEvent`：弹出选择**关闭**时，`choose:` 动作被当作自己的并回 `Some(false)`，
+   导致常驻的分段/单选组点击被吞（实测 accepted=false、owner 不变）。改为 `return None`，
+   交给 `CjguiSelectFieldBinding.applyChoiceEvent` 处理。
+2. `buildChoiceGroupPresentation` 的容器没有高度声明 → 布局给 0 高，子节点压到后续兄弟上
+   （截图可见标签与选项互相重叠）。改为按「标签 18 + 间隔 4 + 行数×行高 + 错误行」计算
+   `fixedHeight`（分段 1 行、单选组按选项数）。
+   修复后容器 bounds 高度 50（18+4+28），画面无重叠。

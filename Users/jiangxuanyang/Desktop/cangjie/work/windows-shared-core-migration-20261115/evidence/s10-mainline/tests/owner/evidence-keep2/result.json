@@ -1,0 +1,19 @@
+{
+  "runtime": "/Users/jiangxuanyang/Desktop/cangjie/runtime/cjgui",
+  "package": "/Users/jiangxuanyang/Desktop/cangjie/Users/jiangxuanyang/Desktop/cangjie/work/windows-shared-core-migration-20261115/evidence/s10-mainline/tests/owner/package",
+  "evidence_output": "/Users/jiangxuanyang/Desktop/cangjie/Users/jiangxuanyang/Desktop/cangjie/work/windows-shared-core-migration-20261115/evidence/s10-mainline/tests/owner/evidence-keep2",
+  "target_dir": "/Users/jiangxuanyang/Desktop/cangjie/Users/jiangxuanyang/Desktop/cangjie/work/windows-shared-core-migration-20261115/evidence/s10-mainline/tests/owner/package/target",
+  "external_target_retirement_owner": null,
+  "native_mode": "testing",
+  "failure": "FileNotFoundError: [Errno 2] No such file or directory: '/Users/jiangxuanyang/Desktop/cangjie/Users/jiangxuanyang/Desktop/cangjie/work/windows-shared-core-migration-20261115/evidence/s10-mainline/tests/lock-regression-2.json'",
+  "exit_code": 1,
+  "steps": [],
+  "failed_filters": [],
+  "source_changes_during_test": [],
+  "normal_archive_before": "45fc28bc366ad99cc1990f03a6f625fe9c0d87e86a10c92690d9c05589955dd1",
+  "normal_archive_after": "45fc28bc366ad99cc1990f03a6f625fe9c0d87e86a10c92690d9c05589955dd1",
+  "normal_archive_unchanged": true,
+  "production_consumption_proven": false,
+  "retired_allocated_bytes": 0,
+  "build_retired": true
+}

@@ -250,3 +250,40 @@ preview27 `59f1773f1327d6cf140e5e3657ac2ff50803b2ab39376feda34d205909490150`保�
 沿用§7和[AGENTS容量规则](../../AGENTS.md#artifact-space-budget)：D:\cjgui内组织SDK、应用、工作根、证据；现有全局仓颉1.1.5保持。每消费者复用一个构建目录，新保留默认≤10GiB，峰值后宿主/真机仍≥20GiB；保护preview20等明确冻结原件和用户文件，清理仅本线无用临时产物。报告新增/保留/释放量及剩余空间。不开新执行线或外部咨询，不stage/commit/push，不占用E/H/L写集。
 
 连续完成整个工作包后集中报告实际新增能力、两项修复、可复现交付和剩余边界。个别问题依赖不明时按AGENTS集中升级，其余独立工作继续。后续优先接系统目录/文件选择等正常用户入口，再按真实消费需要处理平台体验与分发；当前不追加旧平台全量审计。
+
+<a id="windows-preview31-followup"></a>
+## 11. preview31 复核后的 Windows 接续
+
+给原 Windows 执行者 ZCode。基线是 `D:\cjgui\sdk\cjgui-windows-dev-preview-20261115.preview31`（清单 `0fa1a1f766fe…`）。切到文档 B、同一运行内重开次窗后显示详情、资源分发、“更多”后首笔的四张原单均已独立结单。保留旧包和已验结果。以下三项按顺序实施，每项动手前用真实身份查原单、并行写集和实际编译来源，原子认领准确路径。[独立复核与原件](../../work/windows-shared-core-migration-20261115/independent-review/preview31-completion-review.md)
+
+1. **先让从关闭布局恢复的次窗真正打开。** 认领 `546a111b511849e3a026c7d84d7f103f`。授权窄改主树 `runtime/cjgui/src/windows_workspace_host.cj` 的 Windows 专用宿主，必要时修 Windows 工作区样板的布局落盘。现有候选补上了“已注册、本进程从未创建”的分支。样板也要区分请求已排队与原生窗口已打开，在能确认实际结果时保存布局。复用现有驱动，从“只开主窗且在 B”的会话重启，实际点击重开，核次窗、新代次、详情和按钮重复触发时的窗口数。带着两窗退出再启动，核布局与实窗一致。用针对性失败对照确认未打开时布局仍记关闭。[原始反例](../../work/windows-shared-core-migration-20261115/evidence/ws-p31-reopen-after-restart/summary.json) · [宿主候选](../../work/windows-shared-core-migration-20261115/evidence/s10-starter/proposed-host-deferred-reopen-fix.diff)
+2. **让重开的编辑器从第一笔操作起就有有效的视图登记。** 认领 `32961d80fa9f4614bfb5f85ca1ec8e0e`。授权修共同 `runtime/cjgui/src/composable_ui_view_context.cj` 的登记器及针对性测试。样板已通过同一登记器分配代次。查清注销与分配的计数由谁推进，使下次分配严格晚于被注销的绑定，保留同文档同代次的幂等性和对旧代次的拒绝。先用“分配、绑定、注销、下一次分配立即重绑”的反例覆盖实际注销入口。再在真机同一次运行里关次窗并重开，直接选一段能识别的文字并滚到可区分的位置，核文档、绑定代次、选区、滚动与会话位置。逐笔看日志的 `window=`，核主窗位置。preview31 的重开探针两笔都来自次窗，首次打开对照的第二笔来自主窗。
+3. **再修资产库“视图预设”关闭后丢首笔。** 认领 `eb81933d60b847b4a5ce2d3c998a1be4`。授权在写集可用时窄改主树 `runtime/cjgui/src/composable_ui_window.cj` 的 `prepareCandidateModalReturn` 及相关测试。基于开工时的主树移植候选，保留已结单的 16 行 `updateModalFocus` 和 Pharos 改动。只有关闭非模态层且原编辑器在新场景里仍可接收焦点时才归还输入，保持对话框内的焦点范围。用新包资产库实际走“视图预设 → Esc / 选择合适的预设 → 直接打字”，核首笔、选区和未应用草稿，再用换字段、旧编辑器失效和对话框内菜单做对照。共同层改动安排针对性单测和 macOS 同路径复验，按实际执行的平台记录。若主树文件被别线认领，先交付前两项，保留该单交接。[候选及旧对照](../../work/windows-shared-core-migration-20261115/REPORT.md)
+
+**诊断工具按症状使用。** 上述功能先查应用日志、原生窗口身份、截图、会话文件与同版回执。工具均已安装在 winbox。
+
+| 什么时候用 | Windows 真机入口 |
+| --- | --- |
+| 窗口在工作，要区分应用是否仍在提交帧、提交间隔是否变长 | PresentMon CLI `D:\cjgui\tools\PresentMon\PresentMon-2.6.0-x64.exe`。已有虚拟屏 DISPLAY5 样本用 `--no_track_display --no_track_gpu` 落 CSV，只能读应用提交节奏。物理上屏和 GPU 耗时需要各自有效的观测字段。 |
+| 可重复卡顿已出现，应用日志无法判清主线程、CPU 或 I/O 花在哪里 | WPR `C:\Windows\System32\wpr.exe` 录短 ETL，用 WPA `C:\Users\izeiw\AppData\Local\Microsoft\WindowsApps\wpa.exe` 打开。用独立录制实例，只停止本线录制。 |
+| 应用状态与场景正确但 D3D11 画面仍缺失或画错，需要看某一帧的绘制和纹理 | RenderDoc 命令行 `D:\cjgui\tools\RenderDoc-1.47\RenderDoc_1.47_64\renderdoccmd.exe`，查看抓帧用同目录 `qrenderdoc.exe`。当前已核过版本，实际抓帧与重开 .rdc 留到出现图形疑点时验证。 |
+
+把实际修改接进正常 exporter 选用的窄增量来源，记录主树和 SDK 各自的输入。候选按新版本导出一次，用包内 create_app、build_app、run_app 在中文空格路径验受影响的正常消费者。随包支持说明以这次验证为准。沿用原 REPORT 和[容量规则](../../AGENTS.md#artifact-space-budget)，保留必要的修前修后证据。按原单分别提交 pending_review，由独立复核人结单。Git 保持只读。
+
+<a id="windows-secondary-editor-scroll"></a>
+### 11.1 次窗正文滚动位置的读回与保存（2026-11-30）
+
+**2026-12-01，②只补回执身份核对。** 第 5 代 `ac74e3c6d7ab4affbce6d97646dc7f1a` 的原件 15 步和已有六个反例都已独立复现。将退出 PID 从 44996 改为 44997，其余字段照旧，回放仍判通过。七个单字段副本及实际结果见复核原件。回执 `70c021c8e05c4b8a8cfb6b5871a006a0` 已将原单退回 `rework`，实修失败次数仍为 1。preview42 的源码、导出、真机输入与保存结果沿用第 4 代复核。[第 5 代回放与反例](../../work/windows-shared-core-migration-20261115/independent-review/32961d80-driver-identity.json) · [第 4 代产品验收](../../work/windows-shared-core-migration-20261115/independent-review/32961d80-preview42.md)
+
+ZCode 在原单认领验收驱动和离线证据。对 s10s16 构建回执的原始字节算 SHA-256，分别核启动和退出回执的 `receipt_sha256`。将摘要、导出、构建、启动、退出的 SDK 清单对齐，将构建、启动、退出的 EXE SHA-256 和字节数对齐，再核启动与退出的 PID。必需字段缺失或不符时，身份检查和整轮结论均判失败，原因指出具体字段。把 `ws-s11b-scroll3` 原件与七个单字段副本逐一交给同一个最终判据，原件须通过，副本须各自因所改字段失败，保留已有六个反例。附可复算结果重交②。此次只需本机离线回放，Windows 产品源码、Pharos 共享文件、SDK 和原始证据只读。
+
+① 已在 preview32 结单。③ 第 4 代 `f4fcc1ca…` 已通过，复核回执 `e4648c6d…`。preview36 无启动文档的资产库在第一次关闭时保留业务草稿，用户通过“更多 → 放弃修改”明确放弃后，同一 PID 38868 窗口归零，自然退出，退出码 0。此前四条菜单首笔沿用 preview35 证据，两包 framework、native 逐文件同哈希。[③ 原始日志](../../work/windows-shared-core-migration-20261115/evidence/ws-s11b-asset3/run1-stdout.log) · [③ 退出回执](../../work/windows-shared-core-migration-20261115/evidence/ws-s11b-asset3/run1-run-result.json)
+
+② 第 2 代 `71fff69a…` 已退回 `rework`，回执 `7d398320…`。preview32 的 s10e2 运行和真机会话一致，首次绑定 A 代次 4，两笔输入均来自次窗，次窗选区 `1000..1024@2`，主窗 `0..0`，双窗布局正确。次窗滚动仍是 `0@-1`。另一次滚轮探针看见首行从 A001 变为 A010，验收驱动的滚动两步却为 `ok=null`。此次复核已附 s10e2 的正确构建回执，其 SHA 与运行回执一致。[② 构建回执](../../work/windows-shared-core-migration-20261115/evidence/s10-builds-20261130/build-one-20261130-workspace-s10e2.json) · [② 会话原件](../../work/windows-shared-core-migration-20261115/evidence/ws-s11b-second8/workspace.session.payload.txt) · [② 驱动记录](../../work/windows-shared-core-migration-20261115/evidence/ws-s11b-second8/summary.json)
+
+原单为 `32961d80fa9f4614bfb5f85ca1ec8e0e`。preview40 从 p34 派生 p35 并接入只读接口，preview42 使用 `sdk-common-r17-plus-windows-p36` 完成窗口线程读取和同偏移新版记录。主树 `runtime/cjgui/src/composable_ui_window.cj` 只作参考。以下是已验产品路径的原始任务范围。[第 3 代返修依据](../../work/windows-shared-core-migration-20261115/independent-review/32961d80-preview40.md)
+
+1. 正文滚轮命中多行编辑器后，Windows 渲染器直接更新已接受节点的 `multilineScrollY`。复用 `ownedMultilineViewport(nodeId)` 的读接口、返回类型和身份检查，接通 Windows 仓颉读桥及对应 C 入口。在渲染器所属线程核对窗口、场景、节点、资源和绑定代次，读取逻辑点偏移、可见高度与内容高度。顶部可返回有效的零。身份过期或布局不可用时返回无观测。生产数据取自已接受的正文节点。页面偏移、轮数和截图都无法给出这个数值。
+2. 在工作区正文绑定仍有效时读取，按源窗口、文档及当前版本更新既有视图登记，保留到保存或窗口退役。读回不改变焦点、选区或正文。沿用当前会话格式，写明逻辑点到会话整数的取整方式。本单验收到落盘，启动时主动滚回旧位置留在原有边界。
+3. 走正式 exporter。仓颉增量走 `--shared-source`，Windows 原生实现及头文件声明按固定基线和现有 `native-backports.json` 进入新包，逐项核对实际导出字节。用包内 create/build/run 在含中文空格的路径验同一工作区项目。版本来源、窄补丁和哈希要足以从输入重建。
+4. 复用独占配置和 240 行带行号的文档。先留存旧包“正文移动、会话仍为 `0@-1`”的反例。新包在同一进程中让次窗切 B、关窗、重开，核首条 bind 和两笔标记输入。用真滚轮和拖选得到可辨首行、已知非空选区及非零偏移，操作停止后在同一窗口、节点和版本比较原生 `SCROLL_STATE` 的 `scrollY`、应用读值、退出后磁盘 `VIEW second`。按既定取整核对，另核 `VIEW main` 保持自身位置、布局正确、正常保存、窗口归零且 `exit_code=0 forced=false`。原生探针仅作测试对照。把缺值、跳过、版本不符或保存遭拒都计为验收失败。附本轮包清单、正确构建回执、EXE、原始帧、日志及会话，提交原单待独立复核。

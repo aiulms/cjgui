@@ -1,0 +1,59 @@
+{
+  "id": "88aab1c483634b678723b94ee7c4761f",
+  "timestamp": "2026-11-10T10:44:05.080146+00:00",
+  "data": {
+    "goal": "用框架的 CjguiSelectFieldBinding.segmentedNode 呈现一个分段选择并让点击落到 owner。",
+    "expected": "点的选项被确认、owner 收到一次写入、画面选中态跟着 owner 值。",
+    "actual": "两种失败：①点击 accepted=false、owner 值不变——弹出选择关闭时 CjguiSelect.applyUiEvent 把共用的 choose: 动作当自己的并回 Some(false)，吞掉常驻分段/单选组的点击；②修复①后选中态正确但布局重叠——选择组容器没有高度声明，布局给 0 高，标签与选项压到后续兄弟上。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110l",
+      "core_manifest": "5ea59d1111cf066674ebbcb69bd6b4093fe4aea3955dbd5aac2697b16c95c53c"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "用 segmentedNode 建分段选择，点某一项 → accepted=false 且 owner 不变",
+      "查 CjguiSelect.applyUiEvent 的 choose 分支：!openValue 时 return Some(false)",
+      "改成 None 后点击生效，但容器 bounds 高度 0、画面重叠"
+    ],
+    "attempts": [
+      "把关闭分支改为 return None（有效）",
+      "容器按标签+行数算 fixedHeight（有效：50=18+4+28，无重叠）"
+    ],
+    "classification": "framework-defect",
+    "hypotheses": [
+      "弹层与常驻选择共用动作族，关闭态不应抢占",
+      "框架自建的容器同样需要声明高度（布局不算自然高度）"
+    ],
+    "usability": [
+      "框架提供的控件应当开箱可点、开箱不重叠；应用不该为框架控件补高度"
+    ],
+    "workaround": {
+      "state": "fixed-in-source",
+      "detail": "applyUiEvent 关闭态交回；buildChoiceGroupPresentation 计算并声明容器高度"
+    },
+    "evidence": [
+      {
+        "file": "01e05f7d880d47358a182e41445838fd.bin",
+        "original_name": "measurements.md",
+        "sha256": "7b7f9a3e7c29a77ce6960be924c17a1b5ae9458c733bdb061531b7e293048e4f",
+        "size": 1335
+      },
+      {
+        "file": "62d0fd330ea64dea98838800fd3d4d79.bin",
+        "original_name": "REPORT.md",
+        "sha256": "8367537bcbd47258cb6501b39380df5f5d5efb08a91e272484be030d734b5fe1",
+        "size": 55287
+      }
+    ],
+    "links": [],
+    "source_fix": "fixed",
+    "sdk_inclusion": "included:20261110l",
+    "consumer_verification": "夹具点'高'→accepted=true wrote=true version=2；GET_CONTEXT level=high；截图选中态一致且无重叠",
+    "supersedes": null,
+    "triage": {
+      "decision": "framework_fix",
+      "reason": "两处均为框架控件自身缺陷，已修并复测"
+    }
+  },
+  "record_sha256": "14d8e7215e321e4d8f3a5c23c4ddaa2ed4f4afee9a9677e5312aed08f5653b33"
+}

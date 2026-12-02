@@ -1,0 +1,9 @@
+# ninja log v7
+1	724	1794461839878280164	CMakeFiles/entry.dir/cjgui_host_bridge.cpp.o	42720ffa209094d8
+725	800	1794461840602933281	/Users/jiangxuanyang/Desktop/cangjie/labs/ohos reading list/entry/build/default/intermediates/cmake/default/obj/arm64-v8a/libentry.so	10c858f64e4eb746
+6	532	1794463982920754934	CMakeFiles/entry.dir/cjgui_host_bridge.cpp.o	42720ffa209094d8
+532	639	1794463983446607563	/Users/jiangxuanyang/Desktop/cangjie/labs/ohos reading list/entry/build/default/intermediates/cmake/default/obj/arm64-v8a/libentry.so	10c858f64e4eb746
+2	513	1794464074129846752	CMakeFiles/entry.dir/cjgui_host_bridge.cpp.o	42720ffa209094d8
+513	557	1794464074640609123	/Users/jiangxuanyang/Desktop/cangjie/labs/ohos reading list/entry/build/default/intermediates/cmake/default/obj/arm64-v8a/libentry.so	10c858f64e4eb746
+2	512	1794464258752592714	CMakeFiles/entry.dir/cjgui_host_bridge.cpp.o	42720ffa209094d8
+512	557	1794464259262266647	/Users/jiangxuanyang/Desktop/cangjie/labs/ohos reading list/entry/build/default/intermediates/cmake/default/obj/arm64-v8a/libentry.so	10c858f64e4eb746

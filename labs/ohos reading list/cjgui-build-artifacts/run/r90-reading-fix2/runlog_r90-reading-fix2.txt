@@ -1,0 +1,145 @@
+11-12 14:14:42.442 17614 17614 I A00000/CjguiHost: Init call #1
+11-12 14:14:42.442 17614 17614 I A00000/CjguiHost: Init: xcomponent prop rc=0 type=0
+11-12 14:14:42.443 17614 17614 I A00000/CjguiHost: ref release threadsafe function: status=0 handle=ready
+11-12 14:14:42.443 17614 17614 I A00000/CjguiHost: surface classify threadsafe function: status=0 handle=ready
+11-12 14:14:42.443 17614 17614 I A00000/CjguiHost: entry preparation thread started
+11-12 14:14:42.443 17614 17614 I A00000/CjguiHost: napi variant rc=0 component=0000000000000000
+11-12 14:14:42.443 17614 17801 W A00000/CjguiHost: prepare: dlopen libcjgui_app.so failed: Error loading shared library libohos.ark_interop.so: (needed by /data/storage/el1/bundle/libs/arm64/libcjgui_app.so)
+11-12 14:14:42.443 17614 17801 W A00000/CjguiHost: prepare: dlopen /data/storage/el1/bundle/libs/arm64/libcjgui_app.so failed: Error loading shared library libohos.ark_interop.so: (needed by /data/storage/el1/bundle/libs/arm64/libcjgui_app.so)
+11-12 14:14:42.443 17614 17801 W A00000/CjguiHost: prepare: dlopen /data/storage/el1/bundle/libs/arm64/cjbins/cjgui_app/libcjgui_app.so failed: Error loading shared library /data/storage/el1/bundle/libs/arm64/cjbins/cjgui_app/libcjgui_app.so: No such file or directory
+11-12 14:14:42.443 17614 17801 E A00000/CjguiHost: prepare: entry points unresolved (library load failed?); startHost will retry inline
+11-12 14:14:42.453 17614 17614 I A00000/CjguiApp: onCreate
+11-12 14:14:42.453 17614 17614 I A00000/CjguiHost: foreground=<private>
+11-12 14:14:42.464 17614 17614 I A00000/CjguiApp: onWindowStageCreate
+11-12 14:14:42.471 17614 17614 I A00000/CjguiApp: onForeground
+11-12 14:14:42.471 17614 17614 I A00000/CjguiHost: foreground=<private>
+11-12 14:14:42.494 17614 17614 I A00000/CjguiApp: loadContent ok
+11-12 14:14:42.580 17614 17614 I A00000/CjguiHost: system appearance declaration held until the application library is ready
+11-12 14:14:42.580 17614 17614 I A00000/CjguiApp: system appearance declared: colorMode=1 fontScale=1.000
+11-12 14:14:42.582 17614 17614 W A00000/CjguiHost: resolvePlatformEntryPoints: no library handle
+11-12 14:14:42.584 17614 17614 I A00000/CjguiApp: host state: phase=idle appInstance=0 ownerReady=0 ownerExited=0 rendererDone=-1 seam=0 refs=0 unrefs=0 refsPending=0 surfacesUnclosed=0 surfacesActive=0 permits=-1/-1 boundGen=0 sessions=-1 unacked=-1 pendingTickets=-1 refCap=undetermined created=0 destroyed=0 fenceTimeouts=0 oldGenRejected=0
+11-12 14:14:42.585 17614 17614 I A00000/CjguiHost: Init call #2
+11-12 14:14:42.585 17614 17614 I A00000/CjguiHost: Init: xcomponent prop rc=0 type=6
+11-12 14:14:42.585 17614 17614 I A00000/CjguiHost: ref release threadsafe function: status=0 handle=ready
+11-12 14:14:42.585 17614 17614 I A00000/CjguiHost: surface classify threadsafe function: status=0 handle=ready
+11-12 14:14:42.585 17614 17614 I A00000/CjguiHost: napi variant rc=0 component=0000000000000000
+11-12 14:14:42.585 17614 17614 I A00000/CjguiHost: unwrap path: component=0000007F9586B158
+11-12 14:14:42.585 17614 17614 I A00000/CjguiHost: xcomponent callbacks registered
+11-12 14:14:42.585 17614 17614 I A00000/CjguiHost: surface created before entry points resolved; classification deferred id=cjgui_surface 1320x2622
+11-12 14:14:42.585 17614 17614 I A00000/CjguiApp: XComponent loaded
+11-12 14:14:42.599 17614 17614 I A00000/CjguiApp: image asset installed cjgui_image_v1.png bytes=511
+11-12 14:14:42.600 17614 17614 I A00000/CjguiApp: image asset installed cjgui_image_v2.png bytes=513
+11-12 14:14:42.600 17614 17614 I A00000/CjguiHost: image asset directory bound: /data/storage/el2/base/haps/entry/files
+11-12 14:14:42.600 17614 17614 I A00000/CjguiHost: startHost accepted: phase=starting appInstance=1
+11-12 14:14:42.601 17614 17847 I A00000/CjguiHost: owner thread started (appInstance=1)
+11-12 14:14:42.601 17614 17847 I A00000/CjguiHost: cangjie library loaded (owner retry): libcjgui_app.so
+11-12 14:14:42.601 17614 17847 I A00000/CjguiRenderer: system appearance color_mode=1 font_scale_milli=1000 (was -1/1000)
+11-12 14:14:42.601 17614 17847 I A00000/CjguiHost: system appearance declaration delivered after library load: colorMode=1 fontScaleMilli=1000
+11-12 14:14:42.601 17614 17847 I A00000/CjguiHost: transport verify seam: absent (normal product)
+11-12 14:14:42.601 17614 17847 I A00000/CjguiHost: dispatching deferred surface classification on UI thread
+11-12 14:14:42.601 17614 17847 I A00000/CjguiHost: renderer test gate entry: symbol present (rc 语义: 0=测试产物生效, -1=普通产物不可用)
+11-12 14:14:42.601 17614 17847 I A00000/CjguiHost: platform entry points resolved (ime_context_json=<private>)
+11-12 14:14:42.601 17614 17847 I A00000/CjguiRenderer: renderer instance observations reset for new owner start
+11-12 14:14:42.601 17614 17847 I A00000/CjguiHost: calling cjgui_ohos_app_main (appInstance=1; entry blocks until owner exits)
+11-12 14:14:42.601 17614 17847 I A00000/CjguiRenderer: ingress registered; starting cangjie app loop
+11-12 14:14:42.601 17614 17614 I A00000/CjguiHost: ref capability decided: resolved=1 transportPresent=0 capability=VerifiedNativeRef provider=/system/lib64/chipset-pub-sdk/libsurface.z.so rc=0
+11-12 14:14:42.601 17614 17614 I A00000/CjguiHost: ref abi probe obj=547963078720 rc=0 rcIsObjLow32=0 provider=/system/lib64/chipset-pub-sdk/libsurface.z.so held=1 degradedActive=0
+11-12 14:14:42.601 17614 17847 I A00000/CjguiRenderer: owner trace marker code=101
+11-12 14:14:42.601 17614 17847 I A00000/CjguiApp: app_main_cangjie: ingress registered, running owner loop synchronously
+11-12 14:14:42.601 17614 17847 I A00000/CjguiRenderer: owner trace marker code=102
+11-12 14:14:42.601 17614 17847 I A00000/CjguiRenderer: owner trace marker code=103
+11-12 14:14:42.601 17614 17614 I A00000/CjguiHost: surface created id=cjgui_surface 1320x2622 gen=1 comp=1 app=1 nativeref rc=0 published=1 refs=1
+11-12 14:14:42.601 17614 17847 I A00000/CjguiRenderer: owner trace marker code=201
+11-12 14:14:42.601 17614 17847 I A00000/CjguiRenderer: owner trace marker code=202
+11-12 14:14:42.602 17614 17829 I A00000/CjguiTransport: listen begin port=7856 identity=ohos_transport_1
+11-12 14:14:42.602 17614 17847 I A00000/CjguiApp: reading state: reading_state_shape_invalid version=1 progress=0 finished=false; generated region: disabled (handwritten only)
+11-12 14:14:42.602 17614 17847 I A00000/CjguiApp: generated provider disabled by application (handwritten-only)
+11-12 14:14:42.602 17614 17847 I A00000/CjguiRenderer: owner trace marker code=203
+11-12 14:14:42.602 17614 17847 I A00000/CjguiRenderer: owner trace marker code=205
+11-12 14:14:42.602 17614 17847 I A00000/CjguiApp: surface ready; starting settings-counter host
+11-12 14:14:42.602 17614 17829 I A00000/CjguiTransport: listening on 127.0.0.1:7856 identity=ohos_transport_1 maxConn=8
+11-12 14:14:42.602 17614 17847 I A00000/CjguiRenderer: owner trace marker code=206
+11-12 14:14:42.602 17614 17847 I A00000/CjguiRenderer: viewport 377x749 gen=1 geo=1 resize=1 density=3.500000
+11-12 14:14:42.603 17614 17847 I A00000/CjguiRenderer: owner trace marker code=208
+11-12 14:14:42.603 17614 17847 I A00000/CjguiApp: host started; pumping turns
+11-12 14:14:42.603 17614 17847 I A00000/CjguiApp: scroll physics declared=true declared_token=experimental_exponential effective=experimental_exponential support=supported
+11-12 14:14:42.603 17614 17847 I A00000/CjguiApp: generated_work phase=host_started 
+11-12 14:14:42.603 17614 17847 I A00000/CjguiRenderer: owner app ready declared
+11-12 14:14:42.603 17614 17847 I A00000/CjguiHost: owner declared ready: host phase=running (appInstance=1)
+11-12 14:14:42.603 17614 17847 I A00000/CjguiApp: owner declared app ready; entering pump loop
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: main-prepare begin session=1 id=2 base=0 projection=1 nodes=23
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=1
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=2
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=3
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=4
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=101
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=5
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=102
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=103
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=104
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=105
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=6
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=7
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=8
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=9
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=10
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=11
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=12
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=13
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=14
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=15
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=16
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=17
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text runs cleared node=18
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: scene geometry staged first index=0 node=1 clipCount=1 translateX=0.000000 translateY=0.000000 scaleX=1.000000 scaleY=1.000000
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: main-prepare promote session=1 id=2 projection=1 nodes=23
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: text diagnostics startup deep=0 policy=process-start-v1
+11-12 14:14:42.606 17614 17847 I A00000/CjguiRenderer: present wait enter session=1 ticket=1 seq=1
+11-12 14:14:42.606 17614 17849 I A00000/CjguiRenderer: ensureSurface dispatch gen=1 sessBackend=0 armed=0 want=1
+11-12 14:14:42.606 17614 17849 I A00000/CjguiRenderer: text render-only phase=teardown released_slots=0 released_units=0 remaining=0
+11-12 14:14:42.606 17614 17849 I A00000/CjguiRenderer: font generations teardown live=0 created=0 destroyed=0 destroy_us=0 work_units=0 refused=0 sealed=0 retired=0 max_seal_age_us=0 typography_live=0 typography_created=0 typography_destroyed=0 typography_complete=1
+11-12 14:14:42.606 17614 17849 I A00000/CjguiRenderer: presentation lease cleared on teardown released_slots=0 released_units=0 remaining=0
+11-12 14:14:42.624 17614 17849 I A00000/CjguiRenderer: surface permit acquired gen=1 app=1 comp=1 geo=1
+11-12 14:14:42.634 17614 17849 I A00000/CjguiRenderer: surface bound gen=1 1320x2622 density=3.500 backend=1
+11-12 14:14:42.634 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=1 job=1 kind=2 textHash=17621613064270673921 utf8=12 utf16=4 width=88.0 fontSize=22.0 runs=0 sourceMatched=0
+11-12 14:14:42.634 17614 17849 I A00000/CjguiRenderer: font lifetime phase=created id=1 workUnits=0 mono_us=240691858080 job=1
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=1 font=1 built=1
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=2 job=1 kind=2 textHash=6284592814530754595 utf8=9 utf16=5 width=58.0 fontSize=16.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=2 font=1 built=2
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=3 job=1 kind=2 textHash=10072757023379377197 utf8=13 utf16=5 width=353.0 fontSize=18.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=3 font=1 built=3
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=4 job=1 kind=2 textHash=12871766581279813363 utf8=10 utf16=6 width=132.0 fontSize=17.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=4 font=1 built=4
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=5 job=1 kind=2 textHash=9217080680668301833 utf8=12 utf16=8 width=211.0 fontSize=16.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=5 font=1 built=5
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=6 job=1 kind=2 textHash=7067243366840692701 utf8=6 utf16=2 width=339.0 fontSize=13.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=6 font=1 built=6
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=7 job=1 kind=2 textHash=13045728936684108018 utf8=37 utf16=16 width=323.0 fontSize=15.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=7 font=1 built=7
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=8 job=1 kind=2 textHash=9332070741499087231 utf8=37 utf16=16 width=323.0 fontSize=15.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=8 font=1 built=8
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=9 job=1 kind=2 textHash=13027284564106749984 utf8=37 utf16=16 width=323.0 fontSize=15.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=9 font=1 built=9
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=10 job=1 kind=2 textHash=6422058808415685533 utf8=37 utf16=16 width=323.0 fontSize=15.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=10 font=1 built=10
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=11 job=1 kind=2 textHash=7431750440523340390 utf8=37 utf16=16 width=323.0 fontSize=15.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=11 font=1 built=11
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=12 job=1 kind=2 textHash=13428503981590662323 utf8=37 utf16=16 width=323.0 fontSize=15.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=12 font=1 built=12
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=13 job=1 kind=2 textHash=11525678663109652484 utf8=37 utf16=16 width=323.0 fontSize=15.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=13 font=1 built=13
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout phase=begin layout=14 job=1 kind=2 textHash=13320721846330839905 utf8=37 utf16=16 width=323.0 fontSize=15.0 runs=0 sourceMatched=0
+11-12 14:14:42.635 17614 17849 I A00000/CjguiRenderer: text layout count layout=14 font=1 built=14
+11-12 14:14:42.651 17614 17849 I A00000/CjguiRenderer: present frame ok (nodes=23) layouts=14 layoutBytes=358
+11-12 14:14:42.651 17614 17849 I A00000/CjguiRenderer: text feedback session=1 ticket=1 projection=1 node=0 binding=0 context=0 owner=-1 units=0 layouts=14 layoutBytes=358 liveSlots=0 liveUnits=0 interactionCurrent=0 layoutSourceCtx=0 paintSeq=1 choiceNode=0 choiceBinding=0 choiceOwner=-1 choiceRevision=-1 choiceAnchor=-1 choiceFocus=-1 choiceBasis= choiceTargetBinding=0
+11-12 14:14:42.651 17614 17847 W A00000/CjguiRenderer: present wait exit session=1 ticket=1 status=0 seq=2
+11-12 14:14:42.651 17614 17847 I A00000/CjguiRenderer: image-lease stage=accepted-swap seq=1 session=1 ticket=1 cause=commit oldProjection=0 newProjection=1 rows=0 omitted=0 wrapped=0
+11-12 14:14:42.651 17614 17847 I A00000/CjguiRenderer: accepted commit v=1 ticket=1 nodes=23 semantic=4516848785789049133
+11-12 14:14:42.651 17614 17847 I A00000/CjguiRenderer: image-cost stage=frame starts=0 encoded=0 readUs=0 decodeUs=0 hits=0
+11-12 14:14:42.651 17614 17847 I A00000/CjguiRenderer: image-cost stage=frame resident=0 idle=0 activeBytes=0 peakActiveBytes=0 reservations=0 peakTracked=0 running=0 queued=0 bitmapCreates=0 bitmapDestroys=0 bitmapCreateUs=0 bitmapDestroyUs=0
+11-12 14:14:42.652 17614 17847 I A00000/CjguiRenderer: present terminal session=1 ticket=1 status=0 phase=3
+11-12 14:14:43.185 17614 17614 I A00000/CjguiApp: accessibility projection: nodes=18 sample=[role=108]书籍清单 [role=108]进度 0% [role=111]三体 [role=5]推进 10% 
+11-12 14:14:43.978 15911 17182 I A00000/CjguiApp: generated_work tick=3954600 fields=0 structure=0 instances=0 samples=0 decodes=0 validations=0 builds=3 commits=2 rollbacks=1 decode_ns=0 validation_ns=0 build_ns=23000 commit_ns=25333 rollback_ns=458
+11-12 14:14:45.996 17614 17847 I A00000/CjguiApp: generated_work tick=200 
+11-12 14:14:47.411 15911 17182 I A00000/CjguiApp: generated_work tick=3954800 fields=0 structure=0 instances=0 samples=0 decodes=0 validations=0 builds=3 commits=2 rollbacks=1 decode_ns=0 validation_ns=0 build_ns=23000 commit_ns=25333 rollback_ns=458
+11-12 14:14:49.450 17614 17847 I A00000/CjguiApp: generated_work tick=400 

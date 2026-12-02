@@ -25,7 +25,12 @@ typed 客户端示例，只依赖本 SDK 与应用 descriptor）、
 `workspace-workbench`（同一进程两个真实 Windows 顶层窗口 + 两个独立文档 + 两个可寻址
 运行时生成区域：共享文档 owner、每视图绑定/聚焦、按窗口/区域 target 定向读写、结构
 版本 CAS、关闭/重开窗口产生新目标身份、UTF-8 work-session 恢复逻辑工作区；模板内含
-targeted `client.py`，只需本 SDK 与应用 descriptor）。
+targeted `client.py`、主窗图片资源、`workspace.cfg` 与两份示例文档，建项后可直接构建运行，
+只需本 SDK 与应用 descriptor）、
+`asset-library`（规则集资产库：图片、分组树、表格/列表/卡片视图、视图预设、生成区域与
+公开集合）、
+`prototype-host`（原型宿主：单窗与 v2 声明式多窗工作区；模板内含 `assets-project`（v1）
+与 `workspace-project`（v2，两窗四区域）两个示例项目）。
 
 ## 包内容
 
@@ -34,7 +39,7 @@ targeted `client.py`，只需本 SDK 与应用 descriptor）。
 | `framework/` | 已验共同核心源码（生产文件清单，含本阶段树内模块 `windows_workspace_host.cj`、`composable_ui_view_context.cj` 与 he3 锁定的 targeted 共同模块）、同版 `cjpm.toml`、`framework-sources.txt` |
 | `framework/shared_operation_core/` | 同版共享操作核心与公开 Python 客户端（`client.py`、targeted 生成客户端 `cjgui_generated_client.py` / `cjgui_generated_edit.py`、文档 typed client `cjgui_document_client.py`） |
 | `native/` | Windows x64 桥源码与公共 renderer 头 |
-| `templates/ui_only/`、`templates/mixed_form/`、`templates/document_workbench/`、`templates/workspace_workbench/` | 四个起始工程模板（`create_app.ps1` 用 `-Template ui-only` / `mixed-form` / `document-workbench` / `workspace-workbench` 选择并解析占位符） |
+| `templates/` | 六个起始工程模板（`create_app.ps1` 用 `-Template ui-only` / `mixed-form` / `document-workbench` / `workspace-workbench` / `asset-library` / `prototype-host` 选择并解析占位符）；每个模板自带正常启动所需的资源与配置 |
 | `tools/` | `create_app.ps1`、`build_app.ps1`、`run_app.ps1` |
 | `skill/cjgui-app-dev/` | 随包应用开发技能快照（脚本 + references + assets，含版本与身份） |
 | `VERSION.json` | 包版本、共同源 commit、仓颉 SDK、构建方式、技能版本 |

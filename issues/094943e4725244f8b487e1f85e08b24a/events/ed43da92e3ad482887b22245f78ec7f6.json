@@ -1,0 +1,58 @@
+{
+  "id": "ed43da92e3ad482887b22245f78ec7f6",
+  "timestamp": "2026-11-10T07:26:05.021299+00:00",
+  "data": {
+    "goal": "业务包（独立 .so）读取平台外观声明。",
+    "expected": "业务包调用一个仓颉函数拿到 colorMode/fontScale。",
+    "actual": "业务包直接 `foreign func cjgui_ohos_system_appearance_packed()` 后应用起不来：`dlopen libcjgui_app.so failed: Error relocating libcjgui_load_app_application.so: cjgui_ohos_system_appearance_packed: symbol not found`（跨库未定义符号不在加载作用域内）。",
+    "identity": {
+      "sdk": "cjgui-ohos-sdk-20261110h"
+    },
+    "platform": "ohos",
+    "reproduction": [
+      "在业务包声明 foreign func 并调用",
+      "devecocli build + 安装启动",
+      "hilog 出现 relocating symbol not found，画面黑屏"
+    ],
+    "attempts": [
+      "把符号定义从 entry 桥搬到应用库（仍跨库）",
+      "把读取入口放进平台包 cjgui_ohos_transport 的普通仓颉函数，业务只依赖平台包（有效）"
+    ],
+    "classification": "framework-defect",
+    "hypotheses": [
+      "业务包与 entry 桥不在同一加载作用域",
+      "符号必须定义在业务包自身或它依赖的仓颉包里"
+    ],
+    "usability": [
+      "SDK 应明确：业务包不得声明 foreign func 直连 entry 桥符号；平台能力经平台包的仓颉函数暴露"
+    ],
+    "workaround": {
+      "state": "fixed-in-source",
+      "detail": "平台包新增 ohos_appearance.cj（发布/读取函数），宿主每轮发布，业务只调 cjguiOhosSystemAppearance()"
+    },
+    "evidence": [
+      {
+        "file": "8b558eac8d4b4028849f16b428b22301.bin",
+        "original_name": "appearance_light_1.00x.png",
+        "sha256": "b76a3bee08795109344e2d0dcf298fbcb139341b9bd9135ba8150ab4a14dac12",
+        "size": 696112
+      },
+      {
+        "file": "65dede1d9bf34ee0b80954c9ef3d006b.bin",
+        "original_name": "REPORT.md",
+        "sha256": "b9d239032dbaf11dc00a4259c0bb08c7efb32ec4f569697d4c7e68895950da44",
+        "size": 37703
+      }
+    ],
+    "links": [],
+    "source_fix": "fixed",
+    "sdk_inclusion": "included:20261110h",
+    "consumer_verification": "load fixture 启动成功并读到 浅色 1.00x",
+    "supersedes": null,
+    "triage": {
+      "decision": "framework_fix",
+      "reason": "读取入口移入平台包"
+    }
+  },
+  "record_sha256": "4f8c22acc57032044bfc4a9f0dac72f7b706abc2b86fda5ae665305eb4747057"
+}

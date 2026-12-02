@@ -381,12 +381,14 @@ func cjguiNativeSemanticRole(node: CjguiComposableUiLayoutNode): UInt32 {
 
 private func cjguiNativeSemanticState(node: CjguiComposableUiLayoutNode,
     textPointerRegions: ?CjguiComposableUiTextPointerRegionProvider): UInt32 {
+    let pointerInteractive = node.style.pointerInteractive
+    let scrollFocusSurface = node.nodeKind == CJGUI_COMPOSABLE_UI_SCROLL_AREA && node.canReceiveFocus()
     let textPointerState: UInt32 = if (internalRendererSupportsPointerBeginOrigin() && node.isEnabled &&
-        !node.isReadOnly && node.style.pointerInteractive) {
+        !node.isReadOnly && (pointerInteractive || scrollFocusSurface)) {
         match (textPointerRegions) {
             case Some(provider) => match (provider.textPointerRegion(node)) {
-                case CjguiComposableUiTextPointerRegion.Background => 64u32
-                case CjguiComposableUiTextPointerRegion.Target => 128u32
+                case CjguiComposableUiTextPointerRegion.Background => if (pointerInteractive) { 64u32 } else { 256u32 }
+                case CjguiComposableUiTextPointerRegion.Target => if (pointerInteractive) { 128u32 } else { 0u32 }
                 case CjguiComposableUiTextPointerRegion.Outside => 0u32
             }
             case None => 0u32

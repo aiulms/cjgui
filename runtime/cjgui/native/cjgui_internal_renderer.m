@@ -88,6 +88,7 @@ static uint64_t CjguiDragEdgeScrollPeriodMicros(void) {
 #import "cjgui_macos_text_input_transactions.h"
 #import "cjgui_macos_image_transfer_codec.h"
 #import "cjgui_macos_frame_cadence.h"
+#import "cjgui_macos_presented_scene.h"
 #import "cjgui_macos_session_snapshots.h"
 #import "cjgui_macos_frame_pipelines.h"
 #import "cjgui_macos_interaction_queue.h"
@@ -113,6 +114,7 @@ static uint64_t CjguiDragEdgeScrollPeriodMicros(void) {
 #import "cjgui_macos_selection_transfer_ledger.m"
 #import "cjgui_macos_drawable_owner.m"
 #import "cjgui_macos_input_observations.m"
+#import "cjgui_macos_presented_scene.m"
 #import "cjgui_macos_file_transfer.m"
 #endif
 
@@ -836,6 +838,8 @@ typedef NS_ENUM(uint8_t,CjguiOriginalKeyDependency) {
 @property(nonatomic) uint64_t chargedBytes;
 @property(nonatomic) int64_t ownerVersion,ownerRevision,anchor,focus;
 @property(nonatomic) uint64_t acquisitionBinding,acquisitionPrecedingTransfer;
+@property(nonatomic) BOOL acquisitionAfterRetiredSelection;
+@property(nonatomic) BOOL acquisitionFromPendingBegin;
 @property(nonatomic, strong) CjguiCaretInputSnapshot *source;
 @property(nonatomic, strong) CjguiCaretInputSnapshot *actualB;
 @end
@@ -1230,6 +1234,7 @@ CJGUI_MACOS_NATIVE_PRIVATE void CjguiBumpCoordinateLifetimeForIdentity(uint64_t 
 CJGUI_MACOS_NATIVE_PRIVATE void CjguiInvalidateCoordinateLifetimeForIdentity(uint64_t sessionToken,
     uint64_t sessionGeneration) {
     if (!CjguiInvalidateCoordinateLifetimeEpoch(sessionToken, sessionGeneration)) return;
+    CjguiMacRetirePresentedSceneHistory(sessionToken, sessionGeneration);
     CJGuiInternalSession *live = gCjguiSessions[sessionToken - 1];
     if (live && live.sessionGeneration == sessionGeneration) live.coordinateLifetimeGeneration = 0;
 }
@@ -2195,7 +2200,7 @@ static CjguiInternalRendererStatus CjguiTextPreparationBudgetRefusal(
 
 @class CjguiPreparedStaticRasterValidation;
 
-@interface CJGuiInternalComposableSceneNode : NSObject <CjguiMacAccessibilityNode, CjguiMacSceneGeometryNode>
+@interface CJGuiInternalComposableSceneNode : NSObject <CjguiMacAccessibilityNode, CjguiMacPresentedHitSource>
 @property(nonatomic, strong) CjguiPreparedStaticRasterValidation *preparedStaticRasterValidation;
 @property(nonatomic,strong) id baseFontLease;
 @property(nonatomic,copy) NSArray *runFontLeases;
@@ -2206,6 +2211,7 @@ static CjguiInternalRendererStatus CjguiTextPreparationBudgetRefusal(
 @property(nonatomic, assign) CjguiInternalRendererComposableGeometry geometry;
 @property(nonatomic, copy) NSString *label;
 @property(nonatomic, copy) NSString *value;
+@property(nonatomic, assign) uint64_t presentedContentIdentity;
 // The accepted public semantic identity of this node. It is the exact address a
 // human-facing driver or assistant uses to target one instance; the rendered
 // label is a projection and two instances can share a caption.
@@ -2315,7 +2321,25 @@ static CjguiInternalRendererStatus CjguiTextPreparationBudgetRefusal(
 @end
 
 @implementation CJGuiInternalComposableSceneNode
-@synthesize node=_node,styleRunsSignature=_styleRunsSignature;
+@synthesize node=_node,styleRunsSignature=_styleRunsSignature,value=_value;
+@synthesize presentedContentIdentity=_presentedContentIdentity;
+
+- (void)setValue:(NSString *)value {
+    if (_presentedContentIdentity && _value != value && ![_value isEqualToString:value])
+        _presentedContentIdentity = 0;
+    _value = [value copy];
+}
+
+- (uint64_t)presentedContentIdentity {
+    // Candidate clone and presented hit reads are both on AppKit's thread.
+    // An unchanged COW node carries the token without retaining its body in
+    // the display history.
+    if (_node.nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT || !_node.isInteractive || !_value) return 0;
+    static uint64_t nextIdentity;
+    if (!_presentedContentIdentity && nextIdentity != UINT64_MAX)
+        _presentedContentIdentity = ++nextIdentity;
+    return _presentedContentIdentity;
+}
 - (void)setNode:(CjguiInternalRendererComposableNode)value {
     self.baseFontLease=CjguiFontResourceLease(value.fontFamily);
     _node=value;
@@ -2401,6 +2425,59 @@ static void CjguiCapturePrecisePointer(CJGuiInternalQueuedInteraction *interacti
     interaction.pointerTranslateX = node.geometry.translateX;
     interaction.pointerTranslateY = node.geometry.translateY;
     interaction.hasPrecisePointer = YES;
+}
+
+// The retained NSEvent carries its original coordinate lifetime through an
+// AppKit responder change or an existing deferred delivery.
+static char kCjguiPointerPresentationEventKey;
+typedef struct {
+    CjguiMacPointerPresentationEvent event;
+    NSPoint point;
+} CjguiMacPointerPresentationScope;
+static _Thread_local CjguiMacPointerPresentationScope gCjguiPointerPresentationScope;
+
+static void CjguiTrackPointerPresentationEvent(CJGuiInternalSession *ctx, NSWindow *window, NSEvent *event) {
+    uint32_t kind;
+    switch (event.type) {
+        case NSEventTypeLeftMouseDown: kind = CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN; break;
+        case NSEventTypeLeftMouseDragged: kind = CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_UPDATE; break;
+        case NSEventTypeLeftMouseUp: kind = CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_END; break;
+        default: return;
+    }
+    if (!ctx || ctx.destroyed || !ctx.sessionGeneration || event.window != window ||
+        objc_getAssociatedObject(event, &kCjguiPointerPresentationEventKey)) return;
+    uint64_t generation = 0;
+    uint64_t coordinate = cjgui_internal_renderer_coordinate_lifetime(ctx.rendererSessionToken, &generation);
+    CjguiMacPointerPresentationEvent origin = {
+        .generation = ctx.sessionGeneration,
+        .coordinate = generation == ctx.sessionGeneration ? coordinate : 0,
+        .layer = (uint64_t)(uintptr_t)(__bridge void *)ctx.view.metalLayer,
+        .eventNanoseconds = CjguiFrameCadenceHostNanoseconds(event.timestamp),
+        .eventKind = kind,
+    };
+    NSValue *fact = [NSValue valueWithBytes:&origin objCType:@encode(CjguiMacPointerPresentationEvent)];
+    objc_setAssociatedObject(event, &kCjguiPointerPresentationEventKey, fact, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static CjguiMacPointerPresentationEvent CjguiReadPointerPresentationEvent(NSEvent *event) {
+    CjguiMacPointerPresentationEvent result = {0};
+    NSValue *fact = objc_getAssociatedObject(event, &kCjguiPointerPresentationEventKey);
+    [fact getValue:&result size:sizeof(result)];
+    return result;
+}
+
+static CjguiMacPointerPresentationScope CjguiEnterPointerPresentationScope(NSEvent *event, NSPoint point) {
+    CjguiMacPointerPresentationScope previous = gCjguiPointerPresentationScope;
+    gCjguiPointerPresentationScope = (CjguiMacPointerPresentationScope){CjguiReadPointerPresentationEvent(event), point};
+    return previous;
+}
+
+static CjguiMacPointerPresentationEvent CjguiPointerPresentationForQueuedPoint(
+    CJGuiInternalSession *session, uint32_t kind, NSPoint point) {
+    CjguiMacPointerPresentationScope capture = gCjguiPointerPresentationScope;
+    if (capture.event.eventKind == kind && capture.event.generation == session.sessionGeneration &&
+        NSEqualPoints(capture.point, point)) return capture.event;
+    return (CjguiMacPointerPresentationEvent){0};
 }
 
 // Join the existing admitted FIFO identity to the product's consumed event.
@@ -2507,6 +2584,7 @@ static BOOL CjguiEnqueueComposableCapturedPointerInteraction(CJGuiInternalSessio
         last.coordinateSessionGeneration == coordinateSessionGeneration &&
         last.coordinateEpoch == coordinateEpoch) {
         CjguiCapturePrecisePointer(last, node, point);
+        last.pointerPresentationEvent = CjguiPointerPresentationForQueuedPoint(session, kind, point);
         if (CjguiInputTraceEnabled()) last.inputTrace = (CjguiInternalInputTrace){0};
         last.modifierFlags = session.pointerModifierFlags;
         last.pointerStreamLastSequence = streamSequence;
@@ -2543,6 +2621,7 @@ static BOOL CjguiEnqueueComposableCapturedPointerInteraction(CJGuiInternalSessio
         return NO;
     }
     CjguiCapturePrecisePointer(interaction, node, point);
+    interaction.pointerPresentationEvent = CjguiPointerPresentationForQueuedPoint(session, kind, point);
     interaction.modifierFlags = session.pointerModifierFlags;
     interaction.bindingEpoch = gestureEpoch;
     interaction.coordinateSessionGeneration=coordinateSessionGeneration;
@@ -2917,6 +2996,7 @@ static CJGuiInternalComposableSceneNode *CjguiCloneComposableSceneNode(
     copy.index = index;
     copy.label = [source.label copy] ?: @"";
     copy.value = [source.value copy] ?: @"";
+    copy.presentedContentIdentity = source.presentedContentIdentity;
     copy.semanticId = [source.semanticId copy] ?: @"";
     copy.semanticBindingKey = [source.semanticBindingKey copy] ?: @"";
     copy.semanticRowKey = [source.semanticRowKey copy] ?: @"";
@@ -6726,6 +6806,8 @@ static void CjguiAdvanceDragEdgeDemand(CjguiDragEdgeDemand *d,uint64_t now,
 - (void)clearDataTransferHoverAtPoint:(NSPoint)point;
 - (CJGuiInternalComposableSceneNode *)nodeAtPoint:(NSPoint)point;
 - (CJGuiInternalComposableSceneNode *)primaryDownNodeAtPoint:(NSPoint)point;
+- (CJGuiInternalComposableSceneNode *)primaryDownNodeAtPoint:(NSPoint)point
+    presentation:(CjguiMacPointerPresentationEvent *)origin;
 - (void)setText:(NSString *)text forNode:(CJGuiInternalComposableSceneNode *)node;
 - (void)positionInputProxyForNode:(CJGuiInternalComposableSceneNode *)node;
 - (void)ensureActiveLayoutForCharacterRange:(NSRange)range layoutManager:(NSLayoutManager *)layoutManager;
@@ -9266,9 +9348,23 @@ static BOOL CjguiPointerDispatchMatchesTerminal(CjguiPointerSelectionDispatchPro
 static BOOL CjguiPointerDispatchPrecedesTerminal(CjguiPointerSelectionDispatchProof *p,
     CjguiPointerTerminalCustody *t) {
     return CjguiPointerDispatchMatchesTerminal(p,t) &&
-        (!t.refusalReason || (CjguiPointerMayAcquireOriginalKeySource(t) &&
+        (!t.refusalReason || CjguiPointerMayAcquireDragEndSource(t) || (CjguiPointerMayAcquireOriginalKeySource(t) &&
             (p.original==t.originalBegin || (p.original==t.originalEnd &&
              CjguiOriginalCommandSnapshotsEqual(p.source,t.acquiredAtBegin)))));
+}
+
+static BOOL CjguiPointerHasRetiredSelectionReceipt(CJGuiInternalSession *ctx) {
+    return !ctx.installedRangeBasis && ctx.ownedTextSessionEnabled && ctx.selectionReceiptTransferId &&
+        ctx.selectionReceiptTransferId == ctx.retiredSelectionReceiptTransferId &&
+        ctx.selectionReceiptBindingEpoch != ctx.ownedTextSessionBindingEpoch;
+}
+
+static BOOL CjguiPointerAcquisitionPredecessorIsCurrent(CJGuiInternalSession *ctx,
+    CjguiPointerSelectionDispatchProof *p) {
+    return p.acquisitionBinding && p.acquisitionBinding==ctx.ownedTextSessionBindingEpoch &&
+        p.acquisitionPrecedingTransfer==ctx.selectionReceiptTransferId &&
+        (p.acquisitionAfterRetiredSelection ? CjguiPointerHasRetiredSelectionReceipt(ctx) :
+            (p.ownerVersion==ctx.selectionReceiptOwnerVersion && p.ownerRevision==ctx.selectionReceiptOwnerRevision));
 }
 
 static BOOL CjguiPointerAcquisitionMatchesTransfer(CJGuiInternalSession *ctx,
@@ -9277,15 +9373,16 @@ static BOOL CjguiPointerAcquisitionMatchesTransfer(CJGuiInternalSession *ctx,
     CJGuiInternalQueuedInteraction *begin=terminal.originalBegin;
     CjguiInternalInstalledRangeCandidate before=c.aInstalledRangeBasis.candidate;
     CjguiInternalInstalledRangeCandidate after=c.bInputBasis.candidate;
-    return p.acquisitionBinding && p.original==begin && !terminal.originalA && !terminal.completed &&
+    BOOL original= p.acquisitionFromPendingBegin ?
+        (p.original==terminal.originalEnd && CjguiPointerMayAcquireOriginalKeySource(terminal)) :
+        p.original==begin;
+    return original && !terminal.originalA && !terminal.completed &&
         [terminal.refusalReason isEqualToString:@"pointer_BEGIN_actual_source_unavailable"] &&
         p.window==terminal.window && p.window==ctx.window && NSApp.keyWindow==ctx.window &&
         p.generation==terminal.generation && p.generation==ctx.sessionGeneration &&
         c.window==ctx.window && c.overlay==ctx.composableSceneOverlay &&
-        p.acquisitionBinding==ctx.ownedTextSessionBindingEpoch &&
+        CjguiPointerAcquisitionPredecessorIsCurrent(ctx,p) &&
         p.acquisitionBinding==c.aOwnedTextSessionBindingEpoch &&
-        p.acquisitionPrecedingTransfer==ctx.selectionReceiptTransferId &&
-        p.ownerVersion==ctx.selectionReceiptOwnerVersion && p.ownerRevision==ctx.selectionReceiptOwnerRevision &&
         after.windowInstanceToken && after.windowInstanceToken==ctx.selectionPaintWindowToken &&
         after.contextEpoch && (!before.contextEpoch || before.contextEpoch==after.contextEpoch) &&
         after.rendererSessionGeneration==p.generation && after.ownerVersion==p.ownerVersion &&
@@ -9331,7 +9428,7 @@ static BOOL CjguiPointerOriginalKeyWaitsForB(CJGuiInternalSession *ctx,CjguiOrig
         t==ctx.pointerTerminalCustody && t.window==ctx.window && t.generation==ctx.sessionGeneration &&
         p==ctx.pointerSelectionDispatch && (CjguiPointerDispatchPrecedesTerminal(p,t) ||
             (CjguiPointerMayAcquireOriginalKeySource(t) &&
-             CjguiPointerCommandMatchesEnd(ctx,input,p,t))))) return NO;
+             (p.acquisitionFromPendingBegin || CjguiPointerCommandMatchesEnd(ctx,input,p,t)))))) return NO;
     if (p.acquisitionBinding) return CjguiPointerAcquisitionMatchesTransfer(ctx,p,c);
     return a &&
         c.aInstalledRangeBasis.candidate.rendererSessionGeneration==ctx.sessionGeneration && c.window==ctx.window && c.aInstalledRangeBasis.candidate.windowInstanceToken==a.candidate.windowInstanceToken &&
@@ -9363,14 +9460,30 @@ CjguiInternalRendererStatus cjgui_internal_renderer_freeze_pointer_selection_dis
         // An accepted BEGIN can legitimately have no prior text responder.
         // Freeze its real dispatched event and owner metadata. The exact
         // installed target will supply the first usable text snapshot.
-        BOOL acquisition=!source && q==terminal.originalBegin && !terminal.originalA &&
+        BOOL beginAcquisition=!source && q==terminal.originalBegin && !terminal.originalA &&
             [terminal.refusalReason isEqualToString:@"pointer_BEGIN_actual_source_unavailable"] &&
             terminal.window==ctx.window && terminal.generation==v.generation &&
             ctx.selectionReceiptTransferId && ctx.ownedTextSessionBindingEpoch &&
             NSApp.keyWindow==ctx.window && (!terminal.originalEnd || CjguiPointerMayAcquireOriginalKeySource(terminal));
+        // A stationary UP can replace its still-pending BEGIN restore. Carry
+        // the same proven predecessor to the single installation for this click.
+        CjguiPointerSelectionDispatchProof *begin=ctx.pointerSelectionDispatch;
+        BOOL pendingBegin=!source && q==terminal.originalEnd && q.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_END &&
+            CjguiPointerMayAcquireOriginalKeySource(terminal) && !terminal.completed &&
+            !terminal.acquiredAtBegin && begin.original==terminal.originalBegin && !begin.actualB &&
+            CjguiPointerDispatchMatchesTerminal(begin,terminal) && begin.window==ctx.window &&
+            begin.generation==ctx.sessionGeneration && NSApp.keyWindow==ctx.window &&
+            begin.ownerVersion==version && begin.ownerRevision==revision && begin.anchor==anchor && begin.focus==focus &&
+            CjguiPointerAcquisitionPredecessorIsCurrent(ctx,begin);
+        BOOL acquisition=beginAcquisition || pendingBegin;
+        // The receipt left by an explicit unbind is a transfer predecessor.
+        // The new owner's version and revision come from this BEGIN and are
+        // checked again when the new text selection is installed.
+        BOOL afterRetiredSelection = acquisition && version>=0 && revision>=0 &&
+            CjguiPointerHasRetiredSelectionReceipt(ctx);
         if((!source && !acquisition) || (source && source.acceptedVersion!=version) ||
-            ctx.selectionReceiptOwnerVersion!=version ||
-            ctx.selectionReceiptOwnerRevision!=revision) {
+            (!afterRetiredSelection && (ctx.selectionReceiptOwnerVersion!=version ||
+                ctx.selectionReceiptOwnerRevision!=revision))) {
             if (getenv("CJGUI_KEY_ENTRY_TRACE") && [terminal.refusalReason
                 isEqualToString:@"pointer_BEGIN_actual_source_unavailable"])
                 fprintf(stderr,"CJGUI_POINTER_ACQUISITION phase=freeze_refused event=%u source=%d source_version=%lld "
@@ -9389,6 +9502,17 @@ CjguiInternalRendererStatus cjgui_internal_renderer_freeze_pointer_selection_dis
         if (acquisition) {
             p.acquisitionBinding=ctx.ownedTextSessionBindingEpoch;
             p.acquisitionPrecedingTransfer=ctx.selectionReceiptTransferId;
+            p.acquisitionAfterRetiredSelection=afterRetiredSelection;
+            p.acquisitionFromPendingBegin=pendingBegin;
+            if (pendingBegin && getenv("CJGUI_KEY_ENTRY_TRACE"))
+                fprintf(stderr,"CJGUI_POINTER_ACQUISITION phase=stationary_END_from_pending_BEGIN gesture=%llu transfer=%llu\n",
+                    (unsigned long long)q.pointerStreamBindingEpoch,(unsigned long long)p.acquisitionPrecedingTransfer);
+            if (afterRetiredSelection && getenv("CJGUI_KEY_ENTRY_TRACE"))
+                fprintf(stderr,"CJGUI_POINTER_ACQUISITION phase=retired_predecessor transfer=%llu previous_binding=%llu "
+                    "binding=%llu version=%lld revision=%lld\n",
+                    (unsigned long long)p.acquisitionPrecedingTransfer,
+                    (unsigned long long)ctx.selectionReceiptBindingEpoch,
+                    (unsigned long long)p.acquisitionBinding,(long long)version,(long long)revision);
         }
         p.chargedBytes=charge;ctx.retainedAfterCaretInputBytes+=charge;ctx.pointerSelectionDispatch=p;
         *outIdentity=p.identity;return CJGUI_INTERNAL_RENDERER_OK;
@@ -9465,27 +9589,59 @@ CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_selection_d
             if(t.completed || p.original!=t.originalEnd || !CjguiPointerDispatchMatchesTerminal(p,t))
                 return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
             CjguiCaretInputSnapshot *source=t.originalA;
-            if (t.refusalReason) {
+            if (p.acquisitionFromPendingBegin) {
                 CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
-                if (coversEnd!=1 || t.originalA ||
+                if (coversEnd!=1 || !CjguiPointerMayAcquireOriginalKeySource(t) || t.acquiredAtBegin ||
+                    actual.candidate.windowInstanceToken!=window || actual.candidate.contextEpoch!=context ||
+                    actual.candidate.ownerVersion!=p.ownerVersion || actual.candidate.nodeId!=p.original.nodeId ||
+                    actual.candidate.resourceId!=p.original.resourceId || actual.nodeKind!=p.original.nodeKind ||
+                    NSApp.keyWindow!=ctx.window || !CjguiInputProxyIsFirstResponder(overlay) ||
+                    overlay.inputProxy.hasMarkedText || overlay.compositionTerminalInFlight)
+                    return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+                source=actual;
+                t.refusalReason=nil;
+            } else if (t.refusalReason) {
+                CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
+                if (t.originalA ||
                     ![t.refusalReason isEqualToString:@"pointer_BEGIN_actual_source_unavailable"] ||
                     !p.source || p.source.candidate.windowInstanceToken!=window ||
                     p.source.candidate.contextEpoch!=context || p.ownerVersion!=version ||
                     NSApp.keyWindow!=ctx.window || !CjguiInputProxyIsFirstResponder(overlay) ||
                     overlay.inputProxy.hasMarkedText || overlay.compositionTerminalInFlight)
                     return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+                BOOL sameBeginSource = CjguiPointerMayAcquireOriginalKeySource(t) &&
+                    CjguiOriginalCommandSnapshotsEqual(p.source,t.acquiredAtBegin) &&
+                    p.source.acceptedSequence==t.acquiredAtBegin.acceptedSequence &&
+                    p.anchor==anchor && p.focus==focus;
+                // A no-change END can cover the choice already installed by
+                // its BEGIN. The original-command recovery still requires a
+                // real END installation.
+                if (coversEnd==2 && (!sameBeginSource || t.beginInstalledTransfer!=frozen.transferId ||
+                    actual.acceptedSequence!=p.source.acceptedSequence))
+                    return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
                 if (getenv("CJGUI_KEY_ENTRY_TRACE")) fprintf(stderr,
                     "CJGUI_POINTER_FOCUS_ACQUIRED gesture=%llu end_sequence=%llu transfer=%llu owner=%lld revision=%lld basis=BEGIN_source_unavailable\n",
                     (unsigned long long)t.originalEnd.pointerStreamBindingEpoch,
                     (unsigned long long)t.originalEnd.pointerStreamLastSequence,
                     (unsigned long long)frozen.transferId,(long long)version,(long long)revision);
-                if (CjguiPointerMayAcquireOriginalKeySource(t) &&
-                    CjguiOriginalCommandSnapshotsEqual(p.source,t.acquiredAtBegin) &&
-                    p.source.acceptedSequence==t.acquiredAtBegin.acceptedSequence &&
-                    p.anchor==anchor && p.focus==focus) {
+                if (sameBeginSource) {
                     source=t.acquiredAtBegin;
                     t.refusalReason=nil;
-                } else if (p.anchor==anchor && p.focus==focus && CjguiOnlyPointerCommandsAwaitEnd(ctx,p,t)) {
+                } else if (coversEnd==1 && CjguiPointerMayAcquireDragEndSource(t) &&
+                           p.original==t.originalEnd && p.ownerVersion==version &&
+                           p.source.acceptedVersion==version &&
+                           p.source.candidate.nodeId==p.original.nodeId &&
+                           p.source.candidate.resourceId==p.original.resourceId &&
+                           p.source.nodeKind==p.original.nodeKind &&
+                           actual.candidate.nodeId==p.original.nodeId &&
+                           actual.candidate.resourceId==p.original.resourceId &&
+                           actual.nodeKind==p.original.nodeKind) {
+                    // The END's own real installation, not BEGIN or an
+                    // intermediate drag update, authorizes the retained text.
+                    source=p.source;
+                    t.refusalReason=nil;
+                } else if (coversEnd==1 && p.anchor==anchor && p.focus==focus &&
+                           CjguiOnlyPointerCommandsAwaitEnd(ctx,p,t)) {
                     // END may certify an already-declared command from its
                     // actual pre-installation source. History additionally
                     // requires the exact source frozen by the original key.
@@ -9514,6 +9670,15 @@ CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_selection_d
             for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions) {
                 CjguiOriginalCommandKey *input=q.originalCommandKey;
                 if(input.dependency==CjguiOriginalKeyPointerEnd && input.pointerTerminal==t && input.phase==0 && !input.refusalReason) {
+                    const NSEventModifierFlags shortcuts=NSEventModifierFlagCommand |
+                        NSEventModifierFlagControl | NSEventModifierFlagOption;
+                    if (p.acquisitionFromPendingBegin &&
+                        (input.declaration || (input.event.modifierFlags & shortcuts) ||
+                            (input.event.type==NSEventTypeKeyDown &&
+                                !CjguiEventCanProduceOrdinaryTextRange(input.event)))) {
+                        input.refusalReason=@"original_pointer_command_predecessor_missing";
+                        continue;
+                    }
                     if (input.pointerHistorySource && !CjguiPointerCommandMatchesEnd(ctx,input,p,t)) {
                         input.refusalReason=@"original_pointer_history_source_retired";
                         continue;
@@ -9808,12 +9973,13 @@ static void CjguiOwnedPointerTrace(CJGuiInternalSession *ctx,NSEvent *event,cons
     NSPoint independent=[ctx.window convertPointFromScreen:NSMakePoint(quartz.x,top-quartz.y)];
     CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
     NSPoint view=overlay ? [overlay convertPoint:point fromView:nil] : NSZeroPoint;
-    fprintf(stderr,"CJGUI_OWNED_POINTER pid=%d record=%u phase=%s event_ptr=%p type=%lu userdata=%lld cg_time=%llu window=%ld target_window=%ld x=%.3f y=%.3f quartz_x=%.3f quartz_y=%.3f independent_x=%.3f independent_y=%.3f view_x=%.3f view_y=%.3f deferred=%d capture=%d pressed=%llu dragging=%llu mono_ns=%llu\n",
+    fprintf(stderr,"CJGUI_OWNED_POINTER pid=%d record=%u phase=%s event_ptr=%p type=%lu userdata=%lld cg_time=%llu window=%ld target_window=%ld x=%.3f y=%.3f quartz_x=%.3f quartz_y=%.3f independent_x=%.3f independent_y=%.3f view_x=%.3f view_y=%.3f deferred=%d capture=%d pressed=%llu dragging=%llu mono_ns=%llu event_ns=%llu\n",
         getpid(),++gCjguiOwnedPointerCount,phase,(__bridge void *)event,(unsigned long)event.type,(long long)data,
         (unsigned long long)(cg ? CGEventGetTimestamp(cg) : 0),(long)event.windowNumber,(long)ctx.window.windowNumber,
         point.x,point.y,quartz.x,quartz.y,independent.x,independent.y,view.x,view.y,deferred,
         overlay.pointerCaptureActive,(unsigned long long)overlay.pressedNodeId,(unsigned long long)overlay.draggingNodeId,
-        (unsigned long long)cjgui_internal_renderer_owner_clock_ns());
+        (unsigned long long)cjgui_internal_renderer_owner_clock_ns(),
+        (unsigned long long)CjguiFrameCadenceHostNanoseconds(event.timestamp));
 }
 
 #include "cjgui_macos_window_dispatch.inc"
@@ -10914,6 +11080,39 @@ CjguiInstallCompositionReanchor(CJGuiInternalComposableSceneOverlay *overlay,
     return (CJGuiInternalComposableSceneNode *)CjguiMacScenePrimaryDownNodeAtPoint(
         self.nodes, point, self.session.ownedTextSessionEnabled, self.window.isKeyWindow,
         self.session.composableSceneVersion);
+}
+
+- (CJGuiInternalComposableSceneNode *)primaryDownNodeAtPoint:(NSPoint)point
+    presentation:(CjguiMacPointerPresentationEvent *)origin {
+    CJGuiInternalComposableSceneNode *current = [self primaryDownNodeAtPoint:point];
+    CJGuiInternalSession *ctx = self.session;
+    if (!origin || origin->eventKind != CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN ||
+        !ctx.ownedTextSessionEnabled || !self.window.isKeyWindow || ctx.composableContextMenuGuardEnabled) return current;
+    CjguiMacosPresentedScene frame = {0};
+    CjguiMacPresentedHitScene *hitScene = nil;
+    BOOL isHistorical = CjguiMacPresentedSceneForPointer(ctx.rendererSessionToken, *origin, &frame, &hitScene) &&
+        frame.scene != ctx.composableSceneVersion;
+    BOOL usedPresentedGeometry = NO;
+    CJGuiInternalComposableSceneNode *resolved = current;
+    if (isHistorical) {
+        resolved = (CJGuiInternalComposableSceneNode *)CjguiMacResolvePresentedTextHit(
+            hitScene, frame.scene, ctx.ownedTextSessionBindingEpoch, self.nodes, current, point, &usedPresentedGeometry);
+    }
+    if (resolved && resolved.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+        CjguiComposableNodeCanCapturePointer(resolved)) {
+        origin->primaryDownScene = usedPresentedGeometry ? frame.scene : ctx.composableSceneVersion;
+    }
+    if (isHistorical && getenv("CJGUI_OWNED_POINTER_TRACE")) {
+        fprintf(stderr, "CJGUI_PRESENTED_POINTER_TARGET event_ns=%llu shown_scene=%llu accepted_scene=%llu "
+            "candidate=%llu candidate_kind=%u candidate_semantic=%u resolved=%llu resolved_kind=%u "
+            "target_scene=%llu reason=%s\n",
+            (unsigned long long)origin->eventNanoseconds, (unsigned long long)frame.scene,
+            (unsigned long long)ctx.composableSceneVersion, (unsigned long long)current.node.nodeId,
+            current.node.nodeKind, current.node.semanticState, (unsigned long long)(resolved ? resolved.node.nodeId : 0),
+            resolved ? resolved.node.nodeKind : 0, (unsigned long long)origin->primaryDownScene,
+            usedPresentedGeometry ? "presented_target" : (current && !resolved ? "historical_text_target_unavailable" : "accepted_target"));
+    }
+    return resolved;
 }
 
 - (BOOL)focusCommittedNodeId:(uint64_t)nodeId {
@@ -12733,6 +12932,7 @@ static CjguiInternalRendererStatus CjguiCommitComposableCommandMenuWithInstallat
                 terminal.window==ctx.window && input.window==ctx.window &&
                 input.event.window==ctx.window && NSApp.keyWindow==ctx.window &&
                 (CjguiPointerMayAcquireOriginalKeySource(terminal) ||
+                 (!input.declaration && CjguiPointerMayAcquireDragEndSource(terminal)) ||
                  (input.pointerHistorySource && !terminal.refusalReason && CjguiPointerHasStationaryEnd(terminal)));
             if(input.dependency==CjguiOriginalKeyPointerEnd && getenv("CJGUI_KEY_ENTRY_TRACE")) {
                 fprintf(stderr,"CJGUI_POINTER_MENU_KEY phase=%s mono_ns=%llu time=%.9f key=%u type=%lu "

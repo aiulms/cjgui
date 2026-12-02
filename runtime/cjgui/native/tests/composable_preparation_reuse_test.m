@@ -192,6 +192,72 @@ static void testSelectionBackgroundDoesNotInvalidateFrozenGlyphSource(void) {
     CjguiReleaseSession(token);
 }
 
+static void testReuseChecksLiveSourceOncePerMainBatch(void) {
+    CJGuiInternalSession *ctx = nil;
+    uint64_t token = 0;
+    CHECK(makeSession(&ctx, &token), "active_source_batch_fixture");
+    if (!ctx) return;
+    CJGuiInternalComposableSceneNode *active = ctx.composableNodes[0];
+    CjguiInternalRendererComposableNode text = active.node;
+    text.nodeKind = CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT;
+    text.fontSize = 14;
+    text.width = text.clipWidth = 440;
+    text.height = text.clipHeight = 120;
+    active.node = text;
+    active.value = @"码头与水尺 🙂";
+    CJGuiInternalComposableSceneOverlay *overlay = ctx.composableSceneOverlay;
+    overlay.activeNodeId = text.nodeId;
+    overlay.activeNodeResourceId = text.resourceId;
+    overlay.activeNodeKind = text.nodeKind;
+    overlay.inputProxy.string = active.value;
+    overlay.inputProxy.selectedRange = NSMakeRange(2, 1);
+
+    CjguiInternalRendererComposableNode declarations[3];
+    CjguiInternalRendererComposableGeometry geometry[3] = {0};
+    declarations[0] = text;
+    for (uint32_t i = 1; i < 3; i++) {
+        CJGuiInternalComposableSceneNode *sibling = [CJGuiInternalComposableSceneNode new];
+        CjguiInternalRendererComposableNode box = text;
+        box.nodeId += i;
+        box.nodeKind = CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON;
+        sibling.node = box;
+        sibling.value = @"";
+        sibling.index = i;
+        geometry[i].nodeId = box.nodeId;
+        sibling.geometry = geometry[i];
+        declarations[i] = box;
+        [ctx.composableNodes addObject:sibling];
+    }
+    geometry[0] = active.geometry;
+    geometry[0].nodeId = text.nodeId;
+    for (uint32_t i = 0; i < 3; i++) declarations[i].projectionVersion = 2;
+    CHECK(cjgui_internal_renderer_begin_composable_preparation(token, 81, 1, 2, 3) ==
+        CJGUI_INTERNAL_RENDERER_OK && ctx.composablePreparation.activeSourceCredential != nil,
+        "batch_freezes_actual_source");
+    uint32_t reused = 0;
+    NSUInteger before = gCjguiTestPreparationFullSourceChecks;
+    CjguiInternalRendererStatus status = cjgui_internal_renderer_reuse_composable_node_batch(
+        token, 81, 0, 2, declarations, geometry, 0, &reused);
+    fprintf(stderr, "prepare_reuse batch_first status=%d reused=%u checks=%lu\n",
+        status, reused, (unsigned long)(gCjguiTestPreparationFullSourceChecks - before));
+    CHECK(status == CJGUI_INTERNAL_RENDERER_OK && reused == 2 &&
+        gCjguiTestPreparationFullSourceChecks == before + 1, "batch_compares_actual_attributed_source_once");
+    // TextKit can change a temporary attribute without a new choice or body
+    // generation. The next batch still has to read the real source again.
+    [overlay.inputProxy.layoutManager addTemporaryAttribute:NSForegroundColorAttributeName
+        value:NSColor.redColor forCharacterRange:NSMakeRange(0, 1)];
+    CHECK(CjguiPreparationNativeSourceBasisMatches(ctx, ctx.composablePreparation),
+        "attribute_only_change_keeps_narrow_basis");
+    status = cjgui_internal_renderer_reuse_composable_node_batch(
+        token, 81, 2, 1, declarations + 2, geometry + 2, 0, &reused);
+    fprintf(stderr, "prepare_reuse batch_next status=%d reused=%u filled=%lu\n",
+        status, reused, (unsigned long)ctx.composablePreparation.filled.count);
+    CHECK(status == CJGUI_INTERNAL_RENDERER_SCENE_STALE && reused == 0 &&
+        ctx.composablePreparation.filled.count == 2, "next_batch_refuses_changed_temporary_attributes");
+    (void)cjgui_internal_renderer_cancel_composable_preparation(token, 81);
+    CjguiReleaseSession(token);
+}
+
 static BOOL frameWaitReady(uint64_t token, uint64_t request) {
     uint64_t end = cjgui_internal_renderer_owner_clock_ns() + UINT64_C(2000000000);
     uint32_t ready = 0;
@@ -469,6 +535,41 @@ static void testActualFrameCompilerFailureCannotCompleteReusedSlot(void) {
     gCjguiPreparedFramePipelines=nil; // Only this terminal fixture's cache.
 }
 
+static CjguiPreparedTextNodeLayout *makeRasterPrefixLayout(NSString *body) {
+    CjguiPreparedTextNodeLayout *layout=[CjguiPreparedTextNodeLayout new];
+    NSFont *font=[NSFont systemFontOfSize:16];
+    NSAttributedString *text=[[NSAttributedString alloc] initWithString:body attributes:@{NSFontAttributeName:font}];
+    layout.storage=[[NSTextStorage alloc] initWithAttributedString:text];
+    layout.layoutManager=[NSLayoutManager new];
+    layout.layoutManager.backgroundLayoutEnabled=NO;
+    layout.layoutManager.allowsNonContiguousLayout=NO;
+    layout.container=[[NSTextContainer alloc] initWithSize:NSMakeSize(620,CGFLOAT_MAX)];
+    [layout.storage addLayoutManager:layout.layoutManager];
+    [layout.layoutManager addTextContainer:layout.container];
+    return layout;
+}
+
+static void testSealedRasterPrefixUsesExactLeadingGeometry(void) {
+    NSMutableString *body=[NSMutableString new];
+    for (NSUInteger i=0;i<620;i++)
+        [body appendString:@"桐湾渡船今日照常往返。靠岸后记录指示灯与温标，检查行尾 🛶 和 mixed English choices。\r\n"];
+    CjguiPreparedTextNodeLayout *prefix=makeRasterPrefixLayout(body);
+    NSRect visible=NSMakeRect(0,0,620,640);
+    CHECK(CjguiLayOutSealedRasterPrefix(prefix,visible) &&
+        prefix.layoutManager.firstUnlaidCharacterIndex<body.length,
+        "sealed_raster_proves_visible_prefix_without_laying_out_the_body");
+    NSRange limited=[prefix.layoutManager glyphRangeForBoundingRectWithoutAdditionalLayout:visible
+                                                             inTextContainer:prefix.container];
+    CjguiPreparedTextNodeLayout *complete=makeRasterPrefixLayout(body);
+    NSRange reference=[complete.layoutManager glyphRangeForBoundingRect:visible inTextContainer:complete.container];
+    CHECK(reference.length>0 && NSEqualRanges(limited,reference) &&
+        NSEqualRects([prefix.layoutManager boundingRectForGlyphRange:limited inTextContainer:prefix.container],
+                     [complete.layoutManager boundingRectForGlyphRange:reference inTextContainer:complete.container]),
+        "sealed_raster_prefix_glyphs_and_geometry_match_ordinary_layout");
+    CHECK(!CjguiLayOutSealedRasterPrefix(prefix,NSMakeRect(0,16000,620,640)),
+        "sealed_raster_prefix_makes_no_claim_for_an_unlaid_far_rect");
+}
+
 int main(int argc, const char **argv) { @autoreleasepool {
     if (argc == 2 && strcmp(argv[1], "--frame-resources-only") == 0) {
         testPreparedSubmissionWaitsForActualPipelines();
@@ -479,6 +580,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     setenv("CJGUI_OWNER_PHASE_TRACE", "1", 1);
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    testSealedRasterPrefixUsesExactLeadingGeometry();
     CJGuiInternalSession *ctx = nil; uint64_t token = 0;
     if (!makeSession(&ctx, &token)) return 2;
     CJGuiInternalComposableSceneNode *accepted = ctx.composableNodes[0];
@@ -626,6 +728,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
     (void)cjgui_internal_renderer_cancel_composable_preparation(token, 62);
     CjguiReleaseSession(token);
     testSelectionBackgroundDoesNotInvalidateFrozenGlyphSource();
+    testReuseChecksLiveSourceOncePerMainBatch();
     testReuseFreezesDeclaredRunsInsteadOfCachedPaintSignature();
     fprintf(stderr, "prepare_reuse summary failures=%d\n", failures);
     return failures ? 1 : 0;

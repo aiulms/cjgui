@@ -164,10 +164,11 @@ public class CjguiSharedOperationExternalConnection {
     private var descriptorPath: String
     private var ownsSocketPath: Bool
     private var ownsDescriptorPath: Bool
-    // A successful INVOKE is the only transport event that asks the optional
-    // UI owner to refresh. GET_CONTEXT/GET_CHANGES/READ_RANGE remain pure
-    // reads, so polling a window projection cannot manufacture a new scene.
+    // Successful invocations request a refresh unless the application has
+    // registered the action as an observation. Built-in reads likewise leave
+    // the pending refresh untouched.
     private var windowRefreshRequested: Bool
+    private let readOnlyInvokeActions = ArrayList<String>()
     // Identity of the currently bound endpoint. It is bumped on every
     // successful bind so a client that reconnects to a restarted endpoint can
     // tell "my ticket is gone because the endpoint was replaced" from "my ticket
@@ -353,6 +354,19 @@ public class CjguiSharedOperationExternalConnection {
         return synchronized(transportLock) {
             if (applicationExitReservationActive) { return false }
             startUnlocked()
+        }
+    }
+
+    /// Register a declared read-only INVOKE before binding the socket. A
+    /// successful read then leaves the pending window-refresh flag alone.
+    public func registerReadOnlyAction(actionName: String): Bool {
+        if (!domain.actionDescriptors().any({ action => action.name == actionName && isSafeActionDescriptor(action) })) {
+            return false
+        }
+        return synchronized(transportLock) {
+            if (server.isSome()) { return false }
+            if (!containsString(readOnlyInvokeActions, actionName)) { readOnlyInvokeActions.add(actionName) }
+            true
         }
     }
 
@@ -2456,7 +2470,11 @@ public class CjguiSharedOperationExternalConnection {
 
     private func executeInvocation(invocation: CjguiSharedOperationActionInvocation): String {
         let result = domain.executeFromExternal(invocation)
-        if (result.applied) { synchronized(transportLock) { windowRefreshRequested = true } }
+        if (result.applied) {
+            synchronized(transportLock) {
+                if (!containsString(readOnlyInvokeActions, invocation.actionName)) { windowRefreshRequested = true }
+            }
+        }
         return resultPayload(result)
     }
 

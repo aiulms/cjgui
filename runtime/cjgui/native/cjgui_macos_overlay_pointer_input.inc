@@ -741,7 +741,9 @@
             return;
         }
     }
-    [self mouseDownAtPoint:point];
+    CjguiMacPointerPresentationScope previous = CjguiEnterPointerPresentationScope(event, point);
+    @try { [self mouseDownAtPoint:point]; }
+    @finally { gCjguiPointerPresentationScope = previous; }
     CJGuiInternalComposableSceneNode *node=[self nodeAtPoint:point];
     if (node && self.pressedNodeId==node.node.nodeId &&
         [self dataTransferItemForNode:node role:CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_SOURCE]) {
@@ -775,10 +777,15 @@
     ctx.physicalProducerDepth++;
     @try {
         [self updateHoverAtPoint:point];
-        CJGuiInternalComposableSceneNode *node=[self primaryDownNodeAtPoint:point];
+        CjguiMacPointerPresentationEvent origin = CjguiPointerPresentationForQueuedPoint(
+            ctx, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN, point);
+        CJGuiInternalComposableSceneNode *node=[self primaryDownNodeAtPoint:point presentation:&origin];
         if (node) {
             self.lastPointerDownPoint=point;
-            [self mouseDownForNode:node atPoint:point];
+            uint64_t priorScene = gCjguiPointerPresentationScope.event.primaryDownScene;
+            gCjguiPointerPresentationScope.event.primaryDownScene = origin.primaryDownScene;
+            @try { [self mouseDownForNode:node atPoint:point]; }
+            @finally { gCjguiPointerPresentationScope.event.primaryDownScene = priorScene; }
             CjguiStampPointerPositionOnRecentQueuedInteraction(ctx,
                 CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FOCUS,node.index,point,first);
             if (canReplaceInstalledFocus && !ctx.physicalProducerContaminated &&
@@ -849,7 +856,9 @@ static CGFloat CjguiDragEdgeScrollRows(CGFloat distance) {
     self.session.pointerModifierFlags = (int64_t)event.modifierFlags;
     if (self.pointerCaptureActive) {
         NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-        (void)[self updatePointerCaptureAtPoint:point];
+        CjguiMacPointerPresentationScope previous = CjguiEnterPointerPresentationScope(event, point);
+        @try { (void)[self updatePointerCaptureAtPoint:point]; }
+        @finally { gCjguiPointerPresentationScope = previous; }
         return;
     }
     if (self.pressedNodeId != 0) {
@@ -980,7 +989,9 @@ static CGFloat CjguiDragEdgeScrollRows(CGFloat distance) {
     self.session.pointerModifierFlags = (int64_t)event.modifierFlags;
     if (self.pointerCaptureActive) {
         NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-        [self endPointerCaptureAtPoint:point cancelled:NO];
+        CjguiMacPointerPresentationScope previous = CjguiEnterPointerPresentationScope(event, point);
+        @try { [self endPointerCaptureAtPoint:point cancelled:NO]; }
+        @finally { gCjguiPointerPresentationScope = previous; }
         return;
     }
     if (self.pressedNodeId != 0) {

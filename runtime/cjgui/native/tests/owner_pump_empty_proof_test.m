@@ -27,6 +27,44 @@ static void settleEmpty(uint64_t token) {
         e.kind==CJGUI_INTERNAL_RENDERER_EVENT_NONE,"empty completion status");
 }
 
+
+static void checkWorkAfterUnconsumedEmpty(uint64_t token) {
+    CjguiInternalRendererEvent event = {0};
+    uint64_t next = nextNonce();
+    check(cjgui_internal_renderer_pump_event(token, 0, &event) == CJGUI_INTERNAL_RENDERER_OK &&
+        event.kind == CJGUI_INTERNAL_RENDERER_EVENT_NONE, "first zero poll status");
+    mainBarrier(^{
+        NSUInteger index = CjguiOwnerPumpTicketIndex(token);
+        pthread_mutex_lock(&gCjguiOwnerPumpTicketLock);
+        CjguiOwnerPumpTicket *ticket = &gCjguiOwnerPumpTickets[index];
+        BOOL emptyReady = ticket->state == CjguiOwnerPumpTicketReady &&
+            ticket->status == CJGUI_INTERNAL_RENDERER_OK && ticket->wantsEvent &&
+            ticket->event.kind == CJGUI_INTERNAL_RENDERER_EVENT_NONE && ticket->nonce == next;
+        pthread_mutex_unlock(&gCjguiOwnerPumpTicketLock);
+        check(emptyReady, "fixture needs a READY NONE still owed to the owner");
+        check(CjguiEnqueueInteraction(CjguiLookupSession(token),
+            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COLLECTION_SELECT, 72, @"ready-none", 0, 0),
+            "normal producer enqueue after READY NONE");
+        pthread_mutex_lock(&gCjguiOwnerPumpTicketLock);
+        BOOL rearmed = ticket->state == CjguiOwnerPumpTicketPending && ticket->nonce == next;
+        pthread_mutex_unlock(&gCjguiOwnerPumpTicketLock);
+        check(rearmed, "real work did not rearm the same READY NONE ticket");
+    });
+    // Model the host's zero poll followed by sleeping on the current work
+    // revision. A barrier lets scheduled Main work publish before the read.
+    // An extra owner poll to create the missing ticket would hide the race.
+    check(cjgui_internal_renderer_pump_event(token, 0, &event) == CJGUI_INTERNAL_RENDERER_OK,
+        "zero poll after the producer notification");
+    if (event.kind == CJGUI_INTERNAL_RENDERER_EVENT_NONE) {
+        mainBarrier(nil);
+        check(cjgui_internal_renderer_pump_event(token, 0, &event) == CJGUI_INTERNAL_RENDERER_OK,
+            "read after Main finished reservice");
+    }
+    check(event.kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COLLECTION_SELECT && event.recordIndex == 72,
+        "same-ticket reservice did not deliver the original FIFO event");
+    check(nextNonce() == next + 1, "reservice allocated a second ticket");
+}
+
 int main(void) {
     @autoreleasepool {
         NSApplication *app=[NSApplication sharedApplication];
@@ -57,6 +95,7 @@ int main(void) {
                 mainBarrier(nil);
             }
             check(gotEvent,"cached NONE hid a real same-generation FIFO event");
+            checkWorkAfterUnconsumedEmpty(token);
             settleEmpty(token);
             mainBarrier(^{
                 CJGuiInternalSession *ctx=CjguiLookupSession(token);

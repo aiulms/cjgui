@@ -615,15 +615,35 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         const BOOL cadenceEnabled=CjguiFrameCadenceEnabled();
         CjguiFrameCadenceRecord cadenceMutable=cadenceEnabled
             ? CjguiFrameCadenceSnapshot(ctx,submittedFrameIndex) : (CjguiFrameCadenceRecord){0};
-        if (cadenceEnabled) {
-            if (@available(macOS 10.15.4,*)) {
+        CjguiMacosPresentedSceneHistory *presentationHistory = nil;
+        CjguiMacosPresentedScene expectedPresentation = {0};
+        if (@available(macOS 10.15.4,*)) {
+            uint64_t drawableId = drawable.drawableID;
+            uint64_t layerId = (uint64_t)(uintptr_t)(__bridge void *)drawable.layer;
+            if (cadenceEnabled) {
                 cadenceMutable.submittedDrawableAvailable = drawable != nil;
-                cadenceMutable.submittedDrawableID = drawable.drawableID;
-                cadenceMutable.drawableLayer = (uint64_t)(uintptr_t)(__bridge void *)drawable.layer;
+                cadenceMutable.submittedDrawableID = drawableId;
+                cadenceMutable.drawableLayer = layerId;
+            }
+            if (submittedEffectSceneVersion && drawableId && layerId &&
+                drawable.layer == view.metalLayer) {
+                uint64_t generation = 0;
+                uint64_t coordinate = cjgui_internal_renderer_coordinate_lifetime(session, &generation);
+                if (coordinate && generation == submissionGeneration) {
+                    presentationHistory = CjguiMacBeginPresentedSceneHistory(session, generation, coordinate, layerId);
+                    expectedPresentation = (CjguiMacosPresentedScene){
+                        .scene = submittedEffectSceneVersion, .frame = submittedFrameIndex,
+                        .coordinate = coordinate, .layer = layerId, .drawable = drawableId,
+                    };
+                }
             }
         }
         const CjguiFrameCadenceRecord cadenceSubmission = cadenceMutable;
-        if(cadenceEnabled) {
+        CjguiMacPresentedHitScene *presentedHitScene = presentationHistory && ctx.ownedTextSessionEnabled
+            ? [[CjguiMacPresentedHitScene alloc] initWithNodes:view.composableNodes
+                    textBindingEpoch:ctx.ownedTextSessionBindingEpoch]
+            : nil;
+        if(cadenceEnabled || presentationHistory) {
             if(@available(macOS 10.15.4,*)) [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
                 CjguiFrameCadenceRecord callback = cadenceSubmission;
                 if (presented) {
@@ -637,8 +657,15 @@ cjgui_internal_renderer_present_clear(uint64_t session,
                         callback.callbackLayerAvailable = callback.callbackDrawableLayer != 0;
                     }
                 }
-                CjguiFrameCadenceStore(callback,"presented",
-                    CjguiFrameCadenceHostNanoseconds(callback.presentedTimeRaw),YES);
+                uint64_t actualTime = CjguiFrameCadenceHostNanoseconds(callback.presentedTimeRaw);
+                if (presentationHistory && actualTime && callback.callbackLayerAvailable &&
+                    callback.callbackDrawableID == expectedPresentation.drawable &&
+                    callback.callbackDrawableLayer == expectedPresentation.layer) {
+                    CjguiMacosPresentedScene actual = expectedPresentation;
+                    actual.nanoseconds = actualTime;
+                    [presentationHistory record:actual hitScene:presentedHitScene];
+                }
+                if (cadenceEnabled) CjguiFrameCadenceStore(callback, "presented", actualTime, YES);
             }];
         }
 #ifdef CJGUI_INTERNAL_TESTING

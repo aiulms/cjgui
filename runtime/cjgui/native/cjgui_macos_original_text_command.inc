@@ -1001,6 +1001,22 @@ static BOOL CjguiPointerMayAcquireOriginalKeySource(CjguiPointerTerminalCustody 
         CjguiPointerHasStationaryEnd(terminal);
 }
 
+// A drag is different from a click: the final choice is not BEGIN's caret.
+// Only an already-admitted END of the same captured stream can hold a plain
+// text key; its actual installed selection will separately authorize replay.
+static BOOL CjguiPointerMayAcquireDragEndSource(CjguiPointerTerminalCustody *terminal) {
+    CJGuiInternalQueuedInteraction *begin=terminal.originalBegin,*end=terminal.originalEnd;
+    return begin && end && !terminal.originalA && terminal.acquiredAtBegin &&
+        [terminal.refusalReason isEqualToString:@"pointer_BEGIN_actual_source_unavailable"] &&
+        begin.pointerStreamFirstSequence==1 && end.pointerStreamPreviousSequence>begin.pointerStreamLastSequence &&
+        end.pointerStreamFirstSequence==end.pointerStreamPreviousSequence+1 &&
+        begin.pointerStreamBindingEpoch && begin.pointerStreamBindingEpoch==end.pointerStreamBindingEpoch &&
+        begin.pointerStreamSessionGeneration==end.pointerStreamSessionGeneration &&
+        begin.coordinateEpoch && begin.coordinateEpoch==end.coordinateEpoch &&
+        begin.coordinateSessionGeneration==end.coordinateSessionGeneration &&
+        begin.nodeId==end.nodeId && begin.resourceId==end.resourceId && begin.nodeKind==end.nodeKind;
+}
+
 static BOOL CjguiPointerMayAwaitStationaryEnd(CJGuiInternalSession *ctx,CjguiPointerTerminalCustody *terminal) {
     CJGuiInternalQueuedInteraction *begin=terminal.originalBegin;
     CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
@@ -1067,7 +1083,10 @@ static int CjguiRetainOriginalPointerKey(CJGuiInternalSession *ctx,NSEvent *even
         !overlay.inputProxy.hasMarkedText && !overlay.compositionTerminalInFlight;
     if(!first && !declaration && !awaitsArrow &&
         (event.type!=NSEventTypeKeyDown || !CjguiEventCanProduceOrdinaryTextRange(event)))return 0;
-    if((terminal.refusalReason && !beforeEnd && !CjguiPointerMayAcquireOriginalKeySource(terminal)) ||
+    BOOL dragText=CjguiPointerMayAcquireDragEndSource(terminal) && !beforeEnd && !declaration &&
+        !(event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption)) &&
+        (event.type==NSEventTypeKeyUp ? first!=nil : CjguiEventCanProduceOrdinaryTextRange(event));
+    if((terminal.refusalReason && !beforeEnd && !CjguiPointerMayAcquireOriginalKeySource(terminal) && !dragText) ||
         terminal.window!=ctx.window || terminal.generation!=ctx.sessionGeneration ||
         NSApp.keyWindow!=ctx.window) {
         fprintf(stderr,"CJGUI_POINTER_ORIGINAL_KEY_REFUSED gesture=%llu reason=%s wrote_owner=false\n",
@@ -1662,7 +1681,8 @@ static BOOL CjguiMaterializeOriginalCommandKeyAtHead(CJGuiInternalSession *ctx) 
                 if (!refusal) return NO;
             }
         }
-        else if(input.pointerTerminal.refusalReason && !CjguiPointerMayAcquireOriginalKeySource(input.pointerTerminal))
+        else if(input.pointerTerminal.refusalReason && !CjguiPointerMayAcquireOriginalKeySource(input.pointerTerminal) &&
+                !CjguiPointerMayAcquireDragEndSource(input.pointerTerminal))
             refusal=input.pointerTerminal.refusalReason.UTF8String;
         else if(!input.completedB)return NO;
     }

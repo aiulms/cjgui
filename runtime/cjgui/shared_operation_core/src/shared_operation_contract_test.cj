@@ -717,6 +717,83 @@ func genericTransportAddsOnlyAnActiveProjectionProvidedByTheWindow(): Unit {
     @Assert(connection.consumeWindowRefreshRequest(), false)
 }
 
+private class InvokeRefreshContractDomain <: CjguiSharedOperationDomain {
+    var chromeVisible: Bool = false
+
+    public func resourceType(): String { return "fixture" }
+
+    public func contextSnapshot(): CjguiSharedOperationContextSnapshot {
+        let resource = CjguiSharedOperationResource(42, "fixture", ArrayList<CjguiSharedOperationField>())
+        return CjguiSharedOperationContextSnapshot(7, "fixture", resourceType(),
+            ArrayList<CjguiSharedOperationResource>([resource]))
+    }
+
+    public func actionDescriptors(): ArrayList<CjguiSharedOperationActionDescriptor> {
+        let noParameters = ArrayList<CjguiSharedOperationParameterDescriptor>()
+        return ArrayList<CjguiSharedOperationActionDescriptor>([
+            CjguiSharedOperationActionDescriptor("GET_VISUAL_VIEWPORT", "Read viewport", noParameters, 1, 1),
+            CjguiSharedOperationActionDescriptor("SET_CHROME", "Show chrome", noParameters, 1, 1)
+        ])
+    }
+
+    public func executeFromHuman(invocation: CjguiSharedOperationActionInvocation): CjguiSharedOperationActionResult {
+        return executeFromExternal(invocation)
+    }
+
+    public func executeFromExternal(invocation: CjguiSharedOperationActionInvocation): CjguiSharedOperationActionResult {
+        if (invocation.actionName == "SET_CHROME") {
+            chromeVisible = true
+            return CjguiSharedOperationActionResult(true, false, 7, 7, "chrome_changed")
+        }
+        return CjguiSharedOperationActionResult(true, false, 7, 7, "viewport_observed")
+    }
+}
+
+private func invokeRefreshContractPayload(actionName: String, resource!: Int64 = 42): String {
+    return "PROTOCOL CJGUI_SHARED_OPERATION/2\nAUTH invoke-refresh-capability\n" +
+        "INVOKE 7 ${actionName} 1 0\nID ${resource}"
+}
+
+@Test
+func registeredReadOnlyInvocationPreservesPendingRefreshAndAuthorization(): Unit {
+    let domain = InvokeRefreshContractDomain()
+    let allowed = ArrayList<Int64>([42])
+    let auth = CjguiSharedOperationExternalAuthorization("fixture", "invoke-refresh-capability",
+        ArrayList<CjguiSharedOperationExternalActionScope>([
+            CjguiSharedOperationExternalActionScope("GET_VISUAL_VIEWPORT", allowed, false),
+            CjguiSharedOperationExternalActionScope("SET_CHROME", allowed, false)
+        ]))
+    let connection = CjguiSharedOperationExternalConnection(domain, auth)
+    let read = invokeRefreshContractPayload("GET_VISUAL_VIEWPORT")
+    let defaultRead = connection.dispatchPayload(read)
+    @Assert(defaultRead.contains("APPLIED true"), true)
+    @Assert(connection.consumeWindowRefreshRequest(), true)
+    @Assert(connection.registerReadOnlyAction("UNDECLARED"), false)
+    @Assert(connection.registerReadOnlyAction("GET_VISUAL_VIEWPORT"), true)
+    @Assert(connection.registerReadOnlyAction("GET_VISUAL_VIEWPORT"), true)
+
+    try {
+        @Assert(connection.start(), true)
+        @Assert(connection.registerReadOnlyAction("SET_CHROME"), false)
+        @Assert(connection.dispatchPayload(read), defaultRead)
+        @Assert(connection.consumeWindowRefreshRequest(), false)
+        @Assert(domain.chromeVisible, false)
+        let mutation = connection.dispatchPayload(invokeRefreshContractPayload("SET_CHROME"))
+        @Assert(mutation.contains("APPLIED true"), true)
+        @Assert(mutation.contains("VERSION_BEFORE 7"), true)
+        @Assert(mutation.contains("VERSION_AFTER 7"), true)
+        @Assert(domain.chromeVisible, true)
+        @Assert(connection.dispatchPayload(read), defaultRead)
+        @Assert(connection.consumeWindowRefreshRequest(), true)
+        @Assert(connection.consumeWindowRefreshRequest(), false)
+        let denied = connection.dispatchPayload(invokeRefreshContractPayload("GET_VISUAL_VIEWPORT", resource: 43))
+        @Assert(denied.contains("ERROR unauthorized_resource"), true)
+        @Assert(connection.consumeWindowRefreshRequest(), false)
+    } finally {
+        connection.close()
+    }
+}
+
 @Test
 func genericTransportPublishesLogicalCollectionOnlyToFullContextReader(): Unit {
     let fullContextAuthorization = CjguiSharedOperationExternalAuthorization(

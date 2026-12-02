@@ -615,45 +615,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let geometry = match (nativeInputScene.visualGeometryForId(node.nodeId)) {
             case Some(value) => value; case None => return None
         }
-        let rect = geometry.visualBounds(node.bounds)
-        var left = rect.x; var top = rect.y
-        var right = rect.x + rect.width; var bottom = rect.y + rect.height
-        let clips = node.clipConstraints()
-        if (clips.size != geometry.clipCount()) { return None }
-        for (i in 0..clips.size) {
-            let clip = geometry.visualClipAt(clips, i)
-            if (clip.x > left) { left = clip.x }
-            if (clip.y > top) { top = clip.y }
-            if (clip.x + clip.width < right) { right = clip.x + clip.width }
-            if (clip.y + clip.height < bottom) { bottom = clip.y + clip.height }
-        }
-        if (right <= left || bottom <= top) { return None }
-        let px = if (x < left) { left } else if (x >= right) { right - 0.000001 } else { x }
-        let py = if (y < top) { top } else if (y >= bottom) { bottom - 0.000001 } else { y }
-        return if (geometry.containsClips(clips, px, py)) { Some((px, py)) } else { None }
+        return cjguiVisibleTextPoint(node, geometry, x, y)
     }
 
     public func nearestVisibleTextNodeAtAcceptedPoint(candidates: Array<Int64>,
         x: Float64, y: Float64): ?Int64 {
-        if (candidates.size > 1024 || !CjguiComposableUiEffectValidation.isFinite(x) ||
-            !CjguiComposableUiEffectValidation.isFinite(y)) { return None }
-        var best: ?Int64 = None
-        var bestDistance: Float64 = Float64.Max
-        for (id in candidates) {
-            let node = nativeInputScene.nodeForId(id)
-            if (node.nodeId != id || !node.isEnabled ||
-                (node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT && !node.style.pointerInteractive) ||
-                (node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT &&
-                 node.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
-                 node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT_INPUT)) { continue }
-            let (px, py) = match (this.acceptedVisibleTextPoint(node, x, y)) {
-                case Some(value) => value; case None => continue
-            }
-            let dx = x - px; let dy = y - py
-            let distance = dx * dx + dy * dy
-            if (distance < bestDistance) { best = Some(id); bestDistance = distance }
-        }
-        return best
+        return pointerInput.nearestTextNode(nativeInputScene, candidates, x, y)
+    }
+
+    /// The renderer's latest confirmed scene, frame and presentation time.
+    /// This only reads a display receipt and does not accept a new scene.
+    public func currentConfirmedPresentation(): ?(Int64, Int64, UInt64) {
+        return if (isWindowOpen) { cjguiCurrentConfirmedPresentation(sessionToken) } else { None }
     }
 
     /// The accepted rect of a scene node as (x, y, width, height).
@@ -825,7 +798,21 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         sceneTicket!: UInt64 = 0, clampToVisible!: Bool = false): (Int32, Int64, Int64) {
         let scene = if (sceneTicket != 0) { sceneTicket } else { UInt64(nativeInputScene.version) }
         var queryX = x; var queryY = y
-        if (clampToVisible) {
+        let presented: ?CjguiWindowPresentedTextEvent = if (sceneTicket == 0) {
+            pointerInput.presentedTextAt(x, y, nativeInputScene.version)
+        } else { None }
+        if (let Some(value) <- presented) {
+            let (mappedX, mappedY) = match (pointerInput.mapPresentedTextPoint(pointerContext(), value, nodeId, clampToVisible)) {
+                case Some(point) => point
+                case None =>
+                    this.traceInputLink("pointer_presented_hit", "available=false node=${nodeId} event_ns=${value.eventTime} " +
+                        "shown_scene=${value.scene} shown_frame=${value.frame} accepted_scene=${nativeInputScene.version}")
+                    return (CJGUI_INTERNAL_RENDERER_SCENE_STALE, -1, 2)
+            }
+            queryX = mappedX; queryY = mappedY
+            this.traceInputLink("pointer_presented_hit", "available=true node=${nodeId} event_ns=${value.eventTime} " +
+                "shown_scene=${value.scene} shown_frame=${value.frame} accepted_scene=${nativeInputScene.version}")
+        } else if (clampToVisible) {
             if (scene != UInt64(nativeInputScene.version) ||
                 !CjguiComposableUiEffectValidation.isFinite(x) || !CjguiComposableUiEffectValidation.isFinite(y)) {
                 return (CJGUI_INTERNAL_RENDERER_SCENE_STALE, -1, 2)
@@ -848,6 +835,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             0u64, 0u64, false, queryX, queryY)
         if (hit.status == CJGUI_INTERNAL_RENDERER_OK) { this.recordPositionCandidate(hit) }
         return (hit.status, hit.displayByte, Int64(hit.affinity))
+    }
+
+    /// True during dispatch when this text point can be mapped from an older
+    /// physically presented frame to the current binding.
+    public func hasEarlierPresentedTextHit(nodeId: Int64, x: Float64, y: Float64): Bool {
+        if (let Some(presentation) <- pointerInput.presentedTextAt(x, y, nativeInputScene.version)) {
+            return pointerInput.mapPresentedTextPoint(pointerContext(), presentation, nodeId, true).isSome()
+        }
+        return false
     }
 
     /// Scalar text measurement from the SAME session-backed measurer the layout
@@ -9861,6 +9857,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 if (viewportCommitTraceAcceptedOnly) {
                     println("CJGUI_VIEWPORT_COMMIT phase=accepted basis=${basis} frame=${frame} " +
                         "session=${sessionToken} generation=${cjguiInputLinkTraceGeneration(sessionToken)} node=${node.nodeId} " +
+                        "window_session=${windowSessionIdentity} layout_scene=${geometryLayoutVersion} " +
                         cjguiFocusScrollViewportTargetFacts(viewport, scene.version,
                             unsafe { cjgui_internal_renderer_owner_clock_ns() }) +
                         " projected=${viewport.projectedOffset()}")
@@ -10774,6 +10771,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // accepted 结构已成功切换：立即清理退役绑定，而不是等下一动画帧。
         reconcileAnimationBindingsAfterAcceptedChange()
         submittedFrameIndex = Int64(frame.frameIndex)
+        this.traceViewportCommit("accepted", paintScene, previousNativeInputScene.version, frame: submittedFrameIndex)
         if (inputLinkTraceEnabled && inputLinkTraceRows < 4096u64) {
             this.traceInputLink("accepted", "declared=unknown declared_base=${lastControllerSceneVersion} " +
                 "request_consumed=unknown request_current=${refreshRequestEpoch} " +
@@ -16419,6 +16417,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // accepted 结构已成功切换：立即清理退役绑定，而不是等下一动画帧。
         reconcileAnimationBindingsAfterAcceptedChange()
         submittedFrameIndex = frameIndex
+        this.traceViewportCommit("accepted", paintScene, previousNativeInputScene.version, frame: frameIndex)
         if (inputLinkTraceEnabled && inputLinkTraceRows < 4096u64) {
             this.traceInputLink("accepted", "declared=unknown declared_base=${lastControllerSceneVersion} " +
                 "request_consumed=${consumedRequestEpoch} request_current=${refreshRequestEpoch} " +

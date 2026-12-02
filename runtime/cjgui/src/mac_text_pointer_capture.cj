@@ -219,3 +219,52 @@ class CjguiMacTextPointerBeginFrame {
         this.publication = publication; this.scene = scene; this.targets = targets
     }
 }
+
+// Lookup values for one accepted publication. Preserve the first match of
+// each historical search, including the independently filtered viewport one.
+class CjguiMacTextBeginLookup {
+    let scene: CjguiComposableUiScene
+    private let byId = HashMap<Int64, (CjguiComposableUiLayoutNode, Int64)>()
+    private let byIdentity = HashMap<String, CjguiComposableUiLayoutNode>()
+    private let viewportByIdentity = HashMap<String, CjguiComposableUiLayoutNode>()
+
+    init(scene: CjguiComposableUiScene) {
+        this.scene = scene
+        let nodes = scene.nodes()
+        for (index in 0..nodes.size) {
+            let node = nodes[index]
+            if (!byId.contains(node.nodeId)) { byId.add(node.nodeId, (node, index)) }
+            if (!byIdentity.contains(node.identityKey)) { byIdentity.add(node.identityKey, node) }
+            if (node.nodeKind == CJGUI_COMPOSABLE_UI_SCROLL_AREA && node.scrollViewport.isSome() &&
+                !viewportByIdentity.contains(node.identityKey)) { viewportByIdentity.add(node.identityKey, node) }
+        }
+    }
+
+    func nodeForId(id: Int64): CjguiComposableUiLayoutNode {
+        return if (let Some((node, _)) <- byId.get(id)) { node } else { CjguiComposableUiLayoutNode.missing() }
+    }
+
+    func geometryForId(id: Int64): ?CjguiComposableUiVisualGeometry {
+        return if (let Some((_, index)) <- byId.get(id)) { Some(scene.visualGeometryAt(index)) } else { None }
+    }
+
+    func clipOwner(identity: String): CjguiComposableUiLayoutNode {
+        return byIdentity.get(identity) ?? CjguiComposableUiLayoutNode.missing()
+    }
+
+    func singleViewportAncestor(clips: ArrayList<CjguiComposableUiClipConstraint>): ?CjguiComposableUiLayoutNode {
+        var result: ?CjguiComposableUiLayoutNode = None
+        var index = clips.size - 1
+        while (index >= 0) {
+            let identity = clips[index].ownerIdentity
+            if (identity.size > 0) {
+                if (let Some(viewport) <- viewportByIdentity.get(identity)) {
+                    if (result.isSome()) { return None }
+                    result = Some(viewport)
+                }
+            }
+            index -= 1
+        }
+        return result
+    }
+}

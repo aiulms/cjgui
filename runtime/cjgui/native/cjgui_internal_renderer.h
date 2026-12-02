@@ -867,6 +867,9 @@ typedef struct CjguiInternalRendererComposableNode {
 #define CJGUI_INTERNAL_COMPOSABLE_PRESERVE_POINTER_FOCUS 32u
 #define CJGUI_INTERNAL_COMPOSABLE_TEXT_POINTER_BACKGROUND 64u
 #define CJGUI_INTERNAL_COMPOSABLE_TEXT_POINTER_TARGET 128u
+// A scroll focus surface explicitly belongs to the text pointer region. It
+// can yield to text proven visible at the original event time.
+#define CJGUI_INTERNAL_COMPOSABLE_TEXT_POINTER_VIEWPORT 256u
 _Static_assert(offsetof(CjguiInternalRendererComposableNode, pointerControlMinimum) ==
                offsetof(CjguiInternalRendererComposableNode, iconTintAlpha) + 8 &&
                offsetof(CjguiInternalRendererComposableNode, scrollOffset) ==

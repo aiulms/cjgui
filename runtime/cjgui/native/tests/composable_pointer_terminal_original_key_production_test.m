@@ -583,7 +583,7 @@ static void PointerEndBeforeBeginInstall(id<MTLDevice> device, PointerEarlyEndBo
 // Insert before main in composable_pointer_terminal_original_key_production_test.m.
 // Uses its existing real renderer fixture; invoke with an offscreen test window.
 // A missing original BEGIN text source is the observed 886651 condition.
-static void PointerDragEndAfterAcquiringText(id<MTLDevice> device) {
+static void PointerDragEndAfterAcquiringText(id<MTLDevice> device, BOOL covered) {
     CjguiInternalSelectionTransferReceipt receipt = {0};
     CJGuiInternalSession *ctx = PointerTerminalFixture(device, &receipt);
     if (!ctx) return;
@@ -628,15 +628,44 @@ static void PointerDragEndAfterAcquiringText(id<MTLDevice> device) {
     CHECK(cjgui_internal_renderer_pump_event(token, 0, &event) == 0 && event.kind == 38,
           "drag_end_original_update_consumed_first");
     uint64_t update = FreezeActualPointer(ctx, 2, 2, 2);
-    if (!update || !InstallActualPointerB(ctx, update, 2, 3, 3, 0)) {
+    if (!update || !InstallActualPointerB(ctx, update, 2, covered ? 4 : 3, 3, 0)) {
         CjguiReleaseSession(token); return;
     }
     CHECK(!held.completedB && held.phase == 0 && [overlay.inputProxy.string isEqualToString:@"FGHIJ"],
           "drag_end_intermediate_selection_cannot_release_original_t");
     CHECK(cjgui_internal_renderer_pump_event(token, 0, &event) == 0 && event.kind == 39,
           "drag_end_actual_up_consumed");
-    uint64_t end = FreezeActualPointer(ctx, 3, 2, 3);
-    if (!end || !InstallActualPointerB(ctx, end, 2, 4, 4, 1)) {
+    uint64_t end = FreezeActualPointer(ctx, 3, 2, covered ? 4 : 3);
+    if (!end) { CjguiReleaseSession(token); return; }
+    if (covered) {
+        CjguiInstalledRangeState *actual = ctx.installedRangeBasis;
+        CjguiCaretInputSnapshot *readback = CjguiCaptureCaretInputSnapshot(ctx);
+        CjguiPointerSelectionDispatchProof *proof = ctx.pointerSelectionDispatch;
+        fprintf(stderr, "drag_end_covered_probe source=%d actual=%d current=%d equal=%d version=%lld revision=%lld choice=%lld:%lld\n",
+            proof.source != nil, readback != nil, CjguiCaretSnapshotMatchesActual(ctx, readback),
+            CjguiOriginalCommandSnapshotsEqual(proof.source, readback), (long long)proof.ownerVersion,
+            (long long)proof.ownerRevision, (long long)proof.anchor, (long long)proof.focus);
+        CjguiInternalSelectionTransferReceipt wrong = lastActualPointerReceipt;
+        wrong.transferId++;
+        CHECK(cjgui_internal_renderer_complete_pointer_selection_dispatch(token, end + 1,
+                ctx.sessionGeneration, actual.candidate.windowInstanceToken, actual.candidate.contextEpoch,
+                &lastActualPointerReceipt, 10, 3, 2, 4, 2) == CJGUI_INTERNAL_RENDERER_SCENE_STALE &&
+              cjgui_internal_renderer_complete_pointer_selection_dispatch(token, end,
+                ctx.sessionGeneration, actual.candidate.windowInstanceToken, actual.candidate.contextEpoch,
+                &lastActualPointerReceipt, 10, 3, 2, 3, 2) == CJGUI_INTERNAL_RENDERER_SCENE_STALE &&
+              cjgui_internal_renderer_complete_pointer_selection_dispatch(token, end,
+                ctx.sessionGeneration, actual.candidate.windowInstanceToken, actual.candidate.contextEpoch,
+                &wrong, 10, 3, 2, 4, 2) != CJGUI_INTERNAL_RENDERER_OK && !terminal.completed && !held.completedB,
+              "drag_end_covered_rejects_wrong_dispatch_choice_and_receipt");
+        int completed = cjgui_internal_renderer_complete_pointer_selection_dispatch(token, end,
+            ctx.sessionGeneration, actual.candidate.windowInstanceToken, actual.candidate.contextEpoch,
+            &lastActualPointerReceipt, 10, 3, 2, 4, 2);
+        fprintf(stderr, "drag_end_covered_completion status=%d completed=%d reason=%s\n", completed,
+            terminal.completed, terminal.refusalReason.UTF8String ?: "-");
+        CHECK(completed == 0 && terminal.completed,
+              "drag_end_unchanged_last_update_is_certified_without_new_installation");
+        if (completed != 0 || !terminal.completed) { CjguiReleaseSession(token); return; }
+    } else if (!InstallActualPointerB(ctx, end, 2, 4, 4, 1)) {
         CjguiReleaseSession(token); return;
     }
     CjguiInstalledRangeState *basis = ctx.installedRangeBasis;
@@ -674,7 +703,8 @@ int main(void) { @autoreleasepool {
             } else { PointerWindowDownBeforeResponderTransition(device); }
         }
 #ifdef CJGUI_INTERNAL_POINTER_END_ORIGINAL_KEY_CUSTODY
-        PointerDragEndAfterAcquiringText(device);
+        PointerDragEndAfterAcquiringText(device, NO);
+        PointerDragEndAfterAcquiringText(device, YES);
         PointerStationaryEndAfterAcquiringText(device, NO);
         PointerStationaryEndAfterAcquiringText(device, YES);
         PointerStationaryEndAfterTextRebind(device, PointerRebindReceiptReleased, NO);

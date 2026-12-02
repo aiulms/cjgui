@@ -9616,8 +9616,11 @@ CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_selection_d
                 // A no-change END can cover the choice already installed by
                 // its BEGIN. The original-command recovery still requires a
                 // real END installation.
-                if (coversEnd==2 && (!sameBeginSource || t.beginInstalledTransfer!=frozen.transferId ||
-                    actual.acceptedSequence!=p.source.acceptedSequence))
+                BOOL sameDragSource = CjguiPointerMayAcquireDragEndSource(t) && p.original==t.originalEnd &&
+                    CjguiOriginalCommandSnapshotsEqual(p.source,actual) &&
+                    actual.acceptedSequence==p.source.acceptedSequence;
+                if (coversEnd==2 && !sameDragSource && (!sameBeginSource ||
+                    t.beginInstalledTransfer!=frozen.transferId || actual.acceptedSequence!=p.source.acceptedSequence))
                     return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
                 if (getenv("CJGUI_KEY_ENTRY_TRACE")) fprintf(stderr,
                     "CJGUI_POINTER_FOCUS_ACQUIRED gesture=%llu end_sequence=%llu transfer=%llu owner=%lld revision=%lld basis=BEGIN_source_unavailable\n",
@@ -9627,7 +9630,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_selection_d
                 if (sameBeginSource) {
                     source=t.acquiredAtBegin;
                     t.refusalReason=nil;
-                } else if (coversEnd==1 && CjguiPointerMayAcquireDragEndSource(t) &&
+                } else if ((coversEnd==1 || coversEnd==2) && CjguiPointerMayAcquireDragEndSource(t) &&
                            p.original==t.originalEnd && p.ownerVersion==version &&
                            p.source.acceptedVersion==version &&
                            p.source.candidate.nodeId==p.original.nodeId &&
@@ -9636,8 +9639,8 @@ CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_selection_d
                            actual.candidate.nodeId==p.original.nodeId &&
                            actual.candidate.resourceId==p.original.resourceId &&
                            actual.nodeKind==p.original.nodeKind) {
-                    // The END's own real installation, not BEGIN or an
-                    // intermediate drag update, authorizes the retained text.
+                    // END's installation, or its unchanged exact actual
+                    // UPDATE receipt validated above, authorizes the text.
                     source=p.source;
                     t.refusalReason=nil;
                 } else if (coversEnd==1 && p.anchor==anchor && p.focus==focus &&

@@ -4,6 +4,29 @@ import std.collection.*
 
 /// Reads live window-owned state at each candidate admission boundary.
 class CjguiWindowCandidateBasis {
+    func traceWheelAdmission(candidate: CjguiComposableUiPreparedCandidate, eventSchedule: CjguiWindowEventSchedule,
+        requests: CjguiWindowWheelBatch): Unit {
+        println("CJGUI_VIEWPORT_HANDOFF phase=admission preparation=${candidate.preparationId} " +
+            "ui=${candidate.declaredVersion}:${controller.uiSceneVersion()} " +
+            "owner=${candidate.businessOwnerRevision}:${currentBusinessOwnerRevision()} " +
+            "demand=${candidate.viewportDemandEpoch}:${refreshState.epoch} " +
+            "binding=${candidate.bindingEpoch}:${textBinding.nativeEpoch} " +
+            "focus=${candidate.focus == (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)} " +
+            "selection=${this.staticLayoutSelectionMatches(candidate.selectionBasis)} " +
+            "session=${textBinding.session.isSome()} ticket=${candidate.selectionBasis.isSome()} " +
+            "idle=${this.staticLayoutMovementIdle()} deferred_paint=${eventSchedule.hasPaint} requests=${requests.requestCount()}")
+    }
+
+    func matchesWheelSource(candidate: CjguiComposableUiPreparedCandidate): Bool {
+        return candidate.session == lifetime.sessionToken && candidate.previousScene.version == scenes.input.version &&
+            this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, controller.uiSceneVersion()) &&
+            candidate.businessOwnerRevision == currentBusinessOwnerRevision() &&
+            candidate.viewportDemandEpoch == refreshState.epoch &&
+            candidate.bindingEpoch == textBinding.nativeEpoch &&
+            candidate.focus == (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) &&
+            (textBinding.session.isNone() || candidate.selectionBasis.isSome())
+    }
+
     func retainedCandidateChanged(candidate: CjguiComposableUiPreparedCandidate,
         viewport: InternalRendererViewportResult, declaredVersion: Int64): Bool {
         return candidate.session != lifetime.sessionToken || candidate.previousScene.version != scenes.input.version ||

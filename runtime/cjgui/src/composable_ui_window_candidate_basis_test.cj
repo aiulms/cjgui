@@ -65,6 +65,10 @@ func candidateBasisReadsFocusAfterOwnerRevisionCallbackWithoutWindow(): Unit {
     @Assert(basis.retainedCandidateChanged(native, viewport, 1), true)
     @Assert(owner.calls, 2)
     @Assert(focus.nodeId, -1)
+    let _ = focus.project(node, None)
+    @Assert(basis.matchesWheelSource(native), false)
+    @Assert(owner.calls, 3)
+    @Assert(focus.nodeId, -1)
 }
 
 @Test

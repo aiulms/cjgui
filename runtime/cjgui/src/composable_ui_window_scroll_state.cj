@@ -312,21 +312,6 @@ class CjguiWindowScrollState {
         return if (valid) { Some(nextBases) } else { None }
     }
 
-    func shouldReplacePreparedWheel(request: CjguiWheelViewportRequest, keepsTransaction: () -> Bool): Bool {
-        let viewport = request.after.viewport
-        let requested = request.after.offset
-        if (requested == request.before.offset || request.after.generation != viewport.requestGeneration() ||
-            keepsTransaction() ||
-            viewport.originStagePending() || viewport.stagedOriginNavigation() || viewport.pendingOriginAnchor().isSome()) {
-            return false
-        }
-        let accepted = viewport.acceptedOffset()
-        let projected = viewport.projectedOffset()
-        if (requested < request.before.offset) {
-            return projected > accepted && projected > requested
-        }
-        return projected < accepted && projected < requested
-    }
 
     func clearWheelBindings(): Unit { acceptedWheelBindings.clear() }
     func resetWheelTrace(): Unit { wheelBindingTraceCount = 0 }

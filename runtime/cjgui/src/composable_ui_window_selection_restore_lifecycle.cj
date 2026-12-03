@@ -69,6 +69,12 @@ class CjguiWindowSelectionRestoreLifecycle {
             scenes.input.version, textBinding.nativeEpoch, state.transferId(), preparation.nativeCandidate())
     }
 
+    func candidateOwnsInput(candidate: CjguiComposableUiPreparedCandidate): Bool {
+        return candidate.modalReturn.isSome() || modalReturns.carrier().isSome() ||
+            candidate.selectionTransfer.isSome() || candidate.selectionObservation.isSome() ||
+            state.pending().isSome() || ownerHandoff.current().isSome() || pointerInput.activeTextCapture().isSome()
+    }
+
     func traceModalReturn(stage: String, details: String): Unit {
         cjguiCandidateTraceModalReturn(stage, details,
             cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, lifetime, scenes, projectedFocus))

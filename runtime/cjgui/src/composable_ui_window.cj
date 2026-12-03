@@ -38,6 +38,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let candidateRollback: CjguiWindowCandidateRollback
     private let candidateCancellation: CjguiWindowCandidateCancellation
     private let projectionRefresh: CjguiWindowProjectionRefresh
+    private let wheelPreparation: CjguiWindowWheelPreparation
     private let preparedScheduling: CjguiWindowPreparedScheduling
     private let modalFocus: CjguiWindowModalFocus
     private let textOwnerOperations: CjguiWindowTextOwnerOperations
@@ -605,6 +606,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.presentationSurface = CjguiWindowPresentationSurface(textBinding, nativeLifetime, nativeOutcome,
             scenes, composition, projectedFocus, focusPublication, focusRegistration, candidateCancellation,
             commandState, caretInput, ownerHandoff)
+        this.wheelPreparation = CjguiWindowWheelPreparation(preparation, layoutPreparation, candidateBasis,
+            sceneNodeWriter, nativeLifetime, scenes, scrollState, eventSchedule, refreshState, projectionRefresh,
+            diagnostics, inputLinkTrace, presentSettlement, selectionRestoration, controller, instanceToken)
         this.preparedScheduling = CjguiWindowPreparedScheduling(candidateBasis, candidateCancellation,
             candidateObserver, projectionRefresh, eventSchedule, ownerTurns, sceneNodeWriter, preparation,
             nativeLifetime, nativeOutcome)
@@ -783,84 +787,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Repeated marks before `refreshIfNeeded` intentionally stay one pass.
     public func requestRefresh() {
         projectionRefresh.request(reason: "request_changed")
-    }
-
-    // A full layout has already frozen A, including its staged viewport solve.
-    // An ordinary wheel may request B while native prepares those copied facts.
-    // For continued motion, finish A and keep B scheduled. If the wheel has
-    // reversed, publishing A can go farther in the old direction after B
-    // is already known. Retire that unsubmitted solve; B's request survives.
-    private func requestViewportRefresh(requests: CjguiWindowWheelBatch): Unit {
-        if (let Some(candidate) <- preparation.nativeCandidate()) {
-            if (scrollPrivateStageTrace && requests.requestCount() == 1) {
-                let latest = requests.requestAt(0).after
-                let viewport = latest.viewport
-                traceInputLink("scroll_candidate_stage", "preparation=${candidate.preparationId} " +
-                    "scene=${candidate.paintScene.version} base=${candidate.previousScene.version} " +
-                    "viewport=${viewport.viewStateIdentity()} requested=${latest.offset} " +
-                    "projected=${viewport.projectedOffset()} accepted=${viewport.acceptedOffset()} " +
-                    "generation=${latest.generation} request_epoch=${refreshState.epoch} " +
-                    "kind=${candidate.packet.operationKind()} nonce=${candidate.packet.operationNonce()} " +
-                    "owned=${candidate.packet.ownedProtocolUsed} begun=${candidate.packet.nativeBegun} " +
-                    "prelude=${candidate.packet.preludeProgress()} local=${candidate.packet.nextLocalNode()} " +
-                    "native=${candidate.packet.nextNativeNode()} ready=${candidate.packet.ready} " +
-                    "staged=${candidate.nativeStaged} configured=${candidate.sceneBatchConfigured}")
-            }
-            if (getVariable("CJGUI_VIEWPORT_HANDOFF_TRACE").isSome()) {
-                println("CJGUI_VIEWPORT_HANDOFF phase=admission preparation=${candidate.preparationId} " +
-                    "ui=${candidate.declaredVersion}:${controller.uiSceneVersion()} " +
-                    "owner=${candidate.businessOwnerRevision}:${currentBusinessOwnerRevision()} " +
-                    "demand=${candidate.viewportDemandEpoch}:${refreshState.epoch} " +
-                    "binding=${candidate.bindingEpoch}:${textBinding.nativeEpoch} " +
-                    "focus=${candidate.focus == (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)} " +
-                    "selection=${candidateBasis.staticLayoutSelectionMatches(candidate.selectionBasis)} " +
-                    "session=${textBinding.session.isSome()} ticket=${candidate.selectionBasis.isSome()} " +
-                    "idle=${candidateBasis.staticLayoutMovementIdle()} deferred_paint=${eventSchedule.hasPaint} requests=${requests.requestCount()}")
-            }
-            if (candidate.session == sessionToken && candidate.previousScene.version == scenes.input.version &&
-                candidateBasis.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, controller.uiSceneVersion()) &&
-                candidate.businessOwnerRevision == currentBusinessOwnerRevision() &&
-                candidate.viewportDemandEpoch == refreshState.epoch &&
-                candidate.bindingEpoch == textBinding.nativeEpoch &&
-                candidate.focus == (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) &&
-                (textBinding.session.isNone() || candidate.selectionBasis.isSome()) &&
-                candidateBasis.staticLayoutSelectionMatches(candidate.selectionBasis) && candidateBasis.staticLayoutMovementIdle() &&
-                !eventSchedule.hasPaint && requests.requestCount() > 0) {
-                if (let Some(nextBases) <- scrollState.continueViewportDemand(candidate.viewportDemandBases,
-                    requests, instanceToken)) {
-                    for (request in requests) {
-                        if (shouldReplacePreparedWheel(candidate, request)) {
-                            let target = request.after
-                            traceInputLink("wheel_reversal_replace", "preparation=${candidate.preparationId} " +
-                                "scene=${candidate.paintScene.version} viewport=${target.viewport.viewStateIdentity()} " +
-                                "accepted=${target.viewport.acceptedOffset()} projected=${target.viewport.projectedOffset()} " +
-                                "requested=${target.offset} request_generation=${target.generation}")
-                            projectionRefresh.request(reason: "wheel_reversed")
-                            return
-                        }
-                    }
-                    refreshState.retainViewportRefresh()
-                    candidate.adoptViewportDemand(refreshState.epoch, nextBases)
-                    if (getVariable("CJGUI_VIEWPORT_HANDOFF_TRACE").isSome()) {
-                        println("CJGUI_PREPARE_TRACE preparation=${candidate.preparationId} status=retain_viewport " +
-                            "original_epoch=${candidate.requestEpoch} demand_epoch=${refreshState.epoch}")
-                    }
-                    return
-                }
-            }
-        }
-        projectionRefresh.request(reason: "request_changed")
-    }
-
-    private let scrollPrivateStageTrace = getVariable("CJGUI_SCROLL_PRIVATE_STAGE_TRACE") == Some("1")
-
-    private func shouldReplacePreparedWheel(candidate: CjguiComposableUiPreparedCandidate,
-        request: CjguiWheelViewportRequest): Bool {
-        return scrollState.shouldReplacePreparedWheel(request, { =>
-            presentSettlement.hasPending() || candidate.modalReturn.isSome() || modalReturns.carrier().isSome() ||
-                candidate.selectionTransfer.isSome() || candidate.selectionObservation.isSome() ||
-                selectionRestore.pending().isSome() || ownerHandoff.current().isSome() || pointerInput.activeTextCapture().isSome()
-        })
     }
 
     /// Bounded explicit recovery for a retained, temporarily unavailable
@@ -1734,7 +1660,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let deferOwnerDisplayRetirement = nativeEvent.eventKind == 34u32 &&
                 internalRendererOwnerCommandReceiptSupported() &&
                 consumedCommandPolicy == 1u32
-            if (!deferOwnerDisplayRetirement && !canRetainPreparationForFrameworkWheel(nativeEvent, wheelBatch)) {
+            if (!deferOwnerDisplayRetirement && !wheelPreparation.canRetainPreparationForFrameworkWheel(nativeEvent, wheelBatch)) {
                 candidateCancellation.cancel("accepted_input")
             }
             if (nativeEvent.eventKind == 51u32 && nativeEvent.installedRangeOwned) {
@@ -2291,7 +2217,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     "static=${layoutPreparation.staticLayout().isSome()}")
             }
             if (wheelBatch.usesViewportRefresh(requiresInteractionPaint)) {
-                requestViewportRefresh(wheelBatch)
+                wheelPreparation.requestViewportRefresh(wheelBatch)
                 if (scrollState.wheelEndContinuationEnabled() && isWindowOpen) {
                     rememberWheelEndRefreshBasis(wheelBatch)
                 }
@@ -3620,33 +3546,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
 
 
-    private func canRetainPreparationForFrameworkWheel(event: InternalRendererPumpResult,
-        requests: Iterable<CjguiWheelViewportRequest>): Bool {
-        if (event.eventKind != 30u32 || event.gestureEpoch != 0u64 || layoutPreparation.staticLayout().isSome()) { return false }
-        let candidate = match (preparation.nativeCandidate()) { case Some(value) => value; case None => return false }
-        if (candidate.session != sessionToken || candidate.previousScene.version != scenes.input.version ||
-            !candidateBasis.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, controller.uiSceneVersion()) ||
-            candidate.businessOwnerRevision != currentBusinessOwnerRevision() ||
-            candidate.viewportDemandEpoch != refreshState.epoch || candidate.bindingEpoch != textBinding.nativeEpoch ||
-            candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) ||
-            (textBinding.session.isSome() && candidate.selectionBasis.isNone()) ||
-            !candidateBasis.preparedSelectionAndViewportBasisMatches(candidate, pendingWheels: Some(requests)) || !candidateBasis.staticLayoutMovementIdle() ||
-            (candidate.packet.ready && !sceneNodeWriter.preparedPreserveBasisStillMatches(candidate))) { return false }
-        let wheel = cjguiParseWheelDelta(internalRendererFormEventText(sessionToken))
-        if (wheel.isNone()) { return false }
-        let node = scrollState.resolveAcceptedWheelTarget(event, true, scenes.input, diagnostics.sceneWriteTraceEnabled())
-        if (node.nodeId != Int64(event.nodeId)) { return false }
-        if (let Some(consumer) <- (controller as CjguiComposableUiWheelDeltaConsumer)) {
-            if (consumer.consumesWheelDelta(node)) { return false }
-        }
-        if (let Some(viewport) <- node.scrollViewport) {
-            if (viewport.ownerWindowToken() != instanceToken) { return false }
-            for (basis in candidate.viewportDemandBases) {
-                if (basis.viewport.viewStateIdentity() == viewport.viewStateIdentity()) { return true }
-            }
-        }
-        return false
-    }
 
 
     // A conservative lower bound on actual emitted nodes. Ordinary containers
@@ -4179,7 +4078,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         budget: CjguiOwnerTurnBudget): Int64 {
         let effects = CjguiNativePreparationEffects(preparedCommandEffects(candidate), instanceToken,
             projectionRevisions.acceptedResourceCompletion, (controller as CjguiComposableUiBusinessOwnerRevisionProvider).isSome(),
-            scrollPrivateStageTrace, { index, hasOwnerRevision, resourceChanged =>
+            wheelPreparation.stageTraceEnabled, { index, hasOwnerRevision, resourceChanged =>
                 sceneNodeWriter.freezePreparedNode(candidate, index, hasOwnerRevision, resourceChanged)
             }, { => caretInput.residentSourceForCandidate(candidate, ownerHandoff, scrollState) },
             { selection => this.candidateCaretInstalledOrigin(candidate, selection) },

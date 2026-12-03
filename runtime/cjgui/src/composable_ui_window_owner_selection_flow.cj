@@ -16,22 +16,6 @@ package cjgui
 // Pure-selection move target verdict.
 // -------------------------------------------------------------------------
 
-/// The native fact a refused selection-only target names, or None when that
-/// target may be sealed. A missing target is not a mismatch: the two retirements
-/// report different native observations and must not be merged.
-func cjguiSelectionOnlyTargetRefusal(target: ?CjguiSourceSelectionSnapshot, contextUnchanged: Bool,
-    contentVersionUnchanged: Bool, before: CjguiSourceSelectionSnapshot): ?String {
-    let selected = match (target) {
-        case Some(value) => value
-        case None => return Some("selection_only_target_missing")
-    }
-    if (!contextUnchanged || !contentVersionUnchanged ||
-        !CjguiOwnerHandoffPurpose.SelectionOnly.acceptsTarget(before, selected)) {
-        return Some("selection_only_result_mismatch")
-    }
-    return None
-}
-
 // -------------------------------------------------------------------------
 // Owner handoff slot identity.
 // -------------------------------------------------------------------------
@@ -56,38 +40,6 @@ func cjguiOwnedSelectionRestoreRequired(nodeKind: Int64, presentationNodeId: Int
 // Owner body-mutation admission.
 // -------------------------------------------------------------------------
 
-/// What a body-mutation boundary must do before its owner may run. `direct`
-/// keeps the unbound call and that call's applied flag, `forwardCaret` leaves
-/// the accepted caret FIFO as the only caller that may answer this change, and
-/// `refusalStage` is the exact trace stage a refused boundary reports.
-class CjguiTextOwnerBoundary {
-    let direct: Bool
-    let forwardCaret: Bool
-    let refusalStage: ?String
-
-    init(direct: Bool, forwardCaret: Bool, refusalStage: ?String) {
-        this.direct = direct
-        this.forwardCaret = forwardCaret
-        this.refusalStage = refusalStage
-    }
-}
-
-/// Admission of one owner body mutation in the original guard order. An unbound
-/// or unsupported window is not an owner boundary at all. `caretEventKind` is 0
-/// when no caret input is held; no caret event kind is 0.
-func cjguiTextOwnerBoundary(supported: Bool, sessionBound: Bool, installInProgress: Bool,
-    closing: Bool, caretDispatching: Bool, caretEventKind: UInt32,
-    installationPending: Bool): CjguiTextOwnerBoundary {
-    if (!supported || !sessionBound) { return CjguiTextOwnerBoundary(true, false, None) }
-    if (installInProgress) { return CjguiTextOwnerBoundary(false, false, Some("selection_commit_active")) }
-    if (closing) { return CjguiTextOwnerBoundary(false, false, Some("window_closing")) }
-    if (caretDispatching && caretEventKind == 34u32) { return CjguiTextOwnerBoundary(false, true, None) }
-    if (installationPending) {
-        return CjguiTextOwnerBoundary(false, false, Some("original_install_or_input_pending"))
-    }
-    return CjguiTextOwnerBoundary(false, false, None)
-}
-
 /// Whether a failed native begin may still run the owner directly. With no
 /// installed A there is no old admitted text stream, so the normal first-focus
 /// path still establishes its actual source; an installed source may not.
@@ -108,7 +60,7 @@ func cjguiOwnerSelectionBeginRefusalStage(transferActive: Bool): String {
 
 /// One owner-callback receipt plan: retire with this native reason and answer
 /// `result`, or continue to the target check.
-class CjguiOwnerSelectionReceipt {
+struct CjguiOwnerSelectionReceipt {
     let retireReason: ?String
     let result: Bool
 
@@ -135,7 +87,7 @@ func cjguiOwnerSelectionReceiptPlan(applied: Bool, beforeVersion: Int64, receipt
 /// a different version than the receipt, or this exact target is sealed. `draft`
 /// is the one recovery-draft fact; that draft applies only to a byte-identical
 /// original selection, so a moved selection can never carry it.
-class CjguiOwnerSelectionSettlement {
+struct CjguiOwnerSelectionSettlement {
     let superseded: Bool
     let draft: Bool
     let target: ?CjguiSourceSelectionSnapshot

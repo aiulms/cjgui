@@ -10628,10 +10628,16 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         var sealed = false
         try {
             if (!change()) { this.retireOwnerSelectionHandoff("selection_only_not_applied"); return false }
-            let selected = session.sourceSelectionSnapshot()
-            if (let Some(reason) <- cjguiSelectionOnlyTargetRefusal(selected, session.contextEpochValue() == context,
-                session.contentVersion() == before.version, before)) { this.retireOwnerSelectionHandoff(reason); return false }
-            this.sealOwnerSelectionHandoff(identity, selected, -1)
+            let selected = match (session.sourceSelectionSnapshot()) {
+                case Some(v) => v
+                case None => this.retireOwnerSelectionHandoff("selection_only_target_missing"); return false
+            }
+            if (session.contextEpochValue() != context || session.contentVersion() != before.version ||
+                !CjguiOwnerHandoffPurpose.SelectionOnly.acceptsTarget(before, selected)) {
+                this.retireOwnerSelectionHandoff("selection_only_result_mismatch")
+                return false
+            }
+            this.sealOwnerSelectionHandoff(identity, Some(selected), -1)
             sealed = cjguiOwnerHandoffSealed(ownerHandoff.current(), identity)
             if (sealed) {
                 if (clickSequence != 0u64) { caretInput.associateHandoff(identity) }
@@ -10649,14 +10655,26 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// original selection. The owner separately verifies the recovery before submitting.
     public func performTextOwnerSelectionChange(change: () -> (Bool, Int64, Int64),
         openingRecoveryDraft!: UInt64 = 0u64): Bool {
-        let boundary = cjguiTextOwnerBoundary(internalRendererOwnerHandoffSupported(), ownedTextSession.isSome(),
-            textSelectionTransfer.installInProgress(), this.closeStopsNewOwnerWork(), caretInput.isDispatching(),
-            if (caretInput.prefix().isSome()) { caretInput.prefix().getOrThrow().eventKind } else { 0u32 },
-            this.textOwnerSelectionInstallationPending())
-        if (boundary.direct) { this.traceOwnerBoundaryDecision("unbound_direct", true); return change()[0] }
-        if (boundary.forwardCaret) { return this.performCaretOwnerSelectionChange(change) }
-        if (let Some(stage) <- boundary.refusalStage) { this.traceOwnerBoundaryDecision(stage, false); return false }
-        if (!this.supersedePendingSelectionRestore()) { this.traceOwnerBoundaryDecision("pending_restore_retirement", false); return false }
+        if (!internalRendererOwnerHandoffSupported() || ownedTextSession.isNone()) {
+            this.traceOwnerBoundaryDecision("unbound_direct", true)
+            return change()[0]
+        }
+        if (textSelectionTransfer.installInProgress()) { this.traceOwnerBoundaryDecision("selection_commit_active", false); return false }
+        if (this.closeStopsNewOwnerWork()) { this.traceOwnerBoundaryDecision("window_closing", false); return false }
+        if (caretInput.isDispatching() && caretInput.prefix().isSome() && internalRendererOwnerHandoffSupported() &&
+            caretInput.prefix().getOrThrow().eventKind == 34u32) {
+            return this.performCaretOwnerSelectionChange(change)
+        }
+        // Preserve an admitted original installation and its captured input/FIFO.
+        // A completed recovery worker waits here; it cannot supersede startup focus.
+        if (this.textOwnerSelectionInstallationPending()) {
+            this.traceOwnerBoundaryDecision("original_install_or_input_pending", false)
+            return false
+        }
+        if (!this.supersedePendingSelectionRestore()) {
+            this.traceOwnerBoundaryDecision("pending_restore_retirement", false)
+            return false
+        }
         this.retireOwnerSelectionHandoff("new_owner_operation")
         if (caretInput.prefix().isSome()) { let _ = this.finishMacCaretInput(3u32) }
         let session = ownedTextSession.getOrThrow()
@@ -10667,7 +10685,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!this.beginOwnerSelectionHandoff(before, 0u64, 0u64)) {
             if (cjguiOwnerSelectionNeverInstalledBootstrap(ownerHandoff.beginStatus(), ownerSelectionInstallationSeen,
                 textSelectionTransfer.active().isSome())) {
-                this.traceOwnerBoundaryDecision("never_installed_bootstrap", true); return change()[0]
+                this.traceOwnerBoundaryDecision("never_installed_bootstrap", true)
+                return change()[0]
             }
             this.traceOwnerBoundaryDecision(cjguiOwnerSelectionBeginRefusalStage(textSelectionTransfer.active().isSome()), false)
             return false
@@ -10736,7 +10755,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (!cjguiCaretOwnerReceiptMatches(outcome[0], before.contentVersion, outcome[1], outcome[2])) {
                 lastNativeFailure = "caret_history_owner_receipt_mismatch"
                 this.retireOwnerSelectionHandoff("caret_history_owner_receipt_mismatch")
-                let _ = this.finishMacCaretInput(3u32); this.requestRefresh()
+                let _ = this.finishMacCaretInput(3u32)
+                this.requestRefresh()
                 return outcome[0]
             }
             let _ = session.refreshMirror()
@@ -10745,7 +10765,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 selected.getOrThrow().version != outcome[2] || session.contentVersion() != outcome[2]) {
                 lastNativeFailure = "caret_history_owner_result_superseded"
                 this.retireOwnerSelectionHandoff("caret_history_owner_result_superseded")
-                let _ = this.finishMacCaretInput(3u32); this.requestRefresh()
+                let _ = this.finishMacCaretInput(3u32)
+                this.requestRefresh()
                 return outcome[0]
             }
             this.sealOwnerSelectionHandoff(handoffIdentity, selected, -1)
@@ -10756,7 +10777,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     currentBusinessOwnerRevision(), outcome[0], handoff.precedingOwnerReceipt)
                 if (!cjguiOwnerCommandReceiptHeld(receipt.isValid(), ownerHandoff.current(), handoffIdentity)) {
                     this.retireOwnerSelectionHandoff("owner_command_invalid_sealed_receipt")
-                    let _ = this.finishMacCaretInput(3u32); this.requestRefresh()
+                    let _ = this.finishMacCaretInput(3u32)
+                this.requestRefresh()
                     return outcome[0]
                 }
                 ownerHandoff.recordCommandReceipt(handoffIdentity, receipt)
@@ -10769,7 +10791,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         } finally {
             if (!returned) {
                 this.retireOwnerSelectionHandoff("owner_command_callback_exception")
-                let _ = this.finishMacCaretInput(3u32); this.requestRefresh()
+                let _ = this.finishMacCaretInput(3u32)
+                this.requestRefresh()
             }
         }
     }

@@ -9,11 +9,6 @@ import std.random.*
 import std.sync.*
 import std.time.*
 
-private func cjguiOwnerTraceTargetNumber(name: String): UInt64 {
-    if (let Some(value) <- getVariable(name)) { return UInt64.tryParse(value) ?? 0u64 }
-    return 0u64
-}
-
 // This identifier is deliberately separate from the renderer's session token:
 // clients may compare it in a window projection, but it grants no native
 // operation.  The process nonce prevents a restarted/rebound endpoint from
@@ -541,15 +536,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // Observe the existing restore transaction; this is not another restore queue.
     // One logical return owns its original bookmark across unsubmitted carrier
     // rebuilds. This is the latest carrier, not another restore queue/budget.
-    private let inputLinkTraceEnabled: Bool = getVariable("CJGUI_INPUT_LINK_TRACE").isSome()
-    private let ownerTraceTargetRaw: UInt64 = cjguiOwnerTraceTargetNumber("CJGUI_OWNER_TRACE_TARGET_RAW")
-    private let ownerTraceTargetSession: UInt64 = cjguiOwnerTraceTargetNumber("CJGUI_OWNER_TRACE_TARGET_SESSION")
-    private let ownerTraceTargetGeneration: UInt64 = cjguiOwnerTraceTargetNumber("CJGUI_OWNER_TRACE_TARGET_GENERATION")
-    private let ownerTraceTargetUserdata: UInt64 = cjguiOwnerTraceTargetNumber("CJGUI_OWNER_TRACE_TARGET_EVENT_USERDATA")
-    private let ownerTraceTargetSourcePid: UInt64 = cjguiOwnerTraceTargetNumber("CJGUI_OWNER_TRACE_TARGET_EVENT_SOURCE_PID")
-    private var ownerTraceChosenRaw: UInt64 = 0u64
-    private var inputLinkTraceRows: UInt64 = 0u64
-    private var inputLinkEventOrdinal: UInt64 = 0u64
+    private let inputLinkTrace = CjguiWindowInputLinkTracer()
     // Bounded focus/scroll and viewport-commit trace rows: owner turn, refresh
     // epoch, session, last wheel raw id and the accepted input scene.
     private let focusScrollTrace = CjguiWindowFocusScrollTracer()
@@ -715,7 +702,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (let Some(presentation) <- target.presented) {
             let mapping = pointerInput.mapPresentedTextPoint(this.pointerContext(), presentation, nodeId,
                 clampToVisible)
-            if (inputLinkTraceEnabled) {
+            if (inputLinkTrace.isEnabled()) {
                 this.traceInputLink("pointer_presented_hit", "available=${mapping.isSome()} node=${nodeId} " +
                     "event_ns=${presentation.eventTime} shown_scene=${presentation.scene} " +
                     "shown_frame=${presentation.frame} accepted_scene=${nativeInputScene.version}")
@@ -2195,7 +2182,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // The input trace follows one native FIFO drain as a local batch. The
         // request epoch is sampled before pumping because projection requests
         // are issued only after this drain completes.
-        let inputLinkBatchTraceActive = inputLinkTraceEnabled && inputLinkTraceRows < 4096u64
+        let inputLinkBatchTraceActive = inputLinkTrace.isActive()
         let inputLinkBatchRequestEpochBefore = if (inputLinkBatchTraceActive) { refreshRequestEpoch } else { -1 }
         var inputLinkBatchFirstOrdinal: UInt64 = 0u64
         var inputLinkBatchLastOrdinal: UInt64 = 0u64
@@ -2221,48 +2208,26 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             if (!this.retryHeldCaretOwnerReceipt()) { break }
             let pollStarted = this.ownerPhaseStarted()
-            let nativeEvent = internalRendererPumpEvent(sessionToken, waitMs, budget: ownerTurnBudget, inputLinkTrace: inputLinkTraceEnabled)
+            let nativeEvent = internalRendererPumpEvent(sessionToken, waitMs, budget: ownerTurnBudget,
+                inputLinkTrace: inputLinkTrace.isEnabled())
             if (focusScrollTrace.isFocusScrollEnabled()) {
                 focusScrollTrace.onInterveningEvent(nativeEvent.eventKind, nativeEvent.traceRawId,
                     windowSessionIdentity, sessionToken, cjguiFocusScrollTurnIdentity(ownerTurnBudget),
                     refreshRequestEpoch)
             }
-            let inputLinkOrdinal = if (inputLinkTraceEnabled && nativeEvent.eventKind != 0u32) {
-                inputLinkEventOrdinal += 1u64
-                if (inputLinkTraceRows < 4096u64) {
-                    this.traceInputLink("pump", "ordinal=${inputLinkEventOrdinal} available=${cjguiInputLinkTraceAvailable()} " +
-                        "status=${nativeEvent.status} kind=${nativeEvent.eventKind} " +
-                        "node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
-                        "projection=${nativeEvent.projectionVersion} raw=${nativeEvent.traceRawId} " +
-                        "received_ns=${nativeEvent.traceReceivedNs} dequeue=${nativeEvent.traceDequeueSerial} " +
-                        "dequeue_ns=${nativeEvent.traceDequeueNs} origin=${nativeEvent.traceOrigin} " +
-                        "pump_path=${nativeEvent.tracePumpPath}")
-                } else if (inputLinkTraceRows == 4096u64) {
-                    // Preserve the existing one-line truncation marker without
-                    // formatting another full pump record after the cap.
-                    this.traceInputLink("pump", "")
-                }
-                inputLinkEventOrdinal
-            } else { 0u64 }
+            let inputLinkOrdinal = inputLinkTrace.nextPumpOrdinal(nativeEvent.eventKind)
+            if (inputLinkTrace.canRecordPumpRow(inputLinkOrdinal)) {
+                inputLinkTrace.recordPumpEvent(nativeEvent, inputLinkOrdinal, sessionToken)
+            } else if (inputLinkTrace.canRecordPumpTruncation(inputLinkOrdinal)) {
+                inputLinkTrace.recordPumpTruncation(sessionToken)
+            }
             if (inputLinkBatchTraceActive && inputLinkOrdinal != 0u64) {
                 if (inputLinkBatchEventCount == 0u64) { inputLinkBatchFirstOrdinal = inputLinkOrdinal }
                 inputLinkBatchLastOrdinal = inputLinkOrdinal
                 inputLinkBatchEventCount += 1u64
             }
-            if (inputLinkTraceEnabled && (ownerTraceTargetRaw != 0u64 || ownerTraceTargetUserdata != 0u64 ||
-                ownerTraceTargetSourcePid != 0u64) &&
-                sessionToken == ownerTraceTargetSession &&
-                cjguiInputLinkTraceGeneration(sessionToken) == ownerTraceTargetGeneration) {
-                let targetRaw = if (ownerTraceTargetRaw != 0u64) { ownerTraceTargetRaw } else {
-                    cjguiOwnerTraceTargetSelectedRaw(sessionToken, ownerTraceTargetGeneration)
-                }
-                if (targetRaw != 0u64 && nativeEvent.traceRawId == targetRaw) {
-                    ownerTraceChosenRaw = targetRaw
-                    cjguiOwnerTraceTargetBegin(sessionToken, ownerTraceTargetGeneration,
-                        nativeEvent.traceRawId, nativeEvent.traceReceivedNs)
-                }
-            }
-            if (inputLinkTraceEnabled && nativeEvent.status != CJGUI_INTERNAL_RENDERER_OK) {
+            inputLinkTrace.tryBeginTarget(nativeEvent.traceRawId, nativeEvent.traceReceivedNs, sessionToken)
+            if (inputLinkTrace.isEnabled() && nativeEvent.status != CJGUI_INTERNAL_RENDERER_OK) {
                 this.traceInputLink("failure", "kind=pump status=${nativeEvent.status}")
             }
             cjguiOwnerTraceBoundary(sessionToken, 0u64, 305u32, nativeEvent.eventKind, 0u32,
@@ -2502,7 +2467,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     requiresProjection = true
                 }
             } else if (nativeEvent.eventKind >= 37u32 && nativeEvent.eventKind <= 40u32) {
-                if (inputLinkTraceEnabled && nativeEvent.nodeKind == UInt32(CJGUI_COMPOSABLE_UI_TEXT)) {
+                if (inputLinkTrace.isEnabled() && nativeEvent.nodeKind == UInt32(CJGUI_COMPOSABLE_UI_TEXT)) {
                     let inputKey = this.consumedPointerTraceIdentity(Int64(nativeEvent.eventKind))
                     if (inputKey.size > 0) {
                         this.traceInputLink("pointer_consumed", "ordinal=${inputLinkOrdinal} kind=${nativeEvent.eventKind} " +
@@ -3084,11 +3049,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                             try {
                                 let dispatchEvent = cjguiPumpNodeDispatchEvent(nativeEvent, continuation, eventText, wheel,
                                     wheelDispatch, scrollState)
-                                if (inputLinkTraceEnabled) {
+                                if (inputLinkTrace.isEnabled()) {
                                     inputDispatchScope = cjguiInputLinkBeginDispatch(dispatchEvent, windowSessionIdentity,
                                         sessionToken, cjguiInputLinkTraceGeneration(sessionToken), nativeEvent.traceRawId,
                                         inputLinkOrdinal)
-                                    if (inputLinkOrdinal != 0u64 && inputLinkTraceRows < 4096u64) {
+                                    if (inputLinkOrdinal != 0u64 && inputLinkTrace.isActive()) {
                                         let identity = inputDispatchScope.getOrThrow().snapshot
                                         let exact = cjguiInputLinkCurrentDispatch(dispatchEvent).isSome()
                                         this.traceInputLink("dispatch_begin", "ordinal=${inputLinkOrdinal} " +
@@ -3108,7 +3073,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                                     if (focusScrollTrace.isFocusScrollEnabled() && nativeEvent.eventKind == 30u32) {
                                         this.traceFocusScrollScene("wheel_after", nativeInputScene, renderedRoot)
                                     }
-                                    if (inputLinkTraceEnabled) {
+                                    if (inputLinkTrace.isEnabled()) {
                                         inputDispatchExact = cjguiInputLinkEndDispatch(inputDispatchScope)
                                     }
                                 }
@@ -3118,10 +3083,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     }
                     let viewportScrollApplied = scrollState.finishWheelDispatch(nativeInputScene, continuation, wheel,
                         wheelDispatch, wheelBatch)
-                    if (ownerTraceChosenRaw != 0u64 && nativeEvent.traceRawId == ownerTraceChosenRaw &&
-                        sessionToken == ownerTraceTargetSession && dispatch.didApply) { ownerTraceTargetApplied = true }
+                    if (inputLinkTrace.matchesChosenTarget(nativeEvent.traceRawId, sessionToken) &&
+                        dispatch.didApply) { ownerTraceTargetApplied = true }
                     didApply = didApply || dispatch.didApply || viewportScrollApplied
-                    if (inputLinkOrdinal != 0u64 && inputLinkTraceRows < 4096u64) {
+                    if (inputLinkOrdinal != 0u64 && inputLinkTrace.isActive()) {
                         let controllerVersionAfter = controller.uiSceneVersion()
                         let businessVersionAfter = currentBusinessOwnerRevision()
                         let requestEpochAfter = refreshRequestEpoch
@@ -3269,12 +3234,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             } else {
                 requestRefresh()
             }
-            if (ownerTraceTargetApplied && inputLinkBatchEventCount == 1u64 &&
-                refreshRequestEpoch > inputLinkBatchRequestEpochBefore && sessionToken == ownerTraceTargetSession &&
-                cjguiInputLinkTraceGeneration(sessionToken) == ownerTraceTargetGeneration) {
-                cjguiOwnerTraceTargetBind(sessionToken, ownerTraceTargetGeneration, UInt64(refreshRequestEpoch))
-            }
-            if (inputLinkBatchTraceActive && inputLinkTraceRows < 4096u64 && inputLinkBatchEventCount > 0u64) {
+            inputLinkTrace.bindAccepted(ownerTraceTargetApplied, inputLinkBatchEventCount, refreshRequestEpoch,
+                inputLinkBatchRequestEpochBefore, sessionToken)
+            if (inputLinkBatchTraceActive && inputLinkTrace.isActive() && inputLinkBatchEventCount > 0u64) {
                 let requestEpochAfter = refreshRequestEpoch
                 let projectionRequestIssued = requestEpochAfter > inputLinkBatchRequestEpochBefore
                 let requestRoute = if (wheelBatch.usesViewportRefresh(requiresInteractionPaint)) {
@@ -3299,7 +3261,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 if (refreshed) { reconcileContextMenuAfterAcceptedScene() }
             }
         } else if (requiresInteractionPaint) {
-            if (inputLinkBatchTraceActive && inputLinkTraceRows < 4096u64 && inputLinkBatchEventCount > 0u64) {
+            if (inputLinkBatchTraceActive && inputLinkTrace.isActive() && inputLinkBatchEventCount > 0u64) {
                 let requestEpochAfter = refreshRequestEpoch
                 this.traceInputLink("batch_tail", "first_ordinal=${inputLinkBatchFirstOrdinal} " +
                     "last_ordinal=${inputLinkBatchLastOrdinal} input_count=${inputLinkBatchEventCount} " +
@@ -3313,7 +3275,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 deferredInteractionPaint = true
                 deferredEventWork = true
             }
-        } else if (inputLinkBatchTraceActive && inputLinkTraceRows < 4096u64 && inputLinkBatchEventCount > 0u64) {
+        } else if (inputLinkBatchTraceActive && inputLinkTrace.isActive() && inputLinkBatchEventCount > 0u64) {
             this.traceInputLink("batch_tail", "first_ordinal=${inputLinkBatchFirstOrdinal} " +
                 "last_ordinal=${inputLinkBatchLastOrdinal} input_count=${inputLinkBatchEventCount} " +
                 "request_before=${inputLinkBatchRequestEpochBefore} request_after=${refreshRequestEpoch} " +
@@ -6190,7 +6152,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 textSessionBindingEpoch, (focusedNodeId, focusedResourceId, focusedNodeKind), nodes,
                 nativeInputScene.nodes(), inputScopes, selectionBasis, viewportBases, selectionPaint: selectionPaint,
                 candidateSelection: candidateSelection, selectionObservation: selectionObservation, preparationDependency: preparationDependency)
-            if (inputLinkTraceEnabled && inputLinkTraceRows < 4096u64) {
+            if (inputLinkTrace.isActive()) {
                 this.traceInputLink("candidate_create", "window=${windowSessionIdentity} preparation=${candidate.preparationId} " +
                     "request_epoch=${candidate.requestEpoch} base_scene=${candidate.previousScene.version} " +
                     "target_scene=${candidate.paintScene.version}")
@@ -6472,7 +6434,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let projection = match (proposed) {
             case Some(value) => value
             case None =>
-                if (inputLinkTraceEnabled) {
+                if (inputLinkTrace.isEnabled()) {
                     this.traceInputLink("pointer_presentation_projection", "reason=no_projection " +
                         "ticket=${commit.decision.ticket} preparation=${candidate.preparationId} scene=${candidate.paintScene.version}")
                 }
@@ -6480,7 +6442,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (!commit.matchesProjection(projection, candidate.bindingEpoch) ||
             !this.candidateSelectionIsCurrent(projection)) {
-            if (inputLinkTraceEnabled) {
+            if (inputLinkTrace.isEnabled()) {
                 this.traceInputLink("pointer_presentation_projection", "reason=selection_mismatch " +
                     "ticket=${commit.decision.ticket} preparation=${candidate.preparationId} scene=${candidate.paintScene.version} " +
                     "choice=${projection.selection.version}:${projection.selection.revision}:" +
@@ -6493,7 +6455,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             target.nodeKind != projection.targetNodeKind || target.value != projection.targetBody) { return }
         let status = internalRendererStagePointerPresentationProjection(commit, candidate.preparationId,
             UInt64(candidate.previousScene.version), UInt64(candidate.paintScene.version))
-        if (inputLinkTraceEnabled) {
+        if (inputLinkTrace.isEnabled()) {
             this.traceInputLink("pointer_presentation_projection", "status=${status} ticket=${commit.decision.ticket} " +
                 "terminal_scene=${commit.origin.scene} preparation=${candidate.preparationId} " +
                 "base_scene=${candidate.previousScene.version} scene=${candidate.paintScene.version} target=${target.nodeId}")
@@ -6674,7 +6636,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (!this.selectionCompletionStillCurrent(completion)) { return false }
         let nodes = this.acceptedSceneNodes()
-        if (getVariable("CJGUI_SELECTION_DECORATION_TRACE").isSome()) {
+        if (getVariable("CJGUI_SELECTION_DECORATION_TRACE").isSome() && inputLinkTrace.isEnabled()) {
             for (fragment in decoration.fragments) {
                 let node = renderedScene.nodeForId(fragment.nodeId)
                 if (node.nodeId != fragment.nodeId || node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT ||
@@ -6695,7 +6657,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func traceSelectionDecoration(completion: CjguiInstalledSelectionCompletion, phase: String,
         status: Int32): Unit {
-        if (getVariable("CJGUI_SELECTION_DECORATION_TRACE").isSome()) {
+        if (getVariable("CJGUI_SELECTION_DECORATION_TRACE").isSome() && inputLinkTrace.isEnabled()) {
             this.traceInputLink("selection_decoration", "phase=${phase} status=${status} " +
                 "transfer=${completion.transferId} owner_revision=${completion.sourceSelection.revision} " +
                 "scene=${nativeInputScene.version} node=${completion.targetNodeId}")
@@ -7165,8 +7127,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // One bounded diagnostic stream orders candidate facts, accepted focus,
     // owner calibration and native receipts. It never advances a session.
     private func traceInputLink(stage: String, details: String): Unit {
-        inputLinkTraceRows = cjguiCandidateTraceInputLink(stage, details, inputLinkTraceEnabled, sessionToken,
-            inputLinkTraceRows)
+        inputLinkTrace.trace(stage, details, sessionToken)
     }
 
     private let preparationHandoffTraceEnabled: Bool = getVariable("CJGUI_PREPARATION_SOURCE_FIRST_REFUSAL") == Some("1")
@@ -8472,7 +8433,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         // Use the existing bounded, opt-in causal stream. In particular, do
         // not charge a drawable wait to paint resolution or call it CPU work.
-        let observePaintCost = inputLinkTraceEnabled && inputLinkTraceRows < 4096u64
+        let observePaintCost = inputLinkTrace.isActive()
         let paintBeginNs = if (observePaintCost) {
             unsafe { cjgui_internal_renderer_owner_clock_ns() }
         } else { 0u64 }
@@ -8604,7 +8565,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             unsafe { cjgui_internal_renderer_owner_clock_ns() }
         } else { 0u64 }
         let (drawableStatus, drawableReady) = interactionDrawableReadiness(candidateVersion)
-        if (observePaintCost && inputLinkTraceRows < 4096u64) {
+        if (observePaintCost && inputLinkTrace.isActive()) {
             let readinessEndNs = unsafe { cjgui_internal_renderer_owner_clock_ns() }
             this.traceInputLink("interaction_drawable", "turn=${ownerTraceTurnIdentity()} " +
                 "base_scene=${nativeInputScene.version} candidate_scene=${candidateVersion} " +
@@ -8708,7 +8669,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         reconcileAnimationBindingsAfterAcceptedChange()
         submittedFrameIndex = Int64(frame.frameIndex)
         this.traceViewportCommit("accepted", paintScene, previousNativeInputScene.version, frame: submittedFrameIndex)
-        if (inputLinkTraceEnabled && inputLinkTraceRows < 4096u64) {
+        if (inputLinkTrace.isActive()) {
             this.traceInputLink("accepted", "declared=unknown declared_base=${lastControllerSceneVersion} " +
                 "request_consumed=unknown request_current=${refreshRequestEpoch} " +
                 "base_scene=${previousNativeInputScene.version} scene=${paintScene.version} " +
@@ -13342,13 +13303,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         lastControllerSceneVersion = declaredVersion
         lastAcceptedBusinessOwnerRevision = candidateBusinessOwnerRevision
-        if (ownerTraceChosenRaw != 0u64 && sessionToken == ownerTraceTargetSession &&
-            cjguiInputLinkTraceGeneration(sessionToken) == ownerTraceTargetGeneration &&
-            consumedRequestEpoch > 0 && paintScene.version > 0 && frameIndex >= 0) {
-            cjguiOwnerTraceTargetAccepted(sessionToken, ownerTraceTargetGeneration,
-                UInt64(consumedRequestEpoch), UInt64(paintScene.version), UInt64(frameIndex))
-        }
-        if (inputLinkTraceEnabled && inputLinkTraceRows < 4096u64) {
+        inputLinkTrace.acceptedIfTarget(sessionToken, consumedRequestEpoch, paintScene.version, frameIndex)
+        if (inputLinkTrace.isActive()) {
             this.traceInputLink("accepted", "declared=${declaredVersion} request_consumed=${consumedRequestEpoch} request_current=${refreshRequestEpoch} " +
                 "scene=${paintScene.version} frame=${frameIndex}")
         }
@@ -13482,7 +13438,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         reconcileAnimationBindingsAfterAcceptedChange()
         submittedFrameIndex = frameIndex
         this.traceViewportCommit("accepted", paintScene, previousNativeInputScene.version, frame: frameIndex)
-        if (inputLinkTraceEnabled && inputLinkTraceRows < 4096u64) {
+        if (inputLinkTrace.isActive()) {
             this.traceInputLink("accepted", "declared=unknown declared_base=${lastControllerSceneVersion} " +
                 "request_consumed=${consumedRequestEpoch} request_current=${refreshRequestEpoch} " +
                 "base_scene=${previousNativeInputScene.version} scene=${paintScene.version} " +
@@ -13868,7 +13824,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             value.rollbackSceneRefresh(if (reason.size > 0) { reason } else { nativeStatusReason(status) })
         }
         identityRegistry.rollbackCandidate()
-        if (inputLinkTraceEnabled) {
+        if (inputLinkTrace.isEnabled()) {
             this.traceInputLink("failure", "kind=candidate status=${status}")
         }
         finalizeWorkloadAttempt("rejected")
@@ -14017,7 +13973,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let _ = internalRendererDiscardComposableSceneCandidate(sessionToken)
         }
         interactionPaint.discardStagedAnimationPaint()
-        if (inputLinkTraceEnabled) {
+        if (inputLinkTrace.isEnabled()) {
             this.traceInputLink("failure", "kind=candidate status=${status}")
         }
         finalizeWorkloadAttempt("rejected")
@@ -14043,7 +13999,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         interactionPaint.discardStagedAnimationPaint()
         layoutPreparation.discardPass()
-        if (inputLinkTraceEnabled) {
+        if (inputLinkTrace.isEnabled()) {
             this.traceInputLink("failure", "kind=candidate status=${lastNativeStatus}")
         }
         finalizeWorkloadAttempt("rejected")

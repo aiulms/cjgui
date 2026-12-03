@@ -307,22 +307,6 @@ func cjguiCandidateSynchronousNodeTextPreserves(node: CjguiComposableUiLayoutNod
     return ownedText.mayPreserveActiveLocalText(node, preservesRecentLocalText, preservesOwnerStableText)
 }
 
-// One bounded diagnostic stream orders candidate facts, accepted focus, owner
-// calibration and native receipts. It never advances a session.
-func cjguiCandidateTraceInputLink(stage: String, details: String, inputLinkTraceEnabled: Bool,
-    sessionToken: UInt64, traceRows: UInt64): UInt64 {
-    if (!inputLinkTraceEnabled || traceRows > 4096u64) { return traceRows }
-    let rows = traceRows + 1u64
-    if (rows > 4096u64) {
-        getStdOut().writeln("CJGUI_INPUT_LINK stage=truncated source=owner")
-        return rows
-    }
-    let generation = cjguiInputLinkTraceGeneration(sessionToken)
-    getStdOut().writeln("CJGUI_INPUT_LINK session=${sessionToken} generation=${generation} stage=${stage} " +
-        "ns=${unsafe { cjgui_internal_renderer_owner_clock_ns() }} ${details}")
-    return rows
-}
-
 func cjguiCandidateTraceFallbackCandidate(stage: UInt32, status: Int32,
     candidate: CjguiComposableUiPreparedCandidate, transfer: UInt64, extra: UInt64,
     preparationHandoffTraceEnabled: Bool, handoff: ?CjguiOwnerSelectionHandoff, sessionToken: UInt64): Unit {

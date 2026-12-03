@@ -535,7 +535,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             projectedFocus, pageFocus, focusRegistration, focusNavigation, focusPublication, selectionRestore,
             selectionRestoration, selectionCompletionPublication, projectionRefresh)
         this.textOwnerOperations = CjguiWindowTextOwnerOperations(nativeLifetime, textBinding, ownerHandoff,
-            caretInput, selectionRestoration, candidateObserver, projectionRefresh, initialTextFocus)
+            caretInput, selectionRestoration, candidateObserver, projectionRefresh, initialTextFocus, textSelectionTransfer,
+            candidateCancellation, nativeOutcome, controller)
         this.capturedRangeInput = CjguiWindowCapturedRangeInput(nativeLifetime, instanceToken, textBinding,
             textSelectionTransfer, ownerHandoff, textOwnerOperations, textSessionCounters, controller, scenes,
             installedSource, localText, proxyRecovery, ownerTurns)
@@ -3558,13 +3559,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
 
 
-    private func traceOwnerBoundaryDecision(stage: String, changeCalled: Bool): Unit {
-        ownerHandoff.traceBoundary(stage, changeCalled)
-    }
 
-    private func retireOwnerSelectionHandoff(reason: String): Unit {
-        ownerHandoff.retire(reason)
-    }
 
     /// Experimental owner transaction boundary for an existing bound text
     /// consumer. Invoke its real owner operation once, returning the actual
@@ -3589,66 +3584,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// original selection. The owner separately verifies the recovery before submitting.
     public func performTextOwnerSelectionChange(change: () -> (Bool, Int64, Int64),
         openingRecoveryDraft!: UInt64 = 0u64): Bool {
-        if (!internalRendererOwnerHandoffSupported() || textBinding.session.isNone()) {
-            this.traceOwnerBoundaryDecision("unbound_direct", true)
-            return change()[0]
-        }
-        if (textSelectionTransfer.installInProgress()) { this.traceOwnerBoundaryDecision("selection_commit_active", false); return false }
-        if (this.closeStopsNewOwnerWork()) { this.traceOwnerBoundaryDecision("window_closing", false); return false }
-        if (caretInput.isDispatching() && caretInput.prefix().isSome() && internalRendererOwnerHandoffSupported() &&
-            caretInput.prefix().getOrThrow().eventKind == 34u32) {
-            return this.performCaretOwnerSelectionChange(change)
-        }
-        if (!textOwnerOperations.prepareOwnerSelectionChange()) { return false }
-        let session = textBinding.session.getOrThrow()
-        let before = match (session.sourceSelectionSnapshot()) {
-            case Some(value) => value;
-            case None => this.traceOwnerBoundaryDecision("source_selection_unavailable", false); return false
-        }
-        let identity = match (ownerHandoff.beginSelectionChange(before)) {
-            case CjguiOwnerChangeAdmission.Refused => return false
-            case CjguiOwnerChangeAdmission.Uninstalled => return change()[0]
-            case CjguiOwnerChangeAdmission.Prepared(value) => value
-        }
-        var returned = false
-        try {
-            this.traceOwnerBoundaryDecision("handoff_change", true)
-            let outcome = change()
-            returned = true
-            return textOwnerOperations.acceptOwnerSelectionChange(session, before, identity, openingRecoveryDraft, outcome)
-        } finally {
-            if (!returned) { this.retireOwnerSelectionHandoff("owner_operation_failed") }
-        }
+        return textOwnerOperations.performTextOwnerSelectionChange(change, openingRecoveryDraft)
     }
 
-    private func performCaretOwnerSelectionChange(change: () -> (Bool, Int64, Int64)): Bool {
-        let input = caretInput.prefix().getOrThrow()
-        let before = match (caretInput.sourceTicket()) { case Some(value) => value; case None => return false }
-        let session = textBinding.session.getOrThrow()
-        let receiptPolicy = caretInput.requiresOwnerCommandReceipt() && internalRendererOwnerCommandReceiptSupported()
-        if (!input.isValidFor(34u32) || !session.selectionTicketMatches(before)) { return false }
-        let source = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return false }
-        let handoff = match (textOwnerOperations.prepareCaretOwnerSelectionChange(input, session, source, receiptPolicy,
-            candidateCancellation, nativeOutcome)) {
-            case Some(value) => value
-            case None => return false
-        }
-        let handoffIdentity = handoff.identity
-        caretInput.associateHandoff(handoffIdentity)
-        var returned = false
-        try {
-            let outcome = change()
-            returned = true
-            return textOwnerOperations.acceptCaretOwnerSelectionChange(session, before, input, source, handoff,
-                handoffIdentity, receiptPolicy, outcome, nativeOutcome, controller)
-        } finally {
-            if (!returned) {
-                this.retireOwnerSelectionHandoff("owner_command_callback_exception")
-                let _ = this.finishMacCaretInput(3u32)
-                this.requestRefresh()
-            }
-        }
-    }
 
     /// Experimental: currently the macOS keyboard FIFO; other platforms keep their strict default.
     public func supportsDocumentHistoryOwnerReceiptCommands(): Bool {

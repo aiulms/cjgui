@@ -11,11 +11,17 @@ class CjguiWindowTextOwnerOperations {
     private let candidateObserver: CjguiWindowCandidateObserver
     private let projectionRefresh: CjguiWindowProjectionRefresh
     private let initialTextFocus: CjguiWindowInitialTextFocus
+    private let textSelectionTransfer: CjguiWindowSelectionTransfer
+    private let candidateCancellation: CjguiWindowCandidateCancellation
+    private let nativeOutcome: CjguiWindowNativeOutcome
+    private let controller: CjguiComposableUiController
 
     init(nativeLifetime: CjguiWindowNativeLifetime, textBinding: CjguiWindowTextBinding,
         ownerHandoff: CjguiWindowOwnerHandoff, caretInput: CjguiWindowCaretInput,
         selectionRestoration: CjguiWindowSelectionRestoreLifecycle, candidateObserver: CjguiWindowCandidateObserver,
-        projectionRefresh: CjguiWindowProjectionRefresh, initialTextFocus: CjguiWindowInitialTextFocus) {
+        projectionRefresh: CjguiWindowProjectionRefresh, initialTextFocus: CjguiWindowInitialTextFocus,
+        textSelectionTransfer: CjguiWindowSelectionTransfer, candidateCancellation: CjguiWindowCandidateCancellation,
+        nativeOutcome: CjguiWindowNativeOutcome, controller: CjguiComposableUiController) {
         this.nativeLifetime = nativeLifetime
         this.textBinding = textBinding
         this.ownerHandoff = ownerHandoff
@@ -24,10 +30,77 @@ class CjguiWindowTextOwnerOperations {
         this.candidateObserver = candidateObserver
         this.projectionRefresh = projectionRefresh
         this.initialTextFocus = initialTextFocus
+        this.textSelectionTransfer = textSelectionTransfer
+        this.candidateCancellation = candidateCancellation
+        this.nativeOutcome = nativeOutcome
+        this.controller = controller
     }
 
     func selectionInstallationPending(): Bool {
         return ownerHandoff.installationPending(initialTextFocus)
+    }
+
+    func performTextOwnerSelectionChange(change: () -> (Bool, Int64, Int64),
+        openingRecoveryDraft: UInt64): Bool {
+        if (!internalRendererOwnerHandoffSupported() || textBinding.session.isNone()) {
+            ownerHandoff.traceBoundary("unbound_direct", true)
+            return change()[0]
+        }
+        if (textSelectionTransfer.installInProgress()) { ownerHandoff.traceBoundary("selection_commit_active", false); return false }
+        if (nativeLifetime.closeStopsNewOwnerWork()) { ownerHandoff.traceBoundary("window_closing", false); return false }
+        if (caretInput.isDispatching() && caretInput.prefix().isSome() && internalRendererOwnerHandoffSupported() &&
+            caretInput.prefix().getOrThrow().eventKind == 34u32) {
+            return this.performCaretOwnerSelectionChange(change)
+        }
+        if (!this.prepareOwnerSelectionChange()) { return false }
+        let session = textBinding.session.getOrThrow()
+        let before = match (session.sourceSelectionSnapshot()) {
+            case Some(value) => value;
+            case None => ownerHandoff.traceBoundary("source_selection_unavailable", false); return false
+        }
+        let identity = match (ownerHandoff.beginSelectionChange(before)) {
+            case CjguiOwnerChangeAdmission.Refused => return false
+            case CjguiOwnerChangeAdmission.Uninstalled => return change()[0]
+            case CjguiOwnerChangeAdmission.Prepared(value) => value
+        }
+        var returned = false
+        try {
+            ownerHandoff.traceBoundary("handoff_change", true)
+            let outcome = change()
+            returned = true
+            return this.acceptOwnerSelectionChange(session, before, identity, openingRecoveryDraft, outcome)
+        } finally {
+            if (!returned) { ownerHandoff.retire("owner_operation_failed") }
+        }
+    }
+
+    private func performCaretOwnerSelectionChange(change: () -> (Bool, Int64, Int64)): Bool {
+        let input = caretInput.prefix().getOrThrow()
+        let before = match (caretInput.sourceTicket()) { case Some(value) => value; case None => return false }
+        let session = textBinding.session.getOrThrow()
+        let receiptPolicy = caretInput.requiresOwnerCommandReceipt() && internalRendererOwnerCommandReceiptSupported()
+        if (!input.isValidFor(34u32) || !session.selectionTicketMatches(before)) { return false }
+        let source = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return false }
+        let handoff = match (this.prepareCaretOwnerSelectionChange(input, session, source, receiptPolicy,
+            candidateCancellation, nativeOutcome)) {
+            case Some(value) => value
+            case None => return false
+        }
+        let handoffIdentity = handoff.identity
+        caretInput.associateHandoff(handoffIdentity)
+        var returned = false
+        try {
+            let outcome = change()
+            returned = true
+            return this.acceptCaretOwnerSelectionChange(session, before, input, source, handoff,
+                handoffIdentity, receiptPolicy, outcome, nativeOutcome, controller)
+        } finally {
+            if (!returned) {
+                ownerHandoff.retire("owner_command_callback_exception")
+                let _ = caretInput.finish(3u32, ownerHandoff)
+                projectionRefresh.request(reason: "request_changed")
+            }
+        }
     }
 
     func prepareOwnerSelectionChange(): Bool {

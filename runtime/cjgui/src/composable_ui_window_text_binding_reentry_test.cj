@@ -272,3 +272,39 @@ func ownedSelectionSubmissionsRetainThenSupersedeWithoutWindow(): Unit {
     @Assert(source.writeCalls, 0)
     @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
 }
+
+private func capturedSidebandFixture(binding: UInt64): InternalRendererPumpResult {
+    return InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK, 51u32, 0u32, 0u32, 0u32,
+        9701u64, 1u64, 9801, UInt32(CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT),
+        0, 0, 0.0, 0.0, 0.0, 0.0, false, 0, 0u32, -1, 0, -1, 0, 0u64, binding,
+        0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
+}
+
+@Test
+func capturedRangeWithoutClaimRefusesOnlyCurrentBindingWithoutWindow(): Unit {
+    let window = CjguiComposableUiWindow(TextBindingReentryController())
+    let source = FakeTextOwner("body")
+    let session = window.bindRangeTextSession(9701, "captured-sideband", source, source, 9801,
+        CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    let bounds = CjguiComposableUiRect(0, 0, 240, 80)
+    let node = cjguiComposableMultilineTextInput(9701, "captured-sideband", "Document", "body", 9801,
+        CjguiComposableUiStyle())
+    let scene = CjguiComposableUiScene(1, bounds, ArrayList<CjguiComposableUiLayoutNode>([
+        CjguiComposableUiLayoutNode(node, bounds, bounds)]))
+    @Assert(window.testApplyHoverIntentWithoutWindow(scene, 43u32, 9703), false)
+    let binding = window.freezeAcceptedSelection(9701).getOrThrow().bindingEpoch
+
+    @Assert(window.testRouteCapturedSidebandWithoutWindow(capturedSidebandFixture(binding + 1u64)), false)
+    @Assert(window.textSessionRangeDecisionCount(), 0)
+    @Assert(window.isRefusedRangeTextRecoveryPending(), false)
+    @Assert(session.awaitingCalibration(), false)
+
+    @Assert(window.testRouteCapturedSidebandWithoutWindow(capturedSidebandFixture(binding)), false)
+    @Assert(window.textSessionRangeDecisionCount(), 1)
+    @Assert(window.textSessionRefusedCount(), 1)
+    @Assert(window.textSessionLastDecision().getOrThrow().reason, "installed_range_sideband_invalid")
+    @Assert(window.isRefusedRangeTextRecoveryPending(), true)
+    @Assert(session.awaitingCalibration(), true)
+    @Assert(source.writeCalls, 0)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}

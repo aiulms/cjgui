@@ -14,6 +14,10 @@ private class SplitCallbackOrderController <: CjguiComposableUiController &
     var bindDuringSupersession = false
     var lastRequest: ?CjguiComposableUiContextMenuRequest = None
     var superseded = 0
+    var staleMenuEndCount = 0
+    var staleMenuEndId: Int64 = -1
+    var commandDispatches = 0
+
     var rollbacks = 0
     var reofferDuringRollback = false
     var reofferDelivered: ?Bool = None
@@ -28,6 +32,7 @@ private class SplitCallbackOrderController <: CjguiComposableUiController &
         return root
     }
     public func applyUiEvent(event: CjguiComposableUiEvent): CjguiComposableUiDispatchResult {
+        if (event.eventKind == 27) { commandDispatches += 1 }
         return CjguiComposableUiDispatchResult(false)
     }
     public func rejectUiEvent(eventKind: Int64, nodeId: Int64): CjguiComposableUiDispatchResult {
@@ -42,6 +47,10 @@ private class SplitCallbackOrderController <: CjguiComposableUiController &
         return true
     }
     public func contextMenuRequestEnded(requestId: Int64, reason: String): Unit {
+        if (reason == "target_or_selection_changed") {
+            staleMenuEndCount += 1
+            staleMenuEndId = requestId
+        }
         if (reason != "superseded") { return }
         superseded += 1
         if (bindDuringSupersession) {
@@ -136,4 +145,42 @@ func splitColorSchemeReofferDuringRollbackWithoutWindow(): Unit {
     } finally {
         owner.window = None
     }
+}
+
+@Test
+func contextMenuInvocationReconcilesAwayReboundRequestWithoutWindow(): Unit {
+    let controller = SplitCallbackOrderController()
+    let window = CjguiComposableUiWindow(controller)
+    let bounds = CjguiComposableUiRect(0, 0, 420, 260)
+    let field = cjguiComposableTextInput(SPLIT_CALLBACK_INPUT, "split-callback-input", "Document",
+        SPLIT_CALLBACK_VALUE, SPLIT_CALLBACK_INPUT, CjguiComposableUiStyle())
+    let scene = CjguiComposableUiScene(1, bounds,
+        ArrayList<CjguiComposableUiLayoutNode>([CjguiComposableUiLayoutNode(field, bounds, bounds)]))
+    let event = InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK,
+        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_CONTEXT_MENU_REQUEST, 0u32, 0u32, 0u32,
+        UInt64(SPLIT_CALLBACK_INPUT), 1u64, SPLIT_CALLBACK_INPUT, UInt32(CJGUI_COMPOSABLE_UI_TEXT_INPUT),
+        1, 1, 0.0, 0.0, 0.0, 0.0, false, 0, 0u32, -1, 0, 0, 0, 0u64, 0u64, 0u64,
+        0u64, 0u64, 0u64, -1, 0u64, 0u64)
+    @Assert(window.testRouteContextMenuWithoutWindow(scene, event), true)
+    let before = controller.lastRequest.getOrThrow()
+    @Assert(before.selectionTicket.isNone(), true)
+    let owner = FakeTextOwner(SPLIT_CALLBACK_VALUE)
+    let rebound = window.bindRangeTextSession(SPLIT_CALLBACK_INPUT, "split-callback-input",
+        owner, owner, SPLIT_CALLBACK_INPUT, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+    @Assert(rebound.isBound(), true)
+
+    @Assert(window.invokeContextMenuCommand(before.requestId, "edit"), false)
+    @Assert(controller.staleMenuEndCount, 1)
+    @Assert(controller.staleMenuEndId, before.requestId)
+    @Assert(window.invokeContextMenuCommand(before.requestId, "edit"), false)
+    @Assert(controller.staleMenuEndCount, 1)
+    @Assert(controller.commandDispatches, 0)
+    @Assert(owner.writeCalls, 0)
+
+    @Assert(window.testRouteContextMenuWithoutWindow(scene, event), true)
+    let after = controller.lastRequest.getOrThrow()
+    @Assert(after.requestId > before.requestId, true)
+    @Assert(after.bindingEpoch, before.bindingEpoch + 1u64)
+    @Assert(after.selectionTicket.isSome(), true)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
 }

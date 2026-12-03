@@ -617,4 +617,29 @@ class CjguiWindowFocusNavigation {
         }
         focusPublication.clearProjectedFocus()
     }
+
+    func revealVirtualListItem(semanticId: String, itemKey: String, viewport: CjguiComposableUiScrollViewport,
+        candidateCancellation: CjguiWindowCandidateCancellation, projectionRefresh: CjguiWindowProjectionRefresh): Bool {
+        let plan = cjguiVirtualRevealPlan(scenes.input, scenes.root, nativeLifetime.isOpen, semanticId, itemKey,
+            viewport)
+        if (plan.failure.size > 0) {
+            nativeOutcome.recordFailure(plan.failure)
+            return false
+        }
+        let declaration = match (plan.declaration) {
+            case Some(value) => value; case None => return false
+        }
+        let state = match (plan.state) {
+            case Some(value) => value; case None => return false
+        }
+        // A rollback may change the source. Resolve again after cancellation;
+        // no stale index from the preflight is used to mutate the view state.
+        candidateCancellation.cancel("virtual_list_key_reveal")
+        if (!cjguiVirtualRevealCommit(declaration, state, itemKey, viewport)) {
+            nativeOutcome.recordFailure("virtual_reveal_key_missing")
+            return false
+        }
+        projectionRefresh.request()
+        return true
+    }
 }

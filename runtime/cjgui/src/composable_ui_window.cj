@@ -3282,26 +3282,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     public func invokeContextMenuCommand(requestId: Int64, commandId: String): Bool {
-        let request = match (contextMenu.admitInvocation(requestId, commandId, scenes.input.version)) {
+        let dispatch = match (contextMenu.dispatchInvocation(requestId, commandId, selectionRestoration, focusPublication)) {
             case Some(value) => value
             case None => return false
         }
-        if (contextMenu.acceptedVersion() != scenes.input.version) {
-            reconcileContextMenuAfterAcceptedScene()
-        }
-        if (contextMenu.acceptedVersion() < 0 || contextMenu.acceptedVersion() != scenes.input.version ||
-            !contextMenu.contextMenuRequestMatches(request) ||
-            !cjguiContextMenuSceneHasLayer(scenes.input, request.layerId)) {
-            return contextMenu.commandRefused(requestId, commandId, scenes.input.version, "accepted_target_stale")
-        }
-        let resolved = match (contextMenu.resolveCommandInvocationTarget(request, requestId, commandId,
-            scenes.input, commandState, identityRegistry)) {
-            case Some(value) => value
-            case None => return false
-        }
-        let dispatch = focusPublication.applyBoundCommand(resolved.target, scenes.input.version, commandId: commandId)
-        getStdOut().writeln("CJGUI_CONTEXT_MENU phase=${if (dispatch.didApply) { "command_accepted" } else { "command_refused" }} request_id=${requestId} command_id=${commandId} scene=${scenes.input.version} source=${cjguiContextMenuCommandSourceCode(resolved.source)} reason=${if (dispatch.didApply) { "none" } else { "controller_refused" }}")
-        getStdOut().flush()
         if (dispatch.shouldClose) {
             close()
             return dispatch.didApply
@@ -4756,27 +4740,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// The declared viewport must match, so another collection cannot receive it.
     public func revealVirtualListItem(semanticId: String, itemKey: String,
         viewport: CjguiComposableUiScrollViewport): Bool {
-        let plan = cjguiVirtualRevealPlan(scenes.input, scenes.root, isWindowOpen, semanticId, itemKey,
-            viewport)
-        if (plan.failure.size > 0) {
-            lastNativeFailure = plan.failure
-            return false
-        }
-        let declaration = match (plan.declaration) {
-            case Some(value) => value; case None => return false
-        }
-        let state = match (plan.state) {
-            case Some(value) => value; case None => return false
-        }
-        // A rollback may change the source. Resolve again after cancellation;
-        // no stale index from the preflight is used to mutate the view state.
-        candidateCancellation.cancel("virtual_list_key_reveal")
-        if (!cjguiVirtualRevealCommit(declaration, state, itemKey, viewport)) {
-            lastNativeFailure = "virtual_reveal_key_missing"
-            return false
-        }
-        requestRefresh()
-        return true
+        return focusNavigation.revealVirtualListItem(semanticId, itemKey, viewport, candidateCancellation, projectionRefresh)
     }
 
     /// Reveals an accepted node that is outside the visible part of its scroll
@@ -4823,7 +4787,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func preserveFocusDuringReadingLayout(viewport: CjguiComposableUiScrollViewport): Unit {
         readingLayoutFocus.preserve(viewport, instanceToken, scenes.input,
             (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind), textBinding.session, textBinding.nativeEpoch,
-            isWindowOpen, closeIntentPending, layerFocus, focusRequests, { => controller.uiSceneVersion() })
+            isWindowOpen, closeIntentPending, layerFocus, focusRequests, controller)
     }
 
     private func consumeReadingLayoutFocus(declaredVersion: Int64): Bool {
@@ -5157,63 +5121,25 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func routeContextMenuOutsideFocus(event: InternalRendererPumpResult): Bool {
-        let request = match (contextMenu.currentRequest()) { case Some(value) => value; case None => return false }
-        if (contextMenu.acceptedVersion() < 0 || contextMenu.acceptedVersion() != scenes.input.version ||
-            Int64(event.projectionVersion) != scenes.input.version ||
-            !contextMenu.contextMenuRequestMatches(request) ||
-            !cjguiContextMenuSceneHasLayer(scenes.input, request.layerId)) { return false }
-        let target = scenes.input.resolvePointerTarget(Int64(event.nodeId), event.resourceId,
-            Int64(event.nodeKind), Int64(event.projectionVersion))
-        if (target.nodeId < 0 || target.inputScopeId == request.layerId || !event.pointerGeometryAccepted) { return false }
-        var layerNode = CjguiComposableUiLayoutNode.missing()
-        for (candidate in scenes.input.nodes()) {
-            if (candidate.layerId == request.layerId) { layerNode = candidate; break }
+        let dispatch = match (contextMenu.dispatchOutsideFocus(event, focusPublication)) {
+            case Some(value) => value
+            case None => return false
         }
-        if (layerNode.nodeId < 0) { return false }
-        if (layerNode.bounds.contains(Int64(event.pointerX), Int64(event.pointerY))) { return false }
-        focusPublication.rememberInteraction(layerNode, 36, 0, 0)
-        contextMenu.setDismissReason("outside")
-        let dispatch = controller.applyUiEvent(CjguiComposableUiEvent(layerNode, 36,
-            "outside:${request.requestId}", 0, 0, scenes.input.version))
-        if (!dispatch.didApply && !dispatch.shouldClose) { return false }
-        contextMenu.suppressOutsideActivation(target, scenes.input.version)
         if (dispatch.shouldClose) { close() }
         return true
     }
 
     private func routeContextMenuDismiss(event: InternalRendererPumpResult): Bool {
-        let request = match (contextMenu.currentRequest()) { case Some(value) => value; case None => return false }
-        let eventText = internalRendererFormEventText(sessionToken)
-        let outside = eventText == "outside:${request.requestId}"
-        let escape = eventText == "escape:${request.requestId}"
-        if ((!outside && !escape) ||
-            contextMenu.acceptedVersion() < 0 || contextMenu.acceptedVersion() != scenes.input.version ||
-            Int64(event.projectionVersion) != scenes.input.version ||
-            !contextMenu.contextMenuRequestMatches(request) ||
-            (outside && !event.pointerGeometryAccepted)) { return false }
-        var layer = CjguiComposableUiLayoutNode.missing()
-        for (candidate in scenes.input.nodes()) {
-            if (candidate.layerId == request.layerId) { layer = candidate; break }
+        let dispatch = match (contextMenu.dispatchDismiss(event, focusPublication)) {
+            case Some(value) => value
+            case None => return false
         }
-        if (layer.nodeId < 0 || Int64(event.nodeId) != layer.nodeId || event.resourceId != layer.resourceId ||
-            Int64(event.nodeKind) != layer.nodeKind ||
-            (outside && layer.bounds.contains(Int64(event.pointerX), Int64(event.pointerY)))) { return false }
-        focusPublication.rememberInteraction(layer, 36, 0, 0)
-        contextMenu.setDismissReason(if (escape) { "escape" } else { "outside" })
-        let dispatch = controller.applyUiEvent(CjguiComposableUiEvent(layer, 36, eventText, 0, 0,
-            scenes.input.version, pointerX: Int64(event.pointerX), pointerY: Int64(event.pointerY)))
         if (dispatch.shouldClose) { close() }
         return dispatch.didApply || dispatch.shouldClose
     }
 
     private func reconcileContextMenuAfterAcceptedScene(): Unit {
-        if (contextMenu.currentRequest().isNone()) { return }
-        contextMenu.reconcile(scenes.input, controller as CjguiComposableUiContextMenuRequestHandler,
-            { request => contextMenu.requestMatches(request, scenes.input, textBinding.nativeEpoch, textBinding.session) },
-            { request => contextMenu.withdrawGuard(request, sessionToken) },
-            { request => contextMenu.installContextMenuGuard(request) },
-            { request => requestTextSelectionRestore(request.nodeId, request.resourceId, request.nodeKind,
-                request.value, request.proxySelectionStart16, request.proxySelectionEnd16) })
+        contextMenu.reconcile(selectionRestoration)
     }
 
     private func pointerContext(): CjguiWindowPointerContext {
@@ -5225,6 +5151,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     func dispatchPointerEventForTest(event: InternalRendererPumpResult): CjguiComposableUiDispatchResult {
         return pointerInput.dispatchPointerEvent(pointerContext(), event)
     }
+    func testRouteCapturedSidebandWithoutWindow(event: InternalRendererPumpResult): Bool {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
+        return capturedRangeInput.routeCapturedInstalledRange(event)
+    }
+
     func testReadPointerStateAfterOwnerCallback(node: CjguiComposableUiLayoutNode): (Int64, Int64, Int64) {
         if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return (-1, -1, -1) }
         let pointer = pointerContext()

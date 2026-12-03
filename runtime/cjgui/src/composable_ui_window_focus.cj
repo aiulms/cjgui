@@ -181,7 +181,7 @@ class CjguiWindowReadingLayoutFocus {
         nativeInputScene: CjguiComposableUiScene, focus: (Int64, Int64, Int64), ownedTextSession: ?CjguiTextSession,
         textSessionBindingEpoch: UInt64, isWindowOpen: Bool, closeIntentPending: Bool,
         layerFocus: CjguiWindowLayerFocus, focusRequests: CjguiWindowFocusRequests,
-        declarationVersion: () -> Int64): Unit {
+        controller: CjguiComposableUiController): Unit {
         let (focusedNodeId, focusedResourceId, focusedNodeKind) = focus
         readingLayoutFocus = None
         if (!isWindowOpen || closeIntentPending || viewport.ownerWindowToken() != instanceToken ||
@@ -193,7 +193,7 @@ class CjguiWindowReadingLayoutFocus {
             node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT || !node.canReceiveFocus() ||
             !cjguiWindowViewportAncestorsInScene(nativeInputScene, node).any({parent =>
                 parent.scrollViewport.getOrThrow().viewStateIdentity() == viewport.viewStateIdentity()})) { return }
-        readingLayoutFocus = Some(CjguiReadingLayoutFocus(viewport, declarationVersion(), nativeInputScene.version,
+        readingLayoutFocus = Some(CjguiReadingLayoutFocus(viewport, controller.uiSceneVersion(), nativeInputScene.version,
             textSessionBindingEpoch, node, session.freezeSelectionTicket()))
     }
 

@@ -121,19 +121,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var layoutSliceTraceWall: UInt64 = 0u64
     private var layoutSliceTraceCpu: UInt64 = UInt64.Max
     private var layoutSliceTraceThread: UInt64 = UInt64.Max
-    private let preparationCorrelationEnabled: Bool = getVariable("CJGUI_PREPARATION_CORRELATION").isSome()
-    private let preparationCorrelationEndSemantic: String =
-        getVariable("CJGUI_PREPARATION_CORRELATION_END_SEMANTIC_PREFIX") ?? ""
-    private let preparationCorrelationSelection: Bool =
-        getVariable("CJGUI_PREPARATION_CORRELATION_FIRST_DRAG_SELECTION") == Some("1")
-    private var preparationCorrelationArmed: Bool = false
-    private var preparationCorrelationTransfer: UInt64 = 0u64
-    private var preparationCorrelationTarget: Int64 = -1
-    private let preparationCorrelationRows: Array<?CjguiPreparationCorrelationRow> =
-        Array<?CjguiPreparationCorrelationRow>(1024, { _ => None })
-    private var preparationCorrelationCount: Int64 = 0
-    private var preparationCorrelationOverflow: Bool = false
-    private var preparationCorrelationEnded: Bool = false
+    private let preparationCorrelation = CjguiWindowPreparationCorrelation(
+        enabled: getVariable("CJGUI_PREPARATION_CORRELATION").isSome(),
+        endSemantic: getVariable("CJGUI_PREPARATION_CORRELATION_END_SEMANTIC_PREFIX") ?? "",
+        selection: getVariable("CJGUI_PREPARATION_CORRELATION_FIRST_DRAG_SELECTION") == Some("1"))
 
     @When[os == "macOS"]
     private func preparationCorrelationThread(): UInt64 {
@@ -143,8 +134,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func preparationCorrelationThread(): UInt64 { return UInt64.Max }
 
     private func recordPreparationCorrelation(key: String, facts: String): Unit {
-        if (!preparationCorrelationEnabled || preparationCorrelationEnded ||
-            (preparationCorrelationSelection && !preparationCorrelationArmed)) { return }
+        if (!preparationCorrelation.shouldRecord()) { return }
         let now = unsafe { cjgui_internal_renderer_owner_clock_ns() }
         let beforeThread = preparationCorrelationThread()
         let cpu = unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
@@ -152,55 +142,20 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let thread = if (beforeThread == afterThread) { beforeThread } else { UInt64.Max }
         let trace = this.beginOwnerTracePhase(399u32)
         this.endOwnerTracePhase(399u32, trace)
-        if (preparationCorrelationCount > 0) {
-            let previous = preparationCorrelationRows[preparationCorrelationCount - 1].getOrThrow()
-            if (previous.key == key && previous.lastThread == thread) {
-                previous.repeats += 1; previous.lastNs = now; previous.lastCpuNs = cpu
-                previous.lastThread = thread; previous.traceEnd = trace; return
-            }
-        }
-        if (preparationCorrelationCount == 1024) { preparationCorrelationOverflow = true; return }
+        if (!preparationCorrelation.prepareToAppend(key, now, cpu, trace, thread)) { return }
         let deadline = match (ownerTurnBudget) { case Some(value) => value.deadlineNs(); case None => 0u64 }
-        preparationCorrelationRows[preparationCorrelationCount] = Some(CjguiPreparationCorrelationRow(key,
-            "${facts} deadline_ns=${deadline}", now, cpu, trace, thread))
-        preparationCorrelationCount += 1
+        preparationCorrelation.append(key, facts, now, cpu, trace, thread, deadline)
     }
 
     private func finishPreparationCorrelation(scene: CjguiComposableUiScene, frame: Int64): Unit {
-        if (!preparationCorrelationEnabled || preparationCorrelationEnded ||
-            (preparationCorrelationSelection && !preparationCorrelationArmed) ||
-            (!preparationCorrelationSelection && preparationCorrelationEndSemantic.size == 0)) { return }
-        var body = false
-        for (node in scene.nodes()) {
-            if ((if (preparationCorrelationSelection) { node.nodeId == preparationCorrelationTarget }
-                else { node.semanticId.startsWith(preparationCorrelationEndSemantic) }) && node.value.size > 0) {
-                body = true; break
-            }
-        }
-        if (!body) { return }
+        if (!preparationCorrelation.matchesAcceptedBody(scene)) { return }
         let currentTransfer = match (textSelectionTransfer.active()) {
             case Some(value) => if (value.active) { value.candidate.transferId } else { 0u64 }
             case None => 0u64
         }
         recordPreparationCorrelation("promote:${scene.version}",
-            "phase=promote reason=first_body_accepted scene=${scene.version} frame=${frame} request=${refreshRequestEpoch} " +
-                "original_transfer=${preparationCorrelationTransfer} current_active_transfer=${currentTransfer} " +
-                "same_transfer=${currentTransfer == preparationCorrelationTransfer}")
-        preparationCorrelationEnded = true
-        println("CJGUI_PREPARATION_CORRELATION_BEGIN session=${sessionToken} scene=${scene.version} frame=${frame} " +
-            "records=${preparationCorrelationCount} capacity=1024 overflow=${preparationCorrelationOverflow} " +
-            "cpu_basis=native_trace_same_thread_only")
-        var index: Int64 = 0
-        while (index < preparationCorrelationCount) {
-            let row = preparationCorrelationRows[index].getOrThrow()
-            println("CJGUI_PREPARATION_CORRELATION session=${sessionToken} row=${index} " +
-                "first_ns=${row.firstNs} last_ns=${row.lastNs} first_cpu_ns=${row.firstCpuNs} last_cpu_ns=${row.lastCpuNs} " +
-                "first_tid=${row.firstThread} last_tid=${row.lastThread} " +
-                "trace_begin=${row.traceBegin} trace_end=${row.traceEnd} repeats=${row.repeats} ${row.facts}")
-            index += 1
-        }
-        println("CJGUI_PREPARATION_CORRELATION_END session=${sessionToken} overflow=${preparationCorrelationOverflow}")
-        getStdOut().flush()
+            preparationCorrelation.promoteDetails(scene.version, frame, refreshRequestEpoch, currentTransfer))
+        preparationCorrelation.finish(sessionToken, scene.version, frame)
     }
 
     private func armOwnerCandidateFailureTrace(handoff: CjguiOwnerSelectionHandoff,
@@ -220,7 +175,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func recordCandidateLifecycle(phase: String, reason: String,
         failure!: Bool = false): Unit {
         if ((!candidateFailureTraceEnabled || candidateFailureTraceLatched) &&
-            (!preparationCorrelationEnabled || preparationCorrelationEnded)) { return }
+            !preparationCorrelation.isOpen()) { return }
         var basis = "candidate=none"
         var progress = "candidate=none"
         if (let Some(value) <- preparation.nativeCandidate()) {
@@ -12578,12 +12533,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 ownedTextSessionNodeKind == completed.targetNodeKind) { Some(completed) } else { None }
         // Diagnostic arming consumes only this actual common completion. It
         // never requests a choice or supplies authority to the input path.
-        if (preparationCorrelationEnabled && preparationCorrelationSelection &&
-            !preparationCorrelationArmed && pointerInput.activeTextCapture().isSome() &&
+        if (preparationCorrelation.shouldArmSelection() && pointerInput.activeTextCapture().isSome() &&
             selected.anchorByte != selected.focusByte) {
-            preparationCorrelationArmed = true
-            preparationCorrelationTransfer = completed.transferId
-            preparationCorrelationTarget = completed.targetNodeId
+            preparationCorrelation.armSelection(completed.transferId, completed.targetNodeId)
             recordPreparationCorrelation("selection:${completed.transferId}",
                 "turn=${ownerTraceTurnIdentity()} phase=selection_installed transfer=${completed.transferId} " +
                     "owner_version=${selected.version} owner_revision=${selected.revision} " +

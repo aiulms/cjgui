@@ -91,36 +91,44 @@ func selectionInputOwnerDispatchesAcceptedSelectionWithoutNativeWindow(): Unit {
 }
 
 @Test
-func nodeInputOwnerRejectsStaleGestureBindingAndConsumesPairedPressOnce(): Unit {
+func nodeInputOwnerRejectsStaleGestureBindingThroughWindowWithoutOpeningSession(): Unit {
     let node = routingBooleanNode()
     let scene = routingScene(node)
-    let scenes = CjguiWindowScenePublication()
-    scenes.setFixtureInput(scene)
-    let bindings = CjguiWindowSemanticBindings()
-    bindings.publishAccepted(scene)
-    let press = CjguiWindowPressState()
     let controller = InputEventRoutingController()
-    let input = CjguiWindowNodeInput(scenes, bindings, press, controller)
-    let layerFocus = CjguiWindowLayerFocus()
+    let window = CjguiComposableUiWindow(controller)
+    let staleEvent = routingEvent(30u32, node, 17u64,
+        gestureEpoch: 4u64, acceptedBindingEpoch: 999u64)
+    let stale = window.testAdmitNodeInputWithoutWindow(scene, staleEvent, node, "")
 
-    let stale = input.admit(routingEvent(30u32, node, 17u64,
-        gestureEpoch: 4u64, acceptedBindingEpoch: 999u64), node.nodeId, node,
-        CjguiWindowWheelPayload(routingEvent(30u32, node, 17u64), ""), layerFocus)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
     @Assert(stale.target.nodeId, node.nodeId)
     @Assert(stale.gestureBindingReady, false)
     @Assert(stale.wantsWheelDelta, false)
-
-    @Assert(press.beginPress(node, sequence: 51u64, pointX: 10.0, pointY: 10.0,
-        scene: scene, layerFocus: layerFocus, bindings: bindings), true)
-    @Assert(press.finishLease(eventKind: 46u32, sequence: 51u64,
-        target: (node.nodeId, node.resourceId, node.nodeKind), point: (10.0, 10.0),
-        scene: scene, layerFocus: layerFocus, bindings: bindings), true)
-    let activationEvent = routingEvent(29u32, node, 17u64, bindingEpoch: 51u64)
-    let paired = input.admit(activationEvent, node.nodeId, node,
-        CjguiWindowWheelPayload(activationEvent, "true"), layerFocus)
-    @Assert(paired.isPressActivation, true)
-    @Assert(paired.target.nodeId, node.nodeId)
     @Assert(controller.applied, 0)
+}
+
+@Test
+func nodeEventDispatchOwnerRoutesAcceptedNodeAndRefusesStaleBindingWithoutWindow(): Unit {
+    let node = routingBooleanNode()
+    let scene = routingScene(node)
+    let controller = InputEventRoutingController()
+    let window = CjguiComposableUiWindow(controller)
+
+    let accepted = window.testDispatchNodeInputWithoutWindow(scene,
+        routingEvent(27u32, node, 17u64), node, "")
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(accepted.didApply, true)
+    @Assert(accepted.requiresProjection, true)
+    @Assert(accepted.shouldClose, false)
+    @Assert(controller.applied, 1)
+    @Assert(controller.lastKind, 27)
+
+    let stale = window.testDispatchNodeInputWithoutWindow(scene,
+        routingEvent(27u32, node, 17u64, gestureEpoch: 4u64, acceptedBindingEpoch: 999u64), node, "")
+    @Assert(stale.didApply, false)
+    @Assert(stale.shouldClose, false)
+    @Assert(controller.applied, 1)
+    @Assert(controller.rejected, 1)
 }
 
 @Test

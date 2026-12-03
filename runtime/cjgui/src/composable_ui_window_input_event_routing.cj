@@ -278,13 +278,69 @@ class CjguiWindowNodeInput {
     private let acceptedSemanticBindings: CjguiWindowSemanticBindings
     private let pressState: CjguiWindowPressState
     private let controller: CjguiComposableUiController
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let focusPublication: CjguiWindowFocusPublication
+    private let projectedFocus: CjguiWindowFocusState
+    private let focusRegistration: CjguiWindowFocusRegistration
+    private let projectionRefresh: CjguiWindowProjectionRefresh
+    private let inputFeedback: CjguiWindowInputFeedback
+    private let textBinding: CjguiWindowTextBinding
+    private let composition: CjguiWindowComposition
+    private let textSessionCounters: CjguiWindowTextSessionCounters
+    private let proxyRecovery: CjguiWindowProxyRecovery
+    private let modalReturns: CjguiWindowModalReturn
+    private let layerFocus: CjguiWindowLayerFocus
+    private let commandState: CjguiWindowCommandState
+    private let activationPrefixGate: CjguiMacActivationPrefixGate
+    private let scrollState: CjguiWindowScrollState
+    private let inputLinkTrace: CjguiWindowInputLinkTracer
+    private let focusScrollTrace: CjguiWindowFocusScrollTracer
+    private let refreshState: CjguiWindowRefreshState
+    private let ownerTurns: CjguiWindowOwnerTurns
+    private let animationDriver: CjguiComposableUiAnimationDriver
+    private let selectionRestoration: CjguiWindowSelectionRestoreLifecycle
+    private let localText: CjguiWindowLocalTextState
 
     init(scenes: CjguiWindowScenePublication, acceptedSemanticBindings: CjguiWindowSemanticBindings,
-        pressState: CjguiWindowPressState, controller: CjguiComposableUiController) {
+        pressState: CjguiWindowPressState, controller: CjguiComposableUiController,
+        nativeLifetime: CjguiWindowNativeLifetime, focusPublication: CjguiWindowFocusPublication,
+        projectedFocus: CjguiWindowFocusState, focusRegistration: CjguiWindowFocusRegistration,
+        projectionRefresh: CjguiWindowProjectionRefresh,
+        inputFeedback: CjguiWindowInputFeedback, textBinding: CjguiWindowTextBinding,
+        composition: CjguiWindowComposition, textSessionCounters: CjguiWindowTextSessionCounters,
+        proxyRecovery: CjguiWindowProxyRecovery, modalReturns: CjguiWindowModalReturn,
+        layerFocus: CjguiWindowLayerFocus, commandState: CjguiWindowCommandState,
+        activationPrefixGate: CjguiMacActivationPrefixGate, scrollState: CjguiWindowScrollState,
+        inputLinkTrace: CjguiWindowInputLinkTracer, focusScrollTrace: CjguiWindowFocusScrollTracer,
+        refreshState: CjguiWindowRefreshState, ownerTurns: CjguiWindowOwnerTurns,
+        animationDriver: CjguiComposableUiAnimationDriver,
+        selectionRestoration: CjguiWindowSelectionRestoreLifecycle, localText: CjguiWindowLocalTextState) {
         this.scenes = scenes
         this.acceptedSemanticBindings = acceptedSemanticBindings
         this.pressState = pressState
         this.controller = controller
+        this.nativeLifetime = nativeLifetime
+        this.focusPublication = focusPublication
+        this.projectedFocus = projectedFocus
+        this.focusRegistration = focusRegistration
+        this.projectionRefresh = projectionRefresh
+        this.inputFeedback = inputFeedback
+        this.textBinding = textBinding
+        this.composition = composition
+        this.textSessionCounters = textSessionCounters
+        this.proxyRecovery = proxyRecovery
+        this.modalReturns = modalReturns
+        this.layerFocus = layerFocus
+        this.commandState = commandState
+        this.activationPrefixGate = activationPrefixGate
+        this.scrollState = scrollState
+        this.inputLinkTrace = inputLinkTrace
+        this.focusScrollTrace = focusScrollTrace
+        this.refreshState = refreshState
+        this.ownerTurns = ownerTurns
+        this.animationDriver = animationDriver
+        this.selectionRestoration = selectionRestoration
+        this.localText = localText
     }
 
     func admit(event: InternalRendererPumpResult, nodeId: Int64,
@@ -304,5 +360,182 @@ class CjguiWindowNodeInput {
             acceptedSemanticBindings.currentEpoch(target) == event.acceptedBindingEpoch
         let wantsWheelDelta = cjguiPumpWantsWheelDelta(wheel, controller, target)
         return CjguiNodeInputGate(target, isPressActivation, gestureBindingReady, wantsWheelDelta)
+    }
+
+    /// Dispatches an already-admitted node event after the window has prepared
+    /// its wheel lifecycle. All callback-dependent observations stay on this
+    /// live owner path; only scalar results return to the FIFO scheduler.
+    func dispatchAdmitted(event: InternalRendererPumpResult, nodeId: Int64,
+        continuation: CjguiComposableUiLayoutNode, eventText: String, wheel: CjguiWindowWheelPayload,
+        wheelDispatch: CjguiWindowWheelDispatch, wheelBatch: CjguiWindowWheelBatch,
+        gestureBindingReady: Bool, isPressActivation: Bool, wantsWheelDelta: Bool,
+        prefixMember: Int64, inputLinkOrdinal: UInt64, viewportFocusRevealed: Bool): CjguiNodeEventDispatchOutcome {
+        var didApply = false
+        var requiresProjection = false
+        var requiresInteractionPaint = false
+        var ownerTraceTargetApplied = false
+        let tabsIntentConsumed = gestureBindingReady && event.eventKind == 27u32 && continuation.nodeId == nodeId &&
+            continuation.isTabTitle() && continuation.isEnabled && inputFeedback.applyTabsActivationStep(continuation)
+        if (tabsIntentConsumed) { didApply = true; requiresProjection = true }
+        let rejectsReboundPressActivation = !isPressActivation && gestureBindingReady && event.eventKind == 27u32 &&
+            pressState.consumeSuppressedActivation(continuation)
+        if (gestureBindingReady && continuation.nodeId == nodeId && !rejectsReboundPressActivation && !tabsIntentConsumed) {
+            scrollState.recordDispatch(wheel)
+            let controllerVersionBefore = controller.uiSceneVersion()
+            let businessVersionBefore = cjguiCurrentBusinessOwnerRevision(controller)
+            let positionRevisionBefore = animationDriver.positionRevision()
+            let bindingBeforeDispatch = textBinding.nativeEpoch
+            var inputDispatchScope: ?CjguiInputLinkDispatchScope = None
+            var inputDispatchExact = false
+            focusPublication.rememberInteraction(continuation, Int64(event.eventKind),
+                Int64(event.selectionStart), Int64(event.selectionEnd))
+            if (event.eventKind == 31u32) {
+                if (continuation.nodeKind != CJGUI_COMPOSABLE_UI_TEXT) { composition.retirePointerPresentationCommit() }
+                focusRegistration.registerInstalledRangeForNativeFocus(projectionRefresh, continuation,
+                    traceOrigin: "native_focus")
+            }
+            let rangeResult: ?CjguiComposableUiDispatchResult = if (event.eventKind == 51u32) {
+                textBinding.routeRangeEdit(event, continuation, eventText, composition, controller,
+                    textSessionCounters, proxyRecovery, modalReturns, layerFocus, nativeLifetime, scenes, projectedFocus)
+            } else { None }
+            let dispatch = match (rangeResult) {
+                case Some(sessionDispatch) => sessionDispatch
+                case None =>
+                    let commandSequence = cjguiPumpCommandActionSequence(event, isPressActivation, prefixMember,
+                        textBinding.nativeEpoch, activationPrefixGate)
+                    cjguiPumpTraceActivateCall(event, prefixMember, isPressActivation, commandSequence, continuation)
+                    let admittedSerial = if (event.eventKind == 27u32 && commandSequence != 0u64) {
+                        commandState.admitActivatedTextCommand(event, continuation, commandSequence) } else { 0u64 }
+                    if (event.eventKind == 27u32 && commandSequence != 0u64) {
+                        let _ = internalRendererFinishCommandTextContextAdmission(nativeLifetime.sessionToken,
+                            commandSequence, UInt64(continuation.nodeId), continuation.resourceId,
+                            UInt32(continuation.nodeKind), admittedSerial)
+                    }
+                    commandState.beginTextCommandDispatch(admittedSerial)
+                    try {
+                        let dispatchEvent = cjguiPumpNodeDispatchEvent(event, continuation, eventText, wheel,
+                            wheelDispatch, scrollState)
+                        if (inputLinkTrace.isEnabled()) {
+                            inputDispatchScope = cjguiInputLinkBeginDispatch(dispatchEvent,
+                                nativeLifetime.windowIdentity, nativeLifetime.sessionToken,
+                                cjguiInputLinkTraceGeneration(nativeLifetime.sessionToken), event.traceRawId,
+                                inputLinkOrdinal)
+                            if (inputLinkOrdinal != 0u64 && inputLinkTrace.isActive()) {
+                                let identity = inputDispatchScope.getOrThrow().snapshot
+                                let exact = cjguiInputLinkCurrentDispatch(dispatchEvent).isSome()
+                                inputLinkTrace.trace("dispatch_begin", "ordinal=${inputLinkOrdinal} " +
+                                    "dispatch_scope=${if (exact) { "exact" } else { "unknown" }} " +
+                                    "cookie=${identity.cookie} window=${identity.windowIdentity} raw=${identity.raw} " +
+                                    "managed_thread=${identity.managedThread} managed_thread_available=true " +
+                                    "controller_before=${controllerVersionBefore} owner_before=${businessVersionBefore} " +
+                                    "request_before=${refreshState.epoch}", nativeLifetime.sessionToken)
+                            }
+                        }
+                        if (focusScrollTrace.isFocusScrollEnabled() && event.eventKind == 30u32) {
+                            focusScrollTrace.beginWheel(event.traceRawId, inputLinkOrdinal, continuation.nodeId)
+                            this.traceFocusScrollScene("wheel_before", scenes.input, scenes.root)
+                        }
+                        try { controller.applyUiEvent(dispatchEvent) } finally {
+                            if (focusScrollTrace.isFocusScrollEnabled() && event.eventKind == 30u32) {
+                                this.traceFocusScrollScene("wheel_after", scenes.input, scenes.root)
+                            }
+                            if (inputLinkTrace.isEnabled()) {
+                                inputDispatchExact = cjguiInputLinkEndDispatch(inputDispatchScope)
+                            }
+                        }
+                    } finally {
+                        commandState.endTextCommandDispatch()
+                    }
+            }
+            let viewportScrollApplied = scrollState.finishWheelDispatch(scenes.input, continuation, wheel,
+                wheelDispatch, wheelBatch)
+            if (inputLinkTrace.matchesChosenTarget(event.traceRawId, nativeLifetime.sessionToken) && dispatch.didApply) {
+                ownerTraceTargetApplied = true
+            }
+            didApply = didApply || dispatch.didApply || viewportScrollApplied
+            if (inputLinkOrdinal != 0u64 && inputLinkTrace.isActive()) {
+                let controllerVersionAfter = controller.uiSceneVersion()
+                let businessVersionAfter = cjguiCurrentBusinessOwnerRevision(controller)
+                let requestEpochAfter = refreshState.epoch
+                let identity = if (let Some(value) <- inputDispatchScope) { value.snapshot }
+                    else { CjguiInputLinkDispatchSnapshot.unknown() }
+                inputLinkTrace.trace("dispatch_end", "ordinal=${inputLinkOrdinal} " +
+                    "dispatch_scope=${if (inputDispatchExact) { "exact" } else { "unknown" }} " +
+                    "cookie=${identity.cookie} window=${identity.windowIdentity} raw=${identity.raw} " +
+                    "managed_thread=${identity.managedThread} managed_thread_available=${inputDispatchScope.isSome()} " +
+                    "applied=${dispatch.didApply} scroll_applied=${viewportScrollApplied} " +
+                    "controller_after=${controllerVersionAfter} owner_after=${businessVersionAfter} " +
+                    "request_after=${requestEpochAfter} request_phase=pre_batch_tail " +
+                    "scroll_viewport=${wheelDispatch.viewport.isSome()} " +
+                    "scroll_requested_before=${wheelDispatch.before.requested} scroll_requested_after=${wheelDispatch.after.requested} " +
+                    "scroll_generation_before=${wheelDispatch.before.generation} scroll_generation_after=${wheelDispatch.after.generation} " +
+                    "scroll_accepted_before=${wheelDispatch.before.accepted} scroll_accepted_after=${wheelDispatch.after.accepted}",
+                    nativeLifetime.sessionToken)
+            }
+            if (modalReturns.traceEnabled()) {
+                selectionRestoration.traceModalReturn("event_settled",
+                    cjguiPumpEventSettledDetail(event, continuation, dispatch, eventText))
+            }
+            if (wheel.ordinary && !wantsWheelDelta && (viewportScrollApplied || !dispatch.didApply) &&
+                controller.uiSceneVersion() == controllerVersionBefore &&
+                cjguiCurrentBusinessOwnerRevision(controller) == businessVersionBefore &&
+                animationDriver.positionRevision() == positionRevisionBefore) {
+                wheelDispatch.recordRequest(wheelBatch)
+            }
+            if (viewportScrollApplied || viewportFocusRevealed) { requiresProjection = true }
+            if (cjguiPumpRefusedEditableTextEdit(event.eventKind, dispatch.didApply, continuation)) {
+                localText.clearPending()
+            }
+            if (cjguiPumpRefusedRangeEdit(event.eventKind, dispatch.didApply, continuation,
+                textBinding.rangeDeltaDeliveryEnabled, bindingBeforeDispatch == textBinding.nativeEpoch,
+                event.bindingEpoch, textBinding.nativeEpoch)) {
+                proxyRecovery.schedule(continuation.nodeId, continuation.resourceId, continuation.nodeKind,
+                    textBinding.nativeEpoch)
+            }
+            if (event.eventKind == 28u32 && dispatch.didApply && cjguiEditableTextFocusKind(continuation.nodeKind)) {
+                localText.rememberHumanValueFromController(continuation, eventText, controller)
+            } else if (event.eventKind == 31u32) {
+                localText.clearContinuation()
+            }
+            if (controller.uiSceneVersion() == controllerVersionBefore &&
+                (event.eventKind == 31u32 || animationDriver.positionRevision() != positionRevisionBefore)) {
+                requiresInteractionPaint = true
+            } else {
+                requiresProjection = true
+            }
+            return CjguiNodeEventDispatchOutcome(didApply, requiresProjection,
+                requiresInteractionPaint, ownerTraceTargetApplied, dispatch.shouldClose)
+        } else {
+            let rejection = cjguiPumpRejectUngatedNodeEvent(event, nodeId, continuation, scenes.input,
+                gestureBindingReady, rejectsReboundPressActivation, tabsIntentConsumed, controller)
+            didApply = didApply || rejection.didApply
+            requiresProjection = true
+            return CjguiNodeEventDispatchOutcome(didApply, requiresProjection,
+                false, false, rejection.shouldClose)
+        }
+    }
+
+    private func traceFocusScrollScene(stage: String, scene: CjguiComposableUiScene,
+        root: CjguiComposableUiNode): Unit {
+        focusScrollTrace.traceFocusScrollScene(stage, scene, root, nativeLifetime.windowIdentity,
+            nativeLifetime.sessionToken, cjguiFocusScrollTurnIdentity(ownerTurns.budget), refreshState.epoch,
+            projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
+    }
+}
+
+struct CjguiNodeEventDispatchOutcome {
+    let didApply: Bool
+    let requiresProjection: Bool
+    let requiresInteractionPaint: Bool
+    let ownerTraceTargetApplied: Bool
+    let shouldClose: Bool
+
+    init(didApply: Bool, requiresProjection: Bool, requiresInteractionPaint: Bool,
+        ownerTraceTargetApplied: Bool, shouldClose: Bool) {
+        this.didApply = didApply
+        this.requiresProjection = requiresProjection
+        this.requiresInteractionPaint = requiresInteractionPaint
+        this.ownerTraceTargetApplied = ownerTraceTargetApplied
+        this.shouldClose = shouldClose
     }
 }

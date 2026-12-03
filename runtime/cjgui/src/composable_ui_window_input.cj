@@ -871,6 +871,14 @@ class CjguiWindowLocalTextState {
         continuationValue = CjguiWindowLocalTextValue(node.nodeId, node.resourceId, node.nodeKind, value, declarationVersion())
     }
 
+    func rememberHumanValueFromController(node: CjguiComposableUiLayoutNode, value: String,
+        controller: CjguiComposableUiController): Unit {
+        let businessRevision = cjguiCurrentBusinessOwnerRevision(controller)
+        let declarationVersion = controller.uiSceneVersion()
+        pendingValue = CjguiWindowLocalTextValue(node.nodeId, node.resourceId, node.nodeKind, value, businessRevision)
+        continuationValue = CjguiWindowLocalTextValue(node.nodeId, node.resourceId, node.nodeKind, value, declarationVersion)
+    }
+
     func resolveContinuation(eventKind: Int64, nodeId: Int64, resourceId: Int64, nodeKind: Int64,
         eventText: String, projectionVersion: Int64, scene: CjguiComposableUiScene,
         focusedNodeId: Int64, focusedResourceId: Int64, focusedNodeKind: Int64,

@@ -611,7 +611,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             textPositions, selectionSubmission, textSessionCounters, composition)
         this.keyInput = CjguiWindowKeyInput(scenes, nativeLifetime, textBinding,
             textSessionCounters, composition)
-        this.nodeInput = CjguiWindowNodeInput(scenes, acceptedSemanticBindings, pressState, controller)
+        this.nodeInput = CjguiWindowNodeInput(scenes, acceptedSemanticBindings, pressState, controller,
+            nativeLifetime, focusPublication, projectedFocus, focusRegistration, projectionRefresh, inputFeedback, textBinding,
+            composition, textSessionCounters, proxyRecovery, modalReturns, layerFocus, commandState,
+            activationPrefixGate, scrollState, inputLinkTrace, focusScrollTrace, refreshState, ownerTurns,
+            animationDriver, selectionRestoration, localText)
     }
 
     /// A1：启动受理与 Ready 结果分别可观察。首帧 PENDING 不是失败：
@@ -1834,151 +1838,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 if (focusRevealCandidate && activationPrefixPending()) { focusRequests.deferPairedReveal(continuation.nodeId) }
                 let viewportFocusRevealed = focusRevealCandidate && !activationPrefixPending() &&
                     revealAcceptedNodeIfNeeded(continuation.nodeId)
-                // A tab TITLE is a framework-owned view intent: pointer activation and
-                // the keyboard both switch the shared tab state without a business write.
-                let tabsIntentConsumed = gestureBindingReady && nativeEvent.eventKind == 27u32 && continuation.nodeId == nodeId &&
-                    continuation.isTabTitle() && continuation.isEnabled && inputFeedback.applyTabsActivationStep(continuation)
-                if (tabsIntentConsumed) { didApply = true; requiresProjection = true }
-                let rejectsReboundPressActivation = !isPressActivation && gestureBindingReady && nativeEvent.eventKind == 27u32 &&
-                    pressState.consumeSuppressedActivation(continuation)
-                if (gestureBindingReady && continuation.nodeId == nodeId && !rejectsReboundPressActivation && !tabsIntentConsumed) {
-                    scrollState.recordDispatch(wheel)
-                    let controllerVersionBefore = controller.uiSceneVersion()
-                    let businessVersionBefore = currentBusinessOwnerRevision()
-                    let positionRevisionBefore = animationDriver.positionRevision()
-                    let bindingBeforeDispatch = textBinding.nativeEpoch
-                    var inputDispatchScope: ?CjguiInputLinkDispatchScope = None
-                    var inputDispatchExact = false
-                    focusPublication.rememberInteraction(continuation, Int64(nativeEvent.eventKind), Int64(nativeEvent.selectionStart),
-                        Int64(nativeEvent.selectionEnd))
-                    if (nativeEvent.eventKind == 31u32) {
-                        if (continuation.nodeKind != CJGUI_COMPOSABLE_UI_TEXT) { composition.retirePointerPresentationCommit() }
-                        focusRegistration.registerInstalledRangeForNativeFocus(projectionRefresh, continuation, traceOrigin: "native_focus")
-                    }
-                    // 窗口拥有该节点的会话时，范围意图就地判决：owner 只经会话的 Sink
-                    // 被写一次，消费方不重复判决同一意图。None ⇒ 仍走原 owner 路径。
-                    let rangeResult: ?CjguiComposableUiDispatchResult = if (nativeEvent.eventKind == 51u32) {
-                        textBinding.routeRangeEdit(nativeEvent, continuation, eventText, composition, controller,
-                            textSessionCounters, proxyRecovery, modalReturns, layerFocus, nativeLifetime, scenes, projectedFocus)
-                    } else { None }
-                    let dispatch = match (rangeResult) {
-                        case Some(sessionDispatch) => sessionDispatch
-                        case None =>
-                            let commandSequence = cjguiPumpCommandActionSequence(nativeEvent, isPressActivation, prefixMember,
-                                textBinding.nativeEpoch, activationPrefixGate)
-                            cjguiPumpTraceActivateCall(nativeEvent, prefixMember, isPressActivation, commandSequence, continuation)
-                            let admittedSerial = if (nativeEvent.eventKind == 27u32 && commandSequence != 0u64) {
-                                this.admitActivatedTextCommand(nativeEvent, continuation, commandSequence) } else { 0u64 }
-                            if (nativeEvent.eventKind == 27u32 && commandSequence != 0u64) {
-                                let _ = internalRendererFinishCommandTextContextAdmission(sessionToken, commandSequence,
-                                    UInt64(continuation.nodeId), continuation.resourceId, UInt32(continuation.nodeKind), admittedSerial)
-                            }
-                            commandState.beginTextCommandDispatch(admittedSerial)
-                            try {
-                                let dispatchEvent = cjguiPumpNodeDispatchEvent(nativeEvent, continuation, eventText, wheel,
-                                    wheelDispatch, scrollState)
-                                if (inputLinkTrace.isEnabled()) {
-                                    inputDispatchScope = cjguiInputLinkBeginDispatch(dispatchEvent, windowSessionIdentity,
-                                        sessionToken, cjguiInputLinkTraceGeneration(sessionToken), nativeEvent.traceRawId,
-                                        inputLinkOrdinal)
-                                    if (inputLinkOrdinal != 0u64 && inputLinkTrace.isActive()) {
-                                        let identity = inputDispatchScope.getOrThrow().snapshot
-                                        let exact = cjguiInputLinkCurrentDispatch(dispatchEvent).isSome()
-                                        this.traceInputLink("dispatch_begin", "ordinal=${inputLinkOrdinal} " +
-                                            "dispatch_scope=${if (exact) { "exact" } else { "unknown" }} " +
-                                            "cookie=${identity.cookie} window=${identity.windowIdentity} raw=${identity.raw} " +
-                                            "managed_thread=${identity.managedThread} managed_thread_available=true " +
-                                            "controller_before=${controllerVersionBefore} owner_before=${businessVersionBefore} " +
-                                            "request_before=${refreshState.epoch}")
-                                    }
-                                }
-                                if (focusScrollTrace.isFocusScrollEnabled() && nativeEvent.eventKind == 30u32) {
-                                    focusScrollTrace.beginWheel(nativeEvent.traceRawId, inputLinkOrdinal,
-                                        continuation.nodeId)
-                                    this.traceFocusScrollScene("wheel_before", scenes.input, scenes.root)
-                                }
-                                try { controller.applyUiEvent(dispatchEvent) } finally {
-                                    if (focusScrollTrace.isFocusScrollEnabled() && nativeEvent.eventKind == 30u32) {
-                                        this.traceFocusScrollScene("wheel_after", scenes.input, scenes.root)
-                                    }
-                                    if (inputLinkTrace.isEnabled()) {
-                                        inputDispatchExact = cjguiInputLinkEndDispatch(inputDispatchScope)
-                                    }
-                                }
-                            } finally {
-                                commandState.endTextCommandDispatch()
-                            }
-                    }
-                    let viewportScrollApplied = scrollState.finishWheelDispatch(scenes.input, continuation, wheel,
-                        wheelDispatch, wheelBatch)
-                    if (inputLinkTrace.matchesChosenTarget(nativeEvent.traceRawId, sessionToken) &&
-                        dispatch.didApply) { ownerTraceTargetApplied = true }
-                    didApply = didApply || dispatch.didApply || viewportScrollApplied
-                    if (inputLinkOrdinal != 0u64 && inputLinkTrace.isActive()) {
-                        let controllerVersionAfter = controller.uiSceneVersion()
-                        let businessVersionAfter = currentBusinessOwnerRevision()
-                        let requestEpochAfter = refreshState.epoch
-                        let identity = if (let Some(value) <- inputDispatchScope) { value.snapshot }
-                            else { CjguiInputLinkDispatchSnapshot.unknown() }
-                        this.traceInputLink("dispatch_end", "ordinal=${inputLinkOrdinal} " +
-                            "dispatch_scope=${if (inputDispatchExact) { "exact" } else { "unknown" }} " +
-                            "cookie=${identity.cookie} window=${identity.windowIdentity} raw=${identity.raw} " +
-                            "managed_thread=${identity.managedThread} managed_thread_available=${inputDispatchScope.isSome()} " +
-                            "applied=${dispatch.didApply} scroll_applied=${viewportScrollApplied} " +
-                            "controller_after=${controllerVersionAfter} owner_after=${businessVersionAfter} " +
-                            "request_after=${requestEpochAfter} request_phase=pre_batch_tail " +
-                            "scroll_viewport=${wheelDispatch.viewport.isSome()} " +
-                            "scroll_requested_before=${wheelDispatch.before.requested} scroll_requested_after=${wheelDispatch.after.requested} " +
-                            "scroll_generation_before=${wheelDispatch.before.generation} scroll_generation_after=${wheelDispatch.after.generation} " +
-                            "scroll_accepted_before=${wheelDispatch.before.accepted} scroll_accepted_after=${wheelDispatch.after.accepted}")
-                    }
-                    if (modalReturns.traceEnabled()) { this.traceModalReturn("event_settled",
-                        cjguiPumpEventSettledDetail(nativeEvent, continuation, dispatch, eventText)) }
-                    if (wheel.ordinary && !wantsWheelDelta && (viewportScrollApplied || !dispatch.didApply) &&
-                        controller.uiSceneVersion() == controllerVersionBefore && currentBusinessOwnerRevision() == businessVersionBefore &&
-                        animationDriver.positionRevision() == positionRevisionBefore) { wheelDispatch.recordRequest(wheelBatch) }
-                    if (viewportScrollApplied || viewportFocusRevealed) { requiresProjection = true }
-                    if (dispatch.shouldClose) { close(); return result(isWindowOpen, didApply) }
-                    if (cjguiPumpRefusedEditableTextEdit(nativeEvent.eventKind, dispatch.didApply, continuation)) {
-                        // Native already applied the refused value locally, so the
-                        // accepted value must be written back on the next projection
-                        // instead of being skipped as "same".
-                        clearPendingLocalTextValue()
-                    }
-                    if (cjguiPumpRefusedRangeEdit(nativeEvent.eventKind, dispatch.didApply, continuation,
-                        textRangeEditDeltaDeliveryEnabled, bindingBeforeDispatch == textBinding.nativeEpoch,
-                        nativeEvent.bindingEpoch, textBinding.nativeEpoch)) {
-                        // A refused RANGE edit leaves a proxy that staging cannot
-                        // repair: the Cangjie scene is unchanged, so the node would be
-                        // skipped, and native reads "candidate == previous value" as a
-                        // local edit to preserve. Record an explicit rollback intent.
-                        scheduleRefusedRangeTextRecovery(continuation.nodeId, continuation.resourceId, continuation.nodeKind)
-                    }
-                    if (nativeEvent.eventKind == 28u32 && dispatch.didApply && cjguiEditableTextFocusKind(continuation.nodeKind)) {
-                        localText.rememberHumanValue(continuation, eventText,
-                            { => this.currentBusinessOwnerRevision() }, { => controller.uiSceneVersion() })
-                    } else if (nativeEvent.eventKind == 31u32) {
-                        // A focus transfer ends the narrow adapter handoff.
-                        // Returning to a field later is a new interaction,
-                        // never authority for a stale callback captured
-                        // before the blur/re-focus sequence.
-                        clearLocalTextContinuation()
-                    }
-                    if (controller.uiSceneVersion() == controllerVersionBefore &&
-                        (nativeEvent.eventKind == 31u32 || animationDriver.positionRevision() != positionRevisionBefore)) {
-                        // Focus paint is framework-local when the owner did
-                        // not change its declared scene. Preserve the system
-                        // text proxy and reuse the accepted geometry.
-                        requiresInteractionPaint = true
-                    } else { requiresProjection = true }
-                } else {
-                    // S3（ACTIVATE 分发延迟追因）：大门未通过时留一行事实。
-                    let rejection = cjguiPumpRejectUngatedNodeEvent(nativeEvent, nodeId, continuation, scenes.input,
-                        gestureBindingReady, rejectsReboundPressActivation, tabsIntentConsumed, controller)
-                    didApply = didApply || rejection.didApply
-                    if (rejection.shouldClose) { close(); return result(isWindowOpen, didApply) }
-                    requiresProjection = true
-                }
+                let routed = nodeInput.dispatchAdmitted(nativeEvent, nodeId, continuation, eventText, wheel,
+                    wheelDispatch, wheelBatch, gestureBindingReady, isPressActivation, wantsWheelDelta,
+                    prefixMember, inputLinkOrdinal, viewportFocusRevealed)
+                didApply = didApply || routed.didApply
+                requiresProjection = requiresProjection || routed.requiresProjection
+                requiresInteractionPaint = requiresInteractionPaint || routed.requiresInteractionPaint
+                ownerTraceTargetApplied = ownerTraceTargetApplied || routed.ownerTraceTargetApplied
+                if (routed.shouldClose) { close(); return result(isWindowOpen, didApply) }
             } else if (nativeEvent.eventKind == 32u32) {
                 requiresProjection = true
             }
@@ -2986,6 +2853,37 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             this.finishWindowsSelectionGestureDecision(event, result.acceptedOriginalSourceChoice)
         }
         return result
+    }
+
+    func testAdmitNodeInputWithoutWindow(scene: CjguiComposableUiScene,
+        event: InternalRendererPumpResult, continuation: CjguiComposableUiLayoutNode,
+        eventText: String): CjguiNodeInputGate {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
+            return CjguiNodeInputGate(CjguiComposableUiLayoutNode.missing(), false, false, false)
+        }
+        scenes.setFixtureInput(scene)
+        acceptedSemanticBindings.publishAccepted(scene)
+        let wheel = CjguiWindowWheelPayload(event, eventText)
+        return nodeInput.admit(event, Int64(event.nodeId), continuation, wheel, layerFocus)
+    }
+
+    func testDispatchNodeInputWithoutWindow(scene: CjguiComposableUiScene,
+        event: InternalRendererPumpResult, continuation: CjguiComposableUiLayoutNode,
+        eventText: String): CjguiNodeEventDispatchOutcome {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
+            return CjguiNodeEventDispatchOutcome(false, false, false, false, true)
+        }
+        scenes.setFixtureInput(scene)
+        acceptedSemanticBindings.publishAccepted(scene)
+        let wheel = CjguiWindowWheelPayload(event, eventText)
+        let nodeId = Int64(event.nodeId)
+        let gate = nodeInput.admit(event, nodeId, continuation, wheel, layerFocus)
+        let wheelBatch = scrollState.beginWheelBatch()
+        let wheelDispatch = scrollState.beginWheelDispatch(event, scenes.input, scenes.root,
+            gate.target, wheel, gate.gestureBindingReady, gate.wantsWheelDelta, wheelBatch)
+        return nodeInput.dispatchAdmitted(event, nodeId, gate.target, eventText, wheel,
+            wheelDispatch, wheelBatch, gate.gestureBindingReady, gate.isPressActivation,
+            gate.wantsWheelDelta, 0, 0u64, false)
     }
 
     // A static candidate can exercise cancellation before it owns native work.
@@ -4421,11 +4319,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return CjguiComposableUiWindowPumpResult(open, didApply, lastNativeStatus, scenes.rendered.version)
     }
 
-    private func admitActivatedTextCommand(nativeEvent: InternalRendererPumpResult,
-        continuation: CjguiComposableUiLayoutNode, commandSequence: UInt64): UInt64 {
-        return commandState.admitActivatedTextCommand(nativeEvent, continuation, commandSequence)
-    }
-
     /// Stage only scalar menu projection data. Native copies every string,
     /// owns no action callback, and promotes the staged values with the scene
     /// transaction (or by this explicit state-only commit).
@@ -4602,10 +4495,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return localText.resolveContinuation(eventKind, nodeId, resourceId, nodeKind, eventText, projectionVersion,
             scenes.input, projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind, { => controller.uiSceneVersion() })
     }
-    private func scheduleRefusedRangeTextRecovery(nodeId: Int64, resourceId: Int64, nodeKind: Int64): Unit {
-        proxyRecovery.schedule(nodeId, resourceId, nodeKind, textBinding.nativeEpoch)
-    }
-
 
 
     /// Roll back the speculative proxy to the committed node value and adopt
@@ -4915,12 +4804,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// be dropped whenever the owner refuses a text edit: the proxy still holds
     /// the refused local text, so the next projection has to re-assert the
     /// accepted value (and caret) through a real Cangjie-to-NSString round trip.
-    private func clearPendingLocalTextValue(): Unit {
-        localText.clearPending()
-    }
-    private func clearLocalTextContinuation(): Unit {
-        localText.clearContinuation()
-    }
     /// Rejects the candidate and keeps the accepted scene live. A concrete
     /// rejection reason (for example `duplicate_node_id` from an invalid
     /// candidate scene) is published through window progress instead of

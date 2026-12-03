@@ -382,10 +382,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // The framework owns these ephemeral visual identities. They are always
     // checked against the accepted native input scene before use; an owner
     // never writes hover/pressed/focus directly.
-    private var hoveredInteractionNode: CjguiComposableUiLayoutNode
-    // Set when a hover/leave over a node with accessibility help was handled
-    // by the controller (for example by presenting a tooltip layer).
-    private var hoverHelpDispatchApplied: Bool = false
+    private let hoverState: CjguiWindowHoverState
     private let pressState = CjguiWindowPressState()
     private var interactionVersion: Int64
     private let layerFocus = CjguiWindowLayerFocus()
@@ -683,7 +680,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         lastNativeSubmissionSnapshotValue = None
         this.passMetrics.reset()
         this.projectedFocus = CjguiWindowFocusState()
-        this.hoveredInteractionNode = CjguiComposableUiLayoutNode.missing()
+        this.hoverState = CjguiWindowHoverState()
         this.interactionVersion = 0
         this.textMeasurer = CjguiInternalRendererTextMeasurer(CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
         this.identityRegistry = CjguiComposableUiIdentityRegistry()
@@ -834,7 +831,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         layoutPreparation.resetWorkerStartCount()
         projectionRevisions.resetForOpen()
         pointerCapture.resetForSession()
-        hoveredInteractionNode = CjguiComposableUiLayoutNode.missing()
+        hoverState.clearNode()
         pressState.resetForOpen()
         textMeasurer = CjguiInternalRendererTextMeasurer(sessionToken)
         layoutPreparation.resetCache()
@@ -2278,8 +2275,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         Float64(nativeEvent.pointerY) })) {
                     requiresInteractionPaint = true
                 }
-                if (hoverHelpDispatchApplied) {
-                    hoverHelpDispatchApplied = false
+                if (hoverState.takeHelpRefresh()) {
                     requiresProjection = true
                 }
             } else if ((nativeEvent.eventKind >= 48u32 && nativeEvent.eventKind <= 50u32) ||
@@ -4979,6 +4975,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return applyInteractionIntent(eventKind, UInt64(nodeId), node.resourceId, UInt32(node.nodeKind),
             UInt64(scenes.input.version))
     }
+    // Drive the real hover intent against one managed scene without creating a native session.
+    func testApplyHoverIntentWithoutWindow(scene: CjguiComposableUiScene, eventKind: UInt32, nodeId: Int64): Bool {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN ||
+            (eventKind != 43u32 && eventKind != 44u32)) { return false }
+        scenes.setFixtureInput(scene)
+        return testApplyInteractionIntent(eventKind, nodeId)
+    }
     /// Package-only probe：触发一次与事件循环尾部相同的交互绘制投影（含颜色过渡
     /// 目标同步），使被注入的交互状态真正进入投影。
     func testRefreshInteractionPaint(): Bool {
@@ -5002,7 +5005,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
     /// Package-only probe：当前 hover 目标节点 id（未命中为 -1）。
     func testHoveredInteractionNodeId(): Int64 {
-        return hoveredInteractionNode.nodeId
+        return hoverState.node.nodeId
     }
     /// Package-only 诊断：把该节点交互颜色过渡的声明/绑定/活动/目标/呈现拼成
     /// 一行，供测试在不通关时直接读出原因。
@@ -7812,22 +7815,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             return false
         }
         if (eventKind == 43u32) {
-            let previous = hoveredInteractionNode
-            hoveredInteractionNode = resolved
-            if (resolved.semanticHelp.size > 0 && !sameInteractionSlot(previous, resolved)) {
+            if (hoverState.enter(resolved)) {
                 let dispatch = controller.applyUiEvent(CjguiComposableUiEvent(resolved,
                     CJGUI_COMPOSABLE_UI_EVENT_HOVER_ENTER, "", 0, 0, acceptedSceneVersion))
-                if (dispatch.didApply) { hoverHelpDispatchApplied = true }
+                if (dispatch.didApply) { hoverState.noteAppliedHelp() }
             }
         } else if (eventKind == 44u32) {
-            if (sameInteractionSlot(hoveredInteractionNode, resolved)) {
-                let leaving = hoveredInteractionNode
-                hoveredInteractionNode = CjguiComposableUiLayoutNode.missing()
-                if (leaving.semanticHelp.size > 0) {
-                    let dispatch = controller.applyUiEvent(CjguiComposableUiEvent(leaving,
-                        CJGUI_COMPOSABLE_UI_EVENT_HOVER_LEAVE, "", 0, 0, acceptedSceneVersion))
-                    if (dispatch.didApply) { hoverHelpDispatchApplied = true }
-                }
+            let (notifyHelp, leaving) = hoverState.leave(resolved)
+            if (notifyHelp) {
+                let dispatch = controller.applyUiEvent(CjguiComposableUiEvent(leaving,
+                    CJGUI_COMPOSABLE_UI_EVENT_HOVER_LEAVE, "", 0, 0, acceptedSceneVersion))
+                if (dispatch.didApply) { hoverState.noteAppliedHelp() }
             }
         } else if (eventKind == 45u32) {
             if (!pressState.beginPress(resolved, sequence: pressSequence, pointX: pointX, pointY: pointY,
@@ -7839,9 +7837,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             return false
         }
         return true
-    }
-    private func sameInteractionSlot(left: CjguiComposableUiLayoutNode, right: CjguiComposableUiLayoutNode): Bool {
-        return cjguiSameInteractionSlot(left, right)
     }
 
     private func traceTabsCandidateTree(node: CjguiComposableUiNode): Unit {
@@ -7864,7 +7859,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
     }
     private func interactionStateFor(node: CjguiComposableUiLayoutNode, pressedAllowed!: Bool = true): Int64 {
-        return cjguiInteractionStateFor(node, pressedAllowed, hoveredInteractionNode, pressState,
+        return cjguiInteractionStateFor(node, pressedAllowed, hoverState.node, pressState,
             projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
     }
     /// Resolve one accepted layout snapshot into paint output without calling
@@ -7882,23 +7877,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 cjguiPressLeaseIsContinuousInScene(lease, scene, candidateModalLayerId ?? layerFocus.modalLayerId(),
                     candidateBindingEpoch(node, scene.version)) },
             { node, pressed => interactionStateFor(node, pressedAllowed: pressed) })
-    }
-    private func reconcileInteractionProjection(): Bool {
-        let currentHover = scenes.input.nodeForId(hoveredInteractionNode.nodeId)
-        if (!sameInteractionSlot(currentHover, hoveredInteractionNode) || !currentHover.isEnabled) {
-            hoveredInteractionNode = CjguiComposableUiLayoutNode.missing()
-        }
-        // A repaint may run between a domain replacement and the paired
-        // terminal interaction event.  Keep the press-down snapshot until
-        // that release/cancel is drained: event 46 compares it with the
-        // current native target and records the one-shot activation
-        // suppression when their semantic identity changed.  Clearing it
-        // here would make a later generic activation indistinguishable from
-        // a new action on the replacement node.  Rendering remains safe:
-        // `interactionStateFor` applies PRESSED only when the current node
-        // still has that same activation identity, and a later press simply
-        // replaces this bounded snapshot.
-        return true
     }
 
     /// Stage one already-resolved node into the native transaction. This is
@@ -8006,7 +7984,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let paintBeginCpu = if (observePaintCost) {
             unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
         } else { 0u64 }
-        let _ = reconcileInteractionProjection()
+        // The press-down snapshot remains for its paired release/cancel after
+        // repaint. Press paint still checks the current activation identity.
+        hoverState.reconcileAcceptedScene(scenes.input)
         let candidateVersion = projectionRevisions.candidateVersion()
         let resolutionStarted = MonoTime.now()
         let paintScene = sceneWithResolvedInteractionPaint(scenes.input, version: candidateVersion)
@@ -13473,7 +13453,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         localText.clearPending()
         localText.clearContinuation()
         pointerInput.clearPointerCapture(pointerContext())
-        hoveredInteractionNode = CjguiComposableUiLayoutNode.missing()
+        hoverState.clearNode()
         pressState.retire()
         interactionVersion = 0
         layerFocus.resetAcceptedLayers()

@@ -331,3 +331,32 @@ func acceptedPreviewSelectionCompletionRemainsAvailableForNextScene(): Unit {
         CjguiComposableUiColor(0.4, 0.6, 0.9, 0.5), ranges)
     @Assert(updated.matchesCurrentOwner(retained.getOrThrow(), current, 7), true)
 }
+
+@Test
+func captureReceiptKeepsSourceContextAndAcceptedMirror(): Unit {
+    let (completed, choice, _) = completionFixture(20u64, 5, targetContext: 8, targetMirror: 9)
+    var receipt = CjguiInternalInstalledRangeReceipt()
+    receipt.rendererSessionGeneration = 11u64
+    receipt.windowInstanceToken = 12u64
+    receipt.bindingEpoch = 7u64
+    receipt.contextEpoch = 2u64
+    receipt.acceptedVersion = 3
+    receipt.ownerVersion = 3
+    receipt.mirrorRevision = 9u64
+    receipt.sourceStartByte = 0u64
+    receipt.sourceEndByte = 3u64
+    receipt.installedSceneVersion = 6u64
+    receipt.nodeId = 107u64
+    receipt.resourceId = 1
+    receipt.proxyGeneration = 30u64
+    receipt.selectionRevision = 8u64
+    receipt.actualSelectionStart16 = 1u32
+    receipt.actualSelectionEnd16 = 2u32
+    @Assert(captureContinuityMatchesReceipt(receipt, completed, choice, 1, 2), true)
+    @Assert(captureContinuityMatchesReceipt(receipt, completed, choice, 2, 1), false)
+    receipt.contextEpoch = 8u64
+    @Assert(captureContinuityMatchesReceipt(receipt, completed, choice, 1, 2), false)
+    receipt.contextEpoch = 2u64
+    receipt.mirrorRevision = 3u64
+    @Assert(captureContinuityMatchesReceipt(receipt, completed, choice, 1, 2), false)
+}

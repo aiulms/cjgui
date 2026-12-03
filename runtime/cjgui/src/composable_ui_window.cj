@@ -11925,13 +11925,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             origin.capture.gestureEpoch != prior.capture.gestureEpoch ||
             prior.dispatch.sequence == UInt64.Max || origin.sequence != prior.dispatch.sequence + 1u64 ||
             origin.sequence != pointerInput.dispatchSequence() || layerFocus.modalLayerId() != live.modalLayer ||
-            generation != live.nativeGeneration || coordinate != live.coordinateGeneration ||
-            !cjguiSameSourceChoice(origin.previousChoice, expected) ||
-            !cjguiSameSourceChoice(expected, prior.completed.sourceSelection) ||
-            !cjguiSameSourceChoice(expected, completed.sourceSelection) ||
-            prior.completed.transferId != completed.transferId || anchor != expected.anchorByte ||
-            focus != expected.focusByte ||
-            !live.containsScene(completed.targetSceneVersion) || !live.containsScene(ticket.sceneVersion) ||
+            !captureContinuityHoldsFrozenChoice(live, origin, prior, expected, completed, ticket.sceneVersion,
+                generation, coordinate, anchor, focus) ||
             pointerInput.macTextCaptureMismatch(pointerContext(), live).size != 0 ||
             ticket.nodeId != completed.targetNodeId || ticket.resourceId != completed.targetResourceId ||
             ticket.nodeKind != completed.targetNodeKind || ticket.value != completed.targetBody ||
@@ -11939,12 +11934,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // General capture continuity permits scroll compensation. This fast
         // path does not: all accepted geometry must remain at the frozen origin.
         let node = nativeInputScene.nodeForId(ticket.nodeId)
-        if (!CjguiComposableUiProjectionComparison.sameRect(node.bounds, live.node.bounds) || !CjguiComposableUiProjectionComparison.sameRect(node.clip, live.node.clip) ||
-            (if (let Some(scroll) <- live.scroll) {
-                scroll.binding.viewport.acceptedOffset() != scroll.offset ||
-                scroll.binding.viewport.contentExtent() != scroll.contentExtent ||
-                scroll.binding.viewport.viewportExtent() != scroll.viewportExtent
-             } else { false })) { return None }
+        if (!captureContinuityKeepsFrozenGeometry(node, live)) { return None }
         if (end) {
             if (prior.dispatch.eventKind != CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE ||
                 ticket.sceneVersion != completed.targetSceneVersion) { return None }
@@ -11963,19 +11953,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             live.gestureEpoch, UInt64(ticket.nodeId), ticket.resourceId, live.bindingEpoch)) {
             case Some(value) => value; case None => return None
         }
-        if (actual.rendererSessionGeneration != completed.rendererSessionGeneration ||
-            actual.windowInstanceToken != completed.windowInstanceToken ||
-            actual.bindingEpoch != completed.targetBindingEpoch ||
-            actual.contextEpoch != UInt64(completed.sourceContextEpoch) ||
-            actual.acceptedVersion != expected.version || actual.ownerVersion != expected.version ||
-            actual.mirrorRevision != UInt64(completed.semantic.mirrorRevision) ||
-            actual.sourceStartByte != UInt64(completed.sourceStartByte) ||
-            actual.sourceEndByte != UInt64(completed.sourceEndByte) ||
-            actual.installedSceneVersion != UInt64(completed.targetSceneVersion) ||
-            actual.nodeId != UInt64(completed.targetNodeId) || actual.resourceId != completed.targetResourceId ||
-            actual.proxyGeneration != completed.targetProxyGeneration ||
-            actual.selectionRevision != completed.targetSelectionRevision ||
-            Int64(actual.actualSelectionStart16) != proxyStart16 || Int64(actual.actualSelectionEnd16) != proxyEnd16 ||
+        if (!captureContinuityMatchesReceipt(actual, completed, expected, proxyStart16, proxyEnd16) ||
             !pointerInput.macTextSourceChoiceIsCurrent(pointerContext()) || !this.acceptedSelectionTicketMatches(ticket)) { return None }
         return Some(completed)
     }

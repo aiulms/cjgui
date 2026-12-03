@@ -133,6 +133,34 @@ class CjguiSelectionCompletionPublication {
     private var deliveredWindow: UInt64 = 0u64
     private var deliveredTransfer: UInt64 = 0u64
     private var deliveredProxy: UInt64 = 0u64
+    // Current-choice expiry does not erase the native source lease or make a
+    // bound editor that already installed a selection eligible for bootstrap.
+    private var nativeSourceLease: ?CjguiInstalledSelectionCompletion = None
+    private var hasInstalledSelection = false
+
+    static func targetsOwnedSource(completion: CjguiInstalledSelectionCompletion,
+        surface: CjguiOwnedTextSurface): Bool {
+        return completion.targetNodeId == surface.nodeId && completion.targetResourceId == surface.resourceId &&
+            completion.targetNodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
+            surface.nodeKind == completion.targetNodeKind
+    }
+
+    func rememberNativeSourceLease(completion: CjguiInstalledSelectionCompletion,
+        surface: CjguiOwnedTextSurface): Unit {
+        nativeSourceLease = if (CjguiSelectionCompletionPublication.targetsOwnedSource(completion, surface)) {
+            Some(completion)
+        } else { None }
+    }
+
+    func sourceLeaseFor(current: ?CjguiInstalledSelectionCompletion): ?CjguiInstalledSelectionCompletion {
+        return if (current.isSome()) { current } else { nativeSourceLease }
+    }
+
+    func forgetNativeSourceLease(): Unit { nativeSourceLease = None }
+
+    func recordInstallation(): Unit { hasInstalledSelection = true }
+    func installationSeen(): Bool { return hasInstalledSelection }
+    func resetInstallation(): Unit { hasInstalledSelection = false }
 
     func record(completion: CjguiInstalledSelectionCompletion, selected: CjguiSourceSelectionSnapshot,
         semantic: CjguiTextSelectionTicket, binding: UInt64, windowSession: UInt64): Bool {

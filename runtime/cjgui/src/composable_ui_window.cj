@@ -6339,7 +6339,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // The original body edit and this scene are already committed.
             // The original FOCUS event will publish the author's actual choice.
             selectionCompletionPublication.clear()
-            lastPublishedOwnedSourceSelectionCompletion = None
+            selectionCompletionPublication.forgetNativeSourceLease()
             textSelectionTransfer.invalidateActive()
             residentInstalledSelectionSource = None
             this.clearProjectedFocus()
@@ -9439,7 +9439,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// 交回会话所有权：解绑并清空身份，之后该节点的范围意图重新由 owner 判决。
     public func releaseTextSession(): Unit {
         residentInstalledSelectionSource = None
-        lastPublishedOwnedSourceSelectionCompletion = None
+        selectionCompletionPublication.forgetNativeSourceLease()
         composition.retirePointerPresentationCommit()
         this.retireOwnerSelectionHandoff("text_binding_retired")
         if (!this.prepareTextSessionUnbind()) { return }
@@ -9447,7 +9447,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // owner can reuse the same local mirror and selection revisions.
         initialTextFocus.clear()
         selectionCompletionPublication.clear()
-        ownerSelectionInstallationSeen = false
+        selectionCompletionPublication.resetInstallation()
         selectionPaintState.retire()
         activationPrefixGate.cancel()
         deferredPairRevealNode = -1
@@ -10013,7 +10013,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // The private installation is still only a lease for that actual A.
         // Native independently checks this terminal's frozen body and choice.
         let completion = this.installedSelectionCompletion()
-        let a = match (if (completion.isSome()) { completion } else { lastPublishedOwnedSourceSelectionCompletion }) {
+        let a = match (selectionCompletionPublication.sourceLeaseFor(completion)) {
             case Some(value) => value
             case None => return None
         }
@@ -10705,7 +10705,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         CjguiSharedOperationOwnerWriteAdmission {
         return ownerHandoff.admitOwnerWrite(previous, sessionToken, this.closeStopsNewOwnerWork() || !isWindowOpen,
             textBinding.session, { => this.textOwnerSelectionInstallationPending() },
-            ownerSelectionInstallationSeen || textSelectionTransfer.active().isSome(), { => this.installedSelectionCompletion() })
+            selectionCompletionPublication.installationSeen() || textSelectionTransfer.active().isSome(), { => this.installedSelectionCompletion() })
     }
 
     private func textOwnerSelectionInstallationPending(): Bool {
@@ -10796,7 +10796,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             case None => this.traceOwnerBoundaryDecision("source_selection_unavailable", false); return false
         }
         if (!this.beginOwnerSelectionHandoff(before, 0u64, 0u64)) {
-            if (cjguiOwnerSelectionNeverInstalledBootstrap(ownerHandoff.beginStatus(), ownerSelectionInstallationSeen,
+            if (cjguiOwnerSelectionNeverInstalledBootstrap(ownerHandoff.beginStatus(), selectionCompletionPublication.installationSeen(),
                 textSelectionTransfer.active().isSome())) {
                 this.traceOwnerBoundaryDecision("never_installed_bootstrap", true)
                 return change()[0]
@@ -11692,10 +11692,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private let selectionRestore = CjguiWindowSelectionRestoreState()
     private let selectionCompletionPublication = CjguiSelectionCompletionPublication()
-    // Last actual source lease, independent of the current-selection readback.
-    private var lastPublishedOwnedSourceSelectionCompletion: ?CjguiInstalledSelectionCompletion = None
-    // Classification only: an expired actual installation can never become bootstrap A.
-    private var ownerSelectionInstallationSeen = false
     private let selectionPaintState = CjguiWindowSelectionPaintState()
     private var acceptedCandidateSelection: ?CjguiCandidateSelectionDeclaration = None
     private let initialTextFocus = CjguiWindowInitialTextFocus()
@@ -12059,11 +12055,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             lastNativeFailure = "installed_owner_publication:${lastNativeStatus}"
             return None
         }
-        lastPublishedOwnedSourceSelectionCompletion =
-            if (completed.targetNodeId == textBinding.surface.nodeId &&
-                completed.targetResourceId == textBinding.surface.resourceId &&
-                completed.targetNodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
-                textBinding.surface.nodeKind == completed.targetNodeKind) { Some(completed) } else { None }
+        selectionCompletionPublication.rememberNativeSourceLease(completed, textBinding.surface)
         // Diagnostic arming consumes only this actual common completion. It
         // never requests a choice or supplies authority to the input path.
         if (preparationCorrelation.shouldArmSelection() && pointerInput.activeTextCapture().isSome() &&
@@ -12076,11 +12068,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     "scene=${completed.targetSceneVersion} binding=${completed.targetBindingEpoch}")
         }
         this.recordInstalledScrollOriginSource(session, completed.targetNodeId)
-        ownerSelectionInstallationSeen = true
-        if (completed.targetNodeId == textBinding.surface.nodeId &&
-            completed.targetResourceId == textBinding.surface.resourceId &&
-            completed.targetNodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
-            textBinding.surface.nodeKind == completed.targetNodeKind && session.needsNativeSelectionRestore()) {
+        selectionCompletionPublication.recordInstallation()
+        if (CjguiSelectionCompletionPublication.targetsOwnedSource(completed, textBinding.surface) &&
+            session.needsNativeSelectionRestore()) {
             let mirror = session.mirrorSnapshot()
             if (mirror.prepared && mirror.contentVersion == selected.version && mirror.sourceVersion == selected.version &&
                 mirror.contextEpoch == completed.sourceContextEpoch && mirror.text == completed.targetBody &&

@@ -868,6 +868,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var motionTickHandler: ?(Float64) -> Unit = None
     private var dispatchingMotionTick: Bool = false
     private let interactionPaint = CjguiWindowInteractionPaint()
+    // B4: 窗口动效与位移请求协调（透明度/效果组/位移动画、positionMotion 校验与
+    // 提交顺序）。协调器无状态、不持闭包；窗口只保留移动的效果转发与真正的提交。
+    private let motionCoordinator = CjguiWindowMotionCoordinator()
     private var drainingInputEvents: Bool = false
     private var deferredSafeClose: Bool = false
     private var hostDeferredCloseDecisionEnabled = false
@@ -1750,6 +1753,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     // ===================== P2 动效公共入口 =====================
 
+    /// pending 候选场景的 paint 画面；协调器只用它做位移几何校验。
+    private func pendingMotionPaintScene(): ?CjguiComposableUiScene {
+        return match (presentSettlement.pending()) {
+            case Some(p) => Some(p.paintScene)
+            case None => None
+        }
+    }
+
     /// 对 accepted 节点设置 paint 透明度目标。只改变节点 paint 的 alpha：
     /// 不触发布局、文本测量、图片解码或控制器重建。首次绑定从当前呈现值
     /// 1.0 起步；再次调用是改目标，从中途的当前视觉值继续（补间重新起步、
@@ -1764,33 +1775,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func animateNodeOpacity(identityKey: String, targetOpacity: Float64,
         spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime,
         acceptedToken!: ?CjguiComposableUiAnimationBinding = None): Bool {
-        if (!isWindowOpen || identityKey.size == 0) {
-            return false
-        }
-        if (let Some(binding) <- acceptedBindingForAnimationIdentity(identityKey)) {
-            if (let Some(expected) <- acceptedToken) {
-                if (!expected.matches(binding)) {
-                    return false
-                }
-            }
-            let started = animationDriver.animateOpacity(identityKey, binding.nodeId, targetOpacity, spec: spec,
-                nowMs: animationNowMs(atTime), resourceId: binding.resourceId, nodeKind: binding.nodeKind,
-                actionName: binding.actionName, operationActionName: binding.operationActionName,
-                operationResourceId: binding.operationResourceId, fieldId: binding.fieldId, token: acceptedToken,
-                acceptedBindingEpoch: binding.acceptedBindingEpoch)
-            if (!started) {
-                return false
-            }
-            // 零时长补间 / 减少动态效果：通道创建即完成（inactive），普通模式的
-            // 下一帧不会再报 changed，所以必须在这里立即提交终值。提交失败时脏
-            // 标记保留，后续任一帧靠 hasPendingPresentation 可靠重试。
-            if (animationDriver.hasPendingPresentation() &&
-                (animationDriver.reduceMotion() || !animationDriver.isActiveFor(identityKey))) {
-                let _ = presentAnimationValueOrKeepPending()
-            }
-            return true
-        }
-        return false
+        let outcome = motionCoordinator.animateNodeOpacity(isWindowOpen, identityKey, targetOpacity, spec,
+            animationNowMs(atTime), acceptedToken, interactionPaint, animationDriver)
+        if (outcome.needsPresent) { let _ = presentAnimationValueOrKeepPending() }
+        return outcome.applied
     }
 
     /// 以窗口已接受的节点引用（手工 node id 或 scoped 身份）绑定同一动效。
@@ -1816,29 +1804,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func animateEffectGroupOpacity(identityKey: String, targetOpacity: Float64,
         spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime,
         acceptedToken!: ?CjguiComposableUiAnimationBinding = None): Bool {
-        if (!isWindowOpen || identityKey.size == 0) { return false }
-        if (let Some(binding) <- interactionPaint.acceptedEffectBinding(identityKey)) {
-            if (let Some(expected) <- acceptedToken) {
-                if (!expected.matches(binding)) { return false }
-            }
-            let acceptedNode = nativeInputScene.nodeForId(binding.nodeId)
-            if (acceptedNode.nodeId != binding.nodeId) { return false }
-            let baseOpacity = match (acceptedNode.declaredStyle.effectGroup) {
-                case Some(group) => group.opacity
-                case None => return false
-            }
-            let started = animationDriver.animateEffectGroupOpacity(identityKey, binding.nodeId, baseOpacity,
-                targetOpacity, spec: spec, nowMs: animationNowMs(atTime), resourceId: binding.resourceId,
-                nodeKind: binding.nodeKind, actionName: binding.actionName,
-                operationActionName: binding.operationActionName, operationResourceId: binding.operationResourceId,
-                fieldId: binding.fieldId, token: acceptedToken, acceptedBindingEpoch: binding.acceptedBindingEpoch)
-            if (!started) { return false }
-            if (animationDriver.reduceMotion() || !animationDriver.isEffectGroupActiveFor(identityKey)) {
-                let _ = presentAnimationValueOrKeepPending()
-            }
-            return true
-        }
-        return false
+        let outcome = motionCoordinator.animateEffectGroupOpacity(isWindowOpen, identityKey, targetOpacity, spec,
+            animationNowMs(atTime), acceptedToken, nativeInputScene, interactionPaint, animationDriver)
+        if (outcome.needsPresent) { let _ = presentAnimationValueOrKeepPending() }
+        return outcome.applied
     }
 
     /// Animate an accepted node's local post-layout translation in logical
@@ -1848,25 +1817,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func animateNodeTranslation(identityKey: String, targetX: Float64, targetY: Float64,
         spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime,
         acceptedToken!: ?CjguiComposableUiAnimationBinding = None): Bool {
-        if (!isWindowOpen || identityKey.size == 0) { return false }
-        if (let Some(binding) <- acceptedBindingForAnimationIdentity(identityKey)) {
-            if (let Some(expected) <- acceptedToken) {
-                if (!expected.matches(binding)) { return false }
-            }
-            let node = nativeInputScene.nodeForId(binding.nodeId)
-            if (node.nodeId != binding.nodeId || node.identityKey != identityKey) { return false }
-            if (!positionTargetGeometryAllowed(identityKey, targetX, targetY)) { return false }
-            let started = animationDriver.animatePosition(identityKey, binding,
-                CjguiComposableUiPositionValue(node.style.translateX, node.style.translateY),
-                CjguiComposableUiPositionValue(targetX, targetY), spec, animationNowMs(atTime))
-            if (!started) { return false }
-            interactionPaint.notePositionMotionRequest(identityKey, "set")
-            if (animationDriver.reduceMotion() || !animationDriver.isPositionActiveFor(identityKey)) {
-                let _ = presentAnimationValueOrKeepPending()
-            }
-            return true
-        }
-        return false
+        let outcome = motionCoordinator.animateNodeTranslation(isWindowOpen, identityKey, targetX, targetY, spec,
+            animationNowMs(atTime), acceptedToken, nativeInputScene, pendingMotionPaintScene(),
+            interactionPaint, animationDriver)
+        if (outcome.needsPresent) { let _ = presentAnimationValueOrKeepPending() }
+        return outcome.applied
     }
 
     /// Animate several accepted nodes in one frame. Validation builds the
@@ -1875,68 +1830,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func animateNodeTranslations(requests: Array<CjguiComposableUiTranslationRequest>,
         spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(),
         atTime!: MonoTime): Int64 {
-        if (!isWindowOpen || requests.size == 0) { return 0 }
-        let replacements = HashMap<String, CjguiComposableUiPositionValue>()
-        for (request in requests) {
-            if (request.identityKey.size == 0 || !cjguiAnimationIsFiniteScalar(request.x) ||
-                !cjguiAnimationIsFiniteScalar(request.y) || request.x < -1024.0 || request.x > 1024.0 ||
-                request.y < -1024.0 || request.y > 1024.0) { return 0 }
-            if (replacements.get(request.identityKey).isSome()) { return 0 }
-            if (let Some(binding) <- acceptedBindingForAnimationIdentity(request.identityKey)) {
-                let node = nativeInputScene.nodeForId(binding.nodeId)
-                if (node.nodeId != binding.nodeId || node.identityKey != request.identityKey) { return 0 }
-            } else {
-                return 0
-            }
-            replacements.add(request.identityKey, CjguiComposableUiPositionValue(request.x, request.y))
-        }
-        if (!positionTargetsGeometryAllowed(replacements)) { return 0 }
-        var applied: Int64 = 0
-        var active = false
-        for (request in requests) {
-            if (let Some(binding) <- acceptedBindingForAnimationIdentity(request.identityKey)) {
-                let node = nativeInputScene.nodeForId(binding.nodeId)
-                let started = animationDriver.animatePosition(request.identityKey, binding,
-                    CjguiComposableUiPositionValue(node.style.translateX, node.style.translateY),
-                    CjguiComposableUiPositionValue(request.x, request.y), spec, animationNowMs(atTime))
-                if (started) {
-                    applied += 1
-                    interactionPaint.notePositionMotionRequest(request.identityKey, "set")
-                    if (animationDriver.isPositionActiveFor(request.identityKey)) { active = true }
-                }
-            }
-        }
-        if (applied > 0 && (animationDriver.reduceMotion() || !active)) {
-            let _ = presentAnimationValueOrKeepPending()
-        }
-        return applied
-    }
-
-    private func positionTargetsGeometryAllowed(
-        replacements: HashMap<String, CjguiComposableUiPositionValue>, clearing!: ?HashSet<String> = None): Bool {
-        if (!interactionPaint.positionTargetsGeometryAllowedInScene(nativeInputScene, animationDriver,
-            replacements, clearing: clearing)) { return false }
-        if (let Some(pending) <- presentSettlement.pending()) {
-            if (!interactionPaint.positionTargetsGeometryAllowedInScene(pending.paintScene, animationDriver,
-                replacements, originRebased: true, clearing: clearing)) { return false }
-        }
-        return true
-    }
-
-    private func positionTargetGeometryAllowed(identityKey: String, targetX: Float64, targetY: Float64,
-        removing!: Bool = false): Bool {
-        if (!cjguiAnimationIsFiniteScalar(targetX) || !cjguiAnimationIsFiniteScalar(targetY) ||
-            targetX < -1024.0 || targetX > 1024.0 || targetY < -1024.0 || targetY > 1024.0) { return false }
-        let replacement: ?CjguiComposableUiPositionValue = if (removing) { None } else {
-            Some(CjguiComposableUiPositionValue(targetX, targetY))
-        }
-        if (!interactionPaint.positionTargetGeometryAllowedInScene(nativeInputScene, animationDriver,
-            identityKey, replacement, removing)) { return false }
-        if (let Some(pending) <- presentSettlement.pending()) {
-            if (!interactionPaint.positionTargetGeometryAllowedInScene(pending.paintScene, animationDriver,
-                identityKey, replacement, removing, originRebased: true)) { return false }
-        }
-        return true
+        let outcome = motionCoordinator.animateNodeTranslations(isWindowOpen, requests, spec,
+            animationNowMs(atTime), nativeInputScene, pendingMotionPaintScene(), interactionPaint,
+            animationDriver)
+        if (outcome.needsPresent) { let _ = presentAnimationValueOrKeepPending() }
+        return outcome.count
     }
 
     public func animateNodeTranslation(reference: CjguiComposableUiNodeReference, targetX: Float64,
@@ -1953,28 +1851,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Stop at the last accepted location. Clearing instead restores the
     /// accepted declaration's translation on the next picture.
     public func stopNodeTranslationAnimation(identityKey: String, atTime!: MonoTime): Bool {
-        if (presentSettlement.hasPending() && interactionPaint.rebaseFor(identityKey).isSome()) { return false }
-        let accepted = match (animationDriver.positionAcceptedFor(identityKey)) {
-            case Some(value) => value
-            case None => return false
-        }
-        if (!positionTargetGeometryAllowed(identityKey, accepted.x, accepted.y)) { return false }
-        if (!isWindowOpen || !animationDriver.stopPositionAtAccepted(identityKey, animationNowMs(atTime))) {
-            return false
-        }
-        interactionPaint.notePositionMotionRequest(identityKey, "stop")
-        let _ = presentAnimationValueOrKeepPending()
-        return true
+        let outcome = motionCoordinator.stopNodeTranslation(isWindowOpen, identityKey,
+            animationNowMs(atTime), nativeInputScene, pendingMotionPaintScene(),
+            presentSettlement.hasPending(), interactionPaint, animationDriver)
+        if (outcome.needsPresent) { let _ = presentAnimationValueOrKeepPending() }
+        return outcome.applied
     }
 
     public func cancelNodeTranslationAnimation(identityKey: String): Bool {
-        if (!isWindowOpen || animationDriver.positionTargetFor(identityKey).isNone()) { return false }
-        if (presentSettlement.hasPending() && interactionPaint.rebaseFor(identityKey).isSome()) { return false }
-        if (!positionTargetGeometryAllowed(identityKey, 0.0, 0.0, removing: true)) { return false }
-        if (!animationDriver.cancelPosition(identityKey)) { return false }
-        interactionPaint.notePositionMotionRequest(identityKey, "clear")
-        let _ = presentAnimationValueOrKeepPending()
-        return true
+        let outcome = motionCoordinator.cancelNodeTranslation(isWindowOpen, identityKey, nativeInputScene,
+            pendingMotionPaintScene(), presentSettlement.hasPending(), interactionPaint, animationDriver)
+        if (outcome.needsPresent) { let _ = presentAnimationValueOrKeepPending() }
+        return outcome.applied
     }
 
     /// Restore declared opacity and translation for a set of accepted nodes.
@@ -1982,51 +1870,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Unbound identities are ignored. Geometry and pending origin rebases
     /// are checked before any channel is changed. Experimental.
     public func cancelNodeMotion(identities: Array<String>): Int64 {
-        if (!isWindowOpen || identities.size == 0) { return 0 }
-        let unique = HashSet<String>(identities)
-        let positions = HashSet<String>()
-        for (key in unique) {
-            if (animationDriver.positionTargetFor(key).isNone()) { continue }
-            if (presentSettlement.hasPending() && interactionPaint.rebaseFor(key).isSome()) { return 0 }
-            positions.add(key)
-        }
-        if (positions.size > 0 &&
-            !positionTargetsGeometryAllowed(HashMap<String, CjguiComposableUiPositionValue>(), clearing: Some(positions))) {
-            return 0
-        }
-        var cleared: Int64 = 0
-        for (key in unique) {
-            let opacity = animationDriver.cancel(key)
-            let translation = animationDriver.cancelPosition(key)
-            if (translation) { interactionPaint.notePositionMotionRequest(key, "clear") }
-            if (opacity || translation) { cleared += 1 }
-        }
-        if (cleared > 0) { let _ = presentAnimationValueOrKeepPending() }
-        return cleared
+        let outcome = motionCoordinator.cancelNodeMotion(isWindowOpen, identities, nativeInputScene,
+            pendingMotionPaintScene(), presentSettlement.hasPending(), interactionPaint, animationDriver)
+        if (outcome.needsPresent) { let _ = presentAnimationValueOrKeepPending() }
+        return outcome.count
     }
 
     public func animatedNodeTranslation(identityKey: String): ?CjguiComposableUiPositionStatus {
-        if (let Some(binding) <- acceptedBindingForAnimationIdentity(identityKey)) {
-            if (let Some(target) <- animationDriver.positionTargetFor(identityKey)) {
-                if (let Some(presented) <- animationDriver.positionAcceptedFor(identityKey)) {
-                    return Some(CjguiComposableUiPositionStatus(target, presented, binding, windowSessionIdentity,
-                        nativeInputScene.version, submittedFrameIndex,
-                        animationDriver.isPositionActiveFor(identityKey),
-                        originTicket: positionOriginTicketFor(identityKey, binding)))
-                }
-            }
-        }
-        return None
-    }
-
-    private func positionOriginTicketFor(identityKey: String,
-        binding: CjguiComposableUiAnimationBinding): ?CjguiComposableUiPositionOriginTicket {
-        if (let Some(state) <- animationDriver.positionOriginStateFor(identityKey, binding)) {
-            return Some(CjguiComposableUiPositionOriginTicket(identityKey, binding, windowSessionIdentity,
-                nativeInputScene.version, Int64(lastViewportResizeVersion), state.channelGeneration,
-                state.originRevision, interactionPaint.requestRevision(identityKey)))
-        }
-        return None
+        return motionCoordinator.animatedNodeTranslation(identityKey, windowSessionIdentity, nativeInputScene,
+            submittedFrameIndex, lastViewportResizeVersion, interactionPaint, animationDriver)
     }
 
     /// Attach a coordinate compensation to the full candidate being built.
@@ -2057,47 +1909,27 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     public func positionMotionSet(nodeId: Int64, casToken: String, x: Float64, y: Float64,
         motionReference: String): CjguiSharedOperationPositionMotionDecision {
-        let current = positionMotionRead(nodeId)
-        let fact = match (current) {
-            case Some(value) => value
-            case None => return CjguiSharedOperationPositionMotionDecision(false,
-                if (isWindowOpen) { "target_unavailable" } else { "window_closed" }, None)
+        let outcome = motionCoordinator.positionMotionSet(nodeId, casToken, x, y, motionReference, isWindowOpen,
+            animationNowMs(MonoTime.now()), windowSessionIdentity, nativeInputScene, pendingMotionPaintScene(),
+            submittedFrameIndex, interactionPaint, animationDriver)
+        if (outcome.needsPresent) {
+            let _ = presentAnimationValueOrKeepPending()
+            // 提交会推进 accepted 场景/帧序号，成功事实必须在提交之后重新读取。
+            return CjguiSharedOperationPositionMotionDecision(true, "none", positionMotionRead(nodeId))
         }
-        if (casToken != fact.casToken) {
-            return CjguiSharedOperationPositionMotionDecision(false, "version_conflict", current)
-        }
-        let spec = match (CjguiGeneratedMotionRegistry.specFor(motionReference)) {
-            case Some(value) => value
-            case None => return CjguiSharedOperationPositionMotionDecision(false, "unknown_motion_reference", current)
-        }
-        if (!cjguiAnimationIsFiniteScalar(x) || !cjguiAnimationIsFiniteScalar(y) ||
-            x < -1024.0 || x > 1024.0 || y < -1024.0 || y > 1024.0) {
-            return CjguiSharedOperationPositionMotionDecision(false, "invalid_target_geometry", current)
-        }
-        let acceptedToken = acceptedAnimationBindingToken(nativeInputScene.nodeForId(nodeId).identityKey)
-        if (!animateNodeTranslation(nativeInputScene.nodeForId(nodeId).identityKey, x, y,
-            spec: spec, atTime: MonoTime.now(), acceptedToken: acceptedToken)) {
-            return CjguiSharedOperationPositionMotionDecision(false, "invalid_target_geometry", current)
-        }
-        return CjguiSharedOperationPositionMotionDecision(true, "none", positionMotionRead(nodeId))
+        return outcome.decision
     }
 
     public func positionMotionClear(nodeId: Int64, casToken: String): CjguiSharedOperationPositionMotionDecision {
-        let current = positionMotionRead(nodeId)
-        let fact = match (current) {
-            case Some(value) => value
-            case None => return CjguiSharedOperationPositionMotionDecision(false,
-                if (isWindowOpen) { "target_unavailable" } else { "window_closed" }, None)
+        let outcome = motionCoordinator.positionMotionClear(nodeId, casToken, isWindowOpen,
+            presentSettlement.hasPending(), windowSessionIdentity, nativeInputScene, pendingMotionPaintScene(),
+            submittedFrameIndex, interactionPaint, animationDriver)
+        if (outcome.needsPresent) {
+            let _ = presentAnimationValueOrKeepPending()
+            // 提交会推进 accepted 场景/帧序号，成功事实必须在提交之后重新读取。
+            return CjguiSharedOperationPositionMotionDecision(true, "none", positionMotionRead(nodeId))
         }
-        if (casToken != fact.casToken) {
-            return CjguiSharedOperationPositionMotionDecision(false, "version_conflict", current)
-        }
-        if (!cancelNodeTranslationAnimation(nativeInputScene.nodeForId(nodeId).identityKey)) {
-            let key = nativeInputScene.nodeForId(nodeId).identityKey
-            return CjguiSharedOperationPositionMotionDecision(false,
-                if (animationDriver.positionTargetFor(key).isSome()) { "invalid_target_geometry" } else { "motion_absent" }, current)
-        }
-        return CjguiSharedOperationPositionMotionDecision(true, "none", positionMotionRead(nodeId))
+        return outcome.decision
     }
 
     func testRejectNextPositionPresentation(): Unit {

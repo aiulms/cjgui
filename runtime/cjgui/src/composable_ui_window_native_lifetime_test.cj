@@ -121,6 +121,7 @@ private class ManagedRetirementProbe <: CjguiComposableUiController & CjguiCompo
     var sawLiveBindingInDispose = false
     var restarted = false
     var closeAcceptedDuringDisposal = false
+    var fileCompletionObserved = false
 
     public func uiSceneVersion(): Int64 { return 1 }
     public func buildUi(): CjguiComposableUiNode {
@@ -191,14 +192,13 @@ func managedWindowRetirementNotifiesBeforeUnbindingWithoutNativeWindow(): Unit {
     // Failing the managed gate would reach a different named refusal for
     // this unusable basename before any native file dialog is attempted.
     let tooLong = String.fromUtf8(Array<Byte>(256, repeat: 97u8))
-    var unexpectedlyCompleted = false
-    let file = host.beginSaveFileChoice(tooLong, { _ => unexpectedlyCompleted = true })
+    let file = host.beginSaveFileChoice(tooLong, { _ => probe.fileCompletionObserved = true })
     let fileReason = match (file) {
         case Failed(reason) => reason
         case _ => "unexpected_admission"
     }
     @Assert(fileReason, "window_not_ready")
-    @Assert(unexpectedlyCompleted, false)
+    @Assert(probe.fileCompletionObserved, false)
     @Assert(source.writeCalls, 0)
     @Assert(host.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
     @Assert(host.testRetireCommittedWindowWithoutNativeWindow(), false)

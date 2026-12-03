@@ -133,9 +133,7 @@ class CjguiWindowPassMetrics {
         focusedNodeId: Int64, focusedResourceId: Int64, focusedNodeKind: Int64,
         focusedSelectionStart: Int64, focusedSelectionEnd: Int64,
         submittedSceneVersion: Int64, sessionIdentity: String, acceptedSceneVersion: Int64,
-        submittedFrameIndex: Int64, observedMetalCompletionFrameIndex: Int64,
-        observedMetalFailureFrameIndex: Int64, observedMetalGpuDurationMicros: Int64,
-        overlayDrawnSceneVersion: Int64, pendingRefreshReason: String,
+        submittedFrameIndex: Int64, observation: CjguiWindowDisplayObservation, pendingRefreshReason: String,
         lastNativeFailure: String): CjguiSharedOperationWindowProjection {
         let focused = renderedScene.nodeForId(focusedNodeId)
         let hasLiveFocusedIdentity = focused.nodeId == focusedNodeId && focused.resourceId == focusedResourceId &&
@@ -163,10 +161,10 @@ class CjguiWindowPassMetrics {
             acceptedSceneVersion: acceptedSceneVersion,
             submittedSceneVersion: submittedSceneVersion,
             submittedFrameIndex: submittedFrameIndex,
-            observedMetalCompletionFrameIndex: observedMetalCompletionFrameIndex,
-            observedMetalFailureFrameIndex: observedMetalFailureFrameIndex,
-            observedMetalGpuDurationMicros: observedMetalGpuDurationMicros,
-            overlayDrawnSceneVersion: overlayDrawnSceneVersion,
+            observedMetalCompletionFrameIndex: observation.metalCompletionFrameIndex,
+            observedMetalFailureFrameIndex: observation.metalFailureFrameIndex,
+            observedMetalGpuDurationMicros: observation.metalGpuDurationMicros,
+            overlayDrawnSceneVersion: observation.overlayDrawnSceneVersion,
             pendingRefreshReason: pendingRefreshReason,
             lastNativeFailure: lastNativeFailure,
             buildPassCount: buildPassCount,

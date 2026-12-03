@@ -384,12 +384,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// reason (`layoutError`) is unchanged.
     private var lastCandidateLayoutDiagnosticValue: String = ""
     private var submittedFrameIndex: Int64
-    private var observedMetalCompletionFrameIndex: Int64
-    private var observedMetalFailureFrameIndex: Int64
-    private var observedMetalGpuDurationMicros: Int64
-    private var overlayDrawnSceneVersion: Int64
-    // B7：效果提交与窗口几何的观察标量归 CjguiWindowEffectObservationState；
-    // 上面这些是窗口自身的提交/完成事实，仍留在窗口。
     private let displayEffects = CjguiWindowEffectObservationState()
     private let diagnostics = CjguiWindowDiagnostics()
     // Test-only: the FIRST reason this window stopped being open, so a bounded
@@ -753,10 +747,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.submittedSceneVersion = -1
         this.lastRefusedEffectPathValue = ""
         this.submittedFrameIndex = -1
-        this.observedMetalCompletionFrameIndex = -1
-        this.observedMetalFailureFrameIndex = -1
-        this.observedMetalGpuDurationMicros = -1
-        this.overlayDrawnSceneVersion = -1
         this.displayEffects.reset()
         testCloseReason = ""
         testCloseEventKind = -1
@@ -913,10 +903,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         submittedSceneVersion = -1
         lastRefusedEffectPathValue = ""
         submittedFrameIndex = -1
-        observedMetalCompletionFrameIndex = -1
-        observedMetalFailureFrameIndex = -1
-        observedMetalGpuDurationMicros = -1
-        overlayDrawnSceneVersion = -1
         displayEffects.reset()
         diagnostics.resetForOpen()
         testCloseReason = ""
@@ -2774,7 +2760,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         } else if (outcome.wroteOwner) {
                             requiresProjection = true
                             // 写入改变文字——旧位置分支失效，下次意图从新选择重解析。
-                            this.plainCaretAffinity = CJGUI_TEXT_AFFINITY_AUTO
+                            textPositions.invalidatePlainAffinity()
                         }
                         if (outcome.handled) {
                             didApply = true
@@ -3861,9 +3847,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (isWindowOpen && renderedScene.version > 0 && !scalarOnly) {
             observeDisplayProgress(153u32)
         }
+        let display = displayEffects.observation()
         let facts = CjguiWindowDiagnosticSceneFacts(sessionToken, isWindowOpen, renderedScene, windowSessionIdentity,
-            submittedSceneVersion, submittedFrameIndex, observedMetalCompletionFrameIndex, observedMetalFailureFrameIndex,
-            observedMetalGpuDurationMicros, passMetrics.buildPasses(), passMetrics.layoutPasses(),
+            submittedSceneVersion, submittedFrameIndex, display.metalCompletionFrameIndex, display.metalFailureFrameIndex,
+            display.metalGpuDurationMicros, passMetrics.buildPasses(), passMetrics.layoutPasses(),
             passMetrics.nativeSubmissions(), displayEffects.lastGeometry)
         return diagnostics.snapshot(facts, startIndex, maximumNodes, expectedSessionIdentity, expectedAcceptedSceneVersion,
             scalarOnly, includeNonVisible, { node => interactionStateFor(node) })
@@ -5199,9 +5186,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // 报出的计数不可能与产生它的通过不一致。
         return passMetrics.buildWindowProjection(renderedRoot, renderedScene, focusedNodeId, focusedResourceId,
             focusedNodeKind, focusedSelectionStart, focusedSelectionEnd, submittedSceneVersion,
-            windowSessionIdentity, acceptedSceneVersion, submittedFrameIndex,
-            observedMetalCompletionFrameIndex, observedMetalFailureFrameIndex, observedMetalGpuDurationMicros,
-            overlayDrawnSceneVersion, pendingRefreshReason, lastNativeFailure)
+            windowSessionIdentity, acceptedSceneVersion, submittedFrameIndex, displayEffects.observation(),
+            pendingRefreshReason, lastNativeFailure)
     }
 
     /// Compact observation path: it observes only already-published native
@@ -5215,8 +5201,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         observeDisplayProgress(155u32)
         return cjguiActiveWindowProgress(renderedScene, sessionToken, windowSessionIdentity, acceptedSceneVersion,
-            submittedSceneVersion, submittedFrameIndex, observedMetalCompletionFrameIndex,
-            observedMetalFailureFrameIndex, observedMetalGpuDurationMicros, overlayDrawnSceneVersion,
+            submittedSceneVersion, submittedFrameIndex, displayEffects.observation(),
             pendingRefreshReason, lastNativeFailure, interactionVersion, focusedNodeId, focusedResourceId,
             focusedNodeKind, focusedSelectionStart, focusedSelectionEnd, layerFocus.topNonInlineLayer(),
             windowBackground.acceptedToken(), displayEffects, diagnostics)
@@ -5230,16 +5215,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (progress.submittedFrameIndex > 0u64) {
             submittedFrameIndex = Int64(progress.submittedFrameIndex)
-        }
-        if (progress.observedMetalCompletionFrameIndex > 0u64) {
-            observedMetalCompletionFrameIndex = Int64(progress.observedMetalCompletionFrameIndex)
-        }
-        if (progress.observedMetalFailureFrameIndex > 0u64) {
-            observedMetalFailureFrameIndex = Int64(progress.observedMetalFailureFrameIndex)
-        }
-        observedMetalGpuDurationMicros = progress.observedMetalGpuDurationMicros
-        if (progress.overlayDrawnProjectionVersion > 0u64) {
-            overlayDrawnSceneVersion = Int64(progress.overlayDrawnProjectionVersion)
         }
         displayEffects.applyDisplayProgress(progress)
     }
@@ -8449,7 +8424,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         passMetrics.incrementNativeSubmissionCount()
         if (frame.readbackCompleted != 0u8) {
-            observedMetalCompletionFrameIndex = Int64(frame.frameIndex)
+            displayEffects.recordReadback(Int64(frame.frameIndex))
         }
         lastNativeFailure = if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
             nativeStatusReason(lastNativeStatus)
@@ -10511,7 +10486,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return plan.result
     }
 
-    private var plainPreferredX: Float64 = -1.0
     private let ownerHandoff = CjguiWindowOwnerHandoff()
     private let installedSource = CjguiWindowInstalledSource()
     private let localText = CjguiWindowLocalTextState()
@@ -10765,12 +10739,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // A new click/edit/binding retires the old concrete stop even when the
         // new byte happens to equal the old byte. Own navigation publications
         // explicitly carry the new revision below.
-        if (cjguiPlainPositionBranchRetired(plainPositionRevision, plainPositionBinding,
-            textSessionBindingEpoch, semantic)) {
-            this.invalidatePlainPositionBranch()
-            plainPreferredX = -1.0
-            let _ = committedTextPositions.remove(ownedTextSessionNodeId)
-        }
+        textPositions.retirePlainBranchIfChanged(semantic, textSessionBindingEpoch, ownedTextSessionNodeId)
         let binding = textSessionBindingEpoch
         let current = nativeInputScene.nodeForId(ownedTextSessionNodeId)
         if (current.nodeId != ownedTextSessionNodeId || current.value != text) {
@@ -10789,8 +10758,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             case None => return CjguiPlainIntentDisposition.Refused("focus_not_utf8_boundary")
         }
         var targetByte = byte
-        var targetAffinity = plainCaretAffinity
-        var preferred = plainPreferredX
+        let (affinity, preferredX) = textPositions.plainNavigationInputs()
+        var targetAffinity = affinity
+        var preferred = preferredX
         let collapse = cjguiPlainPlanCollapse(text, lo, hi, shift, forward)
         if (collapse.applies && !collapse.valid) {
             return CjguiPlainIntentDisposition.Refused("collapse_not_utf8_boundary")
@@ -10803,7 +10773,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             targetAffinity = point.affinity
         } else if (horizontal) {
             match (this.visualHorizontalNeighborOnAcceptedLayout(ownedTextSessionNodeId, byte, !forward,
-                expectedText: text, caretAffinity: plainCaretAffinity)) {
+                expectedText: text, caretAffinity: affinity)) {
                 case Ready(b, a) => targetByte = b; targetAffinity = a
                 case AtBoundary => return CjguiPlainIntentDisposition.AtBoundary
                 case NeedPrepare(r) => return CjguiPlainIntentDisposition.NeedPrepare(r)
@@ -10811,7 +10781,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
         } else {
             match (this.verticalMoveOnAcceptedLayout(ownedTextSessionNodeId, byte, forward,
-                preferredX: preferred, expectedText: text, caretAffinity: plainCaretAffinity)) {
+                preferredX: preferred, expectedText: text, caretAffinity: affinity)) {
                 case Ready(b, p, a) => targetByte = b; preferred = p; targetAffinity = a
                 case AtLineBoundary => return CjguiPlainIntentDisposition.AtBoundary
                 case NeedPrepare(r) => return CjguiPlainIntentDisposition.NeedPrepare(r)
@@ -10824,10 +10794,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let acceptedAffinity = targetAffinity
         let submission = this.submitAcceptedSelection(ticket, range.anchor, range.target16,
             range.start, range.end, { =>
-            plainPreferredX = if (horizontal) { -1.0 } else { acceptedPreferred }
-            plainCaretAffinity = acceptedAffinity
-            plainPositionRevision = session.selectionRevisionValue()
-            plainPositionBinding = textSessionBindingEpoch
+            textPositions.adoptPlainNavigation(session, if (horizontal) { -1.0 } else { acceptedPreferred },
+                acceptedAffinity)
+            textPositions.stampPlainBinding(textSessionBindingEpoch)
             textSessionCounters.recordZeroWriteDecision()
             composition.noteReason("plain_intent")
         })
@@ -10859,36 +10828,26 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// 重置垂直意图的首选列位（水平意图/点击/编辑后由产品或窗口调用）。
     public func resetPlainVerticalPreferredX(): Unit {
-        this.plainPreferredX = -1.0
+        textPositions.resetPreferredX()
     }
 
     /// Astra：点击/外部选区安装/换绑等使旧位置分支明确失效——下次普通意图从
     /// 当前选择经停靠点解析器重解析（产品在 INPUT 点击与模式切换处调用）。
     public func invalidatePlainPositionBranch(): Unit {
-        this.plainCaretAffinity = CJGUI_TEXT_AFFINITY_AUTO
+        textPositions.invalidatePlainAffinity()
     }
 
-    private var positionQueryCandidate: ?CjguiAcceptedTextPosition = None
-    private var positionQuerySemantic: ?CjguiTextSelectionTicket = None
-    private var positionQueryBinding: UInt64 = 0
+    private let textPositions = CjguiWindowTextPositions()
 
     private func recordPositionCandidate(position: CjguiAcceptedTextPosition): Unit {
-        positionQueryCandidate = Some(position)
-        positionQueryBinding = textSessionBindingEpoch
-        positionQuerySemantic = match (ownedTextSession) {
-            case Some(session) => Some(session.freezeSelectionTicket())
-            case None => None
-        }
+        textPositions.beginCandidate(position, textSessionBindingEpoch)
+        textPositions.finishCandidate(ownedTextSession)
     }
 
     private func positionCandidateForSelection(ticket: CjguiAcceptedSelectionTicket,
         proxyFocus16: Int64): ?CjguiAcceptedTextPosition {
-        return cjguiPositionCandidateForSelection(positionQueryCandidate, positionQuerySemantic,
-            ownedTextSession, positionQueryBinding, ticket, proxyFocus16)
+        return textPositions.candidateForSelection(ownedTextSession, ticket, proxyFocus16)
     }
-    private var committedTextPositions = HashMap<Int64, CjguiAcceptedTextPosition>()
-    private var plainPositionRevision: Int64 = -1
-    private var plainPositionBinding: UInt64 = 0
     private var residentInstalledSelectionSource: ?CjguiResidentInstalledSelectionSource = None
     private var selectionInputIdSequence: UInt64 = 0u64
     private var dispatchAdmittedTextCommandSerial: UInt64 = 0u64
@@ -11404,14 +11363,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func acceptedPosition(nodeId: Int64, byte: Int64, affinity: UInt32): CjguiAcceptedTextPosition {
-        var lease = 0u64
-        var stop = 0u64
-        if (let Some(old) <- committedTextPositions.get(nodeId)) {
-            if (old.displayByte == byte && old.affinity == affinity && affinity != CJGUI_TEXT_AFFINITY_AUTO) {
-                lease = old.layoutLease
-                stop = old.stopId
-            }
-        }
+        let (lease, stop) = textPositions.stopFor(nodeId, byte, affinity)
         var position = cjguiQueryAcceptedPosition(sessionToken, nodeId, UInt64(nativeInputScene.version),
             0u32, byte, affinity, lease, stop, false, 0.0, 0.0)
         // Persistent source selection survives relayout; its old stop does not.
@@ -11907,9 +11859,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         focusedSelectionStart = proxyStart16; focusedSelectionEnd = proxyEnd16
         refreshPageFocusBookmark(nativeInputScene.nodeForId(ticket.nodeId))
         interactionVersion += 1
-        committedTextPositions.remove(ticket.nodeId)
-        if (let Some(position) <- candidate) { committedTextPositions[ticket.nodeId] = position }
-        positionQueryCandidate = None; positionQuerySemantic = None
+        textPositions.commit(ticket.nodeId, candidate)
         // Capture the actual installed receipt and adopted owner choice
         // while they still belong to this commit. Pending lifetime is
         // unrelated: AUTO may clear it before the consumer's next turn.
@@ -12804,7 +12754,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// R2：会话表面最近一次位置的渲染侧分支（0=Upstream/1=Downstream/2=AUTO）。
     /// 点击/键入重置 AUTO；水平/垂直意图按结果更新——软折行边界的连续导航从
     /// 真实分支行出发，不退回 AUTO。
-    private var plainCaretAffinity: UInt32 = CJGUI_TEXT_AFFINITY_AUTO
 
     public func handlePlainHorizontalIntent(left: Bool, shift: Bool): CjguiPlainIntentDisposition {
         let outcome = this.handlePlainPositionIntent(true, !left, shift)
@@ -13066,7 +13015,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             CjguiComposableUiNativeSubmissionSnapshot(MonoTime.now(), acceptedSceneVersion, submittedSceneVersion,
                 passMetrics.nativeSubmissions()))
         if (readbackCompleted != 0u8) {
-            observedMetalCompletionFrameIndex = frameIndex
+            displayEffects.recordReadback(frameIndex)
         }
         lastControllerSceneVersion = declaredVersion
         lastAcceptedBusinessOwnerRevision = candidateBusinessOwnerRevision
@@ -13213,7 +13162,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         passMetrics.incrementNativeSubmissionCount()
         if (readbackCompleted != 0u8) {
-            observedMetalCompletionFrameIndex = frameIndex
+            displayEffects.recordReadback(frameIndex)
         }
         lastNativeFailure = if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
             nativeStatusReason(lastNativeStatus)
@@ -13891,10 +13840,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         submittedSceneVersion = -1
         lastRefusedEffectPathValue = ""
         submittedFrameIndex = -1
-        observedMetalCompletionFrameIndex = -1
-        observedMetalFailureFrameIndex = -1
-        observedMetalGpuDurationMicros = -1
-        overlayDrawnSceneVersion = -1
         displayEffects.reset()
         textMeasurer = CjguiInternalRendererTextMeasurer(CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
         layoutPreparation.resetCache()

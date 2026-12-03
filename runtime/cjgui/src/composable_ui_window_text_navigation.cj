@@ -1,12 +1,12 @@
 package cjgui
 
+import std.collection.*
+
 /// Accepted-layout text navigation and resident text-source proofs, extracted
 /// from `CjguiComposableUiWindow`.
 ///
-/// Every helper here is a plain function: the window keeps ownership of its
-/// state and only applies the value results these helpers return. None
-/// of them registers a callback, so a navigation intent cannot outlive the
-/// window state that produced it. Reads that may publish or clear a completion
+/// Navigation and resident source checks do not register callbacks.
+/// Reads that may publish or clear a completion
 /// (`installedSelectionCompletion()`) stay at their original point in the
 /// sequence by receiving the window itself instead of a pre-read value.
 
@@ -219,33 +219,10 @@ func cjguiResidentTextIntentIsCurrent(proof: CjguiInstalledTextIntentProof,
     return true
 }
 
-/// The retained position candidate is usable for this exact submission only
-/// when the query binding, semantic selection and accepted scene still agree
-/// with the ticket and its proxy focus.
-func cjguiPositionCandidateForSelection(position: ?CjguiAcceptedTextPosition,
-    semantic: ?CjguiTextSelectionTicket, ownedSession: ?CjguiTextSession, queryBinding: UInt64,
-    ticket: CjguiAcceptedSelectionTicket, proxyFocus16: Int64): ?CjguiAcceptedTextPosition {
-    let candidate = match (position) { case Some(value) => value; case None => return None }
-    let positionSemantic = match (semantic) { case Some(value) => value; case None => return None }
-    let session = match (ownedSession) { case Some(value) => value; case None => return None }
-    if (queryBinding != ticket.bindingEpoch || !session.selectionTicketMatches(positionSemantic) ||
-        candidate.nodeId != ticket.nodeId || candidate.status != CJGUI_INTERNAL_RENDERER_OK ||
-        candidate.sceneVersion != UInt64(ticket.sceneVersion)) { return None }
-    let offset16 = cjguiUtf8OffsetToUtf16(ticket.value, candidate.displayByte)
-    return if (offset16.isSome() && offset16.getOrThrow() == proxyFocus16) { Some(candidate) } else { None }
-}
-
 /// The owned session still bound to this node is the only source of a plain
 /// position intent.
 func cjguiPlainPositionApplies(session: CjguiTextSession, ownedTextSessionNodeId: Int64): Bool {
     return session.isBound() && session.boundNode() == ownedTextSessionNodeId
-}
-
-/// A new click/edit/binding retires the old concrete stop even when the new
-/// byte happens to equal the old byte.
-func cjguiPlainPositionBranchRetired(revision: Int64, binding: UInt64, currentBinding: UInt64,
-    semantic: CjguiTextSelectionTicket): Bool {
-    return revision != semantic.selectionRevision || binding != currentBinding
 }
 
 /// A binding epoch or semantic selection that moved during the refresh refuses
@@ -322,4 +299,81 @@ func cjguiPlanPlainSelectionRange(session: CjguiTextSession, text: String, targe
     let end = if (anchor < target16) { target16 } else { anchor }
     let name = if (horizontal) { if (forward) { "right" } else { "left" } } else { if (forward) { "down" } else { "up" } }
     return CjguiPlainSelectionRange(None, target16, anchor, start, end, name)
+}
+
+
+/// Owns the position offered by the accepted layout, the concrete stop kept
+/// by a committed selection, and the preferred column of ordinary navigation.
+class CjguiWindowTextPositions {
+    private var queryCandidate: ?CjguiAcceptedTextPosition = None
+    private var querySemantic: ?CjguiTextSelectionTicket = None
+    private var queryBinding: UInt64 = 0u64
+    private let committed = HashMap<Int64, CjguiAcceptedTextPosition>()
+    private var plainRevision: Int64 = -1
+    private var plainBinding: UInt64 = 0u64
+    private var plainAffinity: UInt32 = CJGUI_TEXT_AFFINITY_AUTO
+    private var preferredX: Float64 = -1.0
+
+    func beginCandidate(position: CjguiAcceptedTextPosition, binding: UInt64): Unit {
+        queryCandidate = Some(position)
+        queryBinding = binding
+    }
+
+    func finishCandidate(ownedSession: ?CjguiTextSession): Unit {
+        // The source callback can reenter or throw. The new query identity is
+        // already visible and its semantic ticket changes only on return.
+        querySemantic = match (ownedSession) {
+            case Some(session) => Some(session.freezeSelectionTicket())
+            case None => None
+        }
+    }
+
+    func candidateForSelection(ownedSession: ?CjguiTextSession, ticket: CjguiAcceptedSelectionTicket,
+        proxyFocus16: Int64): ?CjguiAcceptedTextPosition {
+        let candidate = match (queryCandidate) { case Some(value) => value; case None => return None }
+        let positionSemantic = match (querySemantic) { case Some(value) => value; case None => return None }
+        let session = match (ownedSession) { case Some(value) => value; case None => return None }
+        if (queryBinding != ticket.bindingEpoch || !session.selectionTicketMatches(positionSemantic) ||
+            candidate.nodeId != ticket.nodeId || candidate.status != CJGUI_INTERNAL_RENDERER_OK ||
+            candidate.sceneVersion != UInt64(ticket.sceneVersion)) { return None }
+        let offset16 = cjguiUtf8OffsetToUtf16(ticket.value, candidate.displayByte)
+        return if (offset16.isSome() && offset16.getOrThrow() == proxyFocus16) { Some(candidate) } else { None }
+    }
+
+    func commit(nodeId: Int64, candidate: ?CjguiAcceptedTextPosition): Unit {
+        committed.remove(nodeId)
+        if (let Some(position) <- candidate) { committed[nodeId] = position }
+        queryCandidate = None
+        querySemantic = None
+    }
+
+    func stopFor(nodeId: Int64, byte: Int64, affinity: UInt32): (UInt64, UInt64) {
+        if (let Some(old) <- committed.get(nodeId)) {
+            if (old.displayByte == byte && old.affinity == affinity && affinity != CJGUI_TEXT_AFFINITY_AUTO) {
+                return (old.layoutLease, old.stopId)
+            }
+        }
+        return (0u64, 0u64)
+    }
+
+    func retirePlainBranchIfChanged(semantic: CjguiTextSelectionTicket, binding: UInt64, nodeId: Int64): Unit {
+        if (plainRevision == semantic.selectionRevision && plainBinding == binding) { return }
+        invalidatePlainAffinity()
+        resetPreferredX()
+        let _ = committed.remove(nodeId)
+    }
+
+    func plainNavigationInputs(): (UInt32, Float64) { return (plainAffinity, preferredX) }
+    func resetPreferredX(): Unit { preferredX = -1.0 }
+    func invalidatePlainAffinity(): Unit { plainAffinity = CJGUI_TEXT_AFFINITY_AUTO }
+
+    func adoptPlainNavigation(session: CjguiTextSession, column: Float64, affinity: UInt32): Unit {
+        preferredX = column
+        plainAffinity = affinity
+        plainRevision = session.selectionRevisionValue()
+    }
+
+    func stampPlainBinding(binding: UInt64): Unit {
+        plainBinding = binding
+    }
 }

@@ -3,11 +3,27 @@ package cjgui
 import cjgui_shared_operation_core.*
 import std.collection.*
 
-/// One window's published display-progress observation: the newest committed
-/// effect decision and the last observed window geometry. It owns only copied
-/// scalars; the native host remains the authority for the frame and GPU
-/// lifecycle, and nothing here requests a render, retry or refresh.
+struct CjguiWindowDisplayObservation {
+    let metalCompletionFrameIndex: Int64
+    let metalFailureFrameIndex: Int64
+    let metalGpuDurationMicros: Int64
+    let overlayDrawnSceneVersion: Int64
+
+    init(completion: Int64, failure: Int64, gpuDuration: Int64, overlay: Int64) {
+        this.metalCompletionFrameIndex = completion
+        this.metalFailureFrameIndex = failure
+        this.metalGpuDurationMicros = gpuDuration
+        this.overlayDrawnSceneVersion = overlay
+    }
+}
+
+/// The window's last observed completion, failure, overlay, effect and
+/// geometry. Each value describes a renderer receipt copied at its source.
 class CjguiWindowEffectObservationState {
+    private var observedMetalCompletionFrameIndex: Int64 = -1
+    private var observedMetalFailureFrameIndex: Int64 = -1
+    private var observedMetalGpuDurationMicros: Int64 = -1
+    private var overlayDrawnSceneVersion: Int64 = -1
     var lastGeometry: CjguiSharedOperationWindowGeometry = CjguiSharedOperationWindowGeometry.unavailable()
     var effectSubmittedSceneVersion: Int64 = -1
     var effectSubmittedFrameIndex: Int64 = -1
@@ -21,6 +37,10 @@ class CjguiWindowEffectObservationState {
     /// restored the observed geometry, so `lastGeometry` keeps its last value
     /// unless a caller explicitly asks for it with `resetGeometry`.
     func reset(resetGeometry!: Bool = false): Unit {
+        observedMetalCompletionFrameIndex = -1
+        observedMetalFailureFrameIndex = -1
+        observedMetalGpuDurationMicros = -1
+        overlayDrawnSceneVersion = -1
         if (resetGeometry) {
             lastGeometry = CjguiSharedOperationWindowGeometry.unavailable()
         }
@@ -36,6 +56,16 @@ class CjguiWindowEffectObservationState {
     /// recorded codes stay monotonic inputs to the projection below; they are
     /// never a readiness claim.
     func applyDisplayProgress(progress: InternalRendererComposableDisplayProgressResult): Unit {
+        if (progress.observedMetalCompletionFrameIndex > 0u64) {
+            observedMetalCompletionFrameIndex = Int64(progress.observedMetalCompletionFrameIndex)
+        }
+        if (progress.observedMetalFailureFrameIndex > 0u64) {
+            observedMetalFailureFrameIndex = Int64(progress.observedMetalFailureFrameIndex)
+        }
+        observedMetalGpuDurationMicros = progress.observedMetalGpuDurationMicros
+        if (progress.overlayDrawnProjectionVersion > 0u64) {
+            overlayDrawnSceneVersion = Int64(progress.overlayDrawnProjectionVersion)
+        }
         effectSubmittedSceneVersion = if (progress.effectSubmittedSceneVersion > 0u64) {
             Int64(progress.effectSubmittedSceneVersion)
         } else {
@@ -51,6 +81,15 @@ class CjguiWindowEffectObservationState {
         effectFallbackReasonCode = progress.effectFallbackReason
         effectCompletionCode = progress.effectCompletion
         lastGeometry = cjguiWindowGeometryFromDisplayProgress(progress)
+    }
+
+    func recordReadback(frameIndex: Int64): Unit {
+        observedMetalCompletionFrameIndex = frameIndex
+    }
+
+    func observation(): CjguiWindowDisplayObservation {
+        return CjguiWindowDisplayObservation(observedMetalCompletionFrameIndex, observedMetalFailureFrameIndex,
+            observedMetalGpuDurationMicros, overlayDrawnSceneVersion)
     }
 }
 
@@ -126,8 +165,7 @@ func cjguiInactiveWindowProgress(firstStartupFailure: String, lastNativeFailure:
 /// refresh.
 func cjguiActiveWindowProgress(renderedScene: CjguiComposableUiScene, sessionToken: UInt64,
     windowSessionIdentity: String, acceptedSceneVersion: Int64, submittedSceneVersion: Int64,
-    submittedFrameIndex: Int64, observedMetalCompletionFrameIndex: Int64, observedMetalFailureFrameIndex: Int64,
-    observedMetalGpuDurationMicros: Int64, overlayDrawnSceneVersion: Int64, pendingRefreshReason: String,
+    submittedFrameIndex: Int64, observation: CjguiWindowDisplayObservation, pendingRefreshReason: String,
     lastNativeFailure: String, interactionVersion: Int64, focusedNodeId: Int64, focusedResourceId: Int64,
     focusedNodeKind: Int64, focusedSelectionStart: Int64, focusedSelectionEnd: Int64, activeLayerId: String,
     acceptedWindowBackgroundToken: String, displayEffects: CjguiWindowEffectObservationState,
@@ -284,10 +322,10 @@ func cjguiActiveWindowProgress(renderedScene: CjguiComposableUiScene, sessionTok
         acceptedSceneVersion,
         submittedSceneVersion,
         submittedFrameIndex,
-        observedMetalCompletionFrameIndex,
-        observedMetalFailureFrameIndex,
-        observedMetalGpuDurationMicros,
-        overlayDrawnSceneVersion,
+        observation.metalCompletionFrameIndex,
+        observation.metalFailureFrameIndex,
+        observation.metalGpuDurationMicros,
+        observation.overlayDrawnSceneVersion,
         pendingRefreshReason,
         lastNativeFailure,
         interactionVersion,

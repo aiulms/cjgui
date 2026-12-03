@@ -334,13 +334,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var testCloseReason: String
     private var testCloseEventKind: Int64
     private var testCloseNativeStatus: Int32
-    /// Opt-in, bounded write trace: one line per node the staging predicate
-    /// REPLACED, with the first field that disagreed. It exists so a probe can
-    /// tell a necessary write (the value that actually changed) from a repeated
-    /// rewrite of untouched nodes; disabled it costs one boolean test per node
-    /// and prints nothing.
-    private var sceneWriteTraceEnabled: Bool
-    private var tabsBindingTraceCount: Int64 = 0
     /// 通过计数、投影耗时与布局复用事实归 CjguiWindowPassMetrics。它们只是真
     /// 实正常窗口路径的诊断观察，不描述领域延迟或像素可见性。
     private let passMetrics = CjguiWindowPassMetrics()
@@ -655,7 +648,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         testCloseReason = ""
         testCloseEventKind = -1
         testCloseNativeStatus = 0
-        sceneWriteTraceEnabled = false
         this.passMetrics.reset()
         this.projectedFocus = CjguiWindowFocusState()
         this.hoverState = CjguiWindowHoverState()
@@ -802,7 +794,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         testCloseEventKind = -1
         testCloseNativeStatus = 0
         windowCloseLifecycleFailure = ""
-        sceneWriteTraceEnabled = false
+        diagnostics.disableSceneWriteTrace()
         displayEffects.clearFullSubmissionSnapshot()
         passMetrics.reset()
         layoutPreparation.resetWorkerStartCount()
@@ -1990,8 +1982,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             this.traceOwnerPhase("pump_native_poll", pollStarted)
             cjguiOwnerTraceBoundary(sessionToken, 0u64, 306u32, nativeEvent.eventKind, 0u32,
                 nativeEvent.inputSequence, UInt64.Max)
-            if (nativeEvent.eventKind == 27u32 || (nativeEvent.eventKind >= 45u32 && nativeEvent.eventKind <= 47u32)) {
-                traceTabsPointerEvent(nativeEvent)
+            if ((nativeEvent.eventKind == 27u32 || (nativeEvent.eventKind >= 45u32 && nativeEvent.eventKind <= 47u32)) &&
+                diagnostics.sceneWriteTraceEnabled()) {
+                diagnostics.traceTabsPointerEvent(nativeEvent, scenes.input, pressState, acceptedSemanticBindings)
             }
             waitMs = 0u32
             lastNativeStatus = nativeEvent.status
@@ -2721,7 +2714,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 let eventText = wheel.text
                 cjguiPumpNodeContextMenuEscape(contextMenu, nativeEvent.eventKind, eventText)
                 var resolved = cjguiPumpResolveNodeEventTarget(nativeEvent, wheel, scenes.input, scrollState,
-                    sceneWriteTraceEnabled)
+                    diagnostics.sceneWriteTraceEnabled())
                 var continuation = if (resolved.nodeId == nodeId || wheel.ordinary) {
                     resolved
                 } else {
@@ -3725,8 +3718,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// Test-only: enable/disable the bounded per-write trace above.
     public func testSetSceneWriteTrace(enabled: Bool): Unit {
-        this.sceneWriteTraceEnabled = enabled
-        this.tabsBindingTraceCount = 0
+        diagnostics.setSceneWriteTrace(enabled)
         scrollState.resetWheelTrace()
     }
 
@@ -5154,7 +5146,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             (candidate.packet.ready && !preparedPreserveBasisStillMatches(candidate))) { return false }
         let wheel = cjguiParseWheelDelta(internalRendererFormEventText(sessionToken))
         if (wheel.isNone()) { return false }
-        let node = scrollState.resolveAcceptedWheelTarget(event, true, scenes.input, sceneWriteTraceEnabled)
+        let node = scrollState.resolveAcceptedWheelTarget(event, true, scenes.input, diagnostics.sceneWriteTraceEnabled())
         if (node.nodeId != Int64(event.nodeId)) { return false }
         if (let Some(consumer) <- (controller as CjguiComposableUiWheelDeltaConsumer)) {
             if (consumer.consumesWheelDelta(node)) { return false }
@@ -6046,7 +6038,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func tracePreparedScenePacket(candidate: CjguiComposableUiPreparedCandidate): Unit {
-        cjguiCandidateTracePreparedScenePacket(candidate, sceneWriteTraceEnabled)
+        cjguiCandidateTracePreparedScenePacket(candidate, diagnostics.sceneWriteTraceEnabled())
     }
 
     private func installPreparedRunDeclarations(candidate: CjguiComposableUiPreparedCandidate): Int32 {
@@ -6462,7 +6454,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 let hasBusinessOwnerRevisionProvider =
                     (controller as CjguiComposableUiBusinessOwnerRevisionProvider).isSome()
                 let (batchStatus, refusal) = candidate.staging.sendNext(candidate, sceneNodeWriter,
-                    sceneBatchChunkNodeLimit(), resourceCompletionChanged, sceneWriteTraceEnabled,
+                    sceneBatchChunkNodeLimit(), resourceCompletionChanged, diagnostics.sceneWriteTraceEnabled(),
                     instanceToken, controller as CjguiComposableUiTextPointerRegionProvider,
                     { => sessionToken }, { => projectedFocus.nodeId },
                     { node => this.prepareSynchronousNodeText(node, candidate, hasBusinessOwnerRevisionProvider) },
@@ -7771,18 +7763,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func traceTabsCandidateTree(node: CjguiComposableUiNode): Unit {
-        if (!sceneWriteTraceEnabled) { return }
-        tabsBindingTraceCount = cjguiTraceTabsCandidateTree(node, tabsBindingTraceCount)
+        let _ = diagnostics.traceTabsCandidateTree(node)
     }
     private func traceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene): Unit {
-        if (!sceneWriteTraceEnabled) { return }
-        tabsBindingTraceCount = cjguiTraceTabsCandidateScene(phase, scene, scenes.input, pressState,
-            acceptedSemanticBindings, tabsBindingTraceCount)
-    }
-    private func traceTabsPointerEvent(event: InternalRendererPumpResult): Unit {
-        if (!sceneWriteTraceEnabled) { return }
-        tabsBindingTraceCount = cjguiTraceTabsPointerEvent(event, scenes.input, pressState,
-            acceptedSemanticBindings, tabsBindingTraceCount)
+        if (!diagnostics.sceneWriteTraceEnabled()) { return }
+        diagnostics.traceTabsCandidateScene(phase, scene, scenes.input, pressState, acceptedSemanticBindings)
     }
     private func reconcilePressLeaseAfterProjection(): Unit {
         if (pressState.reconcileAcceptedScene(scenes.input, layerFocus, acceptedSemanticBindings)) {
@@ -7999,7 +7984,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // Paint-only native generations must also replace a stale COW hint.
             if (!CjguiComposableUiProjectionComparison.sameLayoutNode(previousNodes[index], node) || previousNativeInputScope != nativeInputScope ||
                 (node.nodeId == projectedFocus.nodeId && cjguiEditableTextFocusKind(node.nodeKind))) {
-                if (sceneWriteTraceEnabled) {
+                if (diagnostics.sceneWriteTraceEnabled()) {
                     interactionPaintWriteTrace(index, previousNodes[index], node, previousNativeInputScope,
                         nativeInputScope)
                 }

@@ -420,3 +420,26 @@ func projectionPassMetricsCountTheMeasuredLayoutAtCandidateEntry(): Unit {
     @Assert(pass.lastNativeMeasurementCalls(), 3)
     @Assert(pass.nativeSubmissions(), 0)
 }
+
+@Test
+func tabBindingTraceHonorsTheSharedCapAndExplicitReset(): Unit {
+    let diagnostics = CjguiWindowDiagnostics()
+    let tabs = CjguiComposableUiTabsState("main")
+    let tab = CjguiComposableUiNode(610, "traced-tab", CJGUI_COMPOSABLE_UI_TAB_TITLE,
+        "", "", "", -1, CjguiComposableUiStyle(), tabsState: Some(tabs), tabsPageKey: "main", tabsPageActive: true)
+    @Assert(diagnostics.traceTabsCandidateTree(tab), 0)
+    diagnostics.setSceneWriteTrace(true)
+    for (index in 1..257) {
+        @Assert(diagnostics.traceTabsCandidateTree(tab), index)
+    }
+    @Assert(diagnostics.traceTabsCandidateTree(tab), 256)
+    let bounds = CjguiComposableUiRect(0, 0, 80, 60)
+    let scene = CjguiComposableUiScene(1, bounds,
+        ArrayList<CjguiComposableUiLayoutNode>([CjguiComposableUiLayoutNode(tab, bounds, bounds)]))
+    diagnostics.traceTabsCandidateScene("capped_scene", scene, scene,
+        CjguiWindowPressState(), CjguiWindowSemanticBindings())
+    diagnostics.disableSceneWriteTrace()
+    @Assert(diagnostics.traceTabsCandidateTree(tab), 256)
+    diagnostics.setSceneWriteTrace(true)
+    @Assert(diagnostics.traceTabsCandidateTree(tab), 1)
+}

@@ -72,6 +72,9 @@ class CjguiWindowDiagnostics {
     // Default-off observations with a bounded number of changed signatures.
     private let projectionGateTraceSignatures = HashMap<String, String>()
     private var projectionGateTraceCount: Int64 = 0
+    // Candidate write and tab binding diagnostics share the opt-in switch.
+    private var sceneWritesTraced = false
+    private var tabBindingRows: Int64 = 0
     private var refreshCostRows: Int64 = 0
     private var refreshCostBeginNs: UInt64 = 0u64
     private var refreshCostBeginTurn: UInt64 = UInt64.Max
@@ -86,6 +89,87 @@ class CjguiWindowDiagnostics {
     private var totalBuildNanoseconds: Int64 = 0
     private var totalLayoutNanoseconds: Int64 = 0
     private var totalNativeStageAndSubmitNanoseconds: Int64 = 0
+
+    func sceneWriteTraceEnabled(): Bool { return sceneWritesTraced }
+
+    func setSceneWriteTrace(enabled: Bool): Unit {
+        sceneWritesTraced = enabled
+        tabBindingRows = 0
+    }
+
+    func disableSceneWriteTrace(): Unit { sceneWritesTraced = false }
+
+    func traceTabsCandidateTree(node: CjguiComposableUiNode): Int64 {
+        if (!sceneWritesTraced) { return tabBindingRows }
+        tabBindingRows = appendTabsCandidateTree(node, tabBindingRows)
+        return tabBindingRows
+    }
+
+    func traceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene,
+        input: CjguiComposableUiScene, press: CjguiWindowPressState,
+        bindings: CjguiWindowSemanticBindings): Unit {
+        tabBindingRows = appendTabsCandidateScene(phase, scene, input, press, bindings, tabBindingRows)
+    }
+
+    func traceTabsPointerEvent(event: InternalRendererPumpResult, input: CjguiComposableUiScene,
+        press: CjguiWindowPressState, bindings: CjguiWindowSemanticBindings): Unit {
+        tabBindingRows = appendTabsPointerEvent(event, input, press, bindings, tabBindingRows)
+    }
+
+    /// Bounded (exactly 256 rows) tabs binding trace over one candidate tree. The
+    /// updated count is returned instead of stored so the walk stays closure-free
+    /// and allocates nothing but the printed line.
+    private func appendTabsCandidateTree(node: CjguiComposableUiNode, traceCount: Int64): Int64 {
+        if (traceCount >= 256) { return traceCount }
+        var count = traceCount
+        if (let Some(state) <- node.tabsState) {
+            count += 1
+            println("CJGUI_TABS_BINDING phase=clone node=${node.nodeId} owner=${state.viewStateIdentity()} " +
+                "page=${node.tabsPageKey} active=${state.activeKey()}")
+        }
+        for (child in node.children()) { count = appendTabsCandidateTree(child, count) }
+        return count
+    }
+
+    /// Bounded tabs binding trace over one projected scene. The candidate epoch is
+    /// derived from the same accepted-binding table and candidate version the
+    /// window publishes, never by promoting the candidate first.
+    private func appendTabsCandidateScene(phase: String, scene: CjguiComposableUiScene,
+        nativeInputScene: CjguiComposableUiScene, pressState: CjguiWindowPressState,
+        acceptedSemanticBindings: CjguiWindowSemanticBindings, traceCount: Int64): Int64 {
+        var count = traceCount
+        for (node in scene.nodes()) {
+            if (count >= 256) { return count }
+            if (node.isTabTitle()) {
+                let owner = if (let Some(state) <- node.tabsState) { state.viewStateIdentity() } else { 0 }
+                let input = nativeInputScene.nodeForId(node.nodeId)
+                let inputOwner = if (let Some(state) <- input.tabsState) { state.viewStateIdentity() } else { 0 }
+                let (leaseEpoch, leaseValid) = pressState.leaseObservation()
+                count += 1
+                println("CJGUI_TABS_BINDING phase=${phase} node=${node.nodeId} owner=${owner} page=${node.tabsPageKey} " +
+                    "input_owner=${inputOwner} current_epoch=${acceptedSemanticBindings.currentEpoch(input)} " +
+                    "candidate_epoch=${acceptedSemanticBindings.candidateEpoch(node, scene.version)} lease_epoch=${leaseEpoch} " +
+                    "lease_valid=${leaseValid} scene=${scene.version} input_scene=${nativeInputScene.version}")
+            }
+        }
+        return count
+    }
+
+    /// Bounded tabs binding trace for one real pointer event. It observes the
+    /// accepted scene only; no input is fetched, replayed or authorized.
+    private func appendTabsPointerEvent(event: InternalRendererPumpResult,
+        nativeInputScene: CjguiComposableUiScene, pressState: CjguiWindowPressState,
+        acceptedSemanticBindings: CjguiWindowSemanticBindings, traceCount: Int64): Int64 {
+        if (traceCount >= 256) { return traceCount }
+        let node = nativeInputScene.nodeForId(Int64(event.nodeId))
+        if (!node.isTabTitle()) { return traceCount }
+        let owner = if (let Some(state) <- node.tabsState) { state.viewStateIdentity() } else { 0 }
+        let (leaseEpoch, leaseValid) = pressState.leaseObservation()
+        println("CJGUI_TABS_POINTER kind=${event.eventKind} node=${node.nodeId} owner=${owner} " +
+            "press_seq=${event.bindingEpoch} event_accepted_epoch=${event.acceptedBindingEpoch} " +
+            "current_epoch=${acceptedSemanticBindings.currentEpoch(node)} lease_epoch=${leaseEpoch} lease_valid=${leaseValid}")
+        return traceCount + 1
+    }
 
     func hasProjectionGateTraceCapacity(): Bool { return projectionGateTraceCount < 96 }
 

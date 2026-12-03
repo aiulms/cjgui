@@ -381,3 +381,42 @@ func projectionGateTraceDeduplicatesEachReasonAtTheCurrentBoundary(): Unit {
     diagnostics.resetForOpen()
     @Assert(diagnostics.hasProjectionGateTraceCapacity(), false)
 }
+
+@Test
+func layoutAttemptOwnerClearsPreviousDetailBeforeEarlyRefusal(): Unit {
+    let diagnostics = CjguiWindowDiagnostics()
+    let bounds = CjguiComposableUiRect(0, 0, 140, 80)
+    let noNodes = ArrayList<CjguiComposableUiLayoutNode>()
+    let broken = CjguiComposableUiScene(1, bounds, noNodes, valid: false,
+        layoutError: "clip_limit_exceeded", layoutDiagnostic: "node=8190 limit=8")
+    let emptyFailure = CjguiComposableUiScene(2, bounds, noNodes, valid: false)
+    let valid = CjguiComposableUiScene(3, bounds, noNodes)
+
+    diagnostics.beginLayoutCandidate()
+    @Assert(diagnostics.noteLayoutCandidate(broken).getOrThrow(), "clip_limit_exceeded")
+    @Assert(diagnostics.candidateLayoutIssue(), "node=8190 limit=8")
+    diagnostics.beginLayoutCandidate()
+    @Assert(diagnostics.candidateLayoutIssue(), "")
+    @Assert(diagnostics.noteLayoutCandidate(emptyFailure).getOrThrow(), "invalid_scene")
+    @Assert(diagnostics.candidateLayoutIssue(), "")
+    let _ = diagnostics.noteLayoutCandidate(broken)
+    @Assert(diagnostics.noteLayoutCandidate(valid).isNone(), true)
+    @Assert(diagnostics.candidateLayoutIssue(), "")
+}
+
+@Test
+func projectionPassMetricsCountTheMeasuredLayoutAtCandidateEntry(): Unit {
+    let pass = CjguiWindowPassMetrics()
+    let metrics = CjguiComposableUiLayoutMetrics(0, 0, 0, 0, 0, 0, 0, 0,
+        subtreeReuseHitCount: 2, subtreeReuseMissCount: 3, subtreeReuseRevalidationNodeCount: 4,
+        subtreeReuseReplayedNodeCount: 5, subtreeReuseEntryCount: 6)
+    pass.recordLayoutMeasurementSlice(1, 2, 3)
+    @Assert(pass.layoutPasses(), 0)
+    pass.recordLayoutCandidate(metrics)
+    @Assert(pass.layoutPasses(), 1)
+    @Assert(pass.lastLayoutReuseHits(), 2)
+    @Assert(pass.lastLayoutReuseReplayedNodes(), 5)
+    @Assert(pass.lastNativeMeasurementMs(), 2)
+    @Assert(pass.lastNativeMeasurementCalls(), 3)
+    @Assert(pass.nativeSubmissions(), 0)
+}

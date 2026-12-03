@@ -326,11 +326,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// 最近一次因手写非法效果被拒的声明路径；与 lastNativeFailure 的具名 reason
     /// 一起构成完整的拒绝证据。空串 = 无。
     private var lastRefusedEffectPathValue: String
-    /// R6: additive location detail of the last rejected candidate layout
-    /// (offending node / depth / limit / clip chain). Empty when the last
-    /// candidate was accepted or has no structured layout detail. The machine
-    /// reason (`layoutError`) is unchanged.
-    private var lastCandidateLayoutDiagnosticValue: String = ""
     private let displayEffects = CjguiWindowDisplayProgressState()
     private let diagnostics = CjguiWindowDiagnostics()
     // Test-only: the FIRST reason this window stopped being open, so a bounded
@@ -3661,7 +3656,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// additive observation path: it never refreshes, retries or changes the
     /// accepted scene, and `layoutError`/rollback reasons keep their tokens.
     public func lastCandidateLayoutDiagnostic(): String {
-        return lastCandidateLayoutDiagnosticValue
+        return diagnostics.candidateLayoutIssue()
     }
 
     public func diagnosticSnapshot(startIndex!: Int64 = 0, maximumNodes!: Int64 = 128,
@@ -5350,13 +5345,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let frozenSelection = staticLayoutSelectionBasis()
         // Reset at the exact real-refresh boundary. Unreached phases retain
         // -1 on a rejection rather than borrowing a prior successful pass.
-        diagnostics.resetTiming()
-        // R6: a layout diagnostic belongs to ONE candidate attempt. Clearing it
-        // at the attempt boundary keeps the published diagnostic tied to the
-        // CURRENT failure: a candidate that dies before layout (participant
-        // preparation, ownership, capacity) has no layout diagnostic at all and
-        // must not re-report the previous attempt's clip chain as its cause.
-        lastCandidateLayoutDiagnosticValue = ""
+        diagnostics.beginLayoutCandidate()
         beginWorkloadAttempt()
         // A resize generation also advances for a same-point backing-scale
         // transition. AppKit text metrics may legitimately differ while the
@@ -5611,22 +5600,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // Candidate viewport facts belong to THIS attempt until the scene is
             // accepted (or rejected) below.
             viewState.stageLayoutFacts(layoutResult.viewports, layoutResult.splitTracks)
-            passMetrics.recordLayoutReuse(layoutResult.metrics.subtreeReuseHitCount,
-                layoutResult.metrics.subtreeReuseMissCount,
-                layoutResult.metrics.subtreeReuseRevalidationNodeCount,
-                layoutResult.metrics.subtreeReuseReplayedNodeCount,
-                layoutResult.metrics.subtreeReuseEntryCount, 0)
-            passMetrics.incrementLayoutPassCount()
-            if (!scene.isValid()) {
-                lastCandidateLayoutDiagnosticValue = scene.layoutDiagnostic()
-                return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                    reason: if (scene.layoutError().size > 0) {
-                        scene.layoutError()
-                    } else {
-                        "invalid_scene"
-                    })
+            passMetrics.recordLayoutCandidate(layoutResult.metrics)
+            if (let Some(reason) <- diagnostics.noteLayoutCandidate(scene)) {
+                return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR, reason: reason)
             }
-            lastCandidateLayoutDiagnosticValue = ""
             let selectionBackgroundVersion = if (scene.hasSelectionBackground) {
                 internalRendererSelectionBackgroundVersion()
             } else { 0u32 }

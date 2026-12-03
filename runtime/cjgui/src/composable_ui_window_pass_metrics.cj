@@ -56,8 +56,8 @@ class CjguiWindowPassMetrics {
 
     /// The layout timings of the pass that just produced a candidate: layout
     /// elapsed, native text-measurement elapsed and its native call count. The
-    /// layout PASS counter is incremented separately by `finishProjectionLayout`
-    /// because it counts accepted-layout entries, not timing captures.
+    /// layout pass counter advances when `recordLayoutCandidate` receives the
+    /// measured result, independently of the timing capture.
     func recordLayoutPass(elapsedMs: Int64, measurementMs: Int64, measurementCalls: Int64): Unit {
         lastLayoutElapsedMs = elapsedMs
         lastNativeMeasurementCallCount = measurementCalls
@@ -71,20 +71,17 @@ class CjguiWindowPassMetrics {
         recordLayoutPass(elapsedMs, measurementMs, measurementCalls)
     }
 
-    func incrementLayoutPassCount(): Unit {
+    /// Record the layout seen at projection entry, even if the candidate
+    /// fails the following validity check. A fresh native staging pass starts
+    /// with zero elapsed time until a stage operation actually runs.
+    func recordLayoutCandidate(metrics: CjguiComposableUiLayoutMetrics): Unit {
+        lastLayoutReuseHitCount = metrics.subtreeReuseHitCount
+        lastLayoutReuseMissCount = metrics.subtreeReuseMissCount
+        lastLayoutReuseRevalidationNodeCount = metrics.subtreeReuseRevalidationNodeCount
+        lastLayoutReuseReplayedNodeCount = metrics.subtreeReuseReplayedNodeCount
+        lastLayoutReuseEntryCount = metrics.subtreeReuseEntryCount
+        lastNativeStageAndSubmitElapsedMs = 0
         layoutPassCount += 1
-    }
-
-    /// The subtree reuse a candidate layout reported, plus the stage-and-submit
-    /// timing its caller is about to (re)measure.
-    func recordLayoutReuse(hits: Int64, misses: Int64, revalidationNodes: Int64, replayedNodes: Int64,
-        entries: Int64, stageAndSubmitMs: Int64): Unit {
-        lastLayoutReuseHitCount = hits
-        lastLayoutReuseMissCount = misses
-        lastLayoutReuseRevalidationNodeCount = revalidationNodes
-        lastLayoutReuseReplayedNodeCount = replayedNodes
-        lastLayoutReuseEntryCount = entries
-        lastNativeStageAndSubmitElapsedMs = stageAndSubmitMs
     }
 
     /// One accepted native submission. Only a real present/accept boundary

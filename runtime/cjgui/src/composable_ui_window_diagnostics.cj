@@ -82,6 +82,7 @@ class CjguiWindowDiagnostics {
     private var workloadLastImageDecodeStarts: Int64 = -1
     private var lastRefreshTiming: CjguiComposableUiRefreshTiming = CjguiComposableUiRefreshTiming()
     private var timingAttemptActive: Bool = false
+    private var lastLayoutIssue = ""
     private var totalBuildNanoseconds: Int64 = 0
     private var totalLayoutNanoseconds: Int64 = 0
     private var totalNativeStageAndSubmitNanoseconds: Int64 = 0
@@ -121,6 +122,24 @@ class CjguiWindowDiagnostics {
     func timingEnabled(): Bool { return timingDiagnosticsEnabled }
     func attemptActive(): Bool { return timingAttemptActive }
     func resetTiming(): Unit { lastRefreshTiming = CjguiComposableUiRefreshTiming() }
+
+    // A refusal before layout cannot report a prior candidate's clip or depth.
+    func beginLayoutCandidate(): Unit {
+        resetTiming()
+        lastLayoutIssue = ""
+    }
+
+    func noteLayoutCandidate(scene: CjguiComposableUiScene): ?String {
+        if (scene.isValid()) {
+            lastLayoutIssue = ""
+            return None
+        }
+        lastLayoutIssue = scene.layoutDiagnostic()
+        return Some(if (scene.layoutError().size > 0) { scene.layoutError() } else { "invalid_scene" })
+    }
+
+    func candidateLayoutIssue(): String { return lastLayoutIssue }
+
     func paintResolutionNanoseconds(): Int64 { return lastRefreshTiming.interactionPaintResolutionNanoseconds }
     func paintComparisonNanoseconds(): Int64 { return lastRefreshTiming.interactionPaintComparisonNanoseconds }
     func testTiming(): CjguiComposableUiRefreshTiming { return lastRefreshTiming }

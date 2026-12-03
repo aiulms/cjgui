@@ -1,5 +1,9 @@
 #import "cjgui_macos_vector_geometry.h"
 
+// The vertex payload and the bounded clip chain it embeds are declared by the
+// scene-geometry module, which builds on this header.
+#import "cjgui_macos_scene_geometry.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -472,4 +476,193 @@ CJGUI_MACOS_NATIVE_PRIVATE vector_float4 CjguiMetalColorFromNSColor(NSColor *col
     if (!srgb) return (vector_float4){ 0, 0, 0, 0 };
     return (vector_float4){ (float)srgb.redComponent, (float)srgb.greenComponent,
                              (float)srgb.blueComponent, (float)srgb.alphaComponent };
+}
+
+// Metal vertex submission for composable vector declarations. Bodies are
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiAppendMetalVectorTriangle(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
+                                           CjguiInternalRendererComposableNode value,
+                                           CjguiInternalComposableVectorGeometry geometry,
+                                           CjguiInternalComposableVectorPoint first,
+                                           CjguiInternalComposableVectorPoint second,
+                                           CjguiInternalComposableVectorPoint third,
+                                           vector_float4 fill) {
+    if (!batch || fill.w <= 0.0 || geometry.viewBoxWidth <= 0.0 || geometry.viewBoxHeight <= 0.0 ||
+        pointWidth <= 0.0 || pointHeight <= 0.0) return;
+    CjguiInternalComposableVectorPoint local[3] = { first, second, third };
+    CJGuiInternalMetalVertex vertices[3] = {0};
+    for (uint32_t index = 0; index < 3; index++) {
+        double sceneX = (double)value.x + local[index].x * (double)value.width / geometry.viewBoxWidth;
+        double sceneY = (double)value.y + local[index].y * (double)value.height / geometry.viewBoxHeight;
+        vertices[index].position = (vector_float2){ -1.0f + (float)(2.0 * sceneX / pointWidth),
+            1.0f - (float)(2.0 * sceneY / pointHeight) };
+        vertices[index].scenePoint = (vector_float2){ (float)sceneX, (float)sceneY };
+        vertices[index].localPoint = (vector_float2){ (float)(sceneX - (double)value.x),
+            (float)(sceneY - (double)value.y) };
+        vertices[index].size = (vector_float2){ (float)value.width, (float)value.height };
+        CjguiPopulateMetalClipChain(vertices[index].clips, &vertices[index].clipRadii, &vertices[index].clipCount, value);
+        vertices[index].cornerRadius = 0.0f;
+        vertices[index].borderWidth = 0.0f;
+        vertices[index].isVectorShape = 1.0f;
+        vertices[index].vectorPadding = 0.0f;
+        vertices[index].fill = fill;
+        vertices[index].border = (vector_float4){ 0, 0, 0, 0 };
+    }
+    [batch appendBytes:vertices length:sizeof(vertices)];
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiAppendMetalVectorQuad(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
+                                       CjguiInternalRendererComposableNode value,
+                                       CjguiInternalComposableVectorGeometry geometry,
+                                       CjguiInternalComposableVectorPoint first,
+                                       CjguiInternalComposableVectorPoint second,
+                                       CjguiInternalComposableVectorPoint third,
+                                       CjguiInternalComposableVectorPoint fourth,
+                                       vector_float4 fill) {
+    CjguiAppendMetalVectorTriangle(batch, pointWidth, pointHeight, value, geometry, first, second, third, fill);
+    CjguiAppendMetalVectorTriangle(batch, pointWidth, pointHeight, value, geometry, second, fourth, third, fill);
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiAppendMetalVectorStrokeSegment(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
+                                                CjguiInternalRendererComposableNode value,
+                                                CjguiInternalComposableVectorGeometry geometry,
+                                                CjguiInternalComposableVectorPoint start,
+                                                CjguiInternalComposableVectorPoint end,
+                                                double halfWidth, vector_float4 stroke) {
+    CjguiInternalComposableVectorPoint direction = {0};
+    if (stroke.w <= 0.0 || halfWidth <= 0.0 ||
+        !CjguiComposableVectorUnitDirection(start, end, &direction)) return;
+    CjguiInternalComposableVectorPoint normal = CjguiComposableVectorPoint(-direction.y * halfWidth,
+                                                                             direction.x * halfWidth);
+    CjguiAppendMetalVectorQuad(batch, pointWidth, pointHeight, value, geometry,
+        CjguiComposableVectorAdd(start, normal), CjguiComposableVectorSubtract(start, normal),
+        CjguiComposableVectorAdd(end, normal), CjguiComposableVectorSubtract(end, normal), stroke);
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiAppendMetalVectorJoin(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
+                                      CjguiInternalRendererComposableNode value,
+                                      CjguiInternalComposableVectorGeometry geometry,
+                                      CjguiInternalComposableVectorPoint previous,
+                                      CjguiInternalComposableVectorPoint current,
+                                      CjguiInternalComposableVectorPoint next,
+                                      double halfWidth, vector_float4 stroke) {
+    CjguiInternalComposableVectorPoint beforeDirection = {0};
+    CjguiInternalComposableVectorPoint afterDirection = {0};
+    if (stroke.w <= 0.0 || halfWidth <= 0.0 ||
+        !CjguiComposableVectorUnitDirection(previous, current, &beforeDirection) ||
+        !CjguiComposableVectorUnitDirection(current, next, &afterDirection)) return;
+    double turn = beforeDirection.x * afterDirection.y - beforeDirection.y * afterDirection.x;
+    if (fabs(turn) <= CjguiComposableVectorEpsilon) return;
+    CjguiInternalComposableVectorPoint beforeNormal = CjguiComposableVectorPoint(-beforeDirection.y * halfWidth,
+                                                                                   beforeDirection.x * halfWidth);
+    CjguiInternalComposableVectorPoint afterNormal = CjguiComposableVectorPoint(-afterDirection.y * halfWidth,
+                                                                                  afterDirection.x * halfWidth);
+    CjguiInternalComposableVectorPoint outerBefore = turn > 0.0
+        ? CjguiComposableVectorSubtract(current, beforeNormal) : CjguiComposableVectorAdd(current, beforeNormal);
+    CjguiInternalComposableVectorPoint outerAfter = turn > 0.0
+        ? CjguiComposableVectorSubtract(current, afterNormal) : CjguiComposableVectorAdd(current, afterNormal);
+    if (geometry.join == CJGUI_INTERNAL_VECTOR_JOIN_ROUND) {
+        double startAngle = atan2(outerBefore.y - current.y, outerBefore.x - current.x);
+        double endAngle = atan2(outerAfter.y - current.y, outerAfter.x - current.x);
+        double delta = endAngle - startAngle;
+        if (turn > 0.0) {
+            while (delta < 0.0) delta += 2.0 * M_PI;
+        } else {
+            while (delta > 0.0) delta -= 2.0 * M_PI;
+        }
+        uint32_t segments = (uint32_t)MIN(8.0, MAX(1.0, ceil(fabs(delta) / (M_PI / 6.0))));
+        CjguiInternalComposableVectorPoint previousArc = outerBefore;
+        for (uint32_t index = 1; index <= segments; index++) {
+            double angle = startAngle + delta * (double)index / (double)segments;
+            CjguiInternalComposableVectorPoint currentArc = CjguiComposableVectorPoint(
+                current.x + cos(angle) * halfWidth, current.y + sin(angle) * halfWidth);
+            CjguiAppendMetalVectorTriangle(batch, pointWidth, pointHeight, value, geometry,
+                                            current, previousArc, currentArc, stroke);
+            previousArc = currentArc;
+        }
+        return;
+    }
+    if (geometry.join == CJGUI_INTERNAL_VECTOR_JOIN_MITER) {
+        CjguiInternalComposableVectorPoint miter = {0};
+        if (CjguiComposableVectorLineIntersection(outerBefore, beforeDirection, outerAfter, afterDirection, &miter) &&
+            CjguiComposableVectorLength(CjguiComposableVectorSubtract(miter, current)) <=
+                halfWidth * CjguiComposableVectorMiterLimit) {
+            CjguiAppendMetalVectorTriangle(batch, pointWidth, pointHeight, value, geometry,
+                                            outerBefore, miter, outerAfter, stroke);
+            return;
+        }
+    }
+    CjguiAppendMetalVectorTriangle(batch, pointWidth, pointHeight, value, geometry,
+                                    current, outerBefore, outerAfter, stroke);
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiAppendMetalVectorCap(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
+                                     CjguiInternalRendererComposableNode value,
+                                     CjguiInternalComposableVectorGeometry geometry,
+                                     CjguiInternalComposableVectorPoint center,
+                                     CjguiInternalComposableVectorPoint direction,
+                                     BOOL startCap, double halfWidth, vector_float4 stroke) {
+    if (stroke.w <= 0.0 || halfWidth <= 0.0 || geometry.cap == CJGUI_INTERNAL_VECTOR_CAP_BUTT) return;
+    CjguiInternalComposableVectorPoint outward = startCap ? CjguiComposableVectorScale(direction, -1.0) : direction;
+    if (geometry.cap == CJGUI_INTERNAL_VECTOR_CAP_SQUARE) {
+        CjguiAppendMetalVectorStrokeSegment(batch, pointWidth, pointHeight, value, geometry,
+            CjguiComposableVectorAdd(center, CjguiComposableVectorScale(outward, halfWidth)), center, halfWidth, stroke);
+        return;
+    }
+    double base = atan2(outward.y, outward.x);
+    CjguiInternalComposableVectorPoint prior = CjguiComposableVectorPoint(
+        center.x + cos(base - M_PI / 2.0) * halfWidth, center.y + sin(base - M_PI / 2.0) * halfWidth);
+    for (uint32_t index = 1; index <= 8; index++) {
+        double angle = base - M_PI / 2.0 + M_PI * (double)index / 8.0;
+        CjguiInternalComposableVectorPoint next = CjguiComposableVectorPoint(
+            center.x + cos(angle) * halfWidth, center.y + sin(angle) * halfWidth);
+        CjguiAppendMetalVectorTriangle(batch, pointWidth, pointHeight, value, geometry, center, prior, next, stroke);
+        prior = next;
+    }
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiAppendMetalVectorOpenStroke(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
+                                             CjguiInternalRendererComposableNode value,
+                                             CjguiInternalComposableVectorGeometry geometry,
+                                             vector_float4 stroke) {
+    if (geometry.pointCount < 2 || stroke.w <= 0.0 || geometry.strokeWidth <= 0.0) return;
+    double halfWidth = geometry.strokeWidth / 2.0;
+    for (uint32_t index = 0; index + 1 < geometry.pointCount; index++) {
+        CjguiAppendMetalVectorStrokeSegment(batch, pointWidth, pointHeight, value, geometry,
+            geometry.points[index], geometry.points[index + 1], halfWidth, stroke);
+    }
+    for (uint32_t index = 1; index + 1 < geometry.pointCount; index++) {
+        CjguiAppendMetalVectorJoin(batch, pointWidth, pointHeight, value, geometry,
+            geometry.points[index - 1], geometry.points[index], geometry.points[index + 1], halfWidth, stroke);
+    }
+    CjguiInternalComposableVectorPoint firstDirection = {0};
+    CjguiInternalComposableVectorPoint lastDirection = {0};
+    if (CjguiComposableVectorUnitDirection(geometry.points[0], geometry.points[1], &firstDirection)) {
+        CjguiAppendMetalVectorCap(batch, pointWidth, pointHeight, value, geometry,
+            geometry.points[0], firstDirection, YES, halfWidth, stroke);
+    }
+    if (CjguiComposableVectorUnitDirection(geometry.points[geometry.pointCount - 2],
+                                           geometry.points[geometry.pointCount - 1], &lastDirection)) {
+        CjguiAppendMetalVectorCap(batch, pointWidth, pointHeight, value, geometry,
+            geometry.points[geometry.pointCount - 1], lastDirection, NO, halfWidth, stroke);
+    }
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE void CjguiAppendMetalVectorClosedStroke(NSMutableData *batch, CGFloat pointWidth, CGFloat pointHeight,
+                                               CjguiInternalRendererComposableNode value,
+                                               CjguiInternalComposableVectorGeometry geometry,
+                                               const CjguiInternalComposableVectorPoint *points,
+                                               uint32_t pointCount, vector_float4 stroke) {
+    if (!points || pointCount < 3 || stroke.w <= 0.0 || geometry.strokeWidth <= 0.0) return;
+    double halfWidth = geometry.strokeWidth / 2.0;
+    for (uint32_t index = 0; index < pointCount; index++) {
+        uint32_t next = index + 1 == pointCount ? 0 : index + 1;
+        CjguiAppendMetalVectorStrokeSegment(batch, pointWidth, pointHeight, value, geometry,
+            points[index], points[next], halfWidth, stroke);
+    }
+    for (uint32_t index = 0; index < pointCount; index++) {
+        uint32_t previous = index == 0 ? pointCount - 1 : index - 1;
+        uint32_t next = index + 1 == pointCount ? 0 : index + 1;
+        CjguiAppendMetalVectorJoin(batch, pointWidth, pointHeight, value, geometry,
+            points[previous], points[index], points[next], halfWidth, stroke);
+    }
 }

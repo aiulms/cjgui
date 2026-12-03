@@ -9,6 +9,7 @@
 #import "cjgui_internal_renderer.h"
 #import "cjgui_macos_native_private.h"
 #import "cjgui_macos_selection_geometry.h"
+#import "cjgui_macos_text_style_wire.h"
 #import "cjgui_macos_textkit_layout.h"
 
 #import <AppKit/AppKit.h>
@@ -33,6 +34,12 @@ CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiAttributedTextRasterAttributesEqual(NSAttri
                                                                         NSAttributedString *right);
 
 CJGUI_MACOS_NATIVE_PRIVATE uint64_t CjguiSelectionGeometryTextHash(NSString *text);
+
+// Selection paint colour for a decoded style run. The platform colour stays a
+// system AppKit value; the run contributes only its own sRGB fields.
+CJGUI_MACOS_NATIVE_PRIVATE NSColor *CjguiComposablePlatformSelectionColor(void);
+
+CJGUI_MACOS_NATIVE_PRIVATE NSColor *CjguiSelectionBackgroundColorForRun(const CjguiInternalTextStyleRun *run);
 
 #ifdef CJGUI_INTERNAL_TESTING
 CJGUI_MACOS_NATIVE_PRIVATE CGRect CjguiMapMultilineDiagnosticRect(CGRect rect, CGAffineTransform transform);

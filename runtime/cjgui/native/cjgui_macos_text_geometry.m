@@ -155,3 +155,15 @@ CJGUI_MACOS_NATIVE_PRIVATE NSData *CjguiStableUtf8CString(NSString *text) {
     [stable appendBytes:&terminator length:1];
     return [stable copy];
 }
+
+// Selection paint colours for a decoded style run. The platform colour
+// stays a system AppKit value; the run supplies only its own sRGB fields.
+CJGUI_MACOS_NATIVE_PRIVATE NSColor *CjguiComposablePlatformSelectionColor(void) {
+    return NSColor.selectedTextBackgroundColor;
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE NSColor *CjguiSelectionBackgroundColorForRun(const CjguiInternalTextStyleRun *run) {
+    if (run->selectionBackground == 2) return CjguiComposablePlatformSelectionColor();
+    return [NSColor colorWithSRGBRed:run->backgroundRed green:run->backgroundGreen
+                              blue:run->backgroundBlue alpha:run->backgroundAlpha];
+}

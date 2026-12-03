@@ -623,3 +623,13 @@ CJGUI_MACOS_NATIVE_PRIVATE id<CjguiMacSceneGeometryNode> CjguiMacSceneScrollNode
     }
     return nil;
 }
+
+// Rectangular membership predicates over caller-supplied geometry.
+CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiComposablePointInInterval(CGFloat point, int64_t start, int64_t length) {
+    return length > 0 && point >= (CGFloat)start && point < (CGFloat)start + (CGFloat)length;
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiComposableRectContainsPoint(NSRect rect, CGFloat pointX, CGFloat pointY) {
+    return !NSIsEmptyRect(rect) && pointX >= NSMinX(rect) && pointX < NSMaxX(rect) &&
+        pointY >= NSMinY(rect) && pointY < NSMaxY(rect);
+}

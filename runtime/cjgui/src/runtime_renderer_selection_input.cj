@@ -1158,17 +1158,80 @@ foreign {
         receipt: CPointer<CjguiInternalSelectionTransferReceipt>, version: Int64, revision: Int64,
         anchor: Int64, focus: Int64, coversEnd: UInt8): Int32
     func cjgui_internal_renderer_refuse_pointer_selection_dispatch(session: UInt64, identity: UInt64): Int32
+    func cjgui_internal_renderer_refuse_pointer_selection_update_origin(session: UInt64,
+        origin: CPointer<CjguiInternalPointerSelectionOrigin>): Int32
+    func cjgui_internal_renderer_accept_pointer_presentation_commit(session: UInt64, window: UInt64,
+        composition: UInt64, oldBinding: UInt64, nodeId: UInt64, resourceId: Int64, nodeKind: UInt32,
+        seq: Int64, ticket: Int64, context: Int64, version: Int64, mirror: Int64, sourceRevision: Int64,
+        anchorByte: Int64, focusByte: Int64): Int32
+    func cjgui_internal_renderer_complete_pointer_presentation_commit(session: UInt64, window: UInt64,
+        composition: UInt64, oldBinding: UInt64, nodeId: UInt64, resourceId: Int64, nodeKind: UInt32,
+        seq: Int64, ticket: Int64, context: Int64, version: Int64, mirror: Int64, sourceRevision: Int64,
+        anchorByte: Int64, focusByte: Int64, receipt: CPointer<CjguiInternalSelectionTransferReceipt>,
+        installedOwnerRevision: Int64): Int32
+    func cjgui_internal_renderer_refuse_pointer_presentation_commit(session: UInt64, window: UInt64,
+        composition: UInt64, oldBinding: UInt64, nodeId: UInt64, resourceId: Int64, nodeKind: UInt32): Int32
 }
 
 @When[os == "macOS"]
-func internalRendererFreezePointerSelectionDispatch(session: UInt64, fifo: CjguiMacSliderPointerFifo,
-    coordinate: UInt64, event: InternalRendererPumpResult, selected: CjguiSourceSelectionSnapshot): UInt64 {
+func internalRendererAcceptPointerPresentationCommit(commit: CjguiPointerPresentationCommit): Int32 {
+    let origin = commit.origin
+    let decision = commit.decision
+    let choice = commit.choice
+    return unsafe { cjgui_internal_renderer_accept_pointer_presentation_commit(origin.session, origin.window,
+        origin.composition, origin.binding, origin.node, origin.resource, origin.kind, decision.seq, decision.ticket,
+        decision.contextEpoch, decision.versionAfter, decision.mirrorRevision, choice.revision, choice.anchorByte,
+        choice.focusByte) }
+}
+
+@When[os != "macOS"]
+func internalRendererAcceptPointerPresentationCommit(_: CjguiPointerPresentationCommit): Int32 {
+    CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED
+}
+
+@When[os == "macOS"]
+func internalRendererCompletePointerPresentationCommit(commit: CjguiPointerPresentationCommit,
+    value: CjguiInstalledSelectionCompletion): Int32 {
+    let origin = commit.origin
+    let decision = commit.decision
+    let choice = commit.choice
+    var receipt = internalRendererActualSelectionReceipt(value)
+    return unsafe { cjgui_internal_renderer_complete_pointer_presentation_commit(origin.session, origin.window,
+        origin.composition, origin.binding, origin.node, origin.resource, origin.kind, decision.seq, decision.ticket,
+        decision.contextEpoch, decision.versionAfter, decision.mirrorRevision, choice.revision, choice.anchorByte,
+        choice.focusByte, inout receipt, value.sourceSelection.revision) }
+}
+
+@When[os != "macOS"]
+func internalRendererCompletePointerPresentationCommit(_: CjguiPointerPresentationCommit,
+    _: CjguiInstalledSelectionCompletion): Int32 { CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED }
+
+@When[os == "macOS"]
+func internalRendererRefusePointerPresentationCommit(origin: CjguiPointerPresentationCommitOrigin): Int32 {
+    return unsafe { cjgui_internal_renderer_refuse_pointer_presentation_commit(origin.session, origin.window,
+        origin.composition, origin.binding, origin.node, origin.resource, origin.kind) }
+}
+
+@When[os != "macOS"]
+func internalRendererRefusePointerPresentationCommit(_: CjguiPointerPresentationCommitOrigin): Int32 {
+    CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED
+}
+
+func internalRendererPointerSelectionOrigin(fifo: CjguiMacSliderPointerFifo,
+    coordinate: UInt64, event: InternalRendererPumpResult): CjguiInternalPointerSelectionOrigin {
     var origin = CjguiInternalPointerSelectionOrigin()
     origin.generation = fifo.generation; origin.gesture = fifo.binding
     origin.first = fifo.first; origin.last = fifo.last; origin.previous = fifo.previous
     origin.coordinate = coordinate; origin.scene = event.projectionVersion
     origin.nodeId = event.nodeId; origin.resourceId = event.resourceId
     origin.nodeKind = event.nodeKind; origin.phase = fifo.phase
+    return origin
+}
+
+@When[os == "macOS"]
+func internalRendererFreezePointerSelectionDispatch(session: UInt64, fifo: CjguiMacSliderPointerFifo,
+    coordinate: UInt64, event: InternalRendererPumpResult, selected: CjguiSourceSelectionSnapshot): UInt64 {
+    var origin = internalRendererPointerSelectionOrigin(fifo, coordinate, event)
     var identity: UInt64 = 0
     let status = unsafe { cjgui_internal_renderer_freeze_pointer_selection_dispatch(session, inout origin,
         selected.version, selected.revision, selected.anchorByte, selected.focusByte, inout identity) }
@@ -1207,6 +1270,17 @@ func internalRendererCompletePointerSelectionDispatch(identity: UInt64,
 func internalRendererRefusePointerSelectionDispatch(session: UInt64, identity: UInt64): Int32 {
     unsafe { cjgui_internal_renderer_refuse_pointer_selection_dispatch(session, identity) }
 }
+
+@When[os == "macOS"]
+func internalRendererRefusePointerSelectionUpdateOrigin(session: UInt64, fifo: CjguiMacSliderPointerFifo,
+    coordinate: UInt64, event: InternalRendererPumpResult): Int32 {
+    var origin = internalRendererPointerSelectionOrigin(fifo, coordinate, event)
+    return unsafe { cjgui_internal_renderer_refuse_pointer_selection_update_origin(session, inout origin) }
+}
+
+@When[os != "macOS"]
+func internalRendererRefusePointerSelectionUpdateOrigin(session: UInt64, fifo: CjguiMacSliderPointerFifo,
+    coordinate: UInt64, event: InternalRendererPumpResult): Int32 { CJGUI_INTERNAL_RENDERER_OK }
 
 @When[os != "macOS"]
 func internalRendererRefusePointerSelectionDispatch(session: UInt64, identity: UInt64): Int32 {

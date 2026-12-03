@@ -3785,6 +3785,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     rememberInteraction(continuation, Int64(nativeEvent.eventKind), Int64(nativeEvent.selectionStart),
                         Int64(nativeEvent.selectionEnd))
                     if (nativeEvent.eventKind == 31u32) {
+                        if (continuation.nodeKind != CJGUI_COMPOSABLE_UI_TEXT) {
+                            composition.retirePointerPresentationCommit()
+                        }
                         this.registerInstalledRangeForNativeFocus(continuation, traceOrigin: "native_focus")
                     }
                     // 窗口拥有该节点的会话时，范围意图就地判决：owner 只经会话的 Sink
@@ -5873,6 +5876,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     func testSessionToken(): UInt64 {
         return sessionToken
+    }
+
+    func testCompletedPointerDispatch(): UInt64 {
+        return pointerInput.completedDispatch()
     }
 
     func testContextMenuAcceptedForCurrentScene(): Bool {
@@ -12302,6 +12309,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (presentationTextSessionNodeId < 0) {
             return
         }
+        composition.retirePointerPresentationCommit()
         if (dispatchAdmittedTextCommandSerial != 0u64) {
             // The actual DOWN source has already been admitted by native and
             // the paired activation. Release the logical presentation binding
@@ -12366,6 +12374,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func releaseTextSession(): Unit {
         residentInstalledSelectionSource = None
         lastPublishedOwnedSourceSelectionCompletion = None
+        composition.retirePointerPresentationCommit()
         this.retireOwnerSelectionHandoff("text_binding_retired")
         if (!this.prepareTextSessionUnbind()) { return }
         // A pre-scene focus ticket belongs to the retiring session. The new
@@ -13146,16 +13155,23 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         _: ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion)): Unit {}
 
     private func routeOwnedTextCompositionPhase(nativeEvent: InternalRendererPumpResult): Bool {
+        let origin = CjguiPointerPresentationCommitOrigin(sessionToken, UInt64(instanceToken),
+            nativeEvent.compositionId, nativeEvent.bindingEpoch, nativeEvent.nodeId, nativeEvent.resourceId,
+            nativeEvent.nodeKind)
+        let presentationTerminal = origin.kind == UInt32(CJGUI_COMPOSABLE_UI_TEXT) &&
+            (nativeEvent.compositionPhase == 2u32 || nativeEvent.compositionPhase == 3u32)
         let session = match (ownedTextSession) {
             case Some(owned) => owned
             case None =>
                 this.finishSourceCompositionWithoutInstall(nativeEvent, false)
+                if (presentationTerminal) { composition.refusePointerPresentationTerminal(origin) }
                 return false
         }
         if (nativeEvent.bindingEpoch != textSessionBindingEpoch) {
             // 换绑/销毁前入队的旧组合相位：新会话不能继承旧代次的坐标与草稿。
             composition.recordStale("composition_stale_binding")
             this.finishSourceCompositionWithoutInstall(nativeEvent, false)
+            if (presentationTerminal) { composition.refusePointerPresentationTerminal(origin) }
             return false
         }
         let sourceSurface = Int64(nativeEvent.nodeId) == ownedTextSessionNodeId &&
@@ -13167,14 +13183,35 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!sourceSurface && !presentationSurface) {
             composition.recordStale("composition_node_mismatch")
             this.finishSourceCompositionWithoutInstall(nativeEvent, false)
+            if (presentationTerminal) { composition.refusePointerPresentationTerminal(origin) }
             return false
         }
         if (presentationSurface) {
+            let sourceEpoch = ownedRangeSourceEpoch
+            let sourceContext = session.contextEpochValue()
+            let before: ?CjguiInstalledSelectionCompletion = if (nativeEvent.compositionPhase == 2u32) {
+                this.installedSelectionCompletion()
+            } else { None }
             return composition.routePresentation(session, nativeEvent, sessionToken, nativeInputScene,
                 { => CjguiWindowCompositionSurfaceFacts(presentationTextSessionSceneVersion, textSessionBindingEpoch,
                     focusedSelectionStart, focusedSelectionEnd) },
                 { node, start, end, version => this.mapPresentationCompositionRange(node, start, end, version) },
                 { decision => lastTextSessionDecision = Some(decision) },
+                { decision, acknowledged, beforeVersion, selected, semantic =>
+                    if (origin.session == sessionToken && ownedRangeSourceEpoch == sourceEpoch &&
+                        sourceContext == semantic.contextEpoch && ownedTextSession.isSome() &&
+                        refEq(ownedTextSession.getOrThrow(), session)) {
+                        let accepted = composition.acceptPointerPresentationCommit(origin, decision, acknowledged, beforeVersion,
+                            selected, semantic)
+                        if (accepted && decision.reason == CJGUI_RANGE_TEXT_REASON_COMPOSITION_NO_CHANGE) {
+                            if (let Some(prior) <- before) {
+                                if (let Some(current) <- this.installedSelectionCompletion()) {
+                                    composition.completeUnchangedPointerPresentation(prior, current)
+                                }
+                            }
+                        }
+                    } else { composition.refusePointerPresentationTerminal(origin) } },
+                { => composition.refusePointerPresentationTerminal(origin) },
                 { => let _ = this.cancelOwnedComposition() },
                 { => scheduleRefusedRangeTextRecovery(presentationTextSessionNodeId, presentationTextSessionResourceId,
                     CJGUI_COMPOSABLE_UI_TEXT) })
@@ -14786,12 +14823,29 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         publish: () -> Unit, proxyOnlyPaint!: Bool = false, retainedInputSequence!: UInt64 = 0u64): CjguiSelectionSubmission {
         if (let Some(completed) <- this.unchangedCapturedSourceSelection(ticket,
             sourceAnchorByte, sourceFocusByte, proxyStart16, proxyEnd16, proxyOnlyPaint && retainedInputSequence == 0u64)) {
-            let unchangedEnd = pointerInput.selectionDispatch().getOrThrow().eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_END
+            let original = pointerInput.selectionDispatch().getOrThrow()
+            let unchangedEnd = original.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_END
             if (!unchangedEnd) {
                 pointerInput.rememberMacTextPointerSelection(pointerContext(), pointerInput.selectionDispatch(), completed)
                 pointerInput.selectionPaintHandled()
             }
             publish()
+            if (!unchangedEnd && original.nativeIdentity != 0u64) {
+                let current = this.installedSelectionCompletion()
+                let same = match (current) {
+                    case Some(value) => value.transferId == completed.transferId &&
+                        cjguiSameSourceChoice(value.sourceSelection, completed.sourceSelection)
+                    case None => false
+                }
+                let status = if (same) {
+                    internalRendererCompletePointerSelectionDispatch(original.nativeIdentity, completed, 0u8)
+                } else { CJGUI_INTERNAL_RENDERER_SCENE_STALE }
+                if (status == CJGUI_INTERNAL_RENDERER_OK) {
+                    pointerInput.completeDispatch(original.nativeIdentity)
+                } else {
+                    let _ = internalRendererRefusePointerSelectionDispatch(sessionToken, original.nativeIdentity)
+                }
+            }
             pointerInput.traceMacTextContinuation(pointerContext(), "reused", if (unchangedEnd) { "unchanged_pointer_end" } else {
                 "unchanged_pointer_update" }, completed.transferId)
             return CjguiSelectionSubmission.Committed
@@ -15102,10 +15156,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func supersedePendingSelectionRestore(preserveOwnerHandoff!: Bool = false,
-        preserveCaretInput!: Bool = false, preserveInitialTextFocusIntent!: Bool = false): Bool {
+        preserveCaretInput!: Bool = false, preserveInitialTextFocusIntent!: Bool = false,
+        preservePointerIdentity!: UInt64 = 0u64, preservePresentationCommit!: Bool = false): Bool {
         if (let Some(request) <- selectionRestore.pending()) {
             this.finishSelectionRestore(request.id, "superseded", preserveOwnerHandoff: preserveOwnerHandoff,
-                preserveCaretInput: preserveCaretInput)
+                preserveCaretInput: preserveCaretInput, preservePointerIdentity: preservePointerIdentity,
+                preservePresentationCommit: preservePresentationCommit)
         } else if (!preserveInitialTextFocusIntent && initialTextFocusIntentTicket.isSome()) {
             this.clearInitialTextFocusIntent()
         }
@@ -15236,11 +15292,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let frozenChoice = if (sameCaretChoice) {
             selectionRestore.pending().getOrThrow().frozenSourceChoice
         } else { session.sourceSelectionSnapshot() }
+        let presentationRestore: ?CjguiPointerPresentationCommit = if (sourceCoordinatesAreBytes) {
+            composition.pointerPresentationRestoreFor(ticket, frozenChoice, sourceAnchor16, sourceFocus16)
+        } else { None }
         let pointerDispatch = pointerInput.freezeMacTextRestoreDispatch(pointerContext(), ticket, frozenChoice,
             sourceAnchor16, sourceFocus16, sourceCoordinatesAreBytes)
+        let preservedPointerIdentity = match (pointerDispatch) {
+            case Some(value) => value.nativeIdentity
+            case None => 0u64
+        }
         let priorId = this.pendingSelectionRestoreId()
         if (!this.supersedePendingSelectionRestore(preserveOwnerHandoff: sameChoice,
-            preserveCaretInput: sameCaretChoice || retainedCaret)) {
+            preserveCaretInput: sameCaretChoice || retainedCaret, preservePointerIdentity: preservedPointerIdentity,
+            preservePresentationCommit: presentationRestore.isSome())) {
             this.recordCandidateLifecycle("selection_restore_admission", "predecessor_settlement", failure: true)
             cjguiTraceCaretInputSettlement("CJGUI_SEL_RESTORE_REFUSED reason=predecessor_settlement " +
                 "node=${ticket.nodeId} request=${priorId}")
@@ -15256,6 +15320,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             pointerDispatch: pointerDispatch, caretInputSequence: if ((caretInput.isDispatching() || caretInput.editApplied() || retainedCaret) && caretInput.prefix().isSome()) {
                 caretInput.prefix().getOrThrow().sequence
             } else { 0u64 }))
+        if (let Some(commit) <- presentationRestore) {
+            composition.bindPointerPresentationRestore(commit, restoreId, ticket)
+            // An already published install must carry this same request id.
+            if (let Some(current) <- this.installedSelectionCompletion()) {
+                composition.completePointerPresentationRestore(current)
+            }
+        }
         if (completesInlineDismissal && sourceCoordinatesAreBytes) {
             modalReturns.bindClosedInlineRestore(ticket, sourceAnchor16, sourceFocus16, installedSourceFacts(),
                 selectionRestore.latestRequestId())
@@ -15543,6 +15614,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (let Some(provider) <- (controller as CjguiComposableUiSelectionCompletionProvider)) {
             provider.selectionInstallationCompleted(value)
         }
+        if (this.selectionCompletionStillCurrent(value)) { composition.completePointerPresentationRestore(value) }
     }
 
     public func selectionRestoreState(requestId: Int64): String {
@@ -15585,7 +15657,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func finishSelectionRestore(id: Int64, reason: String, preserveOwnerHandoff!: Bool = false,
-        preserveCaretInput!: Bool = false): Unit {
+        preserveCaretInput!: Bool = false, preservePointerIdentity!: UInt64 = 0u64,
+        preservePresentationCommit!: Bool = false): Unit {
         if (modalReturns.traceEnabled() && (id == modalReturns.restoreId() || layerFocus.modalLayerId().size > 0)) {
             this.traceModalReturn("restore_ticket_finished", "request=${id} reason=${reason}")
         }
@@ -15596,9 +15669,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (let Some(request) <- selectionRestore.pending()) {
             if (request.id == id) {
-                if (reason != "installed" && reason != "superseded" && reason != "human_selection_superseded") {
+                if (reason != "installed") {
                     if (let Some(original) <- request.pointerDispatch) {
-                        let _ = internalRendererRefusePointerSelectionDispatch(sessionToken, original.nativeIdentity)
+                        if ((original.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE &&
+                                original.nativeIdentity != 0u64 && original.nativeIdentity != preservePointerIdentity) ||
+                            (original.eventKind != CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE &&
+                                reason != "superseded" && reason != "human_selection_superseded")) {
+                            let _ = internalRendererRefusePointerSelectionDispatch(sessionToken, original.nativeIdentity)
+                        }
                     }
                 }
                 if (selectionRestore.transferId() != 0u64) {
@@ -15619,6 +15697,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
         }
         selectionRestore.recordTerminal(id, reason)
+        if (!preservePresentationCommit) { composition.finishPointerPresentationRestore(id) }
         modalReturns.selectionRestoreSettled(id, reason, sessionToken, selectionRestore)
         if (initialTextFocusRestoreId == id) { this.clearInitialTextFocusIntent() }
         let originalSequence = match (caretInput.prefix()) { case Some(v) => v.sequence; case None => 0u64 }

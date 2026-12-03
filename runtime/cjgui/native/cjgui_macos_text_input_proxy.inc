@@ -135,10 +135,14 @@
     CjguiButtonKeyInterpretation *scope=self.buttonKeyInterpretation;
     CjguiOriginalCommandKey *original=scope.completedOriginalKey;
     CJGuiInternalSession *ctx=overlay.session;
-    BOOL beginsRetainedComposition=!wasMarked && text.length>0 && original.dependency==CjguiOriginalKeyPointerEnd &&
+    BOOL beginsRetainedComposition=!wasMarked && text.length>0 &&
+        (original.dependency==CjguiOriginalKeyPointerEnd || original.dependency==CjguiOriginalKeyPointerMove ||
+         original.dependency==CjguiOriginalKeyPointerPresentation) &&
         ctx.callbackProductionInvocation && ctx.callbackProductionInvocation==ctx.materializationInvocation &&
         NSEqualRanges(effectiveReplacement,scope.source.selection) &&
-        CjguiCompletedOriginalPointerSourceIsCurrent(ctx,original,scope.event,scope.handoff,scope.source);
+        (original.dependency==CjguiOriginalKeyPointerPresentation ?
+            CjguiCompletedOriginalCommandKeySourceIsCurrent(ctx,scope) :
+            CjguiCompletedOriginalPointerSourceIsCurrent(ctx,original,scope.event,scope.handoff,scope.source));
     if (!wasMarked) {
         self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
         self.compositionBaseString = self.string ?: @"";
@@ -208,6 +212,33 @@
                 terminal.markedSource=scope.source;
                 terminal.markedHost=overlay.inputHost;
                 terminal.markedBase=self.compositionBaseString;
+                if(original.dependency==CjguiOriginalKeyPointerMove) {
+                    terminal.markedMove=original.pointerPredecessor;
+                    terminal.markedMoveSequence=original.pointerPredecessorSequence;
+                }
+                if(original.dependency==CjguiOriginalKeyPointerMove) {
+                    // Later same-gesture MOVE/UP records retain their FIFO
+                    // positions. Their following original text keys may
+                    // continue only the now-real, frozen marked run.
+                    for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions) {
+                        if((q.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_UPDATE ||
+                            q.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_END) &&
+                            q.pointerStreamSessionGeneration==terminal.generation &&
+                            q.pointerStreamBindingEpoch==original.pointerPredecessor.pointerStreamBindingEpoch)continue;
+                        CjguiOriginalCommandKey *next=q.originalCommandKey;
+                        if(!next || (next.dependency!=CjguiOriginalKeyPointerEnd && next.dependency!=CjguiOriginalKeyPointerMove) ||
+                            next.pointerTerminal!=terminal ||
+                            next.phase || next.refusalReason || next.declaration ||
+                            (next.event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption)) ||
+                            (next.event.type!=NSEventTypeKeyUp &&
+                             (next.event.type!=NSEventTypeKeyDown || !CjguiEventCanProduceOrdinaryTextRange(next.event))))break;
+                        next.dependency=CjguiOriginalKeyPointerMove;
+                        next.pointerPredecessor=original.pointerPredecessor;
+                        next.pointerPredecessorSequence=original.pointerPredecessorSequence;
+                        next.branch=original.branch;next.originalA=original.originalA;
+                        next.completedB=original.completedB;next.publicationB=original.publicationB;
+                    }
+                }
                 if(getenv("CJGUI_KEY_ENTRY_TRACE"))fprintf(stderr,
                     "CJGUI_POINTER_MARKED_CUSTODY phase=bound id=%llu key=%u event_time=%.9f\n",
                     (unsigned long long)terminal.markedCompositionId,scope.event.keyCode,scope.event.timestamp);

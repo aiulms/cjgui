@@ -724,9 +724,14 @@ class CjguiWindowPointerInput {
     }
     private func applyCapturedTextPointerEvent(context: CjguiWindowPointerContext, event: CjguiComposableUiEvent,
         beginCapture!: ?CjguiMacTextCaptureFacts = None,
-        nativeOrigin!: ?InternalRendererPumpResult = None): CjguiComposableUiDispatchResult {
+        nativeOrigin!: ?InternalRendererPumpResult = None,
+        originFifo!: ?CjguiMacSliderPointerFifo = None, originCoordinate!: UInt64 = 0u64): CjguiComposableUiDispatchResult {
         let prior = macTextPointerSelectionDispatch
         macTextPointerSelectionDispatch = None
+        var previousPresentation: ?CjguiWindowPresentedTextEvent = None
+        var presentationSwapped = false
+        var updateAccepted = false
+        try {
         let capture = if (beginCapture.isSome()) { beginCapture } else { macTextCapture }
         let presentation: ?CjguiWindowPresentedTextEvent = if (capture.isSome()) {
             match (nativeOrigin) {
@@ -734,15 +739,17 @@ class CjguiWindowPointerInput {
                 case None => None
             }
         } else { None }
-        let previousPresentation = presentedText.setDispatch(presentation)
+        previousPresentation = presentedText.setDispatch(presentation)
+        presentationSwapped = true
         if (let Some(facts) <- capture) {
             if (facts.revokedReason.size == 0 && macTextPointerDispatchSequence < UInt64.Max &&
                 (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN || context.capture.isActive())) {
                 if (let Some(session) <- context.textSession()) {
                     if (let Some(selected) <- session.sourceSelectionSnapshot()) {
                         macTextPointerDispatchSequence += 1u64
-                        let fifo = internalRendererConsumedPointerFifo(context.session())
-                        let (_, coordinate) = consumedMacTextPointerCoordinate(context)
+                        let fifo = originFifo ?? internalRendererConsumedPointerFifo(context.session())
+                        let coordinate = if (originFifo.isSome()) { originCoordinate }
+                            else { consumedMacTextPointerCoordinate(context)[1] }
                         var nativeIdentity: UInt64 = 0u64
                         if (let Some(original) <- nativeOrigin) {
                             nativeIdentity = internalRendererFreezePointerSelectionDispatch(context.session(),
@@ -755,16 +762,36 @@ class CjguiWindowPointerInput {
                 }
             }
         }
-        try {
             let result = context.controller.applyUiEvent(event)
+            updateAccepted = result.didApply
             if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_END) {
                 this.finishOriginalPointerEndDispatch(context, macTextPointerSelectionDispatch, result.didApply)
             }
             return result
         } finally {
-            presentedText.setDispatch(previousPresentation)
-            macTextPointerSelectionDispatch = prior
+            try {
+                if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE) {
+                    this.finishOriginalPointerUpdateDispatch(context, macTextPointerSelectionDispatch, updateAccepted)
+                }
+            } finally {
+                if (presentationSwapped) { presentedText.setDispatch(previousPresentation) }
+                macTextPointerSelectionDispatch = prior
+            }
         }
+    }
+    private func finishOriginalPointerUpdateDispatch(context: CjguiWindowPointerContext,
+        dispatch: ?CjguiMacTextPointerSelectionDispatch, accepted: Bool): Unit {
+        let original = match (dispatch) { case Some(value) => value; case None => return }
+        let identity = original.nativeIdentity
+        if (identity == 0u64 || identity == macTextPointerCompletedDispatch) { return }
+        if (accepted) {
+            if (let Some(request) <- context.restore.pending()) {
+                if (let Some(retained) <- request.pointerDispatch) {
+                    if (retained.nativeIdentity == identity) { return }
+                }
+            }
+        }
+        let _ = internalRendererRefusePointerSelectionDispatch(context.session(), identity)
     }
     private func finishOriginalPointerEndDispatch(context: CjguiWindowPointerContext, dispatch: ?CjguiMacTextPointerSelectionDispatch,
         accepted: Bool): Unit {
@@ -1392,25 +1419,45 @@ class CjguiWindowPointerInput {
     }
     func dispatchPumpPointerEvent(context: CjguiWindowPointerContext, event: InternalRendererPumpResult,
         businessRevision: () -> Int64): (CjguiComposableUiDispatchResult, Bool) {
+        let originFifo = internalRendererConsumedPointerFifo(context.session())
+        let (coordinateGeneration, consumedCoordinate) = consumedMacTextPointerCoordinate(context)
+        let originCoordinate = if (coordinateGeneration == originFifo.generation) { consumedCoordinate } else { 0u64 }
+        try {
         let declarationBefore = context.controller.uiSceneVersion()
         let ownerBefore = businessRevision()
         pointerUpdateSelectionPaintHandled = false
-        let dispatch = dispatchPointerEvent(context, event)
+        let dispatch = dispatchPointerEvent(context, event, originFifo: Some(originFifo), originCoordinate: originCoordinate)
         let paintedOnAcceptedLayout = event.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE) &&
             dispatch.didApply && pointerUpdateSelectionPaintHandled &&
             context.controller.uiSceneVersion() == declarationBefore && businessRevision() == ownerBefore
         pointerUpdateSelectionPaintHandled = false
         return (dispatch, paintedOnAcceptedLayout)
+        } finally {
+            if (event.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE)) {
+                let _ = internalRendererRefusePointerSelectionUpdateOrigin(context.session(), originFifo, originCoordinate, event)
+            }
+        }
     }
 
-    func dispatchPointerEvent(context: CjguiWindowPointerContext, nativeEvent: InternalRendererPumpResult): CjguiComposableUiDispatchResult {
-        let result = this.dispatchPointerEventWithCapture(context, nativeEvent)
+    func dispatchPointerEvent(context: CjguiWindowPointerContext, nativeEvent: InternalRendererPumpResult,
+        originFifo!: ?CjguiMacSliderPointerFifo = None, originCoordinate!: UInt64 = 0u64): CjguiComposableUiDispatchResult {
+        let fifo = originFifo ?? internalRendererConsumedPointerFifo(context.session())
+        let (coordinateGeneration, consumedCoordinate) = if (originFifo.isSome()) { (fifo.generation, originCoordinate) }
+            else { consumedMacTextPointerCoordinate(context) }
+        let coordinate = if (coordinateGeneration == fifo.generation) { consumedCoordinate } else { 0u64 }
+        let result = try { this.dispatchPointerEventWithCapture(context, nativeEvent, fifo, coordinate) }
+            finally {
+                if (nativeEvent.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE)) {
+                    let _ = internalRendererRefusePointerSelectionUpdateOrigin(context.session(), fifo, coordinate, nativeEvent)
+                }
+            }
         if (nativeEvent.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_END) && !result.didApply) {
             let _ = internalRendererRefusePointerSelectionDispatch(context.session(), 0u64)
         }
         return result
     }
-    private func dispatchPointerEventWithCapture(context: CjguiWindowPointerContext, nativeEvent: InternalRendererPumpResult): CjguiComposableUiDispatchResult {
+    private func dispatchPointerEventWithCapture(context: CjguiWindowPointerContext, nativeEvent: InternalRendererPumpResult,
+        originFifo: CjguiMacSliderPointerFifo, originCoordinate: UInt64): CjguiComposableUiDispatchResult {
         let eventKind = Int64(nativeEvent.eventKind)
         let nodeId = Int64(nativeEvent.nodeId)
         let x = nativeEvent.pointerX
@@ -1582,7 +1629,8 @@ class CjguiWindowPointerInput {
                     pointerGeometryAccepted: nativeEvent.pointerGeometryAccepted,
                     modifierFlags: Int64(nativeEvent.modifierFlags),
                     sliderCaptureIntent: beginSliderIntent
-                ), beginCapture: frozenMac, nativeOrigin: Some(nativeEvent)
+                ), beginCapture: frozenMac, nativeOrigin: Some(nativeEvent),
+                originFifo: Some(originFifo), originCoordinate: originCoordinate
             )
             if (macTarget) {
                 if (let Some(facts) <- frozenMac) {
@@ -1684,8 +1732,17 @@ class CjguiWindowPointerInput {
                 return CjguiComposableUiDispatchResult(false)
             }
         }
-        if (macTextCapture.isSome() && !legacyMacTextCaptureAllowsVersion(context, nativeEvent)) {
-            return cancelPointerCapture(context)
+        if (let Some(originalCapture) <- macTextCapture) {
+            let allowed = legacyMacTextCaptureAllowsVersion(context, nativeEvent)
+            let sameCapture = match (macTextCapture) {
+                case Some(current) => current.serial == originalCapture.serial &&
+                    context.capture.pointerGestureMatches(nativeEvent)
+                case None => false
+            }
+            // The version provider may reenter and admit a later capture.
+            // The old UPDATE cannot cancel or dispatch into that new lease.
+            if (!sameCapture) { return CjguiComposableUiDispatchResult(false) }
+            if (!allowed) { return cancelPointerCapture(context) }
         }
         // 手势键捕获（gestureEpoch != 0）不用 legacy 版本规则：该规则按"无手势代次"定义，
         // 恒假会把鸿蒙触摸捕获的首个 UPDATE 直接取消；手势流的准入由 pointerGestureMatches、
@@ -1798,7 +1855,7 @@ class CjguiWindowPointerInput {
                 pointerGeometryAccepted: nativeEvent.pointerGeometryAccepted,
                 modifierFlags: Int64(nativeEvent.modifierFlags),
                 sliderCaptureIntent: sliderIntent
-            ), nativeOrigin: Some(nativeEvent)
+            ), nativeOrigin: Some(nativeEvent), originFifo: Some(originFifo), originCoordinate: originCoordinate
         )
         if (let Some(facts) <- sliderFacts) {
             let liveSerial = match (macSliderCapture) { case Some(value) => value.base.serial case None => 0u64 }

@@ -75,6 +75,7 @@
 @property(nonatomic, strong) CJGuiInternalQueuedInteraction *pumpedCommandInteraction;
 @property(nonatomic, strong) CJGuiInternalQueuedInteraction *pumpedSourceCompositionCommit;
 @property(nonatomic, strong) CjguiSourceCompositionCommit *sourceCompositionContinuation;
+@property(nonatomic, strong) CjguiPointerPresentationEpisode *pointerPresentationEpisode;
 @property(nonatomic) uint64_t sourceCompositionChoiceEpoch;
 @property(nonatomic, strong) CjguiCommandTextContext *commandTextContext;
 // During reversible encoding, producers still see the published A menu/scene.

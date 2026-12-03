@@ -8,6 +8,70 @@ import std.unittest.testmacro.*
 import std.time.*
 import std.collection.*
 
+@Test
+func pointerPresentationCommitCompletesOnlyItsAdoptedRestoreOnce(): Unit {
+    let origin = CjguiPointerPresentationCommitOrigin(20u64, 12u64, 3u64, 7u64,
+        107u64, 1, UInt32(CJGUI_COMPOSABLE_UI_TEXT))
+    let decision = CjguiTextSessionEdit(2, 13, true, 3, 8, 4, "")
+    let choice = CjguiSourceSelectionSnapshot(3, 11, 2, 1,
+        documentId: "presented", sessionEpoch: 9, viewGeneration: 4)
+    let semantic = CjguiTextSelectionTicket(4, 8, 3, 3, 11)
+    let commit = CjguiPointerPresentationCommit(origin, decision, choice, semantic)
+    let ticket = CjguiAcceptedSelectionTicket(7u64, semantic, 6, 107, 1, CJGUI_COMPOSABLE_UI_TEXT, "ABC")
+    let wrongContext = CjguiTextSelectionTicket(5, 8, 3, 3, 11)
+    let wrongTicket = CjguiAcceptedSelectionTicket(7u64, wrongContext, 6, 107, 1, CJGUI_COMPOSABLE_UI_TEXT, "ABC")
+    let wrongDocument = CjguiSourceSelectionSnapshot(3, 11, 2, 1,
+        documentId: "different", sessionEpoch: 9, viewGeneration: 4)
+    @Assert(commit.matchesRestore(wrongTicket, choice, 2, 1), false)
+    @Assert(commit.matchesRestore(ticket, wrongDocument, 2, 1), false)
+    @Assert(commit.matchesRestore(ticket, choice, 1, 2), false)
+    @Assert(commit.matchesRestore(ticket, choice, 2, 1), true)
+    commit.bindRestore(8, ticket)
+    commit.bindRestore(9, ticket)
+
+    let adoptedChoice = CjguiSourceSelectionSnapshot(3, 12, 2, 1,
+        documentId: "presented", sessionEpoch: 9, viewGeneration: 4)
+    let adoptedSemantic = CjguiTextSelectionTicket(4, 8, 3, 3, 12)
+    var candidate = CjguiInternalSelectionTransferCandidate()
+    candidate.transferId = 21u64
+    candidate.sourceWindowInstanceToken = 12u64
+    candidate.sourceRendererSessionGeneration = 6u64
+    candidate.sourceOwnerVersion = 3
+    candidate.sourceContextEpoch = 4u64
+    candidate.sourceMirrorRevision = 8u64
+    candidate.targetNodeId = 107u64
+    candidate.targetResourceId = 1
+    candidate.targetNodeKind = UInt32(CJGUI_COMPOSABLE_UI_TEXT)
+    candidate.targetSceneVersion = 6u64
+    candidate.targetProjectionVersion = 6u64
+    candidate.targetAnchor16 = 2u32
+    candidate.targetFocus16 = 1u32
+    var receipt = CjguiInternalSelectionTransferReceipt()
+    receipt.transferId = 21u64
+    receipt.nodeId = 107u64
+    receipt.resourceId = 1
+    receipt.nodeKind = UInt32(CJGUI_COMPOSABLE_UI_TEXT)
+    receipt.sceneVersion = 6u64
+    receipt.projectionVersion = 6u64
+    receipt.bindingEpoch = 8u64
+    receipt.proxyGeneration = 5u64
+    receipt.selectionRevision = 6u64
+    receipt.selectionStart16 = 1u32
+    receipt.selectionEnd16 = 2u32
+    receipt.firstResponder = 1u8
+    let wrong = CjguiInstalledSelectionCompletion(8, 20u64, adoptedChoice, adoptedSemantic, candidate, receipt, "ABC", "ABC")
+    let unassociated = CjguiInstalledSelectionCompletion(-1, 20u64, adoptedChoice, adoptedSemantic,
+        candidate, receipt, "ABC", "ABC")
+    let matching = CjguiInstalledSelectionCompletion(9, 20u64, adoptedChoice, adoptedSemantic, candidate, receipt, "ABC", "ABC")
+    let notifications = [0]
+    let notify = { => notifications[0] += 1; true }
+    @Assert(commit.completeRestore(wrong, notify), false)
+    @Assert(commit.completeRestore(unassociated, notify), false)
+    @Assert(commit.completeRestore(matching, notify), true)
+    @Assert(commit.completeRestore(matching, notify), false)
+    @Assert(notifications[0], 1)
+}
+
 foreign {
     func cjgui_internal_renderer_test_fault_actual_activation_pair(session: UInt64, fault: UInt32): Int32
     func cjgui_internal_renderer_test_caret_confirmation_pending_once(session: UInt64, command: UInt32): Int32
@@ -3382,6 +3446,7 @@ func sourceHandoffSameGestureUnchangedUpdateReusesActualInstall(): Unit {
         let completions = controller.completionCount
         let updates = controller.pointerUpdateAdmissions
         let gesture = sourceHandoffNativeGesture(window)
+        let previousDispatch = window.testCompletedPointerDispatch()
         @Assert(before.anchorByte != before.focusByte, true)
         @Assert(sourceHandoffSendMouse(window, 2u32, finishX + 0.05f32, finishY), 0)
         sourceHandoffPump(window)
@@ -3389,6 +3454,8 @@ func sourceHandoffSameGestureUnchangedUpdateReusesActualInstall(): Unit {
         @Assert(after.anchorByte, before.anchorByte)
         @Assert(after.focusByte, before.focusByte)
         @Assert(controller.pointerUpdateAdmissions, updates + 1)
+        @Assert(window.testCompletedPointerDispatch() != 0u64, true)
+        @Assert(window.testCompletedPointerDispatch() != previousDispatch, true)
         @Assert(controller.previewSelectionCommits, callbacks + 1)
         @Assert(sourceHandoffNativeGesture(window), gesture)
         @Assert(after.revision, before.revision)
@@ -3399,6 +3466,7 @@ func sourceHandoffSameGestureUnchangedUpdateReusesActualInstall(): Unit {
         @Assert(resident.proxyGeneration, installed.targetProxyGeneration)
         @Assert(resident.installedSceneVersion, UInt64(installed.targetSceneVersion))
         @Assert(window.freezeAcceptedSelection(8003).getOrThrow().sceneVersion > installed.targetSceneVersion, true)
+        let unchangedDispatch = window.testCompletedPointerDispatch()
         // An explicit passive projection must also keep the historical install.
         @Assert(window.refresh(), true)
         @Assert(sourceHandoffSendMouse(window, 2u32, finishX + 0.07f32, finishY), 0)
@@ -3406,6 +3474,7 @@ func sourceHandoffSameGestureUnchangedUpdateReusesActualInstall(): Unit {
         @Assert(session.sourceSelectionSnapshot().getOrThrow().revision, before.revision)
         @Assert(controller.previewSelectionCommits, callbacks + 2)
         @Assert(controller.pointerUpdateAdmissions, updates + 2)
+        @Assert(window.testCompletedPointerDispatch() != unchangedDispatch, true)
         @Assert(controller.completionCount, completions)
         @Assert(window.installedSelectionCompletion().getOrThrow().transferId, installed.transferId)
         // A real changed range still reserves and installs a fresh choice.

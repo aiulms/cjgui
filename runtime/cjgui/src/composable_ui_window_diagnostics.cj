@@ -479,24 +479,27 @@ class CjguiWindowDiagnostics {
             index < total, first, index, commands)
     }
 
-    func beginWorkloadAttempt(sessionToken: UInt64, isWindowOpen: Bool, turnIdentity: () -> UInt64,
-        recordEnable: () -> Unit, beginPhase: (UInt32) -> UInt64, endPhase: (UInt32, UInt64) -> Unit): Unit {
+    func beginWorkloadAttempt(lifetime: CjguiWindowNativeLifetime, turns: CjguiWindowOwnerTurns,
+        scenes: CjguiWindowScenePublication, passMetrics: CjguiWindowPassMetrics): Unit {
+        if (attemptActive()) { finalizeWorkloadAttempt(lifetime.sessionToken, "cancelled", -1, -1, turns, scenes, passMetrics) }
+        let sessionToken = lifetime.sessionToken
+        let isWindowOpen = lifetime.isOpen
         if (cjguiOrdinaryOwnerCostObservation.enabled) {
             refreshCostBeginNs = unsafe { cjgui_internal_renderer_owner_clock_ns() }
-            refreshCostBeginTurn = turnIdentity()
+            refreshCostBeginTurn = turns.ownerTraceTurnIdentity()
         }
-        recordEnable()
+        recordEnableTrace(lifetime.sessionToken, turns.ownerTraceTurnIdentity())
         timingAttemptActive = true
         if (!workloadDiagnosticsEnabled || !isWindowOpen ||
             sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
             workloadAttemptBaseValid = false
             return
         }
-        let readSpan = beginPhase(66u32)
+        let readSpan = turns.beginOwnerTracePhase(66u32)
         let readResult = readWorkloadAttemptCounts(sessionToken, 0u64)
         let status = readResult.status
         let workload = readResult.counts
-        endPhase(66u32, readSpan)
+        turns.endOwnerTracePhase(66u32, readSpan)
         if (status != CJGUI_INTERNAL_RENDERER_OK) {
             workloadAttemptBaseValid = false
             workloadDiagnosticsStatus = "native_unavailable"

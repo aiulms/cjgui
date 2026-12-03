@@ -933,6 +933,26 @@ class CjguiWindowInputFeedback {
     /// 47 cancel）。它与真实事件循环使用同一决策；返回真表示需要一次交互绘制投影。
     /// 抽成独立函数是为了让该状态机能被确定性地驱动（probe 使用同一条路径），
     /// 而不是为测试另开一条输入路由。
+    func interactionStateFor(node: CjguiComposableUiLayoutNode, pressedAllowed!: Bool = true): Int64 {
+        return cjguiInteractionStateFor(node, pressedAllowed, hoverState.node, pressState,
+            projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
+    }
+
+    func candidateBindingEpoch(node: CjguiComposableUiLayoutNode, sceneVersion: Int64): UInt64 {
+        return acceptedSemanticBindings.candidateEpoch(node, sceneVersion)
+    }
+
+    func paintLease(): (Bool, ?CjguiComposableUiPressLease) { return pressState.paintLease() }
+
+    func pressLeaseIsContinuous(lease: CjguiComposableUiPressLease, scene: CjguiComposableUiScene,
+        candidateModalLayerId: ?String): Bool {
+        let node = scene.nodeForId(lease.node.nodeId)
+        return cjguiPressLeaseIsContinuousInScene(lease, scene, candidateModalLayerId ?? layerFocus.modalLayerId(),
+            acceptedSemanticBindings.candidateEpoch(node, scene.version))
+    }
+
+    func reconcileHoverAfterProjection(): Unit { hoverState.reconcileAcceptedScene(scenes.input) }
+
     func applyInteractionIntent(eventKind: UInt32, nodeIdValue: UInt64, resourceId: Int64, nodeKind: UInt32,
         projectionVersion: UInt64, pressSequence!: UInt64 = 0, pointX!: Float64 = 0.0,
         pointY!: Float64 = 0.0): Bool {

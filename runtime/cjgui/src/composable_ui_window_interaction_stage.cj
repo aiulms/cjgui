@@ -4,7 +4,8 @@ import std.collection.*
 import std.time.*
 
 enum CjguiWindowInteractionStageResult {
-    | Ready(ArrayList<CjguiComposableUiDataTransferBinding>, MonoTime)
+    | Ready(CjguiComposableUiScene, Int64, ArrayList<CjguiComposableUiDataTransferBinding>, MonoTime)
+    | Unchanged
     | Failed(Int32)
     | NeedsProjection
     | AwaitDrawable
@@ -27,13 +28,22 @@ class CjguiWindowInteractionStage {
     private let windowBackground: CjguiWindowBackgroundState
     private let interactionPaint: CjguiWindowInteractionPaint
 
+    private let inputFeedback: CjguiWindowInputFeedback
+    private let passMetrics: CjguiWindowPassMetrics
+    private let animationDriver: CjguiComposableUiAnimationDriver
+    private let platformAppearance: CjguiWindowPlatformAppearance
+    private let refreshState: CjguiWindowRefreshState
+
     init(sceneNodeWriter: CjguiWindowSceneNodeWriter, projectedFocus: CjguiWindowFocusState,
         scenes: CjguiWindowScenePublication, projectionRevisions: CjguiWindowProjectionRevisions,
         dataTransferState: CjguiWindowDataTransferState, diagnostics: CjguiWindowDiagnostics,
         nativeLifetime: CjguiWindowNativeLifetime, nativeOutcome: CjguiWindowNativeOutcome,
         ownerTurns: CjguiWindowOwnerTurns, inputLinkTrace: CjguiWindowInputLinkTracer,
         commandState: CjguiWindowCommandState, windowBackground: CjguiWindowBackgroundState,
-        interactionPaint: CjguiWindowInteractionPaint) {
+        interactionPaint: CjguiWindowInteractionPaint,
+        inputFeedback: CjguiWindowInputFeedback, passMetrics: CjguiWindowPassMetrics,
+        animationDriver: CjguiComposableUiAnimationDriver, platformAppearance: CjguiWindowPlatformAppearance,
+        refreshState: CjguiWindowRefreshState) {
         this.sceneNodeWriter = sceneNodeWriter
         this.projectedFocus = projectedFocus
         this.scenes = scenes
@@ -47,6 +57,11 @@ class CjguiWindowInteractionStage {
         this.commandState = commandState
         this.windowBackground = windowBackground
         this.interactionPaint = interactionPaint
+        this.inputFeedback = inputFeedback
+        this.passMetrics = passMetrics
+        this.animationDriver = animationDriver
+        this.platformAppearance = platformAppearance
+        this.refreshState = refreshState
     }
 
     private var testPositionPresentFailuresRemaining: Int64 = 0
@@ -61,7 +76,89 @@ class CjguiWindowInteractionStage {
         inputLinkTrace.trace(stage, details, nativeLifetime.sessionToken)
     }
 
-    func prepare(paintScene: CjguiComposableUiScene, candidateVersion: Int64, candidateBusinessOwnerRevision: Int64,
+    func resolveScene(source: CjguiComposableUiScene, version!: Int64 = -1,
+        candidateModalLayerId!: ?String = None): CjguiComposableUiScene {
+        return interactionPaint.resolveScene(source, version, animationDriver,
+            platformAppearance.deliveredAccentToken(), inputFeedback, candidateModalLayerId)
+    }
+
+    /// Resolve the accepted layout without rebuilding it. An unchanged result
+    /// still publishes the pending animation target and releases the drawable.
+    func resolveAndStage(candidateBusinessOwnerRevision: Int64): CjguiWindowInteractionStageResult {
+        // Keep this package-only timing snapshot at the same boundary as the
+        // ordinary refresh transaction.  A probe can then distinguish style
+        // resolution, comparison and native stage/present without exposing
+        // diagnostics to public consumers.
+        if (!diagnostics.attemptActive()) {
+            diagnostics.resetTiming()
+            diagnostics.beginWorkloadAttempt(nativeLifetime, ownerTurns, scenes, passMetrics)
+        }
+        // Use the existing bounded, opt-in causal stream. In particular, do
+        // not charge a drawable wait to paint resolution or call it CPU work.
+        let observePaintCost = inputLinkTrace.isActive()
+        let paintBeginNs = if (observePaintCost) {
+            unsafe { cjgui_internal_renderer_owner_clock_ns() }
+        } else { 0u64 }
+        let paintBeginThread = if (observePaintCost) { ownerTurns.preparationCorrelationThread() } else { UInt64.Max }
+        let paintBeginCpu = if (observePaintCost) {
+            unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
+        } else { 0u64 }
+        // The press-down snapshot remains for its paired release/cancel after
+        // repaint. Press paint still checks the current activation identity.
+        inputFeedback.reconcileHoverAfterProjection()
+        let candidateVersion = projectionRevisions.candidateVersion()
+        let resolutionStarted = MonoTime.now()
+        let paintScene = this.resolveScene(scenes.input, version: candidateVersion)
+        diagnostics.recordInteractionPaintResolutionNanoseconds(elapsedNanoseconds(resolutionStarted))
+        if (!paintScene.isValid()) {
+            // A legal spring target may have an illegal cumulative overshoot.
+            // Snap its two channels to that preflighted target and retry from
+            // the last accepted picture on the next bounded animation chance.
+            animationDriver.convergePositions()
+            return CjguiWindowInteractionStageResult.Failed(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+        }
+        let previousNodes = scenes.input.nodes()
+        let nextNodes = paintScene.nodes()
+        diagnostics.recordCandidateNodeCount(nextNodes.size)
+        if (previousNodes.size != nextNodes.size) {
+            return CjguiWindowInteractionStageResult.Failed(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+        }
+        let comparisonStarted = MonoTime.now()
+        let samePaint = interactionPaintNodesUnchanged(previousNodes, nextNodes)
+        diagnostics.recordInteractionPaintComparisonNanoseconds(elapsedNanoseconds(comparisonStarted))
+        if (observePaintCost) {
+            let paintEndCpu = unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
+            let paintEndThread = ownerTurns.preparationCorrelationThread()
+            // Enclose both CPU samples inside the wall-clock interval. A
+            // CPU-bound resolve must not fail validity just because reading
+            // the ending CPU clock occurred after the ending wall clock.
+            let paintEndNs = unsafe { cjgui_internal_renderer_owner_clock_ns() }
+            let cpuValid = paintBeginThread != UInt64.Max && paintBeginThread == paintEndThread &&
+                paintBeginCpu > 0u64 && paintEndCpu >= paintBeginCpu && paintEndNs >= paintBeginNs &&
+                paintEndCpu - paintBeginCpu <= paintEndNs - paintBeginNs
+            let cpu = if (cpuValid) { "${paintEndCpu - paintBeginCpu}" } else { "unknown" }
+            this.traceInputLink("interaction_cost", "turn=${ownerTurns.ownerTraceTurnIdentity()} " +
+                "base_scene=${scenes.input.version} candidate_scene=${candidateVersion} " +
+                "declared_base=${projectionRevisions.acceptedUiVersion} request_current=${refreshState.epoch} " +
+                "begin_ns=${paintBeginNs} end_ns=${paintEndNs} tid=${paintEndThread} " +
+                "thread_cpu_ns=${cpu} cpu_valid=${cpuValid} " +
+                "resolve_ns=${diagnostics.paintResolutionNanoseconds()} " +
+                "compare_ns=${diagnostics.paintComparisonNanoseconds()} " +
+                "nodes=${nextNodes.size} same_paint=${samePaint}")
+        }
+        if (samePaint) {
+            // The first hover can have exactly the old pixels at t=0 while its
+            // accepted target has changed. Publish that target and request the
+            // next animation frame even without a native resubmission.
+            interactionPaint.commitStagedAnimationPaint(animationDriver, positionPresented: interactionPaint.stagedPositionRequestAlreadyVisible(scenes.input, animationDriver))
+            releaseDrawable()
+            diagnostics.finalizeWorkloadAttempt(nativeLifetime.sessionToken, "unchanged", -1, -1, ownerTurns, scenes, passMetrics)
+            return CjguiWindowInteractionStageResult.Unchanged
+        }
+        return prepare(paintScene, candidateVersion, candidateBusinessOwnerRevision, previousNodes, nextNodes, observePaintCost)
+    }
+
+    private func prepare(paintScene: CjguiComposableUiScene, candidateVersion: Int64, candidateBusinessOwnerRevision: Int64,
         previousNodes: ArrayList<CjguiComposableUiLayoutNode>, nextNodes: ArrayList<CjguiComposableUiLayoutNode>,
         observePaintCost: Bool): CjguiWindowInteractionStageResult {
         // Bounded transfer preflight. Interaction paint restages the accepted
@@ -191,7 +288,7 @@ class CjguiWindowInteractionStage {
             testPositionPresentFailuresRemaining -= 1
             return CjguiWindowInteractionStageResult.Failed(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
         }
-        return CjguiWindowInteractionStageResult.Ready(interactionDataTransferBindings, stageStarted)
+        return CjguiWindowInteractionStageResult.Ready(paintScene, candidateVersion, interactionDataTransferBindings, stageStarted)
     }
 
     private func elapsedNanoseconds(started: MonoTime): Int64 {

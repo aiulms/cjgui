@@ -131,3 +131,17 @@ func keyInputOwnerResolvesEventThirtyFiveAgainstAcceptedSceneWithoutWindow(): Un
     @Assert(result.selectionStart, 1)
     @Assert(result.selectionEnd, 2)
 }
+
+@Test
+func unchangedInteractionStagesTheAcceptedPaintWithoutCreatingAWindow(): Unit {
+    let controller = InputEventRoutingController()
+    let window = CjguiComposableUiWindow(controller)
+    let bounds = CjguiComposableUiRect(0, 0, 160, 24)
+    let root = cjguiComposableVertical(9950, "paint-root", CjguiComposableUiStyle())
+    let node = CjguiComposableUiLayoutNode(root, bounds, bounds)
+    let scene = CjguiComposableUiScene(17, bounds, ArrayList<CjguiComposableUiLayoutNode>([node]))
+    @Assert(window.testApplyHoverIntentWithoutWindow(scene, 43u32, 9951), false)
+    @Assert(window.testStageUnchangedInteractionWithoutWindow(), true)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(controller.applied, 0)
+}

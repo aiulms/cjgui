@@ -4,12 +4,8 @@ package cjgui
 /// terminal Present selection-handoff retirement and the first source-stale
 /// trace, extracted from `CjguiComposableUiWindow`.
 ///
-/// The window stays the single owner of every mutable scalar it declares.
-/// Each helper below receives the values it may read and returns a small plan
-/// that the host applies at its original point in the sequence (refresh
-/// request, focused-selection write, bookmark refresh, ticket signature,
-/// restore finish). Nothing here registers a callback or allocates a closure,
-/// so a sync decision cannot outlive the window state that produced it.
+/// The window supplies live input facts at the original call sites. It
+/// coordinates focus, native synchronization and owner callbacks.
 
 /// The owned text surface: the exact input-node identity the window's session
 /// is bound to. One rule answers both questions every sync helper asks —
@@ -32,6 +28,41 @@ struct CjguiOwnedTextSurface {
 
     func hasFocus(focusedNodeId: Int64, focusedResourceId: Int64, focusedNodeKind: Int64): Bool {
         return focusedNodeId == nodeId && focusedResourceId == resourceId && focusedNodeKind == nodeKind
+    }
+}
+
+/// The source session and its declared input surface. The logical source
+/// lifetime continues across presentation-surface changes.
+class CjguiWindowTextBinding {
+    private var sourceSession: ?CjguiTextSession = None
+    private var sourceGeneration: UInt64 = 0u64
+    private var sourceIdentity = CjguiOwnedTextSurface(-1, -1, -1)
+
+    prop session: ?CjguiTextSession { get() { return sourceSession } }
+    prop sourceEpoch: UInt64 { get() { return sourceGeneration } }
+    prop surface: CjguiOwnedTextSurface { get() { return sourceIdentity } }
+
+    func matchesSession(expected: CjguiTextSession): Bool {
+        if (let Some(current) <- sourceSession) {
+            return refEq(current, expected)
+        }
+        return false
+    }
+
+    func publishSource(session: CjguiTextSession, nodeId: Int64, resourceId: Int64, nodeKind: Int64): Unit {
+        sourceSession = Some(session)
+        sourceGeneration += 1u64
+        sourceIdentity = CjguiOwnedTextSurface(nodeId, resourceId, nodeKind)
+    }
+
+    func retireSession(): Unit {
+        sourceSession = None
+        sourceGeneration += 1u64
+    }
+
+    // The window clears its accepted geometry between the two retire steps.
+    func clearSourceIdentity(): Unit {
+        sourceIdentity = CjguiOwnedTextSurface(-1, -1, -1)
     }
 }
 

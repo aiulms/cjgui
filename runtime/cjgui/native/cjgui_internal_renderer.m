@@ -348,6 +348,7 @@ __attribute__((unused)) static void CjguiDropTextCpuScratch(CJGuiInternalMetalVi
 
 @class CjguiCaretInputSnapshot;
 @class CjguiSourceCompositionCommit;
+@class CjguiPresentationCompositionSource;
 @interface CJGuiInternalComposableInputProxy : NSTextView
 @property(nonatomic, strong) CjguiButtonKeyInterpretation *buttonKeyInterpretation;
 - (BOOL)interpretInputEvent:(NSEvent *)event commandSource:(CjguiButtonKeyInterpretation *)source;
@@ -369,6 +370,7 @@ __attribute__((unused)) static void CjguiDropTextCpuScratch(CJGuiInternalMetalVi
 @property(nonatomic, assign) uint64_t compositionSessionEpoch;
 @property(nonatomic, weak) CjguiInstalledRangeState *compositionSourceBasis;
 @property(nonatomic, strong) CjguiCaretInputSnapshot *compositionSourceBefore;
+@property(nonatomic, strong) CjguiPresentationCompositionSource *presentationCompositionSource;
 @property(nonatomic, assign) uint64_t compositionSourceChoiceEpoch;
 @property(nonatomic, weak) CjguiSourceCompositionCommit *compositionPredecessor;
 @property(nonatomic, assign) BOOL compositionSourceMutation;
@@ -878,10 +880,19 @@ typedef NS_ENUM(uint8_t,CjguiOriginalKeyDependency) {
 @implementation CjguiPointerTerminalCustody
 @end
 
+@interface CjguiPresentationCompositionSource : NSObject
+@property(nonatomic, strong) CjguiCaretInputSnapshot *selection;
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, weak) CJGuiInternalComposableInputHost *host;
+@end
+@implementation CjguiPresentationCompositionSource
+@end
+
 // One immutable terminal identity and its own settlement. Kept independently
 // of pointer-capture lifetime; original events remain in the existing FIFO.
 @interface CjguiPointerPresentationEpisode : NSObject
 @property(nonatomic, strong) CjguiPointerTerminalCustody *pointer;
+@property(nonatomic, strong) CjguiPresentationCompositionSource *directSource;
 @property(nonatomic, strong) CJGuiInternalQueuedInteraction *presentationTerminal;
 @property(nonatomic) uint64_t presentationWindow;
 @property(nonatomic) int64_t presentationSeq, presentationTicket, presentationContext;
@@ -8562,17 +8573,26 @@ static BOOL CjguiEmitProxyCompositionPhase(CJGuiInternalComposableInputProxy *pr
         CjguiPointerPresentationEpisode *old=session.pointerPresentationEpisode;
         CjguiPointerTerminalCustody *t=old ? old.pointer : session.pointerTerminalCustody;
         CjguiCaretInputSnapshot *source=t.markedSource;
-        if(terminal && terminal.nodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+        BOOL fromMove=terminal && terminal.nodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
             t && t.window==session.window && t.generation==session.sessionGeneration &&
             t.markedMove && t.markedMoveSequence==t.markedMove.pointerStreamLastSequence &&
             t.markedCompositionId==terminal.compositionId && t.markedHost==overlay.inputHost &&
             source && source.proxy==proxy && source.candidate.bindingEpoch==terminal.bindingEpoch &&
             source.candidate.nodeId==terminal.nodeId && source.candidate.resourceId==terminal.resourceId &&
-            source.nodeKind==terminal.nodeKind && (!old || old.presentationReady)) {
+            source.nodeKind==terminal.nodeKind;
+        CjguiPresentationCompositionSource *direct=fromMove ? nil :
+            CjguiDirectPresentationSourceForTerminal(session,proxy,terminal);
+        if((fromMove || direct) && (!old || old.presentationReady || old.presentationRefused)) {
             CjguiPointerPresentationEpisode *episode=[CjguiPointerPresentationEpisode new];
-            episode.pointer=t;episode.presentationTerminal=terminal;
+            episode.pointer=fromMove ? t : nil;episode.directSource=direct;
+            episode.presentationTerminal=terminal;
+            if(direct)source=direct.selection;
             episode.presentationWindow=source.candidate.windowInstanceToken;
             session.pointerPresentationEpisode=episode;
+            if(direct && getenv("CJGUI_KEY_ENTRY_TRACE"))fprintf(stderr,
+                "CJGUI_POINTER_PRESENTATION_CUSTODY phase=terminal origin=installed_text composition=%llu transfer=%llu version=%lld mono_ns=%llu\n",
+                (unsigned long long)terminal.compositionId,(unsigned long long)source.candidate.nonce,
+                (long long)source.acceptedVersion,(unsigned long long)CjguiOwnerTraceNanoseconds());
         }
     }
     return terminal!=nil;

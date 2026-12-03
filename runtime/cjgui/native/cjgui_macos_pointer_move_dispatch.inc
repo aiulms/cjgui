@@ -88,9 +88,12 @@ CjguiInternalRendererStatus cjgui_internal_renderer_refuse_pointer_selection_upd
 static BOOL CjguiPointerPresentationIdentity(CJGuiInternalSession *ctx,CjguiPointerPresentationEpisode *episode,
     uint64_t window,uint64_t composition,uint64_t binding,uint64_t node,int64_t resource,uint32_t kind) {
     CJGuiInternalQueuedInteraction *q=episode.presentationTerminal;
-    CjguiPointerTerminalCustody *t=episode.pointer;
-    return episode && q && episode==ctx.pointerPresentationEpisode && t.window==ctx.window &&
-        t.generation==ctx.sessionGeneration && episode.presentationWindow==window && window &&
+    CjguiPointerTerminalCustody *pointer=episode.pointer;
+    NSWindow *owner=pointer ? pointer.window : episode.directSource.window;
+    uint64_t generation=pointer ? pointer.generation : episode.directSource.selection.candidate.rendererSessionGeneration;
+    return episode && q && episode==ctx.pointerPresentationEpisode &&
+        owner && owner==ctx.window && generation==ctx.sessionGeneration &&
+        episode.presentationWindow==window && window &&
         q.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_TEXT_COMPOSITION &&
         q.compositionPhase==CJGUI_INTERNAL_RENDERER_TEXT_COMPOSITION_COMMIT &&
         q.compositionId==composition && composition && q.bindingEpoch==binding && binding &&
@@ -112,9 +115,13 @@ CjguiInternalRendererStatus cjgui_internal_renderer_accept_pointer_presentation_
         return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
     return CjguiInstalledRangeRunOnMainNamed(session,__func__,^CjguiInternalRendererStatus(CJGuiInternalSession *ctx) {
         CjguiPointerPresentationEpisode *episode=ctx.pointerPresentationEpisode;
-        CjguiPointerTerminalCustody *t=episode.pointer;
         if(!CjguiPointerPresentationIdentity(ctx,episode,window,composition,binding,node,resource,kind) ||
+            !CjguiPresentationEpisodeClientIsCurrent(ctx,episode) ||
             episode.presentationRefused || ctx.destroyed || ctx.closeRequested || !ctx.window.isKeyWindow)
+            return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        CjguiCaretInputSnapshot *before=episode.directSource.selection;
+        if(before && (binding!=ctx.ownedTextSessionBindingEpoch || before.candidate.contextEpoch!=(uint64_t)context ||
+            before.acceptedVersion<0 || version<before.acceptedVersion || version-before.acceptedVersion>1))
             return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         if(episode.presentationAccepted)return CjguiPointerPresentationDecisionMatches(episode,seq,ticket,context,version,mirror,
             revision,anchor,focus) ? CJGUI_INTERNAL_RENDERER_OK : CJGUI_INTERNAL_RENDERER_SCENE_STALE;
@@ -139,6 +146,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_presentatio
         CjguiPointerPresentationEpisode *episode=ctx.pointerPresentationEpisode;
         CjguiPointerTerminalCustody *t=episode.pointer;
         if(!CjguiPointerPresentationIdentity(ctx,episode,window,composition,binding,node,resource,kind) ||
+            !CjguiPresentationEpisodeClientIsCurrent(ctx,episode) ||
             episode.presentationRefused || !CjguiPointerPresentationDecisionMatches(episode,seq,ticket,context,version,mirror,
                 revision,anchor,focus))return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         CjguiInternalRendererStatus published=CjguiPublishInstalledSelectionOwnerOnMain(ctx,ctx.sessionGeneration,
@@ -187,7 +195,6 @@ CjguiInternalRendererStatus cjgui_internal_renderer_refuse_pointer_presentation_
     int64_t resource,uint32_t kind) {
     return CjguiInstalledRangeRunOnMainNamed(session,__func__,^CjguiInternalRendererStatus(CJGuiInternalSession *ctx) {
         CjguiPointerPresentationEpisode *episode=ctx.pointerPresentationEpisode;
-        CjguiPointerTerminalCustody *t=episode.pointer;
         if(!CjguiPointerPresentationIdentity(ctx,episode,window,composition,binding,node,resource,kind))
             return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         if(episode.presentationReady)return CJGUI_INTERNAL_RENDERER_SCENE_STALE;

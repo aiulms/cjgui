@@ -470,7 +470,7 @@ static void CjguiEnrolOriginalKeysAfterProducts(CJGuiInternalSession *ctx,
     for(CJGuiInternalQueuedInteraction *q in produced) {
         CjguiPointerPresentationEpisode *episode=ctx.pointerPresentationEpisode;
         CjguiPointerTerminalCustody *pointer=episode.pointer;
-        if(q==episode.presentationTerminal && original.phase==1 && original.pointerTerminal==pointer &&
+        if(q==episode.presentationTerminal && pointer && original.phase==1 && original.pointerTerminal==pointer &&
             original.pointerPredecessor==pointer.markedMove) {
             for(NSUInteger i=produced.count;i<ctx.pendingInteractions.count;i++) {
                 CjguiOriginalCommandKey *next=ctx.pendingInteractions[i].originalCommandKey;
@@ -483,16 +483,17 @@ static void CjguiEnrolOriginalKeysAfterProducts(CJGuiInternalSession *ctx,
                 next.originalA=nil;next.branch=nil;next.completedB=nil;next.publicationB=nil;
             }
         }
-        if(q==episode.presentationTerminal && original.phase==1 && original.pointerTerminal==pointer &&
-            original.dependency==CjguiOriginalKeyPointerPresentation && original.presentationPredecessor!=q) {
+        if(q==episode.presentationTerminal && original.phase==1 &&
+            original.dependency==CjguiOriginalKeyPointerPresentation && original.presentationEpisode!=episode) {
             for(NSUInteger i=produced.count;i<ctx.pendingInteractions.count;i++) {
                 CjguiOriginalCommandKey *next=ctx.pendingInteractions[i].originalCommandKey;
                 if(!next || next.phase || next.refusalReason ||
-                    next.dependency!=CjguiOriginalKeyPointerPresentation || next.pointerTerminal!=pointer ||
+                    next.dependency!=CjguiOriginalKeyPointerPresentation || next.pointerTerminal!=original.pointerTerminal ||
                     next.presentationEpisode!=original.presentationEpisode ||
                     next.presentationPredecessor!=original.presentationPredecessor)break;
-                next.presentationEpisode=episode;next.presentationPredecessor=q;next.originalA=nil;next.branch=nil;
-                next.completedB=nil;next.publicationB=nil;
+                next.presentationEpisode=episode;next.presentationPredecessor=q;next.pointerTerminal=pointer;
+                next.originalA=nil;next.branch=nil;next.completedB=nil;next.publicationB=nil;
+                next.completedHandoff=nil;next.waitingRange=nil;next.waitingHandoff=nil;
             }
         }
         CjguiSourceCompositionCommit *commit=q.sourceCompositionCommit;
@@ -546,6 +547,24 @@ static BOOL CjguiOriginalKeyHasRangeHop(CJGuiInternalSession *ctx,CjguiOriginalC
         [a.body isEqualToData:state.postBody];
 }
 
+static BOOL CjguiPresentationCompositionClientIsCurrent(CJGuiInternalSession *ctx,
+    CjguiPresentationCompositionSource *source) {
+    CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
+    // The same host carries the system input context across an actual B install.
+    // The inactive NSTextView used at the start may be replaced by that install.
+    return source && source.window && source.window==ctx.window && source.host &&
+        source.host==overlay.inputHost &&
+        source.selection.candidate.rendererSessionGeneration==ctx.sessionGeneration &&
+        CjguiInputProxyIsFirstResponder(overlay);
+}
+
+static BOOL CjguiPresentationEpisodeClientIsCurrent(CJGuiInternalSession *ctx,
+    CjguiPointerPresentationEpisode *episode) {
+    if(episode.pointer)
+        return episode.pointer.window==ctx.window && episode.pointer.generation==ctx.sessionGeneration;
+    return CjguiPresentationCompositionClientIsCurrent(ctx,episode.directSource);
+}
+
 static BOOL CjguiOriginalKeyAwaitsPresentationCommit(CJGuiInternalSession *ctx, CjguiOriginalCommandKey *input) {
     CjguiPointerPresentationEpisode *episode = input.presentationEpisode;
     CjguiPointerTerminalCustody *pointer = episode.pointer;
@@ -554,7 +573,7 @@ static BOOL CjguiOriginalKeyAwaitsPresentationCommit(CJGuiInternalSession *ctx, 
         episode && episode == ctx.pointerPresentationEpisode && episode.presentationTerminal &&
         input.presentationPredecessor == episode.presentationTerminal && input.pointerTerminal == pointer &&
         !episode.presentationReady && !episode.presentationRefused && !ctx.destroyed && !ctx.closeRequested &&
-        pointer.window == ctx.window && pointer.generation == ctx.sessionGeneration &&
+        CjguiPresentationEpisodeClientIsCurrent(ctx,episode) &&
         input.window == ctx.window && input.origin.sessionGeneration == ctx.sessionGeneration && NSApp.keyWindow == ctx.window;
 }
 
@@ -562,7 +581,8 @@ static BOOL CjguiOriginalCommandDeclarationLive(CJGuiInternalSession *ctx,CjguiO
     if(input.dependency==CjguiOriginalKeyPointerPresentation)
         return !input.declaration && input.presentationEpisode && input.presentationEpisode==ctx.pointerPresentationEpisode &&
             input.presentationPredecessor==input.presentationEpisode.presentationTerminal &&
-            input.presentationEpisode.presentationReady && !input.presentationEpisode.presentationRefused;
+            input.presentationEpisode.presentationReady && !input.presentationEpisode.presentationRefused &&
+            CjguiPresentationEpisodeClientIsCurrent(ctx,input.presentationEpisode);
     if (input.dependency==CjguiOriginalKeyPointerMove)
         return !input.declaration && input.pointerTerminal==ctx.pointerTerminalCustody;
     if (input.dependency==CjguiOriginalKeySourceComposition)
@@ -588,7 +608,8 @@ static BOOL CjguiOriginalCommandDeclarationLive(CJGuiInternalSession *ctx,CjguiO
 
 static void CjguiCertifyOriginalCommandDeclarationAtB(CJGuiInternalSession *ctx,
     CjguiOriginalCommandKey *input,CjguiCaretInputSnapshot *actual) {
-    if((input.dependency==CjguiOriginalKeyPointerEnd || input.dependency==CjguiOriginalKeyPointerMove || input.dependency==CjguiOriginalKeySourceComposition) &&
+    if((input.dependency==CjguiOriginalKeyPointerEnd || input.dependency==CjguiOriginalKeyPointerMove ||
+        input.dependency==CjguiOriginalKeyPointerPresentation || input.dependency==CjguiOriginalKeySourceComposition) &&
         !input.declaration) {input.publicationB=actual;return;}
     if(input.dependency==CjguiOriginalKeyOwnerEdit && !input.declaration) {input.publicationB=actual;return;}
     input.declarationAtCompletedB=0;
@@ -646,6 +667,28 @@ static BOOL CjguiOriginalMarkedSpanMatches(CJGuiInternalComposableInputProxy *pr
             options:NSLiteralSearch range:suffix]==NSOrderedSame;
 }
 
+static CjguiPresentationCompositionSource *CjguiDirectPresentationSourceForTerminal(CJGuiInternalSession *ctx,
+    CJGuiInternalComposableInputProxy *proxy,CJGuiInternalQueuedInteraction *terminal) {
+    CjguiPresentationCompositionSource *source=proxy.presentationCompositionSource;
+    CjguiCaretInputSnapshot *before=source.selection;
+    if(!terminal || terminal.nodeKind!=CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT || !proxy.isEditable ||
+        !proxy.compositionSessionOwned || proxy.hasMarkedText ||
+        !CjguiPresentationCompositionClientIsCurrent(ctx,source) ||
+        before.proxy!=proxy || !CjguiCaretSnapshotAuthorityMatchesActual(ctx,before) || !ctx.window.isKeyWindow ||
+        before.candidate.nonce!=ctx.selectionReceiptTransferId ||
+        before.acceptedVersion!=ctx.selectionReceiptOwnerVersion ||
+        before.candidate.bindingEpoch!=terminal.bindingEpoch || before.candidate.nodeId!=terminal.nodeId ||
+        before.candidate.resourceId!=terminal.resourceId || before.nodeKind!=terminal.nodeKind ||
+        !NSEqualRanges(proxy.compositionBaseSelection,before.selection))return nil;
+    NSString *base=proxy.compositionBaseString;
+    NSString *insert=terminal.formText;
+    NSRange choice=before.selection;
+    if(!base || !insert || choice.location>base.length || choice.length>base.length-choice.location ||
+        !NSEqualRanges(proxy.selectedRange,NSMakeRange(choice.location+insert.length,0)) ||
+        ![[base stringByReplacingCharactersInRange:choice withString:insert] isEqualToString:proxy.string])return nil;
+    return source;
+}
+
 static BOOL CjguiOriginalPointerMarkedSourceIsCurrent(CJGuiInternalSession *ctx,CjguiOriginalCommandKey *input,
     CjguiCaretInputSnapshot *source) {
     CjguiPointerTerminalCustody *terminal=input.pointerTerminal;
@@ -675,14 +718,17 @@ static BOOL CjguiOriginalPresentationMarkedSourceIsCurrent(CJGuiInternalSession 
     CjguiPointerPresentationEpisode *episode=input.presentationEpisode;
     CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
     CJGuiInternalComposableInputProxy *proxy=(id)o.inputProxy;
+    CjguiPresentationCompositionSource *direct=proxy.presentationCompositionSource;
+    BOOL exactMarkedSource=(t && t.window==ctx.window && t.generation==ctx.sessionGeneration &&
+        t.markedCompositionId==proxy.compositionSessionId && t.markedSource==source &&
+        t.markedHost==o.inputHost && t.markedBase && t.markedBase==proxy.compositionBaseString) ||
+        (CjguiPresentationCompositionClientIsCurrent(ctx,direct) &&
+         CjguiOriginalCommandSnapshotsEqual(direct.selection,source));
     return input.dependency==CjguiOriginalKeyPointerPresentation &&
         episode && episode==ctx.pointerPresentationEpisode && input.presentationPredecessor==episode.presentationTerminal &&
         episode.presentationReady && !episode.presentationRefused && episode.pointer==t &&
-        t.window==ctx.window && t.generation==ctx.sessionGeneration &&
-        t.markedCompositionId && t.markedSource==source && t.markedHost==o.inputHost &&
-        t.markedBase && t.markedBase==proxy.compositionBaseString && proxy.hasMarkedText &&
+        exactMarkedSource && proxy.hasMarkedText &&
         proxy.compositionSessionOwned && !o.compositionTerminalInFlight &&
-        proxy.compositionSessionId==t.markedCompositionId &&
         proxy.compositionSessionEpoch==source.candidate.bindingEpoch &&
         proxy.compositionSessionNodeId==source.candidate.nodeId &&
         proxy.compositionSessionResourceId==source.candidate.resourceId &&
@@ -914,14 +960,10 @@ static BOOL CjguiOriginalKeyWaitsForB(CJGuiInternalSession *ctx,
     CjguiOwnerSelectionHandoff *h=input.handoff;
     if(input.dependency==CjguiOriginalKeyPointerPresentation && !input.completedB) {
         CjguiPointerPresentationEpisode *episode=input.presentationEpisode;
-        CjguiPointerTerminalCustody *t=episode.pointer;
         if(!c || !c.bInputBasis)return NO;
         CjguiInternalInstalledRangeCandidate b=c.bInputBasis.candidate;
-        return input.phase==0 && !input.refusalReason && episode && episode==ctx.pointerPresentationEpisode &&
-            input.presentationPredecessor==episode.presentationTerminal &&
-            episode.presentationAccepted && !episode.presentationRefused && !episode.presentationReady &&
-            t.window==ctx.window && t.generation==ctx.sessionGeneration &&
-            b.rendererSessionGeneration==t.generation && b.windowInstanceToken==episode.presentationWindow &&
+        return CjguiOriginalKeyAwaitsPresentationCommit(ctx,input) && episode.presentationAccepted &&
+            b.rendererSessionGeneration==ctx.sessionGeneration && b.windowInstanceToken==episode.presentationWindow &&
             b.contextEpoch==(uint64_t)episode.presentationContext && b.ownerVersion==episode.presentationVersion &&
             b.mirrorRevision==(uint64_t)episode.presentationMirror;
     }
@@ -1079,9 +1121,13 @@ static BOOL CjguiRefusedMoveHasProvenLiveSuccessor(CJGuiInternalSession *ctx,
         next.pointerStreamPreviousSequence!=failed.pointerStreamLastSequence ||
         next.pointerStreamFirstSequence!=failed.pointerStreamLastSequence+1 ||
         next.pointerStreamLastSequence<next.pointerStreamFirstSequence ||
-        [ctx.pendingInteractions indexOfObjectIdenticalTo:next]==NSNotFound ||
-        !CjguiCaretSnapshotMatchesActual(ctx,source))return NO;
-    return YES;
+        [ctx.pendingInteractions indexOfObjectIdenticalTo:next]==NSNotFound)return NO;
+    if(CjguiCaretSnapshotMatchesActual(ctx,source))return YES;
+    // Projection can temporarily change the proxy selection over the same
+    // installed source. Preserve capture; the next MOVE still needs its own B.
+    if(!CjguiCaretSnapshotAuthorityMatchesActual(ctx,source))return NO;
+    CjguiCaretInputSnapshot *current=CjguiCaptureCaretInputSnapshot(ctx);
+    return CjguiCaretSnapshotMatchesActual(ctx,current) && [current.body isEqualToData:source.body];
 }
 
 static void CjguiRecordPointerTerminalCustody(CJGuiInternalSession *ctx,CJGuiInternalQueuedInteraction *event) {
@@ -1483,9 +1529,7 @@ static int CjguiRetainOriginalCommandKey(CJGuiInternalSession *ctx,NSEvent *even
         int held=CjguiRetainPointerPresentationKey(ctx,event,first);
         if(held)return held;
     }
-    if(!ownerEditOnly && first.dependency==CjguiOriginalKeyPointerPresentation &&
-        ((event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption)) ||
-         (event.type==NSEventTypeKeyDown && event.keyCode==53)))return 0;
+    if(!ownerEditOnly && first.dependency==CjguiOriginalKeyPointerPresentation)return 0;
     if(!ownerEditOnly && pointer.markedCompositionId) {
         int held=CjguiRetainMarkedMoveSuccessor(ctx,event,first);
         if(held)return held;
@@ -1857,6 +1901,7 @@ static BOOL CjguiMaterializeOriginalCommandKeyAtHead(CJGuiInternalSession *ctx) 
     if(!refusal && input.dependency==CjguiOriginalKeyPointerPresentation) {
         if(!input.presentationEpisode || input.presentationEpisode!=ctx.pointerPresentationEpisode ||
             input.presentationEpisode.presentationRefused ||
+            !CjguiPresentationEpisodeClientIsCurrent(ctx,input.presentationEpisode) ||
             input.presentationPredecessor!=input.presentationEpisode.presentationTerminal)
             refusal="pointer_presentation_terminal_retired";
         else if(!input.presentationEpisode.presentationReady || !input.completedB)return NO;

@@ -1,13 +1,37 @@
-// Private original-event custody for an admitted MOVE and its marked successor.
+// A presentation commit holds original keys until its own selection is installed.
+static BOOL CjguiDirectPresentationCanHoldOriginal(CJGuiInternalSession *ctx,
+    CjguiPointerPresentationEpisode *episode) {
+    CjguiCaretInputSnapshot *before=episode.directSource.selection;
+    if(!before || episode.presentationReady)return YES;
+    if(!CjguiInstalledRangeBasisIdentityMatchesActual(ctx,ctx.composableSceneOverlay))return NO;
+    CjguiInternalInstalledRangeCandidate actual=ctx.installedRangeBasis.candidate;
+    if(actual.windowInstanceToken!=before.candidate.windowInstanceToken ||
+        actual.contextEpoch!=before.candidate.contextEpoch)return NO;
+    if(actual.bindingEpoch==before.candidate.bindingEpoch && actual.nonce==before.candidate.nonce)return YES;
+    // The old binding can change during the exact installation. Its new basis
+    // may hold a key for completion, but does not authorize interpretation.
+    return episode.presentationAccepted && actual.nonce==ctx.selectionReceiptTransferId &&
+        actual.ownerVersion==episode.presentationVersion && actual.mirrorRevision==(uint64_t)episode.presentationMirror;
+}
+
 static int CjguiRetainPointerPresentationKey(CJGuiInternalSession *ctx,NSEvent *event,
     CjguiOriginalCommandKey *first) {
     CjguiPointerPresentationEpisode *episode=ctx.pointerPresentationEpisode;
     CjguiPointerTerminalCustody *t=episode.pointer;
     CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
-    if(!episode.presentationTerminal || episode.presentationRefused || t.window!=ctx.window ||
-        t.generation!=ctx.sessionGeneration || o.compositionTerminalInFlight ||
-        NSApp.keyWindow!=ctx.window || (first && (first.dependency!=CjguiOriginalKeyPointerPresentation ||
-        first.presentationEpisode!=episode)))return 0;
+    if(!episode.presentationTerminal || episode.presentationRefused ||
+        !CjguiPresentationEpisodeClientIsCurrent(ctx,episode) || o.compositionTerminalInFlight ||
+        NSApp.keyWindow!=ctx.window || !CjguiDirectPresentationCanHoldOriginal(ctx,episode))return 0;
+    if(episode.presentationReady && !first && (episode.directSource ||
+        !CjguiCaretSnapshotAuthorityMatchesActual(ctx,episode.presentationActual))) {
+        // Nothing waits for this completed episode. A later key uses the
+        // current client or the ordinary owner-edit queue.
+        ctx.pointerPresentationEpisode=nil;
+        return 0;
+    }
+    BOOL samePrefix=first.dependency==CjguiOriginalKeyPointerPresentation && first.presentationEpisode==episode;
+    if(first && !samePrefix && (episode.presentationReady || !episode.directSource))return 0;
+    if(samePrefix && first.refusalReason)return 0;
     if((event.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption)) ||
         (event.type!=NSEventTypeKeyUp && (event.type!=NSEventTypeKeyDown ||
         !CjguiEventCanProduceOrdinaryTextRange(event))))return 0;
@@ -22,10 +46,13 @@ static int CjguiRetainPointerPresentationKey(CJGuiInternalSession *ctx,NSEvent *
     input.event=event;input.window=ctx.window;input.chargedBytes=charge;
     input.origin=(CjguiInternalCommandSource){.sessionGeneration=ctx.sessionGeneration};
     if(episode.presentationReady) {
-        input.originalA=episode.presentationActual;input.completedB=episode.presentationActual;
-        input.publicationB=episode.presentationActual;input.branch=episode.presentationBranch;
+        input.originalA=first ? first.originalA : episode.presentationActual;
+        input.completedB=first ? first.completedB : episode.presentationActual;
+        input.publicationB=first ? first.publicationB : episode.presentationActual;
+        input.branch=first ? first.branch : episode.presentationBranch;input.completedHandoff=first.completedHandoff;
+        input.waitingRange=first.waitingRange;input.waitingHandoff=first.waitingHandoff;
     }
-    if(o.inputProxy.hasMarkedText && !CjguiOriginalPresentationMarkedSourceIsCurrent(ctx,input,episode.presentationActual))return 0;
+    if(o.inputProxy.hasMarkedText && !CjguiOriginalPresentationMarkedSourceIsCurrent(ctx,input,input.branch.result))return 0;
     CJGuiInternalQueuedInteraction *q=[[CJGuiInternalQueuedInteraction alloc]
         initWithKind:CJGUI_INTERNAL_RENDERER_EVENT_NONE recordIndex:0 selectionStart:0 selectionEnd:0
         formText:@"" nodeId:episode.presentationTerminal.nodeId projectionVersion:episode.presentationTerminal.projectionVersion

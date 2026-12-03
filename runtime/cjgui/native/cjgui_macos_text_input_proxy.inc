@@ -170,6 +170,7 @@
     }
     if (!wasMarked) {
         self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
+        self.presentationCompositionSource=nil;
         self.compositionBaseString = self.string ?: @"";
         self.compositionBaseSelection = self.selectedRange;
     }
@@ -202,6 +203,20 @@
         self.compositionSessionNodeId = overlay.activeNodeId;
         self.compositionSessionResourceId = overlay.activeNodeResourceId;
         self.compositionSessionNodeKind = overlay.activeNodeKind;
+        BOOL fromPresentationKey=beginsRetainedComposition && original.dependency==CjguiOriginalKeyPointerPresentation;
+        if(self.compositionSessionNodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT && self.isEditable &&
+            ctx.window.isKeyWindow && (fromPresentationKey || (!original && !overlay.pointerCaptureActive))) {
+            CjguiCaretInputSnapshot *before=fromPresentationKey ? scope.source : CjguiCaptureCaretInputSnapshot(ctx);
+            if(before && before.nodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+                before.candidate.nonce && before.candidate.nonce==ctx.selectionReceiptTransferId &&
+                before.candidate.windowInstanceToken && before.candidate.bindingEpoch==self.compositionSessionEpoch &&
+                before.acceptedVersion==ctx.selectionReceiptOwnerVersion &&
+                CjguiCaretSnapshotMatchesActual(ctx,before) && NSEqualRanges(effectiveReplacement,before.selection)) {
+                CjguiPresentationCompositionSource *source=[CjguiPresentationCompositionSource new];
+                source.selection=before;source.window=ctx.window;source.host=overlay.inputHost;
+                self.presentationCompositionSource=source;
+            }
+        }
     }
     if (wasMarked && text.length == 0 && self.compositionSessionOwned &&
         !overlay.compositionTerminalInFlight) {
@@ -220,6 +235,7 @@
         self.compositionSessionOwned = NO;
         self.compositionSourceBasis = nil;
         self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
+        self.presentationCompositionSource=nil;
     } else {
         CjguiBeginSourceCompositionMutation(self, effectiveReplacement);
         [super setMarkedText:string selectedRange:selectedRange replacementRange:replacementRange];
@@ -252,6 +268,10 @@
                 directTerminal.markedBase=self.compositionBaseString;directTerminal.markedMove=directMove;
                 directTerminal.markedMoveSequence=directMove.pointerStreamLastSequence;
                 directTerminal.markedFromDirectInstalledMove=YES;
+                NSEvent *key=self.keyDeliveryTraceEvent;
+                if(key && getenv("CJGUI_KEY_ENTRY_TRACE"))fprintf(stderr,
+                    "CJGUI_POINTER_MARKED_CUSTODY phase=bound id=%llu key=%u event_time=%.9f origin=installed_move\n",
+                    (unsigned long long)directTerminal.markedCompositionId,key.keyCode,key.timestamp);
             }
             if (queued && beginsRetainedComposition && self.hasMarkedText) {
                 CjguiPointerTerminalCustody *terminal=original.pointerTerminal;
@@ -295,6 +315,7 @@
             self.compositionSessionOwned = NO;
             self.compositionSourceBasis = nil;
             self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
+            self.presentationCompositionSource=nil;
         }
     }
     // The composition changed the storage content/attributes: invalidate the
@@ -335,6 +356,7 @@
     self.compositionBaseSelection = NSMakeRange(0, 0);
     self.compositionSourceBasis = nil;
     self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
+    self.presentationCompositionSource=nil;
     self.composableOverlay.activeTextAttributedGeneration += 1;
 #ifdef CJGUI_INTERNAL_TESTING
     self.composableOverlay.testActiveTextWorkReason = CjguiInternalTextWorkReasonSelectionCaret;
@@ -393,6 +415,7 @@
     self.compositionBaseSelection = NSMakeRange(0, 0);
     self.compositionSourceBasis = nil;
     self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
+    self.presentationCompositionSource=nil;
     self.composableOverlay.activeTextAttributedGeneration += 1;
 #ifdef CJGUI_INTERNAL_TESTING
     self.composableOverlay.testActiveTextWorkReason = CjguiInternalTextWorkReasonActiveContent;
@@ -430,6 +453,7 @@
     self.compositionSessionOwned = NO;
     self.compositionSourceBasis = nil;
     self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
+    self.presentationCompositionSource=nil;
     if (sessionOwned) {
         // The session has to hear about a platform-side cancellation: without
         // this it would keep a live draft whose preedit no longer exists.

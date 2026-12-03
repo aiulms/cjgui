@@ -307,6 +307,14 @@ class CjguiWindowModalFocus {
     /// A closing candidate cannot install its atomic return. Clear the carrier
     /// and publish a terminal reason so the layer may still close through the
     /// ordinary restore path; never leave the panel waiting on a stale carrier.
+    func candidateIsCurrent(intent: CjguiCandidateModalReturn): Bool {
+        return modalReturns.candidateIsCurrent(intent, focusRegistration.installedSourceFacts(), layerFocus)
+    }
+
+    func returnPositionState(targetId: Int64): String {
+        return modalReturns.returnPositionState(targetId, focusRegistration.installedSourceFacts(), layerFocus, selectionRestore)
+    }
+
     func abandonCandidateModalReturn(reason: String): Unit {
         modalReturns.abandonCandidate(reason, nativeLifetime.sessionToken, selectionRestoration)
     }

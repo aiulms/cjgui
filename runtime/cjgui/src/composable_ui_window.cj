@@ -4101,11 +4101,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     @When[os == "Windows"]
     private func restageAcceptedPreviewSelectionDecoration(): Unit {
-        let publication = match (selectionPaintPublication) { case Some(value) => value; case None => return }
+        let publication = match (selectionPaintState.current()) { case Some(value) => value; case None => return }
         match (publication) {
             case CjguiPreviewSelectionPaintPublication.Clear =>
                 if (internalRendererClearPreviewSelectionDecoration(sessionToken) == CJGUI_INTERNAL_RENDERER_OK) {
-                    selectionPaintPublication = None
+                    selectionPaintState.retire()
                 }
                 return
             case CjguiPreviewSelectionPaintPublication.Restore(basis, clearPending) =>
@@ -4119,17 +4119,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         let session = match (textBinding.session) {
             case Some(value) => value
-            case None => selectionPaintPublication = None; return
+            case None => selectionPaintState.retire(); return
         }
         if (!session.isBound() || completion.windowSession != sessionToken ||
             completion.targetBindingEpoch != textBinding.nativeEpoch ||
             completion.targetNodeKind != CJGUI_COMPOSABLE_UI_TEXT) {
-            selectionPaintPublication = None
+            selectionPaintState.retire()
             return
         }
         let selected = match (session.sourceSelectionSnapshot()) {
             case Some(value) => value
-            case None => selectionPaintPublication = None; return
+            case None => selectionPaintState.retire(); return
         }
         let original = completion.sourceSelection
         if (selected.documentId != original.documentId ||
@@ -4138,16 +4138,16 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             selected.version < completion.sourceOwnerVersion ||
             selected.version != session.contentVersion() ||
             selected.revision != session.selectionRevisionValue()) {
-            selectionPaintPublication = None
+            selectionPaintState.retire()
             return
         }
         let provider = match (controller as CjguiComposableUiSelectionDecorationProvider) {
             case Some(value) => value
-            case None => selectionPaintPublication = None; return
+            case None => selectionPaintState.retire(); return
         }
         let decoration = match (provider.acceptedSelectionDecoration(completion)) {
             case Some(value) => value
-            case None => selectionPaintPublication = None; return
+            case None => selectionPaintState.retire(); return
         }
         let result = internalRendererStagePreviewSelectionDecorationForCurrentOwner(sessionToken,
             completion, selected, decoration, acceptedSceneVersion, this.acceptedSceneNodes())
@@ -4155,7 +4155,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // This scene already carries its application-authored selection runs.
             // Retire the stale fast path; a later accepted owner selection may stage
             // a fresh batch against its own mapping.
-            selectionPaintPublication = None
+            selectionPaintState.retire()
         }
     }
 
@@ -4173,7 +4173,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 lastNativeFailure = "selection_paint_clear_retained:${status}"
                 return
             }
-            selectionPaintPublication = Some(CjguiPreviewSelectionPaintPublication.Restore(basis, false))
+            selectionPaintState.retainRestore(basis, status)
         }
         let session = match (textBinding.session) {
             case Some(value) => value
@@ -4212,8 +4212,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func invalidateOrdinaryRestoreSelectionPaint(): Unit {
-        selectionPaintPublication = if (internalRendererClearPreviewSelectionDecoration(sessionToken) ==
-            CJGUI_INTERNAL_RENDERER_OK) { None } else { Some(CjguiPreviewSelectionPaintPublication.Clear) }
+        selectionPaintState.finishInvalidation(internalRendererClearPreviewSelectionDecoration(sessionToken))
     }
 
     private func freezeOrdinaryRestoreSelectionPaint(request: CjguiPendingSelectionRestore,
@@ -4235,15 +4234,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let node = scenes.input.nodeForId(request.nodeId)
         if (node.nodeId != request.nodeId || node.resourceId != request.resourceId ||
             node.nodeKind != request.nodeKind || node.value != request.value) { return false }
-        selectionPaintPublicationSequence += 1u64
-        if (selectionPaintPublicationSequence == 0u64) { selectionPaintPublicationSequence = 1u64 }
-        let basis = CjguiAcceptedSelectionPaintBasis(selectionPaintPublicationSequence, sessionToken,
+        let basis = selectionPaintState.reserveRestoreBasis(sessionToken,
             UInt64(instanceToken), actual, textBinding.nativeEpoch, request.value, selected)
         // A new accepted choice invalidates the previous native range even
         // while its new accepted mapping is temporarily unavailable.
         let clearStatus = internalRendererClearPreviewSelectionDecoration(sessionToken)
-        selectionPaintPublication = Some(CjguiPreviewSelectionPaintPublication.Restore(basis,
-            clearStatus != CJGUI_INTERNAL_RENDERER_OK))
+        selectionPaintState.retainRestore(basis, clearStatus)
         return true
     }
 
@@ -5477,7 +5473,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let buildSpan = this.beginOwnerTracePhase(60u32)
             startupPhase = "controller_build"
             let ownerRevisionBeforeBuild = currentBusinessOwnerRevision()
-            let selectionPaint = cjguiPreviewPaintCompletion(selectionPaintPublication)
+            let selectionPaint = selectionPaintState.transferForCandidate()
             let declaredRoot = controller.buildUi()
             let candidateSelection: ?CjguiCandidateSelectionDeclaration =
                 if (let Some(provider) <- (controller as CjguiComposableUiCandidateSelectionProvider)) {
@@ -6334,7 +6330,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         recordProjectedFocus(target, rememberBookmark: false,
             installedRange: Some((Int64(result.receipt.selectionStart16), Int64(result.receipt.selectionEnd16))))
         projectedFocus.recordSelection(Int64(result.receipt.selectionStart16), Int64(result.receipt.selectionEnd16))
-        selectionPaintPublication = None
+        selectionPaintState.retire()
         let session = textBinding.session.getOrThrow()
         let completed = this.recordInstalledSelectionCompletion(-1, session)
         let authorFocusSuperseded = completed.isNone() &&
@@ -6366,7 +6362,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 }
                 throw Exception("candidate_installation_identity_changed")
             }
-            selectionPaintPublication = cjguiPreviewPaintTransfer(selectionPaintPublicationForAcceptedPreview(completed.getOrThrow(),
+            selectionPaintState.publishTransfer(selectionPaintPublicationForAcceptedPreview(completed.getOrThrow(),
                 internalRendererSupportsStagedPreviewSelectionPaint()))
         }
         let cleanup = internalRendererDiscardSelectionTransferCapsule(sessionToken, value.context.candidate.transferId)
@@ -9452,7 +9448,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         initialTextFocus.clear()
         selectionCompletionPublication.clear()
         ownerSelectionInstallationSeen = false
-        selectionPaintPublication = None
+        selectionPaintState.retire()
         activationPrefixGate.cancel()
         deferredPairRevealNode = -1
         cancelPreparedCandidate("text_binding_changed")
@@ -11570,15 +11566,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         pointerInput.selectionPaintHandled()
                     }
                 }
-                selectionPaintPublication = cjguiPreviewPaintTransfer(
+                selectionPaintState.publishTransfer(
                     selectionPaintPublicationForAcceptedPreview(value,
                         internalRendererSupportsStagedPreviewSelectionPaint()))
             } else {
-                selectionPaintPublication = if (result[1] || internalRendererSupportsStagedPreviewSelectionPaint()) {
-                    Some(CjguiPreviewSelectionPaintPublication.Transfer(value))
-                } else {
-                    None
-                }
+                selectionPaintState.publishTransfer(
+                    if (result[1] || internalRendererSupportsStagedPreviewSelectionPaint()) { Some(value) } else { None })
                 var refreshForCommit = result[1]
                 if (!result[1] && !internalRendererSupportsProxySelectionPaint()) {
                     // Text preview selections are mapped by the application from
@@ -11607,7 +11600,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 }
             }
         } else {
-            selectionPaintPublication = Some(CjguiPreviewSelectionPaintPublication.Transfer(value))
+            selectionPaintState.publishTransfer(Some(value))
             lastNativeFailure = "selection_paint_publication:${result[0]}"
             this.traceSelectionDecoration(value, "native_finish", result[0])
             this.requestRefresh()
@@ -11703,10 +11696,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var lastPublishedOwnedSourceSelectionCompletion: ?CjguiInstalledSelectionCompletion = None
     // Classification only: an expired actual installation can never become bootstrap A.
     private var ownerSelectionInstallationSeen = false
-    // Retain the same bounded paint obligation even when subsequent legal
-    // owner edits expire the completion's input-authority observation.
-    private var selectionPaintPublication: ?CjguiPreviewSelectionPaintPublication = None
-    private var selectionPaintPublicationSequence: UInt64 = 0u64
+    private let selectionPaintState = CjguiWindowSelectionPaintState()
     private var acceptedCandidateSelection: ?CjguiCandidateSelectionDeclaration = None
     private let initialTextFocus = CjguiWindowInitialTextFocus()
 

@@ -104,6 +104,47 @@ func cjguiPreviewPaintCompletion(value: ?CjguiPreviewSelectionPaintPublication):
     }
 }
 
+/// One deferred paint publication remains live independently of the receipt
+/// that authorizes input. The window supplies the original native clear result.
+class CjguiWindowSelectionPaintState {
+    private var publication: ?CjguiPreviewSelectionPaintPublication = None
+    private var restoreSequence: UInt64 = 0u64
+
+    func current(): ?CjguiPreviewSelectionPaintPublication { return publication }
+
+    func transferForCandidate(): ?CjguiInstalledSelectionCompletion {
+        return cjguiPreviewPaintCompletion(publication)
+    }
+
+    func retire(): Unit { publication = None }
+
+    func publishTransfer(value: ?CjguiInstalledSelectionCompletion): Unit {
+        publication = cjguiPreviewPaintTransfer(value)
+    }
+
+    func reserveRestoreBasis(windowSession: UInt64, windowInstance: UInt64,
+        native: CjguiSelectionPaintNativeRestore, currentBinding: UInt64, targetBody: String,
+        selected: CjguiSourceSelectionSnapshot): CjguiAcceptedSelectionPaintBasis {
+        restoreSequence += 1u64
+        if (restoreSequence == 0u64) { restoreSequence = 1u64 }
+        return CjguiAcceptedSelectionPaintBasis(restoreSequence, windowSession, windowInstance,
+            native, currentBinding, targetBody, selected)
+    }
+
+    func retainRestore(basis: CjguiAcceptedSelectionPaintBasis, clearStatus: Int32): Unit {
+        publication = Some(CjguiPreviewSelectionPaintPublication.Restore(basis,
+            clearStatus != CJGUI_INTERNAL_RENDERER_OK))
+    }
+
+    func finishInvalidation(clearStatus: Int32): Unit {
+        publication = if (clearStatus == CJGUI_INTERNAL_RENDERER_OK) {
+            None
+        } else {
+            Some(CjguiPreviewSelectionPaintPublication.Clear)
+        }
+    }
+}
+
 // Package-private Darwin bridge. Public completion remains platform-neutral;
 // paint publication neither creates a receipt nor grants input authority.
 @When[os == "macOS"]

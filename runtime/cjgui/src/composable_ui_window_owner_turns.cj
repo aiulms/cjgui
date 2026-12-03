@@ -24,6 +24,20 @@ class CjguiWindowOwnerTurns {
     prop budget: ?CjguiOwnerTurnBudget { get() { return currentBudget } }
     prop hasExplicitBudget: Bool { get() { return explicitlyAttached } }
 
+    func useExplicitBudget(budget: CjguiOwnerTurnBudget, cancellation: CjguiWindowCandidateCancellation): Unit {
+        cancellation.cancel("owner_budget_changed")
+        this.attachExplicit(budget)
+    }
+
+    func installDefaultBudget(budget: CjguiOwnerTurnBudget, cancellation: CjguiWindowCandidateCancellation): Unit {
+        if (explicitlyAttached) { return }
+        if (let Some(previous) <- currentBudget) {
+            if (refEq(previous,budget)) { return }
+            cancellation.cancel("owner_budget_changed")
+        }
+        this.adoptDefault(budget)
+    }
+
     func attachExplicit(value: CjguiOwnerTurnBudget): Unit {
         currentBudget = Some(value)
         explicitlyAttached = true

@@ -3,6 +3,12 @@ package cjgui
 import cjgui_shared_operation_core.*
 import std.env.*
 
+enum CjguiOwnerChangeAdmission {
+    | Refused
+    | Uninstalled
+    | Prepared(UInt64)
+}
+
 enum CjguiOwnerHandoffPurpose {
     | BodyMutation
     | SelectionOnly
@@ -422,6 +428,19 @@ class CjguiWindowOwnerHandoff {
                 "CJGUI_OWNER_HANDOFF_RETIRE id=${handoff.identity} reason=${reason}")
             nativeOutcome.recordFailure("owner_handoff_retired_${reason.replace(":", "_")}")
         }
+    }
+
+    func beginSelectionChange(before: CjguiSourceSelectionSnapshot): CjguiOwnerChangeAdmission {
+        if (!this.begin(before, 0u64, 0u64, CjguiOwnerHandoffPurpose.BodyMutation)) {
+            if (cjguiOwnerSelectionNeverInstalledBootstrap(this.beginStatus(), completionPublication.installationSeen(),
+                transfer.active().isSome())) {
+                this.traceBoundary("never_installed_bootstrap", true)
+                return CjguiOwnerChangeAdmission.Uninstalled
+            }
+            this.traceBoundary(cjguiOwnerSelectionBeginRefusalStage(transfer.active().isSome()), false)
+            return CjguiOwnerChangeAdmission.Refused
+        }
+        return CjguiOwnerChangeAdmission.Prepared(this.current().getOrThrow().identity)
     }
 
     func begin(before: CjguiSourceSelectionSnapshot, nonce: UInt64, sequence: UInt64,

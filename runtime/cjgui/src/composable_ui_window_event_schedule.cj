@@ -109,6 +109,10 @@ class CjguiWindowEventSchedule {
         return previous
     }
 
+    func finishWaitTail(refreshed: Bool): Unit {
+        if (!activationPrefixGate.pending() && !paintPending && refreshed) { this.completeEvents() }
+    }
+
     func leaveWaitTail(previous: Bool): Unit { waitTail = previous }
 
     func resetDeferredWork(): Unit {
@@ -143,6 +147,13 @@ class CjguiWindowEventSchedule {
             return min(requestedMs, 16u32)
         }
         return requestedMs
+    }
+
+    func blocksMultilineSelection(selectionRestore: CjguiWindowSelectionRestoreState,
+        transfer: CjguiWindowSelectionTransfer): Bool {
+        return presentSettlement.hasPending() || preparation.nativeCandidate().isSome() ||
+            layoutPreparation.staticLayout().isSome() || selectionRestore.pending().isSome() ||
+            transfer.installInProgress() || activationPrefixGate.pending()
     }
 
     func hasRetainedSceneContinuation(): Bool {

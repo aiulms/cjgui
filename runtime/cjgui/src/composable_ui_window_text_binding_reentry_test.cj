@@ -315,6 +315,7 @@ private class PlainNavigationReentryOwner <: CjguiRangeTextSource & CjguiRangeTe
     var selectionWrites: Int64 = 0
     var selectionReservations: Int64 = 0
     var readsBeforeRebind: Int64 = 0
+    var selectionChangeCalls: Int64 = 0
     var rebind: ?(CjguiComposableUiWindow, PlainNavigationReentryOwner, Int64, CjguiComposableUiScene) = None
     var entered = false
 
@@ -429,4 +430,46 @@ func plainNavigationReadsLiveNodeAfterAcceptedTicketCallbackWithoutWindow(): Uni
     // the new node in the accepted scene, with the same mirror. Using the
     // earlier node would reject text_binding_stale without querying native.
     checkPlainNavigationReentry(4, 9721, "unavailable")
+}
+
+@When[os == "macOS"]
+@Test
+func ownerSelectionBootstrapKeepsOriginalInitialFocusWithoutNativeWindow(): Unit {
+    let window = CjguiComposableUiWindow(TextBindingReentryController())
+    let owner = PlainNavigationReentryOwner()
+    let node: Int64 = 9760
+    let resource: Int64 = 9761
+    let bound = window.bindRangeTextSession(node, "owner-selection-preflight", owner, owner, resource,
+        CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(bound.isBound(), true)
+    @Assert(window.performTextOwnerSelectionChange({ =>
+        owner.selectionChangeCalls += 1
+        return (true, 1, 1)
+    }), true)
+    @Assert(owner.selectionChangeCalls, 1)
+    @Assert(window.requestInitialOwnedTextFocusRestore(), true)
+    @Assert(window.performTextOwnerSelectionChange({ =>
+        owner.selectionChangeCalls += 1
+        return (true, 1, 1)
+    }), false)
+    @Assert(owner.selectionChangeCalls, 1)
+    @Assert(window.beginDeferredTextInput().isNone(), true)
+    @Assert(window.submitDeferredTextInput(1u64), false)
+    @Assert(window.locateAcceptedMultilineRange(node, resource, 1, "unchanged body", 0, 1), "window_unavailable")
+    @Assert(window.restoreAcceptedMultilineSelection(node, resource, 1, "unchanged body", 0, 1), "window_unavailable")
+
+    window.releaseTextSession()
+    @Assert(bound.isBound(), false)
+    let replacement = window.bindRangeTextSession(node, "owner-selection-rebound", owner, owner, resource,
+        CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    @Assert(replacement.isBound(), true)
+    @Assert(window.performTextOwnerSelectionChange({ =>
+        owner.selectionChangeCalls += 1
+        return (true, 1, 1)
+    }), true)
+    @Assert(owner.selectionChangeCalls, 2)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(owner.body.writeCalls, 0)
+    @Assert(owner.selectionReservations, 0)
 }

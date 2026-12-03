@@ -130,8 +130,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Share one allowance across the consumer's complete serialized loop.
     /// Attaching does not begin/reset it, including inside callbacks.
     public func useOwnerTurnBudget(budget: CjguiOwnerTurnBudget): Unit {
-        candidateCancellation.cancel("owner_budget_changed")
-        ownerTurns.attachExplicit(budget)
+        ownerTurns.useExplicitBudget(budget, candidateCancellation)
     }
 
     func attachedOwnerTurnBudget(): ?CjguiOwnerTurnBudget { return ownerTurnBudget }
@@ -141,12 +140,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // remain caller-owned; adopting a different shared default cancels only
     // that obsolete preparation, through the established change seam.
     func installDefaultOwnerTurnBudget(budget: CjguiOwnerTurnBudget): Unit {
-        if (ownerTurns.hasExplicitBudget) { return }
-        if (let Some(previous) <- ownerTurnBudget) {
-            if (refEq(previous,budget)) { return }
-            candidateCancellation.cancel("owner_budget_changed")
-        }
-        ownerTurns.adoptDefault(budget)
+        ownerTurns.installDefaultBudget(budget, candidateCancellation)
     }
 
     // Attached consumers finish one shared wait only after all sibling hosts
@@ -840,7 +834,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (eventSchedule.hasPaint && isWindowOpen) {
                 if (refreshInteractionPaintIfNeeded()) { eventSchedule.completePaint() }
             }
-            if (!activationPrefixPending() && !eventSchedule.hasPaint && refreshed) { eventSchedule.completeEvents() }
+            eventSchedule.finishWaitTail(refreshed)
             return refreshed
         } finally { eventSchedule.leaveWaitTail(previous) }
     }
@@ -3612,7 +3606,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// immediately. A caller must revalidate the original target to try later.
     public func locateAcceptedMultilineRange(nodeId: Int64, resourceId: Int64, sceneVersion: Int64,
         value: String, startByte: Int64, endByte: Int64): String {
-        return this.installAcceptedMultilineSelection(nodeId, resourceId, sceneVersion, value,
+        return focusNavigation.installAcceptedMultilineSelection(eventSchedule, selectionRestore, textSelectionTransfer,
+            textBinding, layerFocus, nodeId, resourceId, sceneVersion, value,
             startByte, endByte, preserveViewport: false)
     }
 
@@ -3624,27 +3619,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// an outstanding scene/input is grounds to refuse the restore.
     public func restoreAcceptedMultilineSelection(nodeId: Int64, resourceId: Int64, sceneVersion: Int64,
         value: String, start16: Int64, end16: Int64): String {
-        return this.installAcceptedMultilineSelection(nodeId, resourceId, sceneVersion, value,
+        return focusNavigation.installAcceptedMultilineSelection(eventSchedule, selectionRestore, textSelectionTransfer,
+            textBinding, layerFocus, nodeId, resourceId, sceneVersion, value,
             start16, end16, preserveViewport: true)
-    }
-
-    private func installAcceptedMultilineSelection(nodeId: Int64, resourceId: Int64, sceneVersion: Int64,
-        value: String, start: Int64, end: Int64, preserveViewport!: Bool): String {
-        if (!isWindowOpen || this.closeStopsNewOwnerWork()) { return "window_unavailable" }
-        if (sceneVersion <= 0 || sceneVersion != scenes.input.version) { return "stale_scene" }
-        if (presentSettlement.hasPending() || preparation.nativeCandidate().isSome() ||
-            layoutPreparation.staticLayout().isSome() || selectionRestore.pending().isSome() ||
-            textSelectionTransfer.installInProgress() || activationPrefixPending()) { return "selection_busy" }
-        let outcome = cjguiInstallAcceptedMultilineSelection(CjguiMultilineLocateFacts(
-            scenes.input, sessionToken, textBinding.surface.nodeId, textBinding.surface.resourceId,
-            textBinding.session.isSome(), projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind,
-            layerFocus.modalLayerId()), nodeId, resourceId, sceneVersion, value, start, end,
-            preserveViewport)
-        if (let Some(node) <- outcome.node) {
-            focusPublication.rememberInteraction(node, CJGUI_COMPOSABLE_UI_EVENT_SELECTION_CHANGED,
-                outcome.start16, outcome.end16)
-        }
-        return outcome.status
     }
 
     /// A new layer may name an initial row that the accepted scene already
@@ -4133,32 +4110,23 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// Opt in only for the exact installed receiver while its owner is temporarily unavailable.
     public func beginDeferredTextInput(): ?CjguiDeferredTextInputDraft {
-        if (this.installedSelectionCompletion().isNone()) { return None }
-        return internalRendererDeferredTextDraft(sessionToken, textBinding.nativeEpoch, 0u32, 0u64, Array<UInt8>())[1]
+        return caretInput.beginDeferredTextInput()
     }
 
     /// Detaching freezes the draft. It then belongs to the consumer until explicitly cleared.
     public func deferredTextInput(identity: UInt64, detach!: Bool = false): ?CjguiDeferredTextInputDraft {
-        return internalRendererDeferredTextDraft(sessionToken, textBinding.nativeEpoch,
-            if (detach) { 3u32 } else { 1u32 }, identity, Array<UInt8>(8192, repeat: 0u8))[1]
+        return caretInput.deferredTextInput(identity, detach: detach)
     }
 
     /// Submit once through the ordinary native edit boundary of the same receiver.
     /// After verifying recovered content, pass the actual selection transfer
     /// of the same handoff associated by performTextOwnerSelectionChange.
     public func submitDeferredTextInput(identity: UInt64, successorTransfer!: UInt64 = 0u64): Bool {
-        if (this.textOwnerSelectionInstallationPending() || this.closeStopsNewOwnerWork()) { return false }
-        if (successorTransfer != 0u64) {
-            let current = match (this.installedSelectionCompletion()) { case Some(value) => value; case None => return false }
-            if (current.transferId != successorTransfer) { return false }
-        }
-        return internalRendererDeferredTextDraft(sessionToken, textBinding.nativeEpoch,
-            2u32, identity, Array<UInt8>(), successorTransfer: successorTransfer)[0] == CJGUI_INTERNAL_RENDERER_OK
+        return caretInput.submitDeferredTextInput(identity, successorTransfer, ownerHandoff, initialTextFocus)
     }
 
     public func clearDetachedTextInput(identity: UInt64): Bool {
-        return internalRendererDeferredTextDraft(sessionToken, textBinding.nativeEpoch,
-            4u32, identity, Array<UInt8>())[0] == CJGUI_INTERNAL_RENDERER_OK
+        return caretInput.clearDetachedTextInput(identity)
     }
     private func routeCapturedInstalledRange(nativeEvent: InternalRendererPumpResult): Bool {
         return capturedRangeInput.routeCapturedInstalledRange(nativeEvent)
@@ -4454,11 +4422,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         ownerHandoff.retire(reason)
     }
 
-    private func beginOwnerSelectionHandoff(before: CjguiSourceSelectionSnapshot, nonce: UInt64, sequence: UInt64,
-        purpose!: CjguiOwnerHandoffPurpose = CjguiOwnerHandoffPurpose.BodyMutation): Bool {
-        return ownerHandoff.begin(before, nonce, sequence, purpose)
-    }
-
     /// Experimental owner transaction boundary for an existing bound text
     /// consumer. Invoke its real owner operation once, returning the actual
     /// (applied, versionBefore, versionAfter) receipt. The framework protects
@@ -4469,10 +4432,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func admitTextOwnerWrite(previous: ?CjguiSharedOperationOwnerWriteAdmission):
         CjguiSharedOperationOwnerWriteAdmission {
         return ownerHandoff.admitOwnerWrite(previous, initialTextFocus)
-    }
-
-    private func textOwnerSelectionInstallationPending(): Bool {
-        return textOwnerOperations.selectionInstallationPending()
     }
 
     /// Experimental macOS pure-selection boundary. Capture actual A before
@@ -4500,33 +4459,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             caretInput.prefix().getOrThrow().eventKind == 34u32) {
             return this.performCaretOwnerSelectionChange(change)
         }
-        // Preserve an admitted original installation and its captured input/FIFO.
-        // A completed recovery worker waits here; it cannot supersede startup focus.
-        if (this.textOwnerSelectionInstallationPending()) {
-            this.traceOwnerBoundaryDecision("original_install_or_input_pending", false)
-            return false
-        }
-        if (!selectionRestoration.supersede()) {
-            this.traceOwnerBoundaryDecision("pending_restore_retirement", false)
-            return false
-        }
-        this.retireOwnerSelectionHandoff("new_owner_operation")
-        if (caretInput.prefix().isSome()) { let _ = this.finishMacCaretInput(3u32) }
+        if (!textOwnerOperations.prepareOwnerSelectionChange()) { return false }
         let session = textBinding.session.getOrThrow()
         let before = match (session.sourceSelectionSnapshot()) {
             case Some(value) => value;
             case None => this.traceOwnerBoundaryDecision("source_selection_unavailable", false); return false
         }
-        if (!this.beginOwnerSelectionHandoff(before, 0u64, 0u64)) {
-            if (cjguiOwnerSelectionNeverInstalledBootstrap(ownerHandoff.beginStatus(), selectionCompletionPublication.installationSeen(),
-                textSelectionTransfer.active().isSome())) {
-                this.traceOwnerBoundaryDecision("never_installed_bootstrap", true)
-                return change()[0]
-            }
-            this.traceOwnerBoundaryDecision(cjguiOwnerSelectionBeginRefusalStage(textSelectionTransfer.active().isSome()), false)
-            return false
+        let identity = match (ownerHandoff.beginSelectionChange(before)) {
+            case CjguiOwnerChangeAdmission.Refused => return false
+            case CjguiOwnerChangeAdmission.Uninstalled => return change()[0]
+            case CjguiOwnerChangeAdmission.Prepared(value) => value
         }
-        let identity = ownerHandoff.current().getOrThrow().identity
         var returned = false
         try {
             this.traceOwnerBoundaryDecision("handoff_change", true)
@@ -4545,18 +4488,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let receiptPolicy = caretInput.requiresOwnerCommandReceipt() && internalRendererOwnerCommandReceiptSupported()
         if (!input.isValidFor(34u32) || !session.selectionTicketMatches(before)) { return false }
         let source = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return false }
-        if (receiptPolicy) {
-            if (!cjguiOwnerCommandPredecessorRetired(ownerHandoff.current(), input.previousSequence, source,
-                session.contextEpochValue(), textBinding.nativeEpoch, sessionToken)) { return false }
-            if (!selectionRestoration.supersede(preserveOwnerHandoff: true, preserveCaretInput: true)) { return false }
-            candidateCancellation.cancel("owner_command_supersedes_presentation")
-        } else if (!selectionRestoration.supersede()) { return false }
-        if (!this.beginOwnerSelectionHandoff(source, 0u64, input.sequence)) {
-            lastNativeFailure = "caret_history_actual_A_unavailable_before_write"
-            let _ = this.finishMacCaretInput(3u32)
-            return false
+        let handoff = match (textOwnerOperations.prepareCaretOwnerSelectionChange(input, session, source, receiptPolicy,
+            candidateCancellation, nativeOutcome)) {
+            case Some(value) => value
+            case None => return false
         }
-        let handoff = ownerHandoff.current().getOrThrow()
         let handoffIdentity = handoff.identity
         caretInput.associateHandoff(handoffIdentity)
         var returned = false

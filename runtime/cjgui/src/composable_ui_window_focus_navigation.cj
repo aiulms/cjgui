@@ -470,6 +470,26 @@ class CjguiWindowFocusNavigation {
         }
     }
 
+    func installAcceptedMultilineSelection(schedule: CjguiWindowEventSchedule,
+        selectionRestore: CjguiWindowSelectionRestoreState, transfer: CjguiWindowSelectionTransfer,
+        textBinding: CjguiWindowTextBinding, layerFocus: CjguiWindowLayerFocus, nodeId: Int64, resourceId: Int64,
+        sceneVersion: Int64,
+        value: String, start: Int64, end: Int64, preserveViewport!: Bool): String {
+        if (!nativeLifetime.isOpen || nativeLifetime.closeStopsNewOwnerWork()) { return "window_unavailable" }
+        if (sceneVersion <= 0 || sceneVersion != scenes.input.version) { return "stale_scene" }
+        if (schedule.blocksMultilineSelection(selectionRestore, transfer)) { return "selection_busy" }
+        let outcome = cjguiInstallAcceptedMultilineSelection(CjguiMultilineLocateFacts(
+            scenes.input, nativeLifetime.sessionToken, textBinding.surface.nodeId, textBinding.surface.resourceId,
+            textBinding.session.isSome(), projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind,
+            layerFocus.modalLayerId()), nodeId, resourceId, sceneVersion, value, start, end,
+            preserveViewport)
+        if (let Some(node) <- outcome.node) {
+            focusPublication.rememberInteraction(node, CJGUI_COMPOSABLE_UI_EVENT_SELECTION_CHANGED,
+                outcome.start16, outcome.end16)
+        }
+        return outcome.status
+    }
+
     func focusScopedNode(scope: CjguiComposableUiIdentityScope, localKey: String, projectionRefresh: CjguiWindowProjectionRefresh): Bool {
         focusRequests.clearSemanticTarget()
         let nodeId = cjguiScopedFocusNodeId(identityRegistry, scope, localKey)

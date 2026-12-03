@@ -30,6 +30,40 @@ class CjguiWindowTextOwnerOperations {
         return ownerHandoff.installationPending(initialTextFocus)
     }
 
+    func prepareOwnerSelectionChange(): Bool {
+        // Preserve an admitted original installation and its captured input/FIFO.
+        // A completed recovery worker waits here; it cannot supersede startup focus.
+        if (this.selectionInstallationPending()) {
+            ownerHandoff.traceBoundary("original_install_or_input_pending", false)
+            return false
+        }
+        if (!selectionRestoration.supersede()) {
+            ownerHandoff.traceBoundary("pending_restore_retirement", false)
+            return false
+        }
+        ownerHandoff.retire("new_owner_operation")
+        if (caretInput.prefix().isSome()) { let _ = caretInput.finish(3u32, ownerHandoff) }
+        return true
+    }
+
+    func prepareCaretOwnerSelectionChange(input: InternalRendererInputProvenance, session: CjguiTextSession,
+        source: CjguiSourceSelectionSnapshot, receiptPolicy: Bool, candidateCancellation: CjguiWindowCandidateCancellation,
+        nativeOutcome: CjguiWindowNativeOutcome): ?CjguiOwnerSelectionHandoff {
+        if (receiptPolicy) {
+            if (!cjguiOwnerCommandPredecessorRetired(ownerHandoff.current(), input.previousSequence, source,
+                session.contextEpochValue(), textBinding.nativeEpoch, nativeLifetime.sessionToken)) { return None }
+            if (!selectionRestoration.supersede(preserveOwnerHandoff: true, preserveCaretInput: true)) { return None }
+            candidateCancellation.cancel("owner_command_supersedes_presentation")
+        } else if (!selectionRestoration.supersede()) { return None }
+        if (!ownerHandoff.begin(source, 0u64, input.sequence, CjguiOwnerHandoffPurpose.BodyMutation)) {
+            nativeOutcome.recordFailure("caret_history_actual_A_unavailable_before_write")
+            let _ = caretInput.finish(3u32, ownerHandoff)
+            return None
+        }
+        let handoff = ownerHandoff.current().getOrThrow()
+        return Some(handoff)
+    }
+
     func preparePlainCaretMutation(nativeOutcome: CjguiWindowNativeOutcome): Bool {
         let before = textBinding.session.getOrThrow().sourceSelectionSnapshot()
         if (before.isNone() ||

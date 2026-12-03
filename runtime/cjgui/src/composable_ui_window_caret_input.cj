@@ -347,6 +347,32 @@ class CjguiWindowCaretInput {
         } finally { macCaretDispatchActive = false }
     }
 
+    func beginDeferredTextInput(): ?CjguiDeferredTextInputDraft {
+        if (this.installedCompletion().isNone()) { return None }
+        return internalRendererDeferredTextDraft(lifetime.sessionToken, textBinding.nativeEpoch, 0u32, 0u64, Array<UInt8>())[1]
+    }
+
+    func deferredTextInput(identity: UInt64, detach!: Bool = false): ?CjguiDeferredTextInputDraft {
+        return internalRendererDeferredTextDraft(lifetime.sessionToken, textBinding.nativeEpoch,
+            if (detach) { 3u32 } else { 1u32 }, identity, Array<UInt8>(8192, repeat: 0u8))[1]
+    }
+
+    func submitDeferredTextInput(identity: UInt64, successorTransfer: UInt64, ownerHandoff: CjguiWindowOwnerHandoff,
+        initialTextFocus: CjguiWindowInitialTextFocus): Bool {
+        if (ownerHandoff.installationPending(initialTextFocus) || lifetime.closeStopsNewOwnerWork()) { return false }
+        if (successorTransfer != 0u64) {
+            let current = match (this.installedCompletion()) { case Some(value) => value; case None => return false }
+            if (current.transferId != successorTransfer) { return false }
+        }
+        return internalRendererDeferredTextDraft(lifetime.sessionToken, textBinding.nativeEpoch,
+            2u32, identity, Array<UInt8>(), successorTransfer: successorTransfer)[0] == CJGUI_INTERNAL_RENDERER_OK
+    }
+
+    func clearDetachedTextInput(identity: UInt64): Bool {
+        return internalRendererDeferredTextDraft(lifetime.sessionToken, textBinding.nativeEpoch,
+            4u32, identity, Array<UInt8>())[0] == CJGUI_INTERNAL_RENDERER_OK
+    }
+
     private func installedCompletion(): ?CjguiInstalledSelectionCompletion {
         return completionPublication.installedSelectionCompletion(textBinding, lifetime, transfer)
     }

@@ -177,3 +177,26 @@ func mappedSelectionRestoreCapturesAfterRetiringPredecessorWithoutWindow(): Unit
         controller.window = None
     }
 }
+
+@Test
+func delayedSourceAndPresentationTerminalsKeepTheNewCompositionWithoutWindow(): Unit {
+    let window = CjguiComposableUiWindow(TextBindingReentryController())
+    let owner = FakeTextOwner("abc")
+    let session = window.bindRangeTextSession(9701, "input", owner, owner, 9801, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+    session.setSelection16(0, 2)
+    @Assert(session.updateComposition("A", 0, 2, 0, 1, 1, compositionId: 41).accepted, true)
+    session.cancelComposition(compositionId: 41)
+    @Assert(session.updateComposition("B", 0, 2, 0, 1, 1, compositionId: 42).accepted, true)
+    let refused = window.textSessionCompositionStaleRefusalCount()
+    @Assert(window.testRouteLateOwnedCompositionPhase(2u32, 41), false)
+    @Assert(window.testRouteLateOwnedCompositionPhase(3u32, 41), false)
+    @Assert(window.testRouteLatePresentationCompositionPhase(2u32, 41, 42), false)
+    @Assert(window.testRouteLatePresentationCompositionPhase(3u32, 41, 42), false)
+    @Assert(window.textSessionCompositionStaleRefusalCount(), refused + 4)
+    @Assert(session.compositionIdValue(), 42)
+    @Assert(session.compositionText(), "B")
+    @Assert(owner.writeCalls, 0)
+    @Assert(owner.text(), "abc")
+    @Assert(window.isRefusedRangeTextRecoveryPending(), false)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}

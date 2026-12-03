@@ -22,6 +22,13 @@ func cjguiCurrentBusinessOwnerRevision(controller: CjguiComposableUiController):
 
 /// Owns command identities, staged menu rows, and accepted publication revision.
 class CjguiWindowCommandState {
+    private var activeTextCommandSerial: UInt64 = 0u64
+
+    prop admittedTextCommandSerial: UInt64 { get() { return activeTextCommandSerial } }
+
+    func beginTextCommandDispatch(serial: UInt64): Unit { activeTextCommandSerial = serial }
+    func endTextCommandDispatch(): Unit { activeTextCommandSerial = 0u64 }
+
     private let controller: CjguiComposableUiController
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let scenes: CjguiWindowScenePublication

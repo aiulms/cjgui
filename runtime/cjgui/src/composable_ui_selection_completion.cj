@@ -304,6 +304,19 @@ class CjguiSelectionCompletionPublication {
 /// Records the accepted native receipt and notifies the current source owner
 /// after the caller has published the choice. The publication holds the proof.
 class CjguiWindowSelectionReceipts {
+    func currentInstallation(): ?CjguiInstalledSelectionCompletion {
+        return selectionCompletionPublication.installedSelectionCompletion(textBinding, nativeLifetime, textSelectionTransfer)
+    }
+
+    func acceptedTransferId(nodeId: Int64, resourceId: Int64): UInt64 {
+        return cjguiAcceptedSelectionTransferId(nodeId, resourceId, textSelectionTransfer,
+            textBinding.nativeEpoch)
+    }
+
+    func currentSourceLease(): ?CjguiInstalledSelectionCompletion {
+        return selectionCompletionPublication.sourceLeaseFor(currentInstallation())
+    }
+
     private let selectionCompletionPublication: CjguiSelectionCompletionPublication
     private let textSelectionTransfer: CjguiWindowSelectionTransfer
     private let textBinding: CjguiWindowTextBinding

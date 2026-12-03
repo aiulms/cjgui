@@ -89,6 +89,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// refused local text, so the next drain must roll it back to the value the
     /// owner actually accepted before any further delta is judged.
     private let proxyRecovery = CjguiWindowProxyRecovery()
+    private let proxyRestoration: CjguiWindowProxyRestoration
     private let textBinding = CjguiWindowTextBinding()
     private let activationPrefixGate = CjguiMacActivationPrefixGate()
     private let activationOrderTraceEnabled = getVariable("CJGUI_ORIGINAL_ACTIVATION_ORDER_TRACE") == Some("1")
@@ -103,6 +104,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
     private let detachedSourceReading: CjguiWindowDetachedSourceReading
     private let composition = CjguiWindowComposition()
+    private let presentationSurface: CjguiWindowPresentationSurface
+    private let compositionDelivery: CjguiWindowCompositionDelivery
     private var staleOwnedSelectionEvents: Int64 = 0
     private let ownerTurns: CjguiWindowOwnerTurns
     private let eventSchedule: CjguiWindowEventSchedule
@@ -609,6 +612,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             selectionReceipts, textSelectionTransfer, textBinding, nativeLifetime, nativeOutcome, ownerTurns,
             scenes, focusRegistration, focusNavigation, focusPublication, projectionRefresh, candidateCancellation,
             caretInput, textPositions, instanceToken)
+        this.compositionDelivery = CjguiWindowCompositionDelivery(composition, controller, nativeLifetime,
+            instanceToken, textBinding, scenes, projectedFocus, focusPublication, selectionReceipts,
+            ownerHandoff, textOwnerOperations, textSessionCounters, proxyRecovery, localText)
+        this.proxyRestoration = CjguiWindowProxyRestoration(proxyRecovery, projectionRefresh, candidateBasis,
+            textBinding, nativeLifetime, projectedFocus, scenes, textSessionCounters, presentSettlement,
+            focusPublication, focusRegistration, installedSource, instanceToken)
+        this.presentationSurface = CjguiWindowPresentationSurface(textBinding, nativeLifetime, nativeOutcome,
+            scenes, composition, projectedFocus, focusPublication, focusRegistration, candidateCancellation,
+            commandState, caretInput, ownerHandoff)
     }
 
     /// A1：启动受理与 Ready 结果分别可观察。首帧 PENDING 不是失败：
@@ -2499,7 +2511,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             } else if (nativeEvent.eventKind == 52u32) {
                 // 平台组字相位属于声明过的会话节点：窗口就地判决（update/commit/cancel），
                 // owner 不参与，也不会出现同一次提交的第二写入者。
-                let compositionCommitted = routeOwnedTextCompositionPhase(nativeEvent)
+                let compositionCommitted = compositionDelivery.dispatch(nativeEvent)
                 didApply = didApply || compositionCommitted
                 requiresProjection = requiresProjection ||
                     !this.isPaintedNativeSourcePreedit(nativeEvent, compositionCommitted)
@@ -2613,7 +2625,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                                 let _ = internalRendererFinishCommandTextContextAdmission(sessionToken, commandSequence,
                                     UInt64(continuation.nodeId), continuation.resourceId, UInt32(continuation.nodeKind), admittedSerial)
                             }
-                            dispatchAdmittedTextCommandSerial = admittedSerial
+                            commandState.beginTextCommandDispatch(admittedSerial)
                             try {
                                 let dispatchEvent = cjguiPumpNodeDispatchEvent(nativeEvent, continuation, eventText, wheel,
                                     wheelDispatch, scrollState)
@@ -2646,7 +2658,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                                     }
                                 }
                             } finally {
-                                dispatchAdmittedTextCommandSerial = 0u64
+                                commandState.endTextCommandDispatch()
                             }
                     }
                     let viewportScrollApplied = scrollState.finishWheelDispatch(scenes.input, continuation, wheel,
@@ -2960,13 +2972,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return applyCloseDecision(closeRequests.requestFromApplication())
     }
     public func cancelComposition(): String {
-        var hadMarked: Int32 = 0
-        var returned: Int32 = 0
-        var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
-        unsafe {
-            status = cjgui_internal_renderer_cancel_composition(this.sessionToken, inout hadMarked, inout returned)
-        }
-        return "status=${status} had_marked=${hadMarked} returned=${returned}"
+        return presentationSurface.cancelComposition()
     }
 
     /// Reanchor the live platform composition onto a new proxy base instead of
@@ -2980,34 +2986,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// before signing; a refused receipt changed nothing.
     public func reanchorActiveComposition(newBaseText: String, replacementStart16: Int64,
         replacementLength16: Int64): CjguiCompositionReanchorReceipt {
-        if (!isWindowOpen) {
-            return CjguiCompositionReanchorReceipt.refused(CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED)
-        }
-        let nodeId = if (textBinding.presentation.nodeId >= 0) {
-            textBinding.presentation.nodeId
-        } else {
-            textBinding.surface.nodeId
-        }
-        let resourceId = if (textBinding.presentation.nodeId >= 0) {
-            textBinding.presentation.resourceId
-        } else {
-            textBinding.surface.resourceId
-        }
-        let nodeKind = if (textBinding.presentation.nodeId >= 0) {
-            CJGUI_COMPOSABLE_UI_TEXT
-        } else {
-            textBinding.surface.nodeKind
-        }
-        if (nodeId < 0 || resourceId < 0 || nodeKind < 0) {
-            return CjguiCompositionReanchorReceipt.refused(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-        }
-        let reanchored = internalRendererReanchorComposition(sessionToken, nodeId, resourceId, nodeKind,
-            scenes.input.version, newBaseText, replacementStart16, replacementLength16)
-        if (reanchored[0] != CJGUI_INTERNAL_RENDERER_OK) {
-            return CjguiCompositionReanchorReceipt.refused(reanchored[0])
-        }
-        return CjguiCompositionReanchorReceipt(true, reanchored[1], reanchored[2], reanchored[3],
-            reanchored[4], reanchored[5], reanchored[0])
+        return presentationSurface.reanchor(newBaseText, replacementStart16, replacementLength16)
     }
 
     /// The native window number of this window, so a capture can name the window it wants.
@@ -3804,7 +3783,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // probe can enqueue the same native FIFO events that production input
     // consumes and verify controller routing end-to-end.
     // Read only: the real generic dispatch has already performed full native admission.
-    func testAdmittedTextCommandSerial(): UInt64 { dispatchAdmittedTextCommandSerial }
+    func testAdmittedTextCommandSerial(): UInt64 { commandState.admittedTextCommandSerial }
 
     // Package-only fixture for a source captured before a scene replacement.
     // The native scheduler normally prioritizes pending input on its old scene.
@@ -6277,7 +6256,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         pointerInput.reconcilePointerCaptureAfterProjection(pointerContext())
         pointerInput.publishMacTextPointerBeginFrame(pointerContext())
         reconcilePressLeaseAfterProjection()
-        reconcilePresentationTextSessionSurface()
+        presentationSurface.reconcile()
         dataTransferState.replaceBindings(interactionDataTransferBindings)
         displayEffects.publishInteractionScene(paintScene.version)
         // accepted 结构已成功切换：立即清理退役绑定，而不是等下一动画帧。
@@ -6645,157 +6624,28 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         proxyRecovery.schedule(nodeId, resourceId, nodeKind, textBinding.nativeEpoch)
     }
 
-    private func traceRefusedProxyRecovery(phase: String, receiptEpoch!: Int64 = -1,
-        receiptMirror!: Int64 = -1, sourceVersion!: Int64 = -1): Unit {
-        if (!proxyRecovery.beginTrace()) { return }
-        let candidate = match (preparation.nativeCandidate()) { case Some(value) => value.preparationId; case None => 0u64 }
-        println("CJGUI_REFUSED_PROXY_RECOVERY phase=${phase} attempt=${proxyRecovery.attemptCount()} " +
-            "scene=${scenes.input.version} ui=${projectionRevisions.acceptedUiVersion}:${controller.uiSceneVersion()} " +
-            "owner=${projectionRevisions.acceptedOwnerRevision}:${currentBusinessOwnerRevision()} " +
-            "node=${proxyRecovery.targetIdentity()[0]}:${proxyRecovery.targetIdentity()[1]}:${proxyRecovery.targetIdentity()[2]} " +
-            "binding=${proxyRecovery.bindingEpoch()}:${textBinding.nativeEpoch} request=${refreshState.epoch} " +
-            "candidate=${candidate} static=${layoutPreparation.staticLayout().isSome()} pending_present=${presentSettlement.hasPending()} " +
-            "receipt=${receiptEpoch}:${receiptMirror} source=${sourceVersion}")
-        getStdOut().flush()
-    }
 
-    private func requestRefreshForRefusedProxyRecovery(): Unit {
-        let declared = controller.uiSceneVersion()
-        if (let Some(candidate) <- layoutPreparation.staticLayout()) {
-            if (candidateBasis.staticLayoutBasisMatches(candidate, candidate.viewport, declared)) {
-                traceRefusedProxyRecovery("wait_static_layout")
-                return
-            }
-        }
-        if (let Some(candidate) <- preparation.nativeCandidate()) {
-            if (candidate.session == sessionToken && candidate.previousScene.version == scenes.input.version &&
-                candidateBasis.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declared) &&
-                candidate.businessOwnerRevision == currentBusinessOwnerRevision() &&
-                (candidate.requestEpoch == refreshState.epoch || candidate.viewportDemandEpoch == refreshState.epoch) &&
-                candidate.bindingEpoch == textBinding.nativeEpoch &&
-                candidate.focus == (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) &&
-                candidateBasis.preparedSelectionAndViewportBasisMatches(candidate)) {
-                traceRefusedProxyRecovery("wait_prepared_candidate")
-                return
-            }
-        }
-        if (refreshState.requested && layoutPreparation.staticLayout().isNone() && preparation.nativeCandidate().isNone()) {
-            traceRefusedProxyRecovery("wait_requested_refresh")
-            return
-        }
-        traceRefusedProxyRecovery("request_refresh")
-        requestRefresh()
-    }
 
     /// Roll back the speculative proxy to the committed node value and adopt
     /// the exact selection native confirms for that scene.
     private func recoverRefusedRangeTextProxy(): Unit {
-        if (!proxyRecovery.isPending() || !isWindowOpen) { return }
-        let attempt = proxyRecovery.beginAttempt(isWindowOpen, textBinding.nativeEpoch, textBinding.session,
-            (textBinding.surface.nodeId, textBinding.surface.resourceId, textBinding.surface.nodeKind),
-            (textBinding.presentation.nodeId, textBinding.presentation.resourceId), presentSettlement.hasPending(),
-            { => projectionRevisions.acceptedUiVersion == controller.uiSceneVersion() &&
-                projectionRevisions.acceptedOwnerRevision == currentBusinessOwnerRevision() },
-            { phase => traceRefusedProxyRecovery(phase) }, { => noteOwnedTextSessionRestoreFailure() })
-        let (visualTarget, ownedTarget, ownedSingleLine) = match (attempt) {
-            case CjguiWindowProxyRecoveryAttempt.Restore(visual, owned, singleLine) => (visual, owned, singleLine)
-            case CjguiWindowProxyRecoveryAttempt.Refresh => this.requestRefreshForRefusedProxyRecovery(); return
-            case CjguiWindowProxyRecoveryAttempt.Wait => return
+        let (visualTarget, ownedTarget, ownedSingleLine) = match (proxyRestoration.begin()) {
+            case Some(target) => target
+            case None => return
         }
         if (visualTarget) {
-            // The visual fragment, rather than the source mirror, is this proxy's accepted body.
             requestRefresh()
             let _ = refreshIfNeeded()
         }
-        let calibration = match (proxyRecovery.calibrate(textBinding.session, visualTarget, ownedTarget, ownedSingleLine)) {
+        let calibration = match (proxyRestoration.calibrate(visualTarget, ownedTarget, ownedSingleLine)) {
             case Some(value) => value
-            case None => noteOwnedTextSessionRestoreFailure(); return
+            case None => return
         }
-        let restoredSession = calibration.session
         if (calibration.refreshProjection) {
             requestRefresh()
             let _ = refreshIfNeeded()
         }
-        // Refresh can settle a different scene or return with no new frame.
-        // Use the live target, binding and focus at their existing read points.
-        let target = match (proxyRecovery.resolveTarget(scenes.input, visualTarget)) {
-            case Some(value) => value
-            case None =>
-                proxyRecovery.retireUnlessFocused(projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
-                return
-        }
-        if (restoredSession.isSome() && !visualTarget && target.value != calibration.mirrorText) {
-            textSessionCounters.noteRestoreFailure()
-            if (ownedSingleLine) {
-                requestRefreshForRefusedProxyRecovery()
-            } else {
-                requestRefresh()
-            }
-            return
-        }
-        let (restoreStart, restoreEnd) = proxyRecovery.selectionFor(visualTarget, ownedTarget, restoredSession,
-            textBinding.session, textBinding.surface.nodeId, projectedFocus.selectionStart, projectedFocus.selectionEnd)
-        let acceptedUnits = cjguiUtf16Length(target.value)
-        if (restoreStart < 0 || restoreEnd < restoreStart || restoreEnd > acceptedUnits) {
-            textSessionCounters.noteRestoreFailure()
-            return
-        }
-        var recoveredBasis: ?CjguiInstalledRangeBasis = None
-        if (target.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
-            internalRendererSourceRangeSupported() && textRangeEditDeltaDeliveryEnabled) {
-            if (let Some(session) <- restoredSession) {
-                let basisNonce = installedSource.nextNonce()
-                recoveredBasis = session.freezeInstalledRangeBasis(basisNonce,
-                    UInt64(instanceToken), textBinding.nativeEpoch)
-                let basis = match (recoveredBasis) { case Some(b) => b; case None => return }
-                if (basis.text != target.value || internalRendererArmInstalledRange(sessionToken, basis,
-                    UInt64(scenes.input.version), UInt64(target.nodeId), target.resourceId) != CJGUI_INTERNAL_RENDERER_OK) { return }
-            }
-        }
-        let (restored, selectedStart, selectedEnd) = proxyRecovery.restoreProxy(target.value, visualTarget,
-            restoreStart, restoreEnd, acceptedUnits, { => (sessionToken, scenes.input.version) },
-            { => (projectedFocus.selectionStart, projectedFocus.selectionEnd) })
-        if (restored) {
-            if (let Some(session) <- restoredSession) {
-                // A visual proxy's restored selection is fragment-local UTF-16, not
-                // mirror coordinates; the session keeps its own rebased selection.
-                let confirmStart = if (visualTarget) { -1 } else { selectedStart }
-                let confirmEnd = if (visualTarget) { -1 } else { selectedEnd }
-                if (!session.confirmProxyRestored(calibration.receiptEpoch, calibration.receiptMirror,
-                    selectionStart16: confirmStart, selectionEnd16: confirmEnd)) {
-                    traceRefusedProxyRecovery("receipt_refused", receiptEpoch: calibration.receiptEpoch,
-                        receiptMirror: calibration.receiptMirror, sourceVersion: calibration.sourceVersion)
-                    textSessionCounters.noteRestoreFailure()
-                    if (ownedSingleLine) {
-                        requestRefreshForRefusedProxyRecovery()
-                    } else {
-                        requestRefresh()
-                    }
-                    return
-                }
-                if (let Some(basis) <- recoveredBasis) {
-                    if (!focusRegistration.finishInstalledRangeBasis(session, basis, scenes.input.version,
-                        target.nodeId, target.resourceId)) {
-                        internalRendererCancelInstalledRange(sessionToken, basis.nonce)
-                        textSessionCounters.noteRestoreFailure()
-                        requestRefresh()
-                        return
-                    }
-                }
-                traceRefusedProxyRecovery("receipt_accepted", receiptEpoch: calibration.receiptEpoch,
-                    receiptMirror: calibration.receiptMirror, sourceVersion: calibration.sourceVersion)
-                textSessionCounters.noteRestore()
-            }
-            proxyRecovery.complete()
-            projectedFocus.recordSelection(selectedStart, selectedEnd)
-            focusPublication.recordInteraction()
-            return
-        }
-        // Still focused on the same identity: keep the intent for the next
-        // bounded attempt. Otherwise the dirty proxy no longer belongs to this
-        // target and the normal staging path is authoritative.
-        if (let Some(basis) <- recoveredBasis) { internalRendererCancelInstalledRange(sessionToken, basis.nonce) }
-        proxyRecovery.retireUnlessFocused(projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
+        proxyRestoration.restore(visualTarget, ownedTarget, ownedSingleLine, calibration)
     }
 
     /// Number of successful proxy rollbacks after refused range edits.
@@ -6843,110 +6693,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// this exact accepted node/value and read back before ownership changes.
     public func usePresentationTextSessionSurface(nodeId: Int64, resourceId: Int64,
         sceneVersion: Int64, value: String, start16: Int64, end16: Int64): Bool {
-        if (textBinding.session.isNone() || !isWindowOpen || sceneVersion != scenes.input.version ||
-            start16 < 0 || end16 < start16) {
-            return false
-        }
-        let node = scenes.input.resolvePointerTarget(nodeId, resourceId,
-            CJGUI_COMPOSABLE_UI_TEXT, sceneVersion)
-        if (node.nodeId != nodeId || node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT ||
-            node.value != value || !node.style.pointerInteractive) {
-            return false
-        }
-        candidateCancellation.cancel("presentation_selection")
-        if (composition.hasActivePresentation()) {
-            // 换焦点面即按精确 token 结束呈现面组合的 owner claim;窗口侧状态随后清零。
-            if (let Some(session) <- textBinding.session) {
-                session.cancelPresentationComposition()
-            }
-            let _ = this.cancelOwnedComposition()
-            composition.retirePresentation()
-        }
-        let restored = internalRendererRestoreComposableSelection(sessionToken, nodeId, resourceId,
-            CJGUI_COMPOSABLE_UI_TEXT, sceneVersion, value, start16, end16)
-        if (restored[0] != CJGUI_INTERNAL_RENDERER_OK || restored[1] != start16 ||
-            restored[2] != end16) {
-            return false
-        }
-        // The native proxy and the window's accepted focus shadow must name
-        // the same selection. A pointer move can put the proxy at UTF-16 zero
-        // while recordProjectedFocus still remembers the focus-default end;
-        // refusal recovery uses this shadow and would otherwise jump there.
-        if (projectedFocus.nodeId == nodeId && projectedFocus.resourceId == resourceId &&
-            projectedFocus.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
-            projectedFocus.recordSelection(restored[1], restored[2])
-            focusPublication.refreshPageFocusBookmark(node)
-            focusPublication.recordInteraction()
-        }
-        if (!textBinding.publishPresentationTarget(nativeLifetime, nativeOutcome, nodeId, resourceId, sceneVersion)) {
-            return false
-        }
-        if (internalRendererInstalledRangeSupported() && textRangeEditDeltaDeliveryEnabled) {
-            focusRegistration.preparePendingSourceHandoff()
-        }
-        return true
+        return presentationSurface.adopt(nodeId, resourceId, sceneVersion, value, start16, end16)
     }
 
     public func releasePresentationTextSessionSurface(): Unit {
-        if (textBinding.presentation.nodeId < 0) {
-            return
-        }
-        composition.retirePointerPresentationCommit()
-        if (dispatchAdmittedTextCommandSerial != 0u64) {
-            // The actual DOWN source has already been admitted by native and
-            // the paired activation. Release the logical presentation binding
-            // while retaining its source and finite owner prefix until this
-            // command's real B installation signs the successor binding.
-            textBinding.clearPresentation()
-            focusRegistration.clearPendingSourceHandoff()
-            return
-        }
-        this.retireOwnerSelectionHandoff("presentation_surface_released")
-        if (caretInput.prefix().isSome()) { let _ = this.finishMacCaretInput(3u32) }
-        // 解绑呈现面:组合按精确 token 结束(claim 不跨表面存活),native 同步取消。
-        if (composition.hasActivePresentation()) {
-            if (let Some(session) <- textBinding.session) {
-                session.cancelPresentationComposition()
-            }
-            composition.retirePresentation()
-        }
-        let _ = this.cancelOwnedComposition()
-        composition.retirePresentation()
-        textBinding.clearPresentation()
-        focusRegistration.clearPendingSourceHandoff()
-        textBinding.advanceNativeEpoch()
-        this.declareOwnedTextSession()
+        presentationSurface.release()
     }
 
-    private var presentationRetireObservationCount: Int64 = 0
-    private func reconcilePresentationTextSessionSurface(): Unit {
-        if (textBinding.presentation.nodeId < 0) {
-            return
-        }
-        let node = scenes.input.nodeForId(textBinding.presentation.nodeId)
-        if (node.nodeId != textBinding.presentation.nodeId ||
-            node.resourceId != textBinding.presentation.resourceId ||
-            node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT || !node.isEnabled || !node.style.pointerInteractive) {
-            if (node.nodeId != textBinding.presentation.nodeId && caretInput.hasParkedOwnerTextFocus(ownerHandoff)) { return }
-            if (presentationRetireObservationCount < 8 && getVariable("CJGUI_TRACE_IME_PUMP") == Some("1")) {
-                presentationRetireObservationCount += 1
-                getStdOut().writeln("CJGUI_PRESENTATION_RETIRE mono_ns=${unsafe { cjgui_internal_renderer_owner_clock_ns() }} " +
-                    "session=${sessionToken} scene=${scenes.input.version} binding=${textBinding.nativeEpoch} " +
-                    "expected_node=${textBinding.presentation.nodeId} node=${node.nodeId} " +
-                    "expected_resource=${textBinding.presentation.resourceId} resource=${node.resourceId} " +
-                    "kind=${node.nodeKind} enabled=${node.isEnabled} pointer=${node.style.pointerInteractive} readonly=${node.isReadOnly} " +
-                    "reason=${if (node.nodeId != textBinding.presentation.nodeId) { "node" } else if (node.resourceId != textBinding.presentation.resourceId) { "resource" } else if (node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT) { "kind" } else if (!node.isEnabled) { "disabled" } else { "pointer" }}")
-                getStdOut().flush()
-            }
-            this.releasePresentationTextSessionSurface()
-        } else {
-            textBinding.recordPresentationScene(scenes.input.version)
-            // A scene swap changes the source installation lease even when
-            // the preview text is identical. Arm the existing handoff against
-            // this accepted scene before a native source click can arrive.
-            let _ = focusRegistration.preparePendingSourceHandoff()
-        }
-    }
 
     /// 交回会话所有权：解绑并清空身份，之后该节点的范围意图重新由 owner 判决。
     public func releaseTextSession(): Unit {
@@ -6987,10 +6740,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// 显式结束平台侧进行中的组合（换绑/释放前调用）。返回 native 状态；
     /// 未开启窗口或无组合时是安全的 no-op。
-    private func cancelOwnedComposition(): Int32 {
-        return composition.cancelNative(nativeLifetime)
-    }
-
     /// 组合重锚的**显式实验开关**（默认 0=关闭）。`-1` 安装后重装客户端 marked 状态，
     /// `-2` 安装后保持未标记。仅用于复现真实 IME 判别实验；正常输入路径不得打开。
     public func setCompositionReanchorExperiment(mode: Int64): Unit {
@@ -7243,7 +6992,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             0, 0, 0.0, 0.0, 0.0, 0.0, false, 0,
             phase, -1, 0, -1, 0, UInt64(compositionId), this.textBinding.nativeEpoch,
             0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
-        return this.routeOwnedTextCompositionPhase(event)
+        return compositionDelivery.dispatch(event)
     }
 
     /// Package-local counterpart for the presentation TEXT route. The probe
@@ -7266,7 +7015,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             0, 0, 0.0, 0.0, 0.0, 0.0, false, 0,
             phase, -1, 0, -1, 0, UInt64(compositionId), this.textBinding.nativeEpoch,
             0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
-        let routed = this.routeOwnedTextCompositionPhase(event)
+        let routed = compositionDelivery.dispatch(event)
         textBinding.recordPresentationSurface(savedSurface)
         let _ = composition.swapPresentationIdentityForTest(savedCompositionId)
         return routed
@@ -7290,228 +7039,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     @When[os != "macOS"]
     private func isPaintedNativeSourcePreedit(_: InternalRendererPumpResult, _: Bool): Bool { false }
 
-    @When[os == "macOS"]
-    private func finishSourceCompositionWithoutInstall(event: InternalRendererPumpResult, unchanged: Bool): Unit {
-        if (event.compositionPhase == 2u32 &&
-            Int64(event.nodeKind) == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT && event.compositionId > 0u64) {
-            let _ = unsafe { cjgui_internal_renderer_finish_source_composition_without_install(
-                sessionToken, event.compositionId, event.bindingEpoch, if (unchanged) { 1u8 } else { 0u8 }) }
-        }
-    }
 
-    @When[os != "macOS"]
-    private func finishSourceCompositionWithoutInstall(_: InternalRendererPumpResult, _: Bool): Unit {}
-
-    @When[os == "macOS"]
-    private func sourceCompositionHandoffBefore(session: CjguiTextSession, event: InternalRendererPumpResult):
-        ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion) {
-        if (Int64(event.nodeKind) != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT || !isWindowOpen ||
-            this.closeStopsNewOwnerWork() || ownerHandoff.current().isSome() ||
-            projectedFocus.nodeId != textBinding.surface.nodeId || projectedFocus.resourceId != textBinding.surface.resourceId ||
-            projectedFocus.nodeKind != textBinding.surface.nodeKind ||
-            session.compositionIdValue() != Int64(event.compositionId)) { return None }
-        let before = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return None }
-        // A drag can advance the source choice without reinstalling its proxy.
-        // The private installation is still only a lease for that actual A.
-        // Native independently checks this terminal's frozen body and choice.
-        let completion = this.installedSelectionCompletion()
-        let a = match (selectionCompletionPublication.sourceLeaseFor(completion)) {
-            case Some(value) => value
-            case None => return None
-        }
-        let installed = a.sourceSelection
-        let context = session.contextEpochValue()
-        let mirror = session.mirrorSnapshot()
-        if (before.documentId.isEmpty() || before.sessionEpoch <= 0 || context <= 0 ||
-            before.version != session.compositionBaseVersionValue() || before.version != session.contentVersion() ||
-            before.anchorByte < 0 || before.focusByte < 0 || !mirror.prepared ||
-            mirror.contentVersion != before.version || mirror.sourceVersion != before.version ||
-            installed.documentId != before.documentId || installed.sessionEpoch != before.sessionEpoch ||
-            installed.viewGeneration != before.viewGeneration || installed.version != before.version ||
-            installed.revision > before.revision || a.semantic.contextEpoch != context ||
-            a.semantic.mirrorRevision != mirror.mirrorRevision || a.targetBody != mirror.text ||
-            a.windowSession != sessionToken || a.windowInstanceToken != UInt64(instanceToken) ||
-            a.targetBindingEpoch != event.bindingEpoch || a.targetNodeId != Int64(event.nodeId) ||
-            a.targetResourceId != event.resourceId || a.targetNodeKind != Int64(event.nodeKind) ||
-            this.acceptedSelectionTransferId(a.targetNodeId, a.targetResourceId) != a.transferId) { return None }
-        return Some((before, a))
-    }
-
-    @When[os != "macOS"]
-    private func sourceCompositionHandoffBefore(_: CjguiTextSession, _: InternalRendererPumpResult):
-        ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion) { None }
-
-    @When[os == "macOS"]
-    private func settleSourceCompositionSuccessor(session: CjguiTextSession, event: InternalRendererPumpResult,
-        receipt: CjguiTextSessionEdit, acknowledged: Bool, beforeVersion: Int64,
-        source: ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion)): Unit {
-        if (Int64(event.nodeKind) != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT || event.compositionId == 0u64) { return }
-        if (!receipt.accepted || (receipt.ticket >= 0 && !acknowledged) || event.bindingEpoch != textBinding.nativeEpoch ||
-            receipt.contextEpoch != session.contextEpochValue() || receipt.versionAfter != session.contentVersion() ||
-            !isWindowOpen || this.closeStopsNewOwnerWork()) {
-            this.finishSourceCompositionWithoutInstall(event, false)
-            return
-        }
-        if (receipt.versionAfter == beforeVersion) {
-            this.finishSourceCompositionWithoutInstall(event, true)
-            return
-        }
-        let (before, installation) = match (source) {
-            case Some(value) => value
-            case None =>
-                this.traceOwnerBoundaryDecision("source_composition_before_install_unavailable", false)
-                this.finishSourceCompositionWithoutInstall(event, false)
-                return
-        }
-        let target = match (session.sourceSelectionSnapshot()) {
-            case Some(value) => value
-            case None =>
-                this.finishSourceCompositionWithoutInstall(event, false)
-                return
-        }
-        if (ownerHandoff.current().isSome() || beforeVersion == Int64.Max || receipt.versionAfter != beforeVersion + 1 ||
-            receipt.ticket < 0 || receipt.mirrorRevision != session.mirrorRevisionValue() ||
-            session.awaitingCalibration() || target.documentId != before.documentId ||
-            target.sessionEpoch != before.sessionEpoch || target.viewGeneration != before.viewGeneration ||
-            target.version != receipt.versionAfter || target.anchorByte < 0 || target.focusByte < 0) {
-            this.traceOwnerBoundaryDecision("source_composition_accepted_result_superseded", false)
-            this.finishSourceCompositionWithoutInstall(event, false)
-            return
-        }
-        let identity = ownerHandoff.beginSourceComposition(sessionToken, instanceToken, event,
-            receipt, before, installation)
-        if (ownerHandoff.beginStatus() != CJGUI_INTERNAL_RENDERER_OK || identity == 0u64) {
-            this.traceOwnerBoundaryDecision("source_composition_native_begin_refused", false)
-            this.finishSourceCompositionWithoutInstall(event, false)
-            return
-        }
-        textOwnerOperations.sealOwnerSelectionHandoff(identity, Some(target), receipt.ticket)
-    }
-
-    @When[os != "macOS"]
-    private func settleSourceCompositionSuccessor(_: CjguiTextSession, _: InternalRendererPumpResult,
-        _: CjguiTextSessionEdit, _: Bool, _: Int64,
-        _: ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion)): Unit {}
-
-    private func routeOwnedTextCompositionPhase(nativeEvent: InternalRendererPumpResult): Bool {
-        let origin = CjguiPointerPresentationCommitOrigin(sessionToken, UInt64(instanceToken),
-            nativeEvent.compositionId, nativeEvent.bindingEpoch, nativeEvent.projectionVersion, nativeEvent.nodeId,
-            nativeEvent.resourceId, nativeEvent.nodeKind)
-        let presentationTerminal = origin.kind == UInt32(CJGUI_COMPOSABLE_UI_TEXT) &&
-            (nativeEvent.compositionPhase == 2u32 || nativeEvent.compositionPhase == 3u32)
-        let session = match (textBinding.session) {
-            case Some(owned) => owned
-            case None =>
-                this.finishSourceCompositionWithoutInstall(nativeEvent, false)
-                if (presentationTerminal) { composition.refusePointerPresentationTerminal(origin) }
-                return false
-        }
-        if (nativeEvent.bindingEpoch != textBinding.nativeEpoch) {
-            // 换绑/销毁前入队的旧组合相位：新会话不能继承旧代次的坐标与草稿。
-            composition.recordStale("composition_stale_binding")
-            this.finishSourceCompositionWithoutInstall(nativeEvent, false)
-            if (presentationTerminal) { composition.refusePointerPresentationTerminal(origin) }
-            return false
-        }
-        let sourceSurface = Int64(nativeEvent.nodeId) == textBinding.surface.nodeId &&
-            nativeEvent.resourceId == textBinding.surface.resourceId &&
-            Int64(nativeEvent.nodeKind) == textBinding.surface.nodeKind
-        let presentationSurface = Int64(nativeEvent.nodeId) == textBinding.presentation.nodeId &&
-            nativeEvent.resourceId == textBinding.presentation.resourceId &&
-            Int64(nativeEvent.nodeKind) == CJGUI_COMPOSABLE_UI_TEXT
-        if (!sourceSurface && !presentationSurface) {
-            composition.recordStale("composition_node_mismatch")
-            this.finishSourceCompositionWithoutInstall(nativeEvent, false)
-            if (presentationTerminal) { composition.refusePointerPresentationTerminal(origin) }
-            return false
-        }
-        if (presentationSurface) {
-            let sourceEpoch = textBinding.sourceEpoch
-            let sourceContext = session.contextEpochValue()
-            let before: ?CjguiInstalledSelectionCompletion = if (nativeEvent.compositionPhase == 2u32) {
-                this.installedSelectionCompletion()
-            } else { None }
-            return composition.routePresentation(session, nativeEvent, sessionToken, scenes.input,
-                { => CjguiWindowCompositionSurfaceFacts(textBinding.presentation.sceneVersion, textBinding.nativeEpoch,
-                    projectedFocus.selectionStart, projectedFocus.selectionEnd) },
-                { node, start, end, version => this.mapPresentationCompositionRange(node, start, end, version) },
-                { decision => textSessionCounters.noteDecision(decision) },
-                { decision, acknowledged, beforeVersion, selected, semantic =>
-                    if (origin.session == sessionToken && textBinding.sourceEpoch == sourceEpoch &&
-                        sourceContext == semantic.contextEpoch && textBinding.matchesSession(session)) {
-                        let accepted = composition.acceptPointerPresentationCommit(origin, decision, acknowledged, beforeVersion,
-                            selected, semantic)
-                        if (accepted && decision.reason == CJGUI_RANGE_TEXT_REASON_COMPOSITION_NO_CHANGE) {
-                            if (let Some(prior) <- before) {
-                                if (let Some(current) <- this.installedSelectionCompletion()) {
-                                    composition.completeUnchangedPointerPresentation(prior, current)
-                                }
-                            }
-                        }
-                    } else { composition.refusePointerPresentationTerminal(origin) } },
-                { => composition.refusePointerPresentationTerminal(origin) },
-                { => let _ = this.cancelOwnedComposition() },
-                { => scheduleRefusedRangeTextRecovery(textBinding.presentation.nodeId, textBinding.presentation.resourceId,
-                    CJGUI_COMPOSABLE_UI_TEXT) })
-        }
-        return composition.routeSource(session, nativeEvent, sessionToken,
-            { => this.sourceCompositionHandoffBefore(session, nativeEvent) },
-            { => this.finishSourceCompositionWithoutInstall(nativeEvent, false) },
-            { decision, accepted, acknowledged, beforeVersion, source, canRetain =>
-                this.finishSourceCompositionTerminal(session, nativeEvent, decision, accepted,
-                    acknowledged, beforeVersion, source, canRetain) },
-            { decision => textSessionCounters.noteDecision(decision) },
-            { => let _ = this.cancelOwnedComposition() },
-            { => this.scheduleCompositionProxyRecovery()
-                clearPendingLocalTextValue() })
-    }
-
-    private func mapPresentationCompositionRange(node: CjguiComposableUiLayoutNode, start: Int64, end: Int64,
-        version: Int64): CjguiMappedCompositionRange {
-        return match (controller as CjguiComposableUiCompositionRangeProvider) {
-            case Some(provider) => provider.prepareCompositionSourceRange(node, start, end, version)
-            case None => CjguiMappedCompositionRange(None, reason: "visual_mapper_missing")
-        }
-    }
-
-    private func finishSourceCompositionTerminal(session: CjguiTextSession, nativeEvent: InternalRendererPumpResult,
-        decision: CjguiTextSessionEdit, accepted: Bool, acknowledged: Bool, beforeVersion: Int64,
-        source: ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion), canRetainSourceTerminal: Bool): Unit {
-        if (accepted && nativeEvent.bindingEpoch == textBinding.nativeEpoch &&
-            projectedFocus.nodeId == textBinding.surface.nodeId && projectedFocus.resourceId == textBinding.surface.resourceId &&
-            projectedFocus.nodeKind == textBinding.surface.nodeKind && nativeEvent.selectionStart <= nativeEvent.selectionEnd &&
-            nativeEvent.selectionEnd != UInt32.Max) {
-            // The terminal carries the native UTF-16 selection after insertion.
-            // Marked updates carry preedit-relative coordinates and leave this projection alone.
-            let focused = scenes.input.nodeForId(projectedFocus.nodeId)
-            if (focused.nodeId == projectedFocus.nodeId && focused.resourceId == projectedFocus.resourceId &&
-                focused.nodeKind == projectedFocus.nodeKind) {
-                focusPublication.rememberInteraction(focused, 33, Int64(nativeEvent.selectionStart), Int64(nativeEvent.selectionEnd))
-            }
-        }
-        if (canRetainSourceTerminal) {
-            this.settleSourceCompositionSuccessor(session, nativeEvent, decision, acknowledged, beforeVersion, source)
-        } else {
-            this.finishSourceCompositionWithoutInstall(nativeEvent, false)
-        }
-    }
-
-    /// 组字拒绝后的代理恢复意图：复用范围编辑的同一槽位与同一条恢复路径
-    /// （`recoverRefusedRangeTextProxy`），目标是声明节点在最近场景里的 accepted 值。
-    private func scheduleCompositionProxyRecovery(): Unit {
-        scheduleRefusedRangeTextRecovery(textBinding.surface.nodeId, textBinding.surface.resourceId,
-            textBinding.surface.nodeKind)
-    }
-
-    private func noteOwnedTextSessionRestoreFailure(): Unit {
-        let session = match (textBinding.session) {
-            case Some(owned) => owned
-            case None => return
-        }
-        if (session.boundNode() == textBinding.surface.nodeId && session.awaitingCalibration()) {
-            textSessionCounters.noteRestoreFailure()
-        }
-    }
 
     /// Forget the "the hidden proxy already holds this value" handoff. It must
     /// be dropped whenever the owner refuses a text edit: the proxy still holds
@@ -7816,7 +7344,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         textPositions.recordPositionCandidate(textBinding, position)
     }
 
-    private var dispatchAdmittedTextCommandSerial: UInt64 = 0u64
 
     private func traceOwnerBoundaryDecision(stage: String, changeCalled: Bool): Unit {
         ownerHandoff.traceBoundary(stage, changeCalled)
@@ -8257,8 +7784,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Restore callbacks use it just like pointer-selection callbacks, so they
     /// never keep an older transfer's version/body as the input origin proof.
     public func acceptedSelectionTransferId(nodeId: Int64, resourceId: Int64): UInt64 {
-        return cjguiAcceptedSelectionTransferId(nodeId, resourceId, textSelectionTransfer,
-            textBinding.nativeEpoch)
+        return selectionReceipts.acceptedTransferId(nodeId, resourceId)
     }
 
     /// All SourceMap conversion happens before entry. A native rejection leaves
@@ -8510,7 +8036,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// cannot revive a ticket or authorize input. Notification runs synchronously
     /// at the common commit, before another captured input can be dequeued.
     public func installedSelectionCompletion(): ?CjguiInstalledSelectionCompletion {
-        return selectionCompletionPublication.installedSelectionCompletion(textBinding, nativeLifetime, textSelectionTransfer)
+        return selectionReceipts.currentInstallation()
     }
 
     public func selectionRestoreState(requestId: Int64): String {
@@ -8776,7 +8302,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         geometryLayoutVersion = paintScene.version
         geometryTransformVersion = geometryTransformVersion + 1
         var partStarted = ownerTurns.ownerPhaseStarted()
-        reconcilePresentationTextSessionSurface()
+        presentationSurface.reconcile()
         ownerTurns.traceOwnerPhase("accepted_text_surface", partStarted)
         let viewSpan = this.beginOwnerTracePhase(107u32)
         try {
@@ -8915,7 +8441,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         pointerInput.reconcilePointerCaptureAfterProjection(pointerContext())
         pointerInput.publishMacTextPointerBeginFrame(pointerContext())
         reconcilePressLeaseAfterProjection()
-        reconcilePresentationTextSessionSurface()
+        presentationSurface.reconcile()
         dataTransferState.replaceBindings(dataTransferBindings)
         settleTransferSceneReceipts(dataTransferBindings, paintScene.version, frameIndex)
         displayEffects.publishInteractionScene(paintScene.version)

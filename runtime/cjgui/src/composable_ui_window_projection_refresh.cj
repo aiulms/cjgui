@@ -5,6 +5,49 @@ import std.env.*
 /// Requests a fresh projection after synchronous candidate cancellation and
 /// records the live request alongside the other projection gate diagnostics.
 class CjguiWindowProjectionRefresh {
+    func acceptedOwnerIsCurrent(): Bool {
+        return projectionRevisions.acceptedUiVersion == controller.uiSceneVersion() &&
+            projectionRevisions.acceptedOwnerRevision == cjguiCurrentBusinessOwnerRevision(controller)
+    }
+
+    func traceRefusedProxyRecovery(proxyRecovery: CjguiWindowProxyRecovery, textBinding: CjguiWindowTextBinding,
+        phase: String, receiptEpoch!: Int64 = -1,
+        receiptMirror!: Int64 = -1, sourceVersion!: Int64 = -1): Unit {
+        if (!proxyRecovery.beginTrace()) { return }
+        let candidate = match (preparation.nativeCandidate()) { case Some(value) => value.preparationId; case None => 0u64 }
+        println("CJGUI_REFUSED_PROXY_RECOVERY phase=${phase} attempt=${proxyRecovery.attemptCount()} " +
+            "scene=${scenes.input.version} ui=${projectionRevisions.acceptedUiVersion}:${controller.uiSceneVersion()} " +
+            "owner=${projectionRevisions.acceptedOwnerRevision}:${cjguiCurrentBusinessOwnerRevision(controller)} " +
+            "node=${proxyRecovery.targetIdentity()[0]}:${proxyRecovery.targetIdentity()[1]}:${proxyRecovery.targetIdentity()[2]} " +
+            "binding=${proxyRecovery.bindingEpoch()}:${textBinding.nativeEpoch} request=${refreshState.epoch} " +
+            "candidate=${candidate} static=${layoutPreparation.staticLayout().isSome()} pending_present=${presentSettlement.hasPending()} " +
+            "receipt=${receiptEpoch}:${receiptMirror} source=${sourceVersion}")
+        getStdOut().flush()
+    }
+
+    func requestForProxyRecovery(proxyRecovery: CjguiWindowProxyRecovery, textBinding: CjguiWindowTextBinding,
+        candidateBasis: CjguiWindowCandidateBasis): Unit {
+        let declared = controller.uiSceneVersion()
+        if (let Some(candidate) <- layoutPreparation.staticLayout()) {
+            if (candidateBasis.staticLayoutBasisMatches(candidate, candidate.viewport, declared)) {
+                this.traceRefusedProxyRecovery(proxyRecovery, textBinding, "wait_static_layout")
+                return
+            }
+        }
+        if (let Some(candidate) <- preparation.nativeCandidate()) {
+            if (candidateBasis.matchesProxyRecovery(candidate, declared)) {
+                this.traceRefusedProxyRecovery(proxyRecovery, textBinding, "wait_prepared_candidate")
+                return
+            }
+        }
+        if (refreshState.requested && layoutPreparation.staticLayout().isNone() && preparation.nativeCandidate().isNone()) {
+            this.traceRefusedProxyRecovery(proxyRecovery, textBinding, "wait_requested_refresh")
+            return
+        }
+        this.traceRefusedProxyRecovery(proxyRecovery, textBinding, "request_refresh")
+        this.request()
+    }
+
     private let candidateCancellation: CjguiWindowCandidateCancellation
     private let controller: CjguiComposableUiController
     private let diagnostics: CjguiWindowDiagnostics

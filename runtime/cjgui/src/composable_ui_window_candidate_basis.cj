@@ -2,6 +2,16 @@ package cjgui
 
 /// Reads live window-owned state at each candidate admission boundary.
 class CjguiWindowCandidateBasis {
+    func matchesProxyRecovery(candidate: CjguiComposableUiPreparedCandidate, declared: Int64): Bool {
+        return candidate.session == lifetime.sessionToken && candidate.previousScene.version == scenes.input.version &&
+            this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declared) &&
+            candidate.businessOwnerRevision == currentBusinessOwnerRevision() &&
+            (candidate.requestEpoch == refreshState.epoch || candidate.viewportDemandEpoch == refreshState.epoch) &&
+            candidate.bindingEpoch == textBinding.nativeEpoch &&
+            candidate.focus == (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) &&
+            this.preparedSelectionAndViewportBasisMatches(candidate)
+    }
+
     private let controller: CjguiComposableUiController
     private let instanceToken: Int64
     private let lifetime: CjguiWindowNativeLifetime

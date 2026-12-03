@@ -115,6 +115,32 @@ class CjguiWindowSelectionRestoreLifecycle {
         if (modalReturns.traceEnabled()) { this.traceModalReturn("coordinate_end", "target=${target.nodeId}") }
     }
 
+    func prepareCandidateSelection(candidate: CjguiComposableUiPreparedCandidate,
+        candidateSelectionState: CjguiWindowCandidateSelectionState, selectionReceipts: CjguiWindowSelectionReceipts,
+        submission: CjguiWindowSelectionSubmission): Int64 {
+        if (let Some(layer) <- candidate.modalReturn) {
+            if (layer.focusMode == 4u64) {
+                // Closing proves only scope removal. Installing a second
+                // selection here would change the old binding and bypass the
+                // independently mapped owner's completion.
+                return 1
+            }
+            if (layer.opensInlineLayer && layer.focusMode == 3u64) {
+                // This accepted scene has one input recipient. Installing the
+                // body as well would make its receipt stale when the new
+                // inline text field acquires the actual responder. Leave any
+                // previous owner handoff to actual focus/transaction settlement.
+                if (modalReturns.traceEnabled()) {
+                    this.traceModalReturn("inline_focus_arbitrated",
+                        "candidate=${candidate.paintScene.version} target=${layer.target.nodeId}")
+                }
+                return 1
+            }
+        }
+        return transfer.prepareCandidateSelection(candidate, ownerHandoff, caretInput, textBinding,
+            candidateSelectionState, selectionReceipts, submission, candidateObserver, nativeOutcome, lifetime, turns)
+    }
+
     func cancelCandidateModal(intent: CjguiCandidateModalReturn, reason: String, nativeCancelled: Bool,
         focusRegistration: CjguiWindowFocusRegistration): Unit {
         if (!(reason == "accepted_input" && nativeCancelled &&
@@ -315,6 +341,22 @@ class CjguiWindowSelectionRestoreLifecycle {
         }
     }
 
+
+    func canReuseCapturedSourceSelection(ticket: CjguiAcceptedSelectionTicket): Bool {
+        return !transfer.installInProgress() && state.pending().isNone() && transfer.prepared().isNone() &&
+            ownerHandoff.current().isNone() && caretInput.prefix().isNone() && !initialTextFocus.hasIntent() &&
+            ticket.nodeKind == CJGUI_COMPOSABLE_UI_TEXT && this.acceptedSelectionTicketMatches(ticket)
+    }
+
+    func acceptedSelectionTicketMatches(ticket: CjguiAcceptedSelectionTicket): Bool {
+        return transfer.acceptedSelectionTicketRefusal(textBinding, scenes, ticket).size == 0
+    }
+
+    func pendingCaretSourceChoiceMatches(ticket: CjguiAcceptedSelectionTicket,
+        sourceAnchorByte: Int64, sourceFocusByte: Int64): Bool {
+        return cjguiPendingCaretSourceChoiceMatches(ticket, sourceAnchorByte, sourceFocusByte, caretInput,
+            state, textBinding.session)
+    }
 
     func pendingId(): Int64 {
         return match (state.pending()) {

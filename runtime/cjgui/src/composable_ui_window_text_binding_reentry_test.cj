@@ -12,12 +12,20 @@ private class TextBindingReentryController <: CjguiComposableUiController & Cjgu
     var publications: Int64 = 0
     var pendingDuringCapture: Int64 = -2
     var priorDuringCapture = "unread"
+    var pointerSceneAfterCapture: ?CjguiComposableUiScene = None
+    let pointerReplacementOwner = FakeTextOwner("replacement")
+
 
     public func pointerCaptureVersion(node: CjguiComposableUiLayoutNode): Int64 {
         captureReads += 1
         if (let Some(value) <- window) {
             pendingDuringCapture = value.pendingSelectionRestoreId()
             priorDuringCapture = value.selectionRestoreState(priorRequest)
+            if (let Some(scene) <- pointerSceneAfterCapture) {
+                let _ = value.bindRangeTextSession(9702, "pointer-replacement", pointerReplacementOwner,
+                    pointerReplacementOwner, 9802, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+                let _ = value.testApplyHoverIntentWithoutWindow(scene, 43u32, 9703)
+            }
         }
         return node.nodeId + captureRevisionDelta
     }
@@ -198,5 +206,69 @@ func delayedSourceAndPresentationTerminalsKeepTheNewCompositionWithoutWindow(): 
     @Assert(owner.writeCalls, 0)
     @Assert(owner.text(), "abc")
     @Assert(window.isRefusedRangeTextRecoveryPending(), false)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}
+
+@Test
+func pointerAccessReadsSceneAndBindingAfterOwnerCallbackWithoutWindow(): Unit {
+    let controller = TextBindingReentryController()
+    let window = CjguiComposableUiWindow(controller)
+    controller.window = Some(window)
+    try {
+        let previous = FakeTextOwner("original")
+        let old = window.bindRangeTextSession(9701, "pointer-original", previous, previous, 9801,
+            CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+        let bounds = CjguiComposableUiRect(0, 0, 240, 80)
+        let field = cjguiComposableTextInput(9701, "pointer-original", "Original", "original", 9801,
+            CjguiComposableUiStyle())
+        let original = CjguiComposableUiLayoutNode(field, bounds, bounds)
+        let accepted = CjguiComposableUiScene(41, bounds, ArrayList<CjguiComposableUiLayoutNode>([original]))
+        @Assert(window.testApplyHoverIntentWithoutWindow(accepted, 43u32, 9703), false)
+        let replacement = cjguiComposableTextInput(9702, "pointer-replacement", "Replacement", "replacement", 9802,
+            CjguiComposableUiStyle())
+        controller.pointerSceneAfterCapture = Some(CjguiComposableUiScene(42, bounds,
+            ArrayList<CjguiComposableUiLayoutNode>([CjguiComposableUiLayoutNode(replacement, bounds, bounds)])))
+
+        let (version, scene, binding) = window.testReadPointerStateAfterOwnerCallback(original)
+        @Assert(controller.captureReads, 1)
+        @Assert(version, 9702)
+        @Assert(scene, 42)
+        @Assert(binding, 9702)
+        @Assert(old.isBound(), false)
+        @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    } finally {
+        controller.window = None
+    }
+}
+
+@Test
+func ownedSelectionSubmissionsRetainThenSupersedeWithoutWindow(): Unit {
+    let controller = TextBindingReentryController()
+    let window = CjguiComposableUiWindow(controller)
+    let body = String.fromUtf8(Array<Byte>(1200, repeat: 97u8))
+    let source = FakeTextOwner(body)
+    let session = window.bindRangeTextSession(9701, "selection-submission", source, source, 9801,
+        CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+    @Assert(session.isBound(), true)
+    let bounds = CjguiComposableUiRect(0, 0, 240, 80)
+    let field = cjguiComposableTextInput(9701, "selection-submission", "Document", body, 9801,
+        CjguiComposableUiStyle())
+    let scene = CjguiComposableUiScene(1, bounds, ArrayList<CjguiComposableUiLayoutNode>([
+        CjguiComposableUiLayoutNode(field, bounds, bounds)]))
+    @Assert(window.testApplyHoverIntentWithoutWindow(scene, 43u32, 9703), false)
+    let ticket = window.freezeAcceptedSelection(9701).getOrThrow()
+    let first = window.submitAcceptedSelection(ticket, 1, 2, 1, 2, { => controller.publications += 1 })
+    let firstId = match (first) { case CjguiSelectionSubmission.Retained(id) => id; case _ => -1 }
+    @Assert(firstId > 0, true)
+    @Assert(window.selectionRestoreState(firstId), "pending")
+
+    let second = window.submitAcceptedSourceSelection(ticket, 4, 6, 4, 6, { => controller.publications += 1 })
+    let secondId = match (second) { case CjguiSelectionSubmission.Retained(id) => id; case _ => -1 }
+    @Assert(secondId > firstId, true)
+    @Assert(window.selectionRestoreState(firstId), "superseded")
+    @Assert(window.pendingSelectionRestoreId(), secondId)
+    @Assert(window.selectionRestoreState(secondId), "pending")
+    @Assert(controller.publications, 0)
+    @Assert(source.writeCalls, 0)
     @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
 }

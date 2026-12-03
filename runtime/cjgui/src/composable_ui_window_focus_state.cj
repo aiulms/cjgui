@@ -110,6 +110,11 @@ class CjguiWindowFocusPublication {
         this.recordInteraction()
     }
 
+    func recordCandidateInstalledSelection(node: CjguiComposableUiLayoutNode, start16: Int64, end16: Int64): Unit {
+        this.recordProjectedFocus(node, rememberBookmark: false, installedRange: Some((start16, end16)))
+        projectedFocus.recordSelection(start16, end16)
+    }
+
     func recordRestoredSelection(node: CjguiComposableUiLayoutNode, start16: Int64, end16: Int64): Unit {
         projectedFocus.recordSelection(start16, end16)
         this.refreshPageFocusBookmark(node)

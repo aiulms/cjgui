@@ -449,6 +449,15 @@ class CjguiWindowCaretInput {
             internalRendererFormEventText(lifetime.sessionToken), Int64(event.modifierFlags), meta))
     }
 
+    // An accepted global choice may move to another SourceMap fragment while
+    // its original navigation is still pending. This is not that key's result.
+    func retainedCaretProjectionInput(projected: CjguiComposableUiCandidateSelectionProjection,
+        source: CjguiInstalledSelectionCompletion, ownerHandoff: CjguiWindowOwnerHandoff): ?InternalRendererInputProvenance {
+        if (this.editApplied() || ownerHandoff.current().isSome()) { return None }
+        return cjguiCandidateRetainedCaretProjectionInput(projected, source, this.prefix(),
+            this.pendingVisualIntent(), lifetime.sessionToken)
+    }
+
     func residentTextIntentIsCurrent(proof: CjguiInstalledTextIntentProof): Bool {
         return cjguiResidentTextIntentIsCurrent(proof, this.prefix(), textBinding.session, lifetime.sessionToken)
     }

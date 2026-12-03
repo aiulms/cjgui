@@ -379,6 +379,68 @@ class CjguiWindowSelectionReceipts {
         this.caretInput = caretInput
     }
 
+    func adoptCandidateSelectionCompletion(transfer: ?CjguiCandidateSelectionTransfer,
+        focusRegistration: CjguiWindowFocusRegistration, modalReturns: CjguiWindowModalReturn):
+        (?CjguiInstalledSelectionCompletion, Bool) {
+        let value = match (transfer) { case Some(result) => result; case None => return (None, false) }
+        let result = internalRendererCandidateSelectionReceipt(nativeLifetime.sessionToken, UInt64(scenes.input.version),
+            value.context.candidate.transferId)
+        if (result.status != CJGUI_INTERNAL_RENDERER_OK) {
+            throw Exception("candidate_installation_receipt_unavailable:${result.status}")
+        }
+        value.context.activate(result.receipt)
+        textSelectionTransfer.adoptActivated(value.context)
+        let presentation = if (value.projection.targetNodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
+            CjguiPresentationTextSurface(value.projection.targetNodeId, value.projection.targetResourceId,
+                scenes.input.version)
+        } else { CjguiPresentationTextSurface.absent() }
+        focusRegistration.adoptSelectionBinding(result.receipt.bindingEpoch, presentation,
+            value.context.candidate.sourceRendererSessionGeneration)
+        let target = scenes.input.nodeForId(value.projection.targetNodeId)
+        focusPublication.recordCandidateInstalledSelection(target, Int64(result.receipt.selectionStart16),
+            Int64(result.receipt.selectionEnd16))
+        selectionPaintState.retire()
+        let session = textBinding.session.getOrThrow()
+        let completed = this.recordInstalledSelectionCompletion(-1, session)
+        let authorFocusSuperseded = completed.isNone() &&
+            nativeOutcome.status == CJGUI_INTERNAL_RENDERER_INSTALLED_OWNER_FOCUS_SUPERSEDED
+        if (authorFocusSuperseded) {
+            // The original body edit and this scene are already committed.
+            // The original FOCUS event will publish the author's actual choice.
+            selectionCompletionPublication.clear()
+            selectionCompletionPublication.forgetNativeSourceLease()
+            textSelectionTransfer.invalidateActive()
+            caretInput.retireResidentTextSource()
+            focusPublication.clearProjectedFocus()
+            if (let Some(owner) <- ownerHandoff.current()) {
+                if (value.ownerHandoffIdentity == owner.identity) {
+                    ownerHandoff.retire("human_selection_superseded")
+                }
+            }
+            if (modalReturns.traceEnabled()) {
+                selectionRestoration.traceModalReturn("owner_installation_superseded",
+                    "transfer=${value.context.candidate.transferId} scene=${scenes.input.version}")
+            }
+            nativeOutcome.recordStatus(CJGUI_INTERNAL_RENDERER_OK)
+        } else {
+            if (completed.isNone()) {
+                if (modalReturns.traceEnabled()) {
+                    selectionRestoration.traceModalReturn("owner_installation_refused",
+                        "node=${target.nodeId} transfer=${value.context.candidate.transferId} binding=${textBinding.nativeEpoch} " +
+                        "status=${nativeOutcome.status} reason=${nativeOutcome.failure}")
+                }
+                throw Exception("candidate_installation_identity_changed")
+            }
+            selectionPaintState.publishTransfer(selectionPaintPublicationForAcceptedPreview(completed.getOrThrow(),
+                internalRendererSupportsStagedPreviewSelectionPaint()))
+        }
+        let cleanup = internalRendererDiscardSelectionTransferCapsule(nativeLifetime.sessionToken, value.context.candidate.transferId)
+        if (cleanup == CJGUI_INTERNAL_RENDERER_OK) {
+            let _ = internalRendererReleaseSelectionTransfer(nativeLifetime.sessionToken, value.context.candidate.transferId)
+        } else { textSelectionTransfer.deferRetirement(value.context.candidate.transferId) }
+        return (completed, authorFocusSuperseded)
+    }
+
     func recordInstalledSelectionCompletion(requestId: Int64, session: CjguiTextSession):
         ?CjguiInstalledSelectionCompletion {
         let context = match (textSelectionTransfer.active()) {

@@ -646,16 +646,10 @@ class CjguiWindowSelectionTransfer {
     }
 
     func prepareCandidateSelection(candidate: CjguiComposableUiPreparedCandidate,
-        ownerHandoff: CjguiWindowOwnerHandoff, caretInput: CjguiWindowCaretInput,
-        isCurrent: (CjguiComposableUiCandidateSelectionProjection) -> Bool,
-        needsInstall: (CjguiComposableUiCandidateSelectionProjection) -> Bool,
-        acceptedTransfer: (Int64, Int64) -> UInt64,
-        pointerContinuation: (UInt64) -> ?CjguiMacTextPointerContinuation,
-        retainedCaret: (CjguiComposableUiCandidateSelectionProjection, CjguiInstalledSelectionCompletion)
-            -> ?InternalRendererInputProvenance,
-        noteRetained: (String) -> Unit, trace: (UInt32, Int32, UInt64) -> Unit,
-        reportStatus: (Int32) -> Unit, reportFailure: (String) -> Unit, deadline: () -> UInt64,
-        abortTransfer: (UInt64) -> Bool): Int64 {
+        ownerHandoff: CjguiWindowOwnerHandoff, caretInput: CjguiWindowCaretInput, textBinding: CjguiWindowTextBinding,
+        candidateSelectionState: CjguiWindowCandidateSelectionState, selectionReceipts: CjguiWindowSelectionReceipts,
+        submission: CjguiWindowSelectionSubmission, observer: CjguiWindowCandidateObserver, outcome: CjguiWindowNativeOutcome,
+        lifetime: CjguiWindowNativeLifetime, turns: CjguiWindowOwnerTurns): Int64 {
         // Paint-only refreshes may omit a target. A sealed A -> B transfer
         // cannot reach Present while its real candidate target is absent.
         let sealedTargetPending = match (ownerHandoff.current()) {
@@ -666,7 +660,7 @@ class CjguiWindowSelectionTransfer {
             case Some(value) => value
             case None =>
                 if (sealedTargetPending) {
-                    noteRetained("owner_candidate_selection_declaration_missing")
+                    observer.recordCandidateLifecycle("retain", "owner_candidate_selection_declaration_missing")
                     return 0
                 }
                 return 1
@@ -675,21 +669,21 @@ class CjguiWindowSelectionTransfer {
             case Some(value) => value
             case None =>
                 if (sealedTargetPending) {
-                    noteRetained("owner_candidate_selection_target_missing")
+                    observer.recordCandidateLifecycle("retain", "owner_candidate_selection_target_missing")
                     return 0
                 }
                 return 1
         }
-        if (!isCurrent(projected)) { reportStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE); return 3 }
+        if (!cjguiCandidateSelectionIsCurrent(projected, textBinding.session)) { outcome.recordStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE); return 3 }
         let target = candidate.paintScene.nodeForId(projected.targetNodeId)
         if (target.nodeId != projected.targetNodeId || target.resourceId != projected.targetResourceId ||
             target.nodeKind != projected.targetNodeKind || target.value != projected.targetBody ||
             projected.localAnchor16 < 0 || projected.localFocus16 < 0 ||
             max(projected.localAnchor16, projected.localFocus16) > cjguiUtf16Length(projected.targetBody)) {
-            reportStatus(CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID)
+            outcome.recordStatus(CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID)
             return 3
         }
-        if (candidate.selectionTransfer.isNone() && !needsInstall(projected)) {
+        if (candidate.selectionTransfer.isNone() && !candidateSelectionState.needsInstall(projected, ownerHandoff.current().isSome(), lifetime.sessionToken)) {
             return 1
         }
         if (candidate.selectionTransfer.isNone()) {
@@ -697,16 +691,16 @@ class CjguiWindowSelectionTransfer {
             var sourceValue = projected.sourceCompletion
             if (let Some(owner) <- handoff) {
                 if (owner.sourceCompletion.isNone()) {
-                    reportFailure("owner_candidate_actual_A_unavailable")
-                    reportStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
+                    outcome.recordFailure("owner_candidate_actual_A_unavailable")
+                    outcome.recordStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
                     return 3
                 }
                 if (owner.target.isNone()) {
                     return 0
                 }
                 if (internalRendererOwnerHandoffState(candidate.session, owner.identity) != CJGUI_INTERNAL_RENDERER_OK) {
-                    reportFailure("owner_candidate_handoff_retired")
-                    reportStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
+                    outcome.recordFailure("owner_candidate_handoff_retired")
+                    outcome.recordStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
                     return 3
                 }
                 sourceValue = owner.sourceForCandidate(projected.selection, projected.semantic, candidate.session)
@@ -714,8 +708,8 @@ class CjguiWindowSelectionTransfer {
             let source = match (sourceValue) {
                 case Some(value) => value;
                 case None =>
-                    reportFailure("candidate_actual_source_or_sealed_result_mismatch")
-                    reportStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
+                    outcome.recordFailure("candidate_actual_source_or_sealed_result_mismatch")
+                    outcome.recordStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
                     return 3
             }
             // A stays immutable. These preparation fields describe B's owner
@@ -727,15 +721,15 @@ class CjguiWindowSelectionTransfer {
             }
             if ((handoff.isNone() && (!cjguiSameSourceChoice(selected, projected.selection) ||
                 source.targetBindingEpoch != candidate.bindingEpoch)) || source.windowSession != candidate.session ||
-                acceptedTransfer(source.targetNodeId, source.targetResourceId) != source.transferId) {
-                reportStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
+                selectionReceipts.acceptedTransferId(source.targetNodeId, source.targetResourceId) != source.transferId) {
+                outcome.recordStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
                 return 3
             }
-            let continued = pointerContinuation(source.transferId)
+            let continued = submission.currentCandidatePointerContinuation(source.transferId)
             let gesture = match (continued) { case Some(value) => value.capture.gestureEpoch; case None => 0u64 }
             let created = internalRendererCreateSelectionTransfer(candidate.session)
             if (created[0] == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) { return 0 }
-            if (created[0] != CJGUI_INTERNAL_RENDERER_OK) { reportStatus(created[0]); return 3 }
+            if (created[0] != CJGUI_INTERNAL_RENDERER_OK) { outcome.recordStatus(created[0]); return 3 }
             var raw = CjguiInternalSelectionTransferCandidate()
             raw.transferId = created[1]; raw.sourceWindowInstanceToken = source.windowInstanceToken
             raw.sourceOwnerVersion = selected.version; raw.sourceAcceptedVersion = selected.version
@@ -746,7 +740,7 @@ class CjguiWindowSelectionTransfer {
             let captured = internalRendererCaptureCandidateSelection(candidate.session, raw, source,
                 projected.targetBody, UInt64(projected.semantic.contextEpoch), UInt64(projected.semantic.mirrorRevision),
                 selected.revision, gesture)
-            trace(5u32, captured.status, created[1])
+            observer.traceFallbackCandidate(5u32, captured.status, candidate, created[1])
             if (captured.status != CJGUI_INTERNAL_RENDERER_OK) {
                 // Failed capture has never published a native capsule or
                 // retained an input. Retire both references reserved by create,
@@ -764,37 +758,37 @@ class CjguiWindowSelectionTransfer {
                             "proxy16=${projected.localAnchor16}:${projected.localFocus16} owner=${selected.version} " +
                             "revision=${selected.revision} cell_status=${state[0]} references=${state[3]}")
                 }
-                reportStatus(captured.status)
+                outcome.recordStatus(captured.status)
                 return 3
             }
             let context = CjguiSelectionTransferProofContext(captured.candidate, captured.sourceBody,
                 projected.targetBody, sourceSemantic: Some(source.semantic))
             var handoffIdentity = 0u64
             if (handoff.isNone()) {
-                if (let Some(input) <- retainedCaret(projected, source)) {
+                if (let Some(input) <- caretInput.retainedCaretProjectionInput(projected, source, ownerHandoff)) {
                     let binding = internalRendererBindCaretProjectionTransfer(candidate.session, created[1], input)
-                    reportStatus(binding)
+                    outcome.recordStatus(binding)
                     if (binding != CJGUI_INTERNAL_RENDERER_OK) {
-                        let _ = abortTransfer(created[1])
+                        let _ = this.abort(created[1], lifetime.sessionToken, caretInput)
                         return 3
                     }
                 }
             }
             if (let Some(owner) <- handoff) {
                 let binding = internalRendererBindOwnerHandoff(candidate.session, owner.identity, created[1])
-                reportStatus(binding)
-                trace(6u32, binding, created[1])
+                outcome.recordStatus(binding)
+                observer.traceFallbackCandidate(6u32, binding, candidate, created[1])
                 if (binding != CJGUI_INTERNAL_RENDERER_OK) {
-                    let _ = abortTransfer(created[1]);
+                    let _ = this.abort(created[1], lifetime.sessionToken, caretInput);
                     return 3
                 }
                 handoffIdentity = owner.identity
                 if (caretInput.handoffIdentity() == owner.identity && caretInput.prefix().isSome()) {
                     let caretBinding = internalRendererBindCaretSelectionTransfer(candidate.session, created[1],
                         caretInput.prefix().getOrThrow())
-                    reportStatus(caretBinding)
+                    outcome.recordStatus(caretBinding)
                     if (caretBinding != CJGUI_INTERNAL_RENDERER_OK) {
-                        let _ = abortTransfer(created[1]);
+                        let _ = this.abort(created[1], lifetime.sessionToken, caretInput);
                         return 3
                     }
                 }
@@ -806,15 +800,16 @@ class CjguiWindowSelectionTransfer {
             candidate.attachSelectionTransfer(
                 CjguiCandidateSelectionTransfer(projected, context, continued, ownerHandoffIdentity: handoffIdentity))
             let published = internalRendererPublishSelectionTransferPending(candidate.session, created[1])
-            reportStatus(published)
-            trace(7u32, published, created[1])
+            outcome.recordStatus(published)
+            observer.traceFallbackCandidate(7u32, published, candidate, created[1])
             if (published != CJGUI_INTERNAL_RENDERER_OK) {
                 return 3
             }
         }
         let transfer = candidate.selectionTransfer.getOrThrow().context.candidate.transferId
-        let result = internalRendererPrepareCandidateSelection(candidate.session, transfer, deadline())
-        reportStatus(result[0])
+        let result = internalRendererPrepareCandidateSelection(candidate.session, transfer,
+            match (turns.budget) { case Some(value) => value.deadlineNs(); case None => 0u64 })
+        outcome.recordStatus(result[0])
         if (result[0] != CJGUI_INTERNAL_RENDERER_OK) { return 3 }
         return if (result[1]) { 1 } else { 0 }
     }

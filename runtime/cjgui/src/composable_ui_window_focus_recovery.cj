@@ -446,14 +446,19 @@ class CjguiWindowFocusRegistration {
         return true
     }
 
+    func adoptSelectionBinding(bindingEpoch: UInt64, presentation: CjguiPresentationTextSurface,
+        rendererGeneration: UInt64): Unit {
+        textBinding.adoptSelectionReceipt(bindingEpoch, presentation)
+        installedSource.adoptGeneration(rendererGeneration)
+    }
+
     func adoptExplicitSelectionBinding(ticket: CjguiAcceptedSelectionTicket,
         receipt: CjguiInternalSelectionTransferReceipt, rendererGeneration: UInt64): Unit {
         // An installed source proxy stays on the owned MULTILINE surface.
         let presentation = if (ticket.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
             CjguiPresentationTextSurface(ticket.nodeId, ticket.resourceId, ticket.sceneVersion)
         } else { CjguiPresentationTextSurface.absent() }
-        textBinding.adoptSelectionReceipt(receipt.bindingEpoch, presentation)
-        installedSource.adoptGeneration(rendererGeneration)
+        this.adoptSelectionBinding(receipt.bindingEpoch, presentation, rendererGeneration)
     }
 
     private func pendingRestoreId(): Int64 {

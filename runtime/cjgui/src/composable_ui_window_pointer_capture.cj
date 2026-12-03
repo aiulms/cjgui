@@ -2,68 +2,77 @@ package cjgui
 
 import std.collection.*
 
-/// Scoped participants for gesture routing. Scene/focus facts are read at the
-/// existing phase boundaries, including after a synchronous owner callback.
-struct CjguiWindowPointerContext {
-    let session: () -> UInt64
+/// Stable collaborators for one window's gesture routing. The caller reads a
+/// scene, binding or native session through it only at the point of use.
+class CjguiWindowPointerContext {
     let window: Int64
     let controller: CjguiComposableUiController
     let capture: CjguiWindowPointerCapture
     let scroll: CjguiWindowScrollState
     let restore: CjguiWindowSelectionRestoreState
     let layerFocus: CjguiWindowLayerFocus
-    let scene: () -> CjguiComposableUiScene
-    let previousScene: () -> CjguiComposableUiScene
-    let root: () -> CjguiComposableUiNode
-    let windowOpen: () -> Bool
-    let textSession: () -> ?CjguiTextSession
-    let presentPending: () -> Bool
-    let captureTraceEnabled: () -> Bool
-    let captureTraceLatched: () -> Bool
-    let ownerVersion: (CjguiComposableUiLayoutNode) -> Int64
-    let bindingEpoch: (CjguiComposableUiLayoutNode) -> UInt64
-    let installedSelection: () -> ?CjguiInstalledSelectionCompletion
-    let requestRefresh: () -> Unit
-    let nodeRect: (Int64) -> ?(Int64, Int64, Int64, Int64)
-    let rememberInteraction: (CjguiComposableUiLayoutNode, Int64, Int64, Int64) -> Unit
-    private let reportLifecycle: (String, String, Bool) -> Unit
 
-    init(session: () -> UInt64, window: Int64, controller: CjguiComposableUiController,
-        capture: CjguiWindowPointerCapture, scroll: CjguiWindowScrollState, restore: CjguiWindowSelectionRestoreState,
-        layerFocus: CjguiWindowLayerFocus, scene: () -> CjguiComposableUiScene,
-        previousScene: () -> CjguiComposableUiScene, root: () -> CjguiComposableUiNode, windowOpen: () -> Bool,
-        textSession: () -> ?CjguiTextSession, presentPending: () -> Bool, captureTraceEnabled: () -> Bool,
-        captureTraceLatched: () -> Bool, ownerVersion: (CjguiComposableUiLayoutNode) -> Int64,
-        bindingEpoch: (CjguiComposableUiLayoutNode) -> UInt64, installedSelection: () -> ?CjguiInstalledSelectionCompletion,
-        requestRefresh: () -> Unit, nodeRect: (Int64) -> ?(Int64, Int64, Int64, Int64),
-        rememberInteraction: (CjguiComposableUiLayoutNode, Int64, Int64, Int64) -> Unit,
-        reportLifecycle: (String, String, Bool) -> Unit) {
-        this.session = session
+    private let lifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let textBinding: CjguiWindowTextBinding
+    private let present: CjguiWindowPresentSettlement
+    private let failureTrace: CjguiWindowCandidateFailureTrace
+    private let semanticBindings: CjguiWindowSemanticBindings
+    private let selectionReceipts: CjguiWindowSelectionReceipts
+    private let refresh: CjguiWindowProjectionRefresh
+    private let focusPublication: CjguiWindowFocusPublication
+    private let observer: CjguiWindowCandidateObserver
+
+    init(window: Int64, controller: CjguiComposableUiController, capture: CjguiWindowPointerCapture,
+        scroll: CjguiWindowScrollState, restore: CjguiWindowSelectionRestoreState, layerFocus: CjguiWindowLayerFocus,
+        lifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication, textBinding: CjguiWindowTextBinding,
+        present: CjguiWindowPresentSettlement, failureTrace: CjguiWindowCandidateFailureTrace,
+        semanticBindings: CjguiWindowSemanticBindings, selectionReceipts: CjguiWindowSelectionReceipts,
+        refresh: CjguiWindowProjectionRefresh, focusPublication: CjguiWindowFocusPublication,
+        observer: CjguiWindowCandidateObserver) {
         this.window = window
         this.controller = controller
         this.capture = capture
         this.scroll = scroll
         this.restore = restore
         this.layerFocus = layerFocus
-        this.scene = scene
-        this.previousScene = previousScene
-        this.root = root
-        this.windowOpen = windowOpen
-        this.textSession = textSession
-        this.presentPending = presentPending
-        this.captureTraceEnabled = captureTraceEnabled
-        this.captureTraceLatched = captureTraceLatched
-        this.ownerVersion = ownerVersion
-        this.bindingEpoch = bindingEpoch
-        this.installedSelection = installedSelection
-        this.requestRefresh = requestRefresh
-        this.nodeRect = nodeRect
-        this.rememberInteraction = rememberInteraction
-        this.reportLifecycle = reportLifecycle
+        this.lifetime = lifetime
+        this.scenes = scenes
+        this.textBinding = textBinding
+        this.present = present
+        this.failureTrace = failureTrace
+        this.semanticBindings = semanticBindings
+        this.selectionReceipts = selectionReceipts
+        this.refresh = refresh
+        this.focusPublication = focusPublication
+        this.observer = observer
+    }
+
+    func session(): UInt64 { return lifetime.sessionToken }
+    func windowOpen(): Bool { return lifetime.isOpen }
+    func closeStopsNewOwnerWork(): Bool { return lifetime.closeStopsNewOwnerWork() }
+    func scene(): CjguiComposableUiScene { return scenes.input }
+    func previousScene(): CjguiComposableUiScene { return scenes.previousInput }
+    func root(): CjguiComposableUiNode { return scenes.root }
+    func textSession(): ?CjguiTextSession { return textBinding.session }
+    func presentPending(): Bool { return present.hasPending() }
+    func captureTraceEnabled(): Bool { return failureTrace.isEnabled() }
+    func captureTraceLatched(): Bool { return failureTrace.isLatched() }
+    func ownerVersion(node: CjguiComposableUiLayoutNode): Int64 { return cjguiPointerCaptureVersion(controller, node) }
+    func bindingEpoch(node: CjguiComposableUiLayoutNode): UInt64 { return semanticBindings.currentEpoch(node) }
+    func installedSelection(): ?CjguiInstalledSelectionCompletion { return selectionReceipts.currentInstallation() }
+    func requestRefresh(): Unit { refresh.request() }
+
+    func nodeRect(id: Int64): ?(Int64, Int64, Int64, Int64) {
+        return cjguiWindowNodeRect(lifetime.sessionToken, id)
+    }
+
+    func rememberInteraction(node: CjguiComposableUiLayoutNode, kind: Int64, start: Int64, end: Int64): Unit {
+        focusPublication.rememberInteraction(node, kind, start, end)
     }
 
     func recordLifecycle(stage: String, reason: String, failure!: Bool = false): Unit {
-        reportLifecycle(stage, reason, failure)
+        observer.recordCandidateLifecycle(stage, reason, failure: failure)
     }
 }
 

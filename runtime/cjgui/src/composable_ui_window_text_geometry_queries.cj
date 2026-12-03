@@ -291,6 +291,51 @@ class CjguiWindowTextGeometryQueries {
         this.instanceToken = instanceToken
     }
 
+    func eligibleSelectionNode(request: CjguiSelectionGeometryRequest): ?CjguiComposableUiLayoutNode {
+        let session = match (textBinding.session) { case Some(value) => value; case None => return None }
+        let node = scenes.input.nodeForId(request.nodeId)
+        if (!nativeLifetime.isOpen || !session.isBound() || session.hasComposition() || session.awaitingCalibration() ||
+            request.window != instanceToken || request.binding != textBinding.nativeEpoch ||
+            request.nodeId != textBinding.surface.nodeId || request.resourceId != textBinding.surface.resourceId ||
+            request.nodeKind != textBinding.surface.nodeKind || node.nodeId != request.nodeId ||
+            node.resourceId != request.resourceId || node.nodeKind != request.nodeKind ||
+            node.value != request.mirror.text) { return None }
+        return Some(node)
+    }
+
+    /// Reuse a reveal only for the same accepted choice. Recheck the live text
+    /// owner before calling native, which may require another refresh.
+    func revealAcceptedChoice(previous: ?CjguiAcceptedSelectionGeometry, basis: CjguiAcceptedSelectionGeometry,
+        revisions: CjguiWindowProjectionRevisions, selectionGeometry: CjguiWindowSelectionGeometryState,
+        projectionRefresh: CjguiWindowProjectionRefresh): ?(Bool, UInt64) {
+        let request = basis.request
+        // A completed identical choice stays complete through paint/wheel turns.
+        // Navigation transports the new directed active end through this actual
+        // acceptance seam; queries never initiate scrolling or refresh.
+        let alreadyRevealed = match (previous) {
+            case Some(value) => value.isRevealedIn(scenes.input.version, revisions.acceptedResizeVersion, request)
+            case None => false
+        }
+        let revealLease = match (previous) { case Some(value) => value.nativeLayoutLease; case None => 0u64 }
+        if (!alreadyRevealed) {
+            let current = selectionGeometry.freezeSelectionGeometryRequest(textBinding, nativeLifetime, instanceToken)
+            if (current.isNone() || !cjguiSameSelectionGeometryRequest(request, current.getOrThrow())) { return None }
+            let retainedLease = match (previous) {
+                case Some(value) => value.leaseFor(request)
+                case None => 0u64
+            }
+            let (status, changed, lease) = cjguiRevealAcceptedSelectionNative(nativeLifetime.sessionToken, basis, retainedLease)
+            if (status != CJGUI_INTERNAL_RENDERER_OK) {
+                // The existing refresh epoch owns this bounded pending work.
+                // Its original choice remains unready; no input is replayed.
+                projectionRefresh.request()
+                return None
+            }
+            return Some((changed, lease))
+        }
+        return Some((false, revealLease))
+    }
+
     func hitTestComposableTextDetailed(nodeId: Int64, x: Float64, y: Float64,
         sceneTicket!: UInt64 = 0, clampToVisible!: Bool = false): (Int32, Int64, Int64) {
         let target = cjguiDetailedTextHitTarget(scenes.input, pointerInput, scenes.input.version, nodeId, x, y,

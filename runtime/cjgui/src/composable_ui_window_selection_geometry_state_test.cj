@@ -71,3 +71,25 @@ func selectionGeometryGestureRequiresTheCompleteNineteenSlotFact(): Unit {
     @Assert(state.currentRequest().isNone(), true)
     @Assert(state.readGesture(true, fact)[0].refusalReason().getOrThrow(), "gesture_completion_unavailable")
 }
+
+@Test
+func selectionObservationKeepsOnlyTheSampleFromItsAcceptedScene(): Unit {
+    let session = makeSession(FakeTextOwner("A中B"), nodeId: 41)
+    let choice = selectionGeometryRequestForTest(session, 7u64, 0, 0)
+    let accepted = CjguiAcceptedSelectionGeometry(choice, 12, 4u64, 2, 7u64)
+    let meta = Array<UInt64>(8, repeat: 1u64)
+    let rect = [0.0, 0.0, 1.0, 1.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    let position = CjguiAcceptedTextPosition(CJGUI_INTERNAL_RENDERER_OK, 41, 12u64, meta, rect)
+    let stale = CjguiAcceptedTextPosition(CJGUI_INTERNAL_RENDERER_OK, 41, 11u64, meta, rect)
+    let range = [2u64, 4u64]
+    let ignored = cjguiObservedSelectionPosition(choice, accepted, (stale, rect, 2u64, 3u64, range))
+    @Assert(ignored.position.isNone())
+    let observed = cjguiObservedSelectionPosition(choice, accepted, (position, rect, 2u64, 3u64, range))
+    @Assert(observed.reason, "ready")
+    @Assert(observed.position.getOrThrow().sceneVersion, 12u64)
+    @Assert(observed.screenX, 4.0)
+    @Assert(observed.screenY, 5.0)
+    @Assert(observed.visibleBounds[3], 9.0)
+    @Assert(observed.bodyHash, 3u64)
+    @Assert(observed.nativeRange[1], 4u64)
+}

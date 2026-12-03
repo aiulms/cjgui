@@ -838,42 +838,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             discardSession("close_after_settlement")
             return false
         }
-        if (activationPrefixPending()) { projectionRefresh.traceGate("activation_prefix"); return false }
-        // A Ready result owns an actual event removed from the FIFO. Pending
-        // is only an acquisition request; Present rechecks the real FIFO and
-        // exact B dependency atomically on main before publication. The gate
-        // decides and records demand in one ticket lock, so a completion
-        // published during this gate cannot be notified twice.
-        let ownerInputGate = internalRendererOwnerPumpClaimRefreshDemand(sessionToken,
-            refreshState.requested || windowBackground.recoveryRequested() || eventSchedule.hasEvents ||
-            eventSchedule.hasPaint || hasRetainedSceneContinuation())
-        if (ownerInputGate == 1u32 || ownerInputGate == 2u32) {
-            rememberWheelEndInputGate(ownerInputGate)
-            projectionRefresh.traceGate("owner_input"); return false
-        }
+        if (!eventSchedule.admitProjectionDemand(windowBackground, inputLinkTrace, projectionRefresh)) { return false }
         let nativeStateSpan = this.beginOwnerTracePhase(2u32)
         platformAppearance.observeBeforeProjection(presentSettlement, controller, windowBackground, projectionRefresh,
             nativeLifetime)
         this.endOwnerTracePhase(2u32, nativeStateSpan)
-        startupPhase = "viewport"
-        let viewportSpan = this.beginOwnerTracePhase(3u32)
-        let viewport = internalRendererComposableViewport(sessionToken)
-        this.endOwnerTracePhase(3u32, viewportSpan)
-        if (viewport.status != CJGUI_INTERNAL_RENDERER_OK || viewport.width == 0u32 || viewport.height == 0u32) {
-            candidateCancellation.cancel("viewport_unavailable")
-            return projectionFailure.noteRefreshFailure(if (viewport.status == CJGUI_INTERNAL_RENDERER_OK) {
-                CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
-            } else {
-                viewport.status
-            })
+        let viewport = match (nativeSurface.projectionViewport(ownerTurns, candidateCancellation, projectionFailure)) {
+            case Some(value) => value
+            case None => return false
         }
         let declaredVersion = controller.uiSceneVersion()
         if (!projectionRefresh.retainedWorkAdmitted(ownerTurns)) { return false }
         if (let Some(candidate) <- layoutPreparation.staticLayout()) {
-            projectionRefresh.traceGate("static_layout")
-            if (!candidateBasis.staticLayoutBasisMatches(candidate, viewport, declaredVersion)) {
-                candidateObserver.recordCandidateLifecycle("invalidate", candidateBasis.staticLayoutBasisChangeReason(candidate, viewport, declaredVersion))
-                candidateCancellation.cancel("static_layout_basis_changed")
+            if (!preparedScheduling.admitsStaticCandidate(candidate, viewport, declaredVersion)) {
                 return syncProjection(viewport, controller.uiSceneVersion())
             }
             return advanceStaticLayoutPreparation(candidate)
@@ -1996,11 +1973,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             controller, textBinding.nativeEpoch)
     }
 
-    private func rememberWheelEndInputGate(status: UInt32): Unit {
-        if (!refreshState.requested || hasRetainedSceneContinuation() || eventSchedule.isDraining) { return }
-        scrollState.rememberWheelEndInputGate(status, refreshState.epoch, sessionToken, scenes.input.version,
-            ownerTurnBudget, inputLinkTrace, nativeLifetime)
-    }
 
     private func resumeWheelEndRefresh(requests: CjguiWindowWheelBatch): Unit {
         if (!isWindowOpen || !refreshState.requested || activationPrefixPending() || closeStopsNewOwnerWork() ||
@@ -3333,7 +3305,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 candidateSelectionState.publish(candidateSelection)
                 dataTransferState.replaceBindings(candidateDataTransferBindings)
                 settleTransferSceneReceipts(candidateDataTransferBindings, scenes.rendered.version, displayEffects.submittedFrameIndex)
-                viewState.publishAcceptedLayout(root, { => pointerInput.retireAcceptedDragViewport() })
+                viewState.publishAcceptedLayout(root, pointerInput)
                 reconcileScrollActivitiesAfterAcceptance()
                 displayEffects.acceptScene(scenes.rendered.version)
                 syncDiagnosticOverlayAfterAcceptance()
@@ -3999,46 +3971,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
 
     private func refreshInteractionPaintIfNeeded(): Bool {
-        if (this.closeStopsNewOwnerWork()) { return false }
-        if (activationPrefixPending()) { eventSchedule.deferPaint(); return false }
-        let interactionGate = internalRendererOwnerPumpClaimRefreshDemand(sessionToken, true)
-        if (interactionGate == 1u32 || interactionGate == 2u32) {
-            eventSchedule.deferPaint()
-            return false
-        }
-        if (!isWindowOpen || scenes.input.version <= 0) {
-            return true
-        }
-        // A paint opportunity is not a new semantic intent. Advancing it by
-        // retiring the full candidate starves a moving origin rebase until
-        // the spring rests. Keep that frozen candidate and its native source
-        // scene intact; its acceptance merges the staged animation sample,
-        // and the remaining channel/deferred paint still owns the next tick.
-        // Real input, rebinding, owner/viewport changes and close retain their
-        // existing explicit cancellation paths.
-        if (preparation.nativeCandidate().isSome() || layoutPreparation.staticLayout().isSome()) {
-            eventSchedule.deferPaint()
-            return false
-        }
+        if (let Some(finished) <- eventSchedule.gateInteractionPaint()) { return finished }
         // A1 前置结算门：有未决票据时不提交交互投影，否则会与在途候选争用
         // native 的唯一未确认槽，让原候选被裁决两次。
         if (settlePendingPresent()) {
             return false
         }
-        // Reusing accepted layout is safe only while its declaration and
-        // owner base are current. An outstanding full refresh must publish
-        // before paint can restage the focused editor under a newer scene.
-        let candidateBusinessOwnerRevision = currentBusinessOwnerRevision()
-        if (refreshState.requested || projectionRevisions.acceptedUiVersion != controller.uiSceneVersion() ||
-            projectionRevisions.acceptedOwnerRevision != candidateBusinessOwnerRevision) {
-            // Owner-only movement otherwise passes refreshIfNeeded's scalar
-            // unchanged gate. Establish that existing demand once and keep
-            // the replaceable paint intent for its ordinary continuation.
-            if (!refreshState.requested) { requestRefresh() }
-            eventSchedule.deferPaint()
-            interactionStage.releaseDrawable()
-            return false
-        }
+        let candidateBusinessOwnerRevision = match (interactionStage.eligibleOwnerRevision(controller,
+            projectionRefresh, eventSchedule)) { case Some(value) => value; case None => return false }
         let (paintScene, candidateVersion, interactionDataTransferBindings, stageStarted) =
             match (interactionStage.resolveAndStage(candidateBusinessOwnerRevision)) {
             case CjguiWindowInteractionStageResult.Unchanged => return true
@@ -4912,43 +4852,20 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // calls it. Do not fill a missing candidate from the live session.
         let previous = selectionGeometry.beginPromotion()
         let request = match (observation) { case Some(value) => value; case None => return }
-        let session = match (textBinding.session) { case Some(value) => value; case None => return }
-        let node = scenes.input.nodeForId(request.nodeId)
-        if (!isWindowOpen || !session.isBound() || session.hasComposition() || session.awaitingCalibration() ||
-            request.window != instanceToken || request.binding != textBinding.nativeEpoch ||
-            request.nodeId != textBinding.surface.nodeId || request.resourceId != textBinding.surface.resourceId ||
-            request.nodeKind != textBinding.surface.nodeKind || node.nodeId != request.nodeId ||
-            node.resourceId != request.resourceId || node.nodeKind != request.nodeKind ||
-            node.value != request.mirror.text) { return }
+        let node = match (geometryQueries.eligibleSelectionNode(request)) {
+            case Some(value) => value
+            case None => return
+        }
         // Only the candidate's immutable request is promoted. A newer live
         // choice makes this observation pending/refused for that new caller.
         let basis = CjguiAcceptedSelectionGeometry(request, scenes.input.version,
             projectionRevisions.acceptedResizeVersion, geometryTransformVersion, currentAcceptedBindingEpoch(node))
-        // A completed identical choice stays complete through paint/wheel turns.
-        // Navigation transports the new directed active end through this actual
-        // acceptance seam; queries never initiate scrolling or refresh.
-        let alreadyRevealed = match (previous) {
-            case Some(value) => value.isRevealedIn(scenes.input.version, projectionRevisions.acceptedResizeVersion, request)
-            case None => false
+        let (changed, revealLease) = match (geometryQueries.revealAcceptedChoice(previous, basis,
+            projectionRevisions, selectionGeometry, projectionRefresh)) {
+            case Some(update) => update
+            case None => return
         }
-        var revealLease = match (previous) { case Some(value) => value.nativeLayoutLease; case None => 0u64 }
-        if (!alreadyRevealed) {
-            let current = this.freezeSelectionGeometryRequest()
-            if (current.isNone() || !cjguiSameSelectionGeometryRequest(request, current.getOrThrow())) { return }
-            let retainedLease = match (previous) {
-                case Some(value) => value.leaseFor(request)
-                case None => 0u64
-            }
-            let (status, changed, lease) = cjguiRevealAcceptedSelectionNative(sessionToken, basis, retainedLease)
-            if (status != CJGUI_INTERNAL_RENDERER_OK) {
-                // The existing refresh epoch owns this bounded pending work.
-                // Its original choice remains unready; no input is replayed.
-                requestRefresh()
-                return
-            }
-            if (changed) { geometryTransformVersion += 1 }
-            revealLease = lease
-        }
+        if (changed) { geometryTransformVersion += 1 }
         selectionGeometry.publishAccepted(CjguiAcceptedSelectionGeometry(request,
             scenes.input.version, projectionRevisions.acceptedResizeVersion, geometryTransformVersion,
             currentAcceptedBindingEpoch(node), nativeLayoutLease: revealLease))
@@ -4996,19 +4913,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             cjguiUtf8OffsetToUtf16(expected.mirror.text, localByte).isNone()) {
             return CjguiSelectionGeometryObservation("invalid_utf8_boundary", expected)
         }
-        let (position, rect, dpi, bodyHash, nativeRange) = cjguiReadSelectionGeometryNative(sessionToken, accepted,
+        let sample = cjguiReadSelectionGeometryNative(sessionToken, accepted,
             currentAcceptedBindingEpoch(node), localByte)
         let after = freezeSelectionGeometryRequest()
         if (after.isNone() || !cjguiSameSelectionGeometryRequest(expected, after.getOrThrow()) ||
             scenes.input.version != accepted.scene || geometryTransformVersion != accepted.transform) {
             return CjguiSelectionGeometryObservation("selection_superseded_during_query", expected)
         }
-        if (position.status != CJGUI_INTERNAL_RENDERER_OK || position.sceneVersion != UInt64(accepted.scene) ||
-            position.nodeId != expected.nodeId || position.layoutLease == 0u64 || dpi == 0u64) {
-            return CjguiSelectionGeometryObservation(cjguiTextGeometryReasonForStatus(position.status), expected)
-        }
-        return CjguiSelectionGeometryObservation("ready", expected, position: Some(position),
-            screenX: rect[4], screenY: rect[5], dpi: dpi, bodyHash: bodyHash, nativeRange: nativeRange, visibleBounds: rect[6..10])
+        return cjguiObservedSelectionPosition(expected, accepted, sample)
     }
 
 
@@ -5340,7 +5252,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let viewSpan = this.beginOwnerTracePhase(107u32)
         try {
         reconcileAnimationBindingsAfterAcceptedChange()
-        viewState.publishAcceptedLayout(root, { => pointerInput.retireAcceptedDragViewport() })
+        viewState.publishAcceptedLayout(root, pointerInput)
         reconcileScrollActivitiesAfterAcceptance()
         this.traceViewportCommit("accepted", paintScene, previouslySubmittedScene.version, frame: frameIndex)
         if (let Some(session) <- textBinding.session) {
@@ -5607,8 +5519,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func reconcileScrollActivitiesAfterAcceptance(): Unit {
         scrollState.reconcileScrollActivitiesAfterAcceptance(scenes.input, instanceToken,
-            { node => currentAcceptedBindingEpoch(node) },
-            { reason => projectionFailure.rememberReportedReason(reason) })
+            acceptedSemanticBindings, projectionFailure)
     }
 
 

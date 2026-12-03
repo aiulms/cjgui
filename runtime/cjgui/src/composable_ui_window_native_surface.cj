@@ -49,6 +49,24 @@ class CjguiWindowNativeSurface {
         this.currentWindowTitle = configuration.title
     }
 
+    func projectionViewport(ownerTurns: CjguiWindowOwnerTurns, candidateCancellation: CjguiWindowCandidateCancellation,
+        projectionFailure: CjguiWindowProjectionFailure): ?InternalRendererViewportResult {
+        startup.recordPhase("viewport")
+        let viewportSpan = ownerTurns.beginOwnerTracePhase(3u32)
+        let viewport = internalRendererComposableViewport(nativeLifetime.sessionToken)
+        ownerTurns.endOwnerTracePhase(3u32, viewportSpan)
+        if (viewport.status != CJGUI_INTERNAL_RENDERER_OK || viewport.width == 0u32 || viewport.height == 0u32) {
+            candidateCancellation.cancel("viewport_unavailable")
+            let _ = projectionFailure.noteRefreshFailure(if (viewport.status == CJGUI_INTERNAL_RENDERER_OK) {
+                CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+            } else {
+                viewport.status
+            })
+            return None
+        }
+        return Some(viewport)
+    }
+
     func validConfiguration(): Bool {
         if (!configuration.isValid()) {
             nativeOutcome.recordStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)

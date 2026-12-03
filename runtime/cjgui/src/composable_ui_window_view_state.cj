@@ -245,9 +245,9 @@ class CjguiWindowViewState {
         stagedSceneViewports = ArrayList<CjguiComposableUiScrollViewport>()
     }
 
-    func publishAcceptedLayout(root: CjguiComposableUiNode, retireAcceptedDragViewport: () -> Unit): Unit {
+    func publishAcceptedLayout(root: CjguiComposableUiNode, pointerInput: CjguiWindowPointerInput): Unit {
         commitStagedSceneViewports()
-        retireAcceptedDragViewport()
+        pointerInput.retireAcceptedDragViewport()
         commitStagedSceneSplitTracks()
         root.acceptPreparedLayoutInputs()
         commitCandidateViewStateOwnership()

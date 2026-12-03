@@ -181,3 +181,16 @@ func cjguiReadSelectionGeometryNative(session: UInt64, accepted: CjguiAcceptedSe
     return (CjguiAcceptedTextPosition(CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED,
         accepted.request.nodeId, UInt64(accepted.scene), meta, rect), rect, 0u64, 0u64, [])
 }
+
+/// Interprets the native sample after its caller has rechecked the source and
+/// projection. These results are already owned by the native read.
+func cjguiObservedSelectionPosition(expected: CjguiSelectionGeometryRequest, accepted: CjguiAcceptedSelectionGeometry,
+    sample: (CjguiAcceptedTextPosition, Array<Float64>, UInt64, UInt64, Array<UInt64>)): CjguiSelectionGeometryObservation {
+    let (position, rect, dpi, bodyHash, nativeRange) = sample
+    if (position.status != CJGUI_INTERNAL_RENDERER_OK || position.sceneVersion != UInt64(accepted.scene) ||
+        position.nodeId != expected.nodeId || position.layoutLease == 0u64 || dpi == 0u64) {
+        return CjguiSelectionGeometryObservation(cjguiTextGeometryReasonForStatus(position.status), expected)
+    }
+    return CjguiSelectionGeometryObservation("ready", expected, position: Some(position),
+        screenX: rect[4], screenY: rect[5], dpi: dpi, bodyHash: bodyHash, nativeRange: nativeRange, visibleBounds: rect[6..10])
+}

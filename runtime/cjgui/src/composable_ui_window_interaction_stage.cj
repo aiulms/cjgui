@@ -123,6 +123,25 @@ class CjguiWindowInteractionStage {
 
     /// Resolve the accepted layout without rebuilding it. An unchanged result
     /// still publishes the pending animation target and releases the drawable.
+    func eligibleOwnerRevision(controller: CjguiComposableUiController, projectionRefresh: CjguiWindowProjectionRefresh,
+        eventSchedule: CjguiWindowEventSchedule): ?Int64 {
+        // Reusing accepted layout is safe only while its declaration and
+        // owner base are current. An outstanding full refresh must publish
+        // before paint can restage the focused editor under a newer scene.
+        let candidateBusinessOwnerRevision = cjguiCurrentBusinessOwnerRevision(controller)
+        if (refreshState.requested || projectionRevisions.acceptedUiVersion != controller.uiSceneVersion() ||
+            projectionRevisions.acceptedOwnerRevision != candidateBusinessOwnerRevision) {
+            // Owner-only movement otherwise passes refreshIfNeeded's scalar
+            // unchanged gate. Establish that existing demand once and keep
+            // the replaceable paint intent for its ordinary continuation.
+            if (!refreshState.requested) { projectionRefresh.request() }
+            eventSchedule.deferPaint()
+            this.releaseDrawable()
+            return None
+        }
+        return Some(candidateBusinessOwnerRevision)
+    }
+
     func resolveAndStage(candidateBusinessOwnerRevision: Int64): CjguiWindowInteractionStageResult {
         // Keep this package-only timing snapshot at the same boundary as the
         // ordinary refresh transaction.  A probe can then distinguish style

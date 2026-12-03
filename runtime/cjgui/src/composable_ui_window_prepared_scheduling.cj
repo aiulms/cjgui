@@ -44,6 +44,17 @@ class CjguiWindowPreparedScheduling {
         this.nativeOutcome = nativeOutcome
     }
 
+    func admitsStaticCandidate(candidate: CjguiComposableUiStaticLayoutPreparation, viewport: InternalRendererViewportResult,
+        declaredVersion: Int64): Bool {
+        projectionRefresh.traceGate("static_layout")
+        if (!candidateBasis.staticLayoutBasisMatches(candidate, viewport, declaredVersion)) {
+            candidateObserver.recordCandidateLifecycle("invalidate", candidateBasis.staticLayoutBasisChangeReason(candidate, viewport, declaredVersion))
+            candidateCancellation.cancel("static_layout_basis_changed")
+            return false
+        }
+        return true
+    }
+
     func next(candidate: CjguiComposableUiPreparedCandidate, viewport: InternalRendererViewportResult,
         declaredVersion: Int64): CjguiWindowPreparedStep {
         projectionRefresh.traceGate("native_preparation")

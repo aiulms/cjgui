@@ -44,6 +44,58 @@ class CjguiWindowEventSchedule {
     prop isDraining: Bool { get() { return draining } }
     prop inSharedWaitTail: Bool { get() { return waitTail } }
 
+    /// Only the native FIFO owner can claim demand from this turn. Retain a wheel continuation
+    /// at the same failed claim so the caller can settle it against the request it consumed.
+    func admitProjectionDemand(windowBackground: CjguiWindowBackgroundState, inputLinkTrace: CjguiWindowInputLinkTracer,
+        projectionRefresh: CjguiWindowProjectionRefresh): Bool {
+        if (activationPrefixGate.pending()) { projectionRefresh.traceGate("activation_prefix"); return false }
+        // A Ready result owns an actual event removed from the FIFO. Pending
+        // is only an acquisition request; Present rechecks the real FIFO and
+        // exact B dependency atomically on main before publication. The gate
+        // decides and records demand in one ticket lock, so a completion
+        // published during this gate cannot be notified twice.
+        let ownerInputGate = internalRendererOwnerPumpClaimRefreshDemand(nativeLifetime.sessionToken,
+            refreshState.requested || windowBackground.recoveryRequested() || this.hasEvents ||
+            this.hasPaint || hasRetainedSceneContinuation())
+        if (ownerInputGate == 1u32 || ownerInputGate == 2u32) {
+            this.rememberWheelGate(ownerInputGate, inputLinkTrace)
+            projectionRefresh.traceGate("owner_input"); return false
+        }
+        return true
+    }
+
+    private func rememberWheelGate(status: UInt32, inputLinkTrace: CjguiWindowInputLinkTracer): Unit {
+        if (!refreshState.requested || hasRetainedSceneContinuation() || this.isDraining) { return }
+        scrollState.rememberWheelEndInputGate(status, refreshState.epoch, nativeLifetime.sessionToken, scenes.input.version,
+            ownerTurns.budget, inputLinkTrace, nativeLifetime)
+    }
+
+    /// A retained full projection and an input prefix each own their original turn.
+    func gateInteractionPaint(): ?Bool {
+        if (nativeLifetime.closeStopsNewOwnerWork()) { return Some(false) }
+        if (activationPrefixGate.pending()) { this.deferPaint(); return Some(false) }
+        let interactionGate = internalRendererOwnerPumpClaimRefreshDemand(nativeLifetime.sessionToken, true)
+        if (interactionGate == 1u32 || interactionGate == 2u32) {
+            this.deferPaint()
+            return Some(false)
+        }
+        if (!nativeLifetime.isOpen || scenes.input.version <= 0) {
+            return Some(true)
+        }
+        // A paint opportunity is not a new semantic intent. Advancing it by
+        // retiring the full candidate starves a moving origin rebase until
+        // the spring rests. Keep that frozen candidate and its native source
+        // scene intact; its acceptance merges the staged animation sample,
+        // and the remaining channel/deferred paint still owns the next tick.
+        // Real input, rebinding, owner/viewport changes and close retain their
+        // existing explicit cancellation paths.
+        if (preparation.nativeCandidate().isSome() || layoutPreparation.staticLayout().isSome()) {
+            this.deferPaint()
+            return Some(false)
+        }
+        return None
+    }
+
     func deferPaint(): Unit { paintPending = true }
     func completePaint(): Unit { paintPending = false }
     func deferEvents(): Unit { eventPending = true }

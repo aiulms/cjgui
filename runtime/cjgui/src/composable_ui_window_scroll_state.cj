@@ -691,7 +691,7 @@ class CjguiWindowScrollState {
     ///  - 绑定不变 → 活动继续（自身滚动接受新帧不会杀掉活动）；
     ///  - 同一 viewport 被两个独立 scrollArea 使用时拒绝歧义绑定。
     func reconcileScrollActivitiesAfterAcceptance(nativeInputScene: CjguiComposableUiScene, instanceToken: Int64,
-        bindingEpoch: (CjguiComposableUiLayoutNode) -> UInt64, reportRejection: (String) -> Unit): Unit {
+        bindings: CjguiWindowSemanticBindings, failure: CjguiWindowProjectionFailure): Unit {
         let previous = acceptedScrollBindings
         let next = ArrayList<CjguiComposableUiScrollBindingRecord>()
         var ambiguous = false
@@ -717,10 +717,10 @@ class CjguiWindowScrollState {
                 continue
             }
             next.add(CjguiComposableUiScrollBindingRecord(viewport, identity, node.nodeId,
-                node.resourceId, node.nodeKind, bindingEpoch(node)))
+                node.resourceId, node.nodeKind, bindings.currentEpoch(node)))
         }
         if (ambiguous) {
-            reportRejection("scroll_activity_ambiguous_viewport")
+            failure.rememberReportedReason("scroll_activity_ambiguous_viewport")
         }
         for (record in previous) {
             var kept = false

@@ -4,7 +4,10 @@ interface CjguiWindowInputActions <: CjguiWindowPlainKeyNavigation {
     func close(): Unit
 }
 
-struct CjguiDrainedInput {
+/// A terminal receipt is settled before the dispatch cleanup. Only an ordinary drain continues
+/// with the local wheel and tracing facts. Keep this a value on the per-pump stack.
+struct CjguiInputDrainOutcome {
+    let terminal: ?CjguiComposableUiWindowPumpResult
     let didApply: Bool
     let requiresProjection: Bool
     let requiresInteractionPaint: Bool
@@ -13,7 +16,8 @@ struct CjguiDrainedInput {
     let targetApplied: Bool
 
     init(applied: Bool, projection: Bool, paint: Bool, wheel: CjguiWindowWheelBatch,
-        trace: CjguiInputLinkPumpBatch, targetApplied: Bool) {
+        trace: CjguiInputLinkPumpBatch, targetApplied: Bool, terminal!: ?CjguiComposableUiWindowPumpResult = None) {
+        this.terminal = terminal
         didApply = applied
         requiresProjection = projection
         requiresInteractionPaint = paint
@@ -21,11 +25,6 @@ struct CjguiDrainedInput {
         this.trace = trace
         this.targetApplied = targetApplied
     }
-}
-
-enum CjguiInputDrainOutcome {
-    | Returned(CjguiComposableUiWindowPumpResult)
-    | Drained(CjguiDrainedInput)
 }
 
 /// Consumes the native FIFO against its original displayed scene. Publication starts only after the
@@ -85,8 +84,10 @@ class CjguiWindowInputDrain {
         this.retirement = retirement
     }
 
-    private func returned(open: Bool, didApply: Bool): CjguiInputDrainOutcome {
-        return CjguiInputDrainOutcome.Returned(eventSchedule.completeInput(open, didApply, selectionSubmission))
+    private func returned(open: Bool, didApply: Bool, wheel: CjguiWindowWheelBatch,
+        trace: CjguiInputLinkPumpBatch): CjguiInputDrainOutcome {
+        let result = eventSchedule.completeInput(open, didApply, selectionSubmission)
+        return CjguiInputDrainOutcome(didApply, false, false, wheel, trace, false, terminal: Some(result))
     }
 
     func consume(timeoutMs: UInt32, surface: CjguiWindowInputActions): CjguiInputDrainOutcome {
@@ -146,7 +147,7 @@ class CjguiWindowInputDrain {
                 waitMs = 0u32
                 if (nativeEvent.eventKind == 1u32 || nativeEvent.status != CJGUI_INTERNAL_RENDERER_OK) {
                     let open = retirement.finishNativePumpFailure(nativeEvent.eventKind, nativeEvent.status)
-                    return this.returned(open, didApply)
+                    return this.returned(open, didApply, wheelBatch, inputLinkBatch)
                 }
                 if (nativeEvent.eventKind == 0u32) {
                     inputReceipts.noteInputBoundary(wheelBatch)
@@ -164,7 +165,7 @@ class CjguiWindowInputDrain {
                     requiresInteractionPaint = requiresInteractionPaint || refusal.requiresPaint
                     didApply = didApply || refusal.didApply
                     requiresProjection = requiresProjection || refusal.requiresProjection
-                    if (refusal.shouldClose) { surface.close(); return this.returned(lifetime.isOpen, didApply) }
+                    if (refusal.shouldClose) { surface.close(); return this.returned(lifetime.isOpen, didApply, wheelBatch, inputLinkBatch) }
                     continue
                 }
                 var dragEdgeFractionConsumed = false
@@ -173,7 +174,7 @@ class CjguiWindowInputDrain {
                         if (let Some(resident) <- nativeEvents.beginCaretDispatch(nativeEvent, prefixTarget)) {
                             didApply = didApply || resident.didApply
                             if (resident.shouldClose) { surface.close() }
-                            return this.returned(lifetime.isOpen, didApply)
+                            return this.returned(lifetime.isOpen, didApply, wheelBatch, inputLinkBatch)
                         }
                     }
                     if (inputReceipts.retireCommandIfRequired(admitted.retiredCommand, nativeEvent.eventKind,
@@ -202,10 +203,10 @@ class CjguiWindowInputDrain {
                         match (routed.action) {
                             case CjguiKeyPumpAction.NextEvent => ()
                             case CjguiKeyPumpAction.BreakDrain => break
-                            case CjguiKeyPumpAction.StopPump => return this.returned(lifetime.isOpen, didApply)
+                            case CjguiKeyPumpAction.StopPump => return this.returned(lifetime.isOpen, didApply, wheelBatch, inputLinkBatch)
                             case CjguiKeyPumpAction.CloseWindow =>
                                 surface.close()
-                                return this.returned(lifetime.isOpen, didApply)
+                                return this.returned(lifetime.isOpen, didApply, wheelBatch, inputLinkBatch)
                         }
                     } else if (nativeEvent.eventKind == 36u32 && nativeEvents.routeContextMenuDismiss(nativeEvent, surface)) {
                         didApply = true
@@ -226,7 +227,7 @@ class CjguiWindowInputDrain {
                         if (wheel.malformed()) {
                             let refusal = nodeInput.rejectMalformedWheel(Int64(nativeEvent.nodeId))
                             didApply = didApply || refusal.didApply
-                            if (refusal.shouldClose) { surface.close(); return this.returned(lifetime.isOpen, didApply) }
+                            if (refusal.shouldClose) { surface.close(); return this.returned(lifetime.isOpen, didApply, wheelBatch, inputLinkBatch) }
                             continue
                         }
                         let wheelDispatch = match (nodeInput.beginAdmittedWheel(nativeEvent, gate, wheel, wheelBatch)) {
@@ -241,7 +242,7 @@ class CjguiWindowInputDrain {
                         requiresProjection = requiresProjection || routed.requiresProjection
                         requiresInteractionPaint = requiresInteractionPaint || routed.requiresInteractionPaint
                         ownerTraceTargetApplied = ownerTraceTargetApplied || routed.ownerTraceTargetApplied
-                        if (routed.shouldClose) { surface.close(); return this.returned(lifetime.isOpen, didApply) }
+                        if (routed.shouldClose) { surface.close(); return this.returned(lifetime.isOpen, didApply, wheelBatch, inputLinkBatch) }
                     } else {
                         let effect = nativeEvents.dispatch(nativeEvent, inputLinkOrdinal, deferOwnerDisplayRetirement, requiresProjection)
                         didApply = didApply || effect.didApply
@@ -249,7 +250,7 @@ class CjguiWindowInputDrain {
                         requiresInteractionPaint = requiresInteractionPaint || effect.requiresPaint
                         if (effect.shouldClose) {
                             surface.close()
-                            return this.returned(lifetime.isOpen, didApply)
+                            return this.returned(lifetime.isOpen, didApply, wheelBatch, inputLinkBatch)
                         }
                     }
                 } catch (error: Exception) {
@@ -263,7 +264,7 @@ class CjguiWindowInputDrain {
             eventSchedule.endDrain()
             ownerTurns.traceOwnerPhase("pump_fifo_drain", drainStarted)
         }
-        return CjguiInputDrainOutcome.Drained(CjguiDrainedInput(didApply, requiresProjection,
-            requiresInteractionPaint, wheelBatch, inputLinkBatch, ownerTraceTargetApplied))
+        return CjguiInputDrainOutcome(didApply, requiresProjection, requiresInteractionPaint,
+            wheelBatch, inputLinkBatch, ownerTraceTargetApplied)
     }
 }

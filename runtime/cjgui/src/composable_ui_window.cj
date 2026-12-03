@@ -1299,10 +1299,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 return result(isWindowOpen, false)
             }
         }
-        let drained = match (inputDrain.consume(timeoutMs, this)) {
-            case Returned(result) => return result
-            case Drained(value) => value
-        }
+        let drained = inputDrain.consume(timeoutMs, this)
+        if (let Some(result) <- drained.terminal) { return result }
         var didApply = drained.didApply
         var requiresProjection = drained.requiresProjection
         let requiresInteractionPaint = drained.requiresInteractionPaint
@@ -2938,14 +2936,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             semanticPublication)
     }
 
-    func testRefusedNativeDrainWithoutWindow(): ?(CjguiComposableUiWindowPumpResult, Bool, String) {
+    func testNativeDrainWithoutWindow(): ?(CjguiInputDrainOutcome, Bool, String) {
         if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
             return None
         }
-        match (inputDrain.consume(0u32, this)) {
-            case Returned(value) => return Some((value, eventSchedule.isDraining, nativeOutcome.failure))
-            case Drained(_) => return None
-        }
+        let drained = inputDrain.consume(0u32, this)
+        return Some((drained, eventSchedule.isDraining, nativeOutcome.failure))
     }
 
     func nativeControlProbe(): CjguiWindowNativeControlProbe {

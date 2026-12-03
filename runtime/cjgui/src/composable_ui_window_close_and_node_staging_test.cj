@@ -118,9 +118,30 @@ func wrongNativePumpThreadIsRefusedBeforeWindowLookup(): Unit {
             @Assert(event.eventKind, 0u32)
 
             let window = CjguiComposableUiWindow(ReentrantCloseDecisionController())
-            let observed = window.testRefusedNativeDrainWithoutWindow()
-            @Assert(observed.isSome(), true)
-            let (result, draining, reason) = observed.getOrThrow()
+            // The reserve guard must end a normal drain before it touches this refusing thread.
+            let budget = CjguiOwnerTurnBudget()
+            window.useOwnerTurnBudget(budget)
+            @Assert(budget.begin(budgetMicroseconds: 1), true)
+            try {
+                @Assert(budget.admits(4000), false)
+                let (drained, draining, reason) = window.testNativeDrainWithoutWindow().getOrThrow()
+                @Assert(drained.terminal.isNone(), true)
+                @Assert(drained.didApply, false)
+                @Assert(drained.requiresProjection, false)
+                @Assert(drained.requiresInteractionPaint, false)
+                @Assert(drained.wheel.usesViewportRefresh(false), false)
+                @Assert(drained.trace.eventCount(), 0u64)
+                @Assert(drained.targetApplied, false)
+                @Assert(draining, false)
+                @Assert(reason, "none")
+            } finally {
+                budget.end()
+            }
+
+            // With the same budget inactive, FIFO admission now reaches native refusal and its terminal receipt.
+            let (rejected, draining, reason) = window.testNativeDrainWithoutWindow().getOrThrow()
+            @Assert(rejected.terminal.isSome(), true)
+            let result = rejected.terminal.getOrThrow()
             @Assert(result.nativeStatus, CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD)
             @Assert(result.isOpen, false)
             @Assert(result.didApplyHumanAction, false)

@@ -70,4 +70,17 @@ class CjguiWindowNativeLifetime {
     }
 
     func completeCommittedRetirement(): Unit { retirementToken = 0u64 }
+
+    func windowNumber(): Int64 {
+        var number: Int64 = 0
+        var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+        unsafe {
+            status = cjgui_internal_renderer_window_number(this.sessionToken, inout number)
+        }
+        return if (status == CJGUI_INTERNAL_RENDERER_OK) {
+            number
+        } else {
+            0
+        }
+    }
 }

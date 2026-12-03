@@ -338,14 +338,21 @@ class CjguiWindowSelectionTransfer {
         return held.lastNativeAckStatus
     }
 
+    private func currentHandoffIdentity(ownerHandoff: CjguiWindowOwnerHandoff): UInt64 {
+        return match (ownerHandoff.current()) { case Some(value) => value.identity; case None => 0u64 }
+    }
+
     func prepare(ticket: CjguiAcceptedSelectionTicket, targetAnchor16: Int64, targetFocus16: Int64,
-        sessionToken: UInt64, instanceToken: Int64, isWindowOpen: Bool, textRangeEditDeltaDeliveryEnabled: Bool,
-        ownedTextSession: ?CjguiTextSession, textSessionBindingEpoch: UInt64,
-        selectionRestore: CjguiWindowSelectionRestoreState, caretInput: CjguiWindowCaretInput,
-        ticketMatches: (CjguiAcceptedSelectionTicket) -> Bool,
-        pointerMatches: (CjguiInternalSelectionTransferCandidate, String) -> Bool,
-        currentPointerDispatch: () -> ?CjguiMacTextPointerSelectionDispatch, handoffIdentity: () -> UInt64,
-        reportFailure: (String) -> Unit, reportOutcome: (Int32, String) -> Unit): ?UInt64 {
+        lifetime: CjguiWindowNativeLifetime, instanceToken: Int64, textBinding: CjguiWindowTextBinding,
+        scenes: CjguiWindowScenePublication, selectionRestore: CjguiWindowSelectionRestoreState,
+        caretInput: CjguiWindowCaretInput, pointerInput: CjguiWindowPointerInput, ownerHandoff: CjguiWindowOwnerHandoff,
+        nativeOutcome: CjguiWindowNativeOutcome): ?UInt64 {
+        // Transfer preparation retains these entry facts through its native capture.
+        let sessionToken = lifetime.sessionToken
+        let isWindowOpen = lifetime.isOpen
+        let textRangeEditDeltaDeliveryEnabled = textBinding.rangeDeltaDeliveryEnabled
+        let ownedTextSession = textBinding.session
+        let textSessionBindingEpoch = textBinding.nativeEpoch
         if (selectionTransferRetirement != 0u64) {
             let context: ?CjguiSelectionTransferProofContext = match (activeSelectionTransferProof) {
                 case Some(value) => if (value.candidate.transferId == selectionTransferRetirement) {
@@ -354,7 +361,7 @@ class CjguiWindowSelectionTransfer {
                 case None => None
             }
             let retired = if (let Some(value) <- context) {
-                retireCommitted(value, sessionToken, reportFailure)
+                retireCommitted(value, sessionToken, { reason => nativeOutcome.recordFailure(reason) })
             } else {
                 let cleanup = internalRendererDiscardSelectionTransferCapsule(sessionToken, selectionTransferRetirement)
                 if (cleanup == CJGUI_INTERNAL_RENDERER_OK) {
@@ -369,7 +376,7 @@ class CjguiWindowSelectionTransfer {
         }
         if (!isWindowOpen || selectionCommitActive || pendingSelectionTransferProof.isSome() ||
             !internalRendererInstalledRangeSupported() || !textRangeEditDeltaDeliveryEnabled ||
-            !ticketMatches(ticket) || targetAnchor16 < 0 || targetFocus16 < 0 || targetAnchor16 >
+            this.acceptedSelectionTicketRefusal(textBinding, scenes, ticket).size != 0 || targetAnchor16 < 0 || targetFocus16 < 0 || targetAnchor16 >
             cjguiUtf16Length(ticket.value) || targetFocus16 > cjguiUtf16Length(ticket.value) ||
             selectionRestore.pending().isSome()) {
             getStdOut().writeln("CJGUI_SELECTION_TRANSFER_REFUSED stage=entry")
@@ -416,7 +423,7 @@ class CjguiWindowSelectionTransfer {
         let candidate = capture.candidate
         let sourceBody = capture.sourceBody
         let pointerRestoreSourceMatches = captured != CJGUI_INTERNAL_RENDERER_OK ||
-            pointerMatches(candidate, sourceBody)
+            pointerInput.macTextRestoreSourceReceiptMatches(candidate, sourceBody)
         // A physical caret owner, including this same detached restore request,
         // identifies its candidate before publication. A pointer/external
         // choice supersedes that request and never inherits the native prefix.
@@ -426,7 +433,7 @@ class CjguiWindowSelectionTransfer {
         var caretBind: Int32 = -1
         var publishStatus: Int32 = -1
         if (captured == CJGUI_INTERNAL_RENDERER_OK) {
-            if (let Some(original) <- currentPointerDispatch()) {
+            if (let Some(original) <- pointerInput.selectionDispatch()) {
                 if (original.nativeIdentity != 0u64) {
                     pointerBind = internalRendererBindPointerSelectionDispatch(sessionToken,
                         original.nativeIdentity, transferId)
@@ -435,8 +442,8 @@ class CjguiWindowSelectionTransfer {
             }
         }
         if (captured == CJGUI_INTERNAL_RENDERER_OK && caretAssociation == CJGUI_INTERNAL_RENDERER_OK &&
-            handoffIdentity() != 0u64) {
-            ownerBind = internalRendererBindOwnerHandoff(sessionToken, handoffIdentity(), transferId)
+            this.currentHandoffIdentity(ownerHandoff) != 0u64) {
+            ownerBind = internalRendererBindOwnerHandoff(sessionToken, this.currentHandoffIdentity(ownerHandoff), transferId)
             caretAssociation = ownerBind
         }
         if (captured == CJGUI_INTERNAL_RENDERER_OK && caretAssociation == CJGUI_INTERNAL_RENDERER_OK && (caretInput.isDispatching() ||
@@ -473,14 +480,16 @@ class CjguiWindowSelectionTransfer {
             let status = if (captured != CJGUI_INTERNAL_RENDERER_OK) { captured }
                 else if (!pointerRestoreSourceMatches) { CJGUI_INTERNAL_RENDERER_SCENE_STALE }
                 else if (caretAssociation != CJGUI_INTERNAL_RENDERER_OK) { caretAssociation } else { publishStatus }
-            reportOutcome(status, "selection_transfer_${refusedStage}")
+            nativeOutcome.recordStatus(status)
+            nativeOutcome.recordFailure("selection_transfer_${refusedStage}")
             // The bounded association record carries the exact stage statuses.
             // Do not emit one misleading capture line on every owner turn.
             return None
         }
-        reportOutcome(CJGUI_INTERNAL_RENDERER_OK, "none")
+        nativeOutcome.recordStatus(CJGUI_INTERNAL_RENDERER_OK)
+        nativeOutcome.recordFailure("none")
         pendingSelectionTransferProof = Some(CjguiSelectionTransferProofContext(
-            candidate, sourceBody, ticket.value, pointerDispatch: currentPointerDispatch()))
+            candidate, sourceBody, ticket.value, pointerDispatch: pointerInput.selectionDispatch()))
         return Some(transferId)
     }
 

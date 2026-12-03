@@ -115,8 +115,10 @@ class CjguiWindowCaretInput {
         heldCaretOwnerReceipt = None
     }
 
-    func recordAppliedEdit(sessionToken: UInt64, instanceToken: Int64, ownedTextSession: ?CjguiTextSession,
-        reportFailure: (String) -> Unit, recordApplied: (CjguiTextSessionEdit, CjguiTextSession, UInt64) -> Unit): Bool {
+    func recordAppliedEdit(ownerHandoff: CjguiWindowOwnerHandoff, observer: CjguiWindowCandidateObserver,
+        counters: CjguiWindowTextSessionCounters): Bool {
+        let sessionToken = lifetime.sessionToken
+        let ownedTextSession = textBinding.session
         if (macCaretEditApplied) { return true }
         let input = match (macCaretInput) { case Some(value) => value; case None => return false }
         if (input.eventKind != 35u32) { return false }
@@ -152,7 +154,7 @@ class CjguiWindowCaretInput {
         let status = internalRendererMarkCaretEditApplied(sessionToken, input,
             before.contentVersion, applied.versionAfter, applied.contextEpoch, instanceToken)
         if (status != CJGUI_INTERNAL_RENDERER_OK) {
-            reportFailure("caret_edit_result:${status}")
+            nativeOutcome.recordFailure("caret_edit_result:${status}")
             if (getVariable("CJGUI_CARET_FINISH_TRACE").isSome()) {
                 println("CJGUI_CARET_EDIT_RESULT seq=${input.sequence} reason=native_receipt status=${status} " +
                     "before=${before.contentVersion} after=${applied.versionAfter}")
@@ -160,7 +162,14 @@ class CjguiWindowCaretInput {
             return false
         }
         macCaretEditApplied = true
-        recordApplied(applied, session, macCaretOwnerHandoffId)
+        let handoffIdentity = macCaretOwnerHandoffId
+        counters.noteDecision(applied)
+        if (handoffIdentity != 0u64) {
+            let selected = session.sourceSelectionSnapshot()
+            if (let Some(sealed) <- ownerHandoff.seal(handoffIdentity, selected, applied.ticket)) {
+                observer.armOwnerCandidateFailureTrace(sealed, selected.getOrThrow())
+            }
+        }
         if (getVariable("CJGUI_CARET_FINISH_TRACE").isSome()) {
             println(
                 "CJGUI_CARET_EDIT_RESULT seq=${input.sequence} reason=applied " +
@@ -316,20 +325,21 @@ class CjguiWindowCaretInput {
         return status == CJGUI_INTERNAL_RENDERER_OK
     }
 
-    func performRetainedMutation(sequence: UInt64, mutation: () -> Unit, headIsCurrent: () -> Bool,
-        recordAppliedEdit: () -> Bool, requestRefresh: () -> Unit, settleBoundary: (UInt64) -> Bool): Bool {
+    func performRetainedMutation(sequence: UInt64, mutation: () -> Unit,
+        ownerHandoff: CjguiWindowOwnerHandoff, observer: CjguiWindowCandidateObserver,
+        counters: CjguiWindowTextSessionCounters, requestRefresh: () -> Unit): Bool {
         let head = match (visualInputQueue.pending()) { case Some(v) => v; case None => return false }
         if (head.sequence != sequence || head.installedSource.isNone() ||
-            !headIsCurrent()) { return false }
+            !this.visualHeadIsCurrent(ownerHandoff)) { return false }
         macCaretDispatchActive = true
         try {
             mutation()
-            if (recordAppliedEdit()) {
+            if (this.recordAppliedEdit(ownerHandoff, observer, counters)) {
                 visualInputQueue.pop()
                 requestRefresh()
                 return true
             }
-            return settleBoundary(sequence)
+            return this.settleVisual(sequence, CjguiVisualInputIntentOutcome.AtBoundary, None, -1.0, ownerHandoff)
         } finally { macCaretDispatchActive = false }
     }
 
@@ -343,6 +353,10 @@ class CjguiWindowCaretInput {
 
     private func currentSourceChoice(): ?CjguiSourceSelectionSnapshot {
         return match (textBinding.session) { case Some(owner) => owner.sourceSelectionSnapshot(); case None => None }
+    }
+
+    func residentTextIntentIsCurrent(proof: CjguiInstalledTextIntentProof): Bool {
+        return cjguiResidentTextIntentIsCurrent(proof, this.prefix(), textBinding.session, lifetime.sessionToken)
     }
 
     func retainVisualIntent(inputSequence: UInt64, previousInputSequence: UInt64,
@@ -361,8 +375,7 @@ class CjguiWindowCaretInput {
             { => this.currentSourceChoice() })
     }
 
-    func visualHeadIsCurrent(ownerHandoff: CjguiWindowOwnerHandoff,
-        installedProofIsCurrent: (CjguiInstalledTextIntentProof) -> Bool): Bool {
+    func visualHeadIsCurrent(ownerHandoff: CjguiWindowOwnerHandoff): Bool {
         let isWindowOpen = lifetime.isOpen
         let sessionToken = lifetime.sessionToken
         if (!isWindowOpen || visualInputQueue.isEmpty() ||
@@ -371,7 +384,7 @@ class CjguiWindowCaretInput {
         let (liveGeneration, _) = internalRendererCoordinateLifetime(sessionToken)
         if (head.rendererSessionGeneration != visualInputQueue.rendererGeneration() ||
             liveGeneration != visualInputQueue.rendererGeneration() ||
-            (if (let Some(proof) <- head.installedSource) { !installedProofIsCurrent(proof) }
+            (if (let Some(proof) <- head.installedSource) { !this.residentTextIntentIsCurrent(proof) }
              else { !this.ticketMatches(head.sourceTicket) })) {
             let _ = this.finish(3u32, ownerHandoff)
             visualInputQueue.clear()
@@ -380,8 +393,7 @@ class CjguiWindowCaretInput {
         return true
     }
 
-    func retainedVisualRequestMatches(sequence: UInt64, ticket: CjguiAcceptedSelectionTicket,
-        installedProofIsCurrent: (CjguiInstalledTextIntentProof) -> Bool): Bool {
+    func retainedVisualRequestMatches(sequence: UInt64, ticket: CjguiAcceptedSelectionTicket): Bool {
         let ownedTextSession = textBinding.session
         let sessionToken = lifetime.sessionToken
         let input = match (macCaretInput) { case Some(v) => v; case None => return false }
@@ -391,7 +403,7 @@ class CjguiWindowCaretInput {
         let current = match (owner.sourceSelectionSnapshot()) { case Some(v) => v; case None => return false }
         let original = match (macCaretInputTicket) { case Some(v) => v; case None => return false }
         let (generation, _) = internalRendererCoordinateLifetime(sessionToken)
-        if (head.installedSource.isSome() && !installedProofIsCurrent(head.installedSource.getOrThrow())) { return false }
+        if (head.installedSource.isSome() && !this.residentTextIntentIsCurrent(head.installedSource.getOrThrow())) { return false }
         return sequence != 0u64 && input.eventKind == 35u32 && head.sequence == sequence &&
             input.sequence == sequence && input.previousSequence == head.previousSequence &&
             input.sessionGeneration == head.rendererSessionGeneration && generation == input.sessionGeneration &&

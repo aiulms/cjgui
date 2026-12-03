@@ -2,8 +2,8 @@ package cjgui
 
 import std.env.*
 
-/// Completes one selection restoration before later input can borrow its
-/// target. The pending request stays in the same state as native attempts.
+/// Admits, advances and settles selection restorations before later input
+/// can borrow their target. One state owns the request and native attempt debt.
 class CjguiWindowSelectionRestoreLifecycle {
     private let state: CjguiWindowSelectionRestoreState
     private let trace: CjguiWindowSelectionRestoreTrace
@@ -21,6 +21,12 @@ class CjguiWindowSelectionRestoreLifecycle {
     private let layerFocus: CjguiWindowLayerFocus
     private let scenes: CjguiWindowScenePublication
     private let projectedFocus: CjguiWindowFocusState
+    private let instanceToken: Int64
+    private let pointerInput: CjguiWindowPointerInput
+    private let candidateObserver: CjguiWindowCandidateObserver
+    private let counters: CjguiWindowTextSessionCounters
+    private let focusRegistration: CjguiWindowFocusRegistration
+    private let completionPublication: CjguiSelectionCompletionPublication
 
     init(state: CjguiWindowSelectionRestoreState, trace: CjguiWindowSelectionRestoreTrace,
         lifetime: CjguiWindowNativeLifetime, turns: CjguiWindowOwnerTurns,
@@ -29,7 +35,10 @@ class CjguiWindowSelectionRestoreLifecycle {
         ownerHandoff: CjguiWindowOwnerHandoff, controller: CjguiComposableUiController,
         composition: CjguiWindowComposition, initialTextFocus: CjguiWindowInitialTextFocus,
         modalReturns: CjguiWindowModalReturn, layerFocus: CjguiWindowLayerFocus,
-        scenes: CjguiWindowScenePublication, projectedFocus: CjguiWindowFocusState) {
+        scenes: CjguiWindowScenePublication, projectedFocus: CjguiWindowFocusState,
+        instanceToken: Int64, pointerInput: CjguiWindowPointerInput, candidateObserver: CjguiWindowCandidateObserver,
+        counters: CjguiWindowTextSessionCounters, focusRegistration: CjguiWindowFocusRegistration,
+        completionPublication: CjguiSelectionCompletionPublication) {
         this.state = state
         this.trace = trace
         this.lifetime = lifetime
@@ -46,14 +55,19 @@ class CjguiWindowSelectionRestoreLifecycle {
         this.layerFocus = layerFocus
         this.scenes = scenes
         this.projectedFocus = projectedFocus
+        this.instanceToken = instanceToken
+        this.pointerInput = pointerInput
+        this.candidateObserver = candidateObserver
+        this.counters = counters
+        this.focusRegistration = focusRegistration
+        this.completionPublication = completionPublication
     }
 
     func finish(id: Int64, reason: String, preserveOwnerHandoff!: Bool = false,
         preserveCaretInput!: Bool = false, preservePointerIdentity!: UInt64 = 0u64,
         preservePresentationCommit!: Bool = false): Unit {
         if (modalReturns.traceEnabled() && (id == modalReturns.restoreId() || layerFocus.modalLayerId().size > 0)) {
-            cjguiCandidateTraceModalReturn("restore_ticket_finished", "request=${id} reason=${reason}",
-                cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, lifetime, scenes, projectedFocus))
+            this.traceModalReturn("restore_ticket_finished", "request=${id} reason=${reason}")
         }
         this.traceRequest("finish", reason, -1, -1, -1, id, if (preserveOwnerHandoff) { 1 } else { 0 })
         if (!preserveOwnerHandoff && reason != "installed" && ownerHandoff.current().isSome() &&
@@ -238,6 +252,430 @@ class CjguiWindowSelectionRestoreLifecycle {
             this.finish(request.id, reason)
         } else {
             ownerHandoff.retire(reason)
+        }
+    }
+
+
+    func pendingId(): Int64 {
+        return match (state.pending()) {
+            case Some(request) => request.id
+            case None => -1
+        }
+    }
+
+    private func traceModalReturn(stage: String, details: String): Unit {
+        cjguiCandidateTraceModalReturn(stage, details,
+            cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, lifetime, scenes, projectedFocus))
+    }
+
+    func requestMapped(ticket: CjguiAcceptedSelectionTicket,
+        sourceAnchor16: Int64, sourceFocus16: Int64, proxyStart16: Int64, proxyEnd16: Int64,
+        publish: () -> Unit, sourceCoordinatesAreBytes!: Bool = false, proxyOnlyPaint!: Bool = false,
+        foregroundOnly!: Bool = false, retainedInputSequence!: UInt64 = 0u64,
+        completesInlineDismissal!: Bool = false): Int64 {
+        var refusal = ""
+        if (transfer.installInProgress()) { refusal = "selection_commit_active" }
+        else if (lifetime.closeStopsNewOwnerWork()) { refusal = "owner_closing" }
+        else { refusal = transfer.acceptedSelectionTicketRefusal(textBinding, scenes, ticket) }
+        if (refusal.size == 0 && (proxyStart16 < 0 || proxyEnd16 < proxyStart16 ||
+            proxyEnd16 > cjguiUtf16Length(ticket.value))) { refusal = "proxy_range" }
+        if (refusal.size > 0) {
+            candidateObserver.recordCandidateLifecycle("selection_restore_admission", refusal, failure: true)
+            cjguiTraceCaretInputSettlement("CJGUI_SEL_RESTORE_REFUSED reason=${refusal} " +
+                "node=${ticket.nodeId} scene=${ticket.sceneVersion}:${scenes.input.version} " +
+                "binding=${ticket.bindingEpoch}:${textBinding.nativeEpoch} " +
+                "context=${ticket.semantic.contextEpoch} mirror=${ticket.semantic.mirrorRevision} " +
+                "version=${ticket.semantic.contentVersion} selection=${ticket.semantic.selectionRevision}")
+            return -1
+        }
+        let retainedCaret = retainedInputSequence != 0u64
+        if (retainedCaret && !caretInput.retainedVisualRequestMatches(retainedInputSequence, ticket)) {
+            candidateObserver.recordCandidateLifecycle("selection_restore_admission", "retained_caret_identity", failure: true)
+            return -1
+        }
+        if (completesInlineDismissal && sourceCoordinatesAreBytes) {
+            if (let Some(returning) <- modalReturns.matchingInlineRestore(ticket, sourceAnchor16, sourceFocus16,
+                focusRegistration.installedSourceFacts())) {
+                // Installing against the still-open scene would cancel the
+                // closing candidate. The caller retains its source choice and
+                // maps it again after the native closing receipt.
+                if (modalReturns.inlineAwaitingClose(returning, focusRegistration.installedSourceFacts(), layerFocus, projectedFocus.nodeId)) {
+                    if (modalReturns.traceEnabled()) {
+                        this.traceModalReturn("inline_owned_restore_waits_for_close",
+                            "interaction=${returning.interaction} carrier=${returning.carrier} " +
+                            "source=${sourceAnchor16}:${sourceFocus16}")
+                    }
+                    return -1
+                }
+            }
+        }
+        ownerHandoff.validate()
+        let session = textBinding.session.getOrThrow()
+        let _ = caretInput.recordAppliedEdit(ownerHandoff, candidateObserver, counters)
+        if (sourceAnchor16 < 0 || sourceFocus16 < 0 || (!sourceCoordinatesAreBytes &&
+            (sourceAnchor16 > cjguiUtf16Length(session.mirrorText()) ||
+             sourceFocus16 > cjguiUtf16Length(session.mirrorText())))) {
+            candidateObserver.recordCandidateLifecycle("selection_restore_admission", "source_range", failure: true)
+            cjguiTraceCaretInputSettlement("CJGUI_SEL_RESTORE_REFUSED reason=source_range node=${ticket.nodeId}")
+            return -1
+        }
+        // An unmapped source restore and its accepted SourceMap restore may
+        // describe the very same sealed owner choice. Retire only the former
+        // geometry request, carrying the original producer barrier forward.
+        let sameChoice = if (sourceCoordinatesAreBytes && ownerHandoff.current().isSome() &&
+            state.pending().isSome()) {
+            let handoff = ownerHandoff.current().getOrThrow()
+            let prior = state.pending().getOrThrow()
+            handoff.requestId == prior.id && session.selectionTicketMatches(prior.semantic) &&
+                handoff.matchesRequestedChoice(ticket.semantic, sourceAnchor16, sourceFocus16)
+        } else { false }
+        let sameCaretChoice = sourceCoordinatesAreBytes &&
+            cjguiPendingCaretSourceChoiceMatches(ticket, sourceAnchor16, sourceFocus16, caretInput, state, textBinding.session)
+        let frozenChoice = if (sameCaretChoice) {
+            state.pending().getOrThrow().frozenSourceChoice
+        } else { session.sourceSelectionSnapshot() }
+        let presentationRestore: ?CjguiPointerPresentationCommit = if (sourceCoordinatesAreBytes) {
+            composition.pointerPresentationRestoreFor(ticket, frozenChoice, sourceAnchor16, sourceFocus16)
+        } else { None }
+        let pointerDispatch = pointerInput.freezeMacTextRestoreDispatch(ticket, frozenChoice,
+            sourceAnchor16, sourceFocus16, sourceCoordinatesAreBytes)
+        let preservedPointerIdentity = match (pointerDispatch) {
+            case Some(value) => value.nativeIdentity
+            case None => 0u64
+        }
+        let priorId = this.pendingId()
+        if (!this.supersede(preserveOwnerHandoff: sameChoice,
+            preserveCaretInput: sameCaretChoice || retainedCaret, preservePointerIdentity: preservedPointerIdentity,
+            preservePresentationCommit: presentationRestore.isSome())) {
+            candidateObserver.recordCandidateLifecycle("selection_restore_admission", "predecessor_settlement", failure: true)
+            cjguiTraceCaretInputSettlement("CJGUI_SEL_RESTORE_REFUSED reason=predecessor_settlement " +
+                "node=${ticket.nodeId} request=${priorId}")
+            return -1
+        }
+        let restoreId = state.allocateRequestId()
+        state.start(CjguiPendingSelectionRestore(restoreId,
+            ticket.bindingEpoch, ticket.semantic, ticket.nodeId, ticket.resourceId, ticket.nodeKind,
+            ticket.value, proxyStart16, proxyEnd16, sourceAnchor16, sourceFocus16, true, publish,
+            sourceCoordinatesAreBytes: sourceCoordinatesAreBytes,
+            targetCaptureRevision: cjguiPointerCaptureVersion(controller, scenes.input.nodeForId(ticket.nodeId)),
+            proxyOnlyPaint: proxyOnlyPaint, frozenSourceChoice: frozenChoice, foregroundOnly: foregroundOnly,
+            pointerDispatch: pointerDispatch, caretInputSequence: if ((caretInput.isDispatching() || caretInput.editApplied() || retainedCaret) && caretInput.prefix().isSome()) {
+                caretInput.prefix().getOrThrow().sequence
+            } else { 0u64 }))
+        if (let Some(commit) <- presentationRestore) {
+            composition.bindPointerPresentationRestore(commit, restoreId, ticket)
+            // An already published install must carry this same request id.
+            if (let Some(current) <- completionPublication.installedSelectionCompletion(textBinding, lifetime, transfer)) {
+                composition.completePointerPresentationRestore(current)
+            }
+        }
+        if (completesInlineDismissal && sourceCoordinatesAreBytes) {
+            modalReturns.bindClosedInlineRestore(ticket, sourceAnchor16, sourceFocus16, focusRegistration.installedSourceFacts(),
+                state.latestRequestId())
+        }
+        if ((caretInput.isDispatching() || caretInput.editApplied() || retainedCaret) && caretInput.prefix().isSome()) {
+            caretInput.associateRestore(state.latestRequestId())
+        }
+        if (sameCaretChoice) {
+            cjguiTraceCaretInputSettlement("CJGUI_SEL_RESTORE_REMAP before=${priorId} " +
+                "after=${state.latestRequestId()} sequence=${caretInput.prefix().getOrThrow().sequence} " +
+                "owner_reapplied=false source=${sourceAnchor16}:${sourceFocus16}")
+        }
+        ownerHandoff.associateRestore(ticket.semantic, state.latestRequestId())
+        getStdOut().writeln("CJGUI_SEL_RESTORE_REQ id=${state.latestRequestId()} epoch=${ticket.bindingEpoch} node=${ticket.nodeId} sel=${proxyStart16}:${proxyEnd16} mapped=true")
+        getStdOut().flush()
+        this.armInstallGate()
+        return state.latestRequestId()
+    }
+
+    func enqueueOwned(preserveInitialIntent: Bool, traceOrigin!: String = "owned_public"): Int64 {
+        let session = match (textBinding.session) { case Some(s) => s; case None => return -1 }
+        if (!session.isBound() || session.hasComposition() || session.awaitingCalibration()) { return -1 }
+        // A session that still mirrors an older owner version cannot sign a
+        // restore for the current scene. Only the accepted-scene refresh may
+        // adopt newer bytes; until then this is a named failure, not a pass.
+        let snapshot = session.mirrorSnapshot()
+        if (!snapshot.prepared || snapshot.contentVersion != snapshot.sourceVersion) { return -1 }
+        // Pull the owner's current source choice before checking its bounded
+        // projection. The coordinate proof remains required for this mirror.
+        let (a, b) = session.selection16()
+        if (!session.selectionCoordinatesMatchMirror()) { return -1 }
+        return this.requestProxy(textBinding.surface.nodeId, textBinding.surface.resourceId,
+            textBinding.surface.nodeKind, session.mirrorText(), a, b,
+            preserveInitialIntent: preserveInitialIntent, traceOrigin: traceOrigin)
+    }
+
+    func initialWindowIsEligible(): Bool {
+        if (let Some(eligible) <- initialTextFocus.fixtureEligibility()) { return eligible }
+        let number = lifetime.windowNumber()
+        if (number <= 0 || !CjguiComposableUiPlatformFacts.windowVisible(number) ||
+            CjguiComposableUiPlatformFacts.windowMinimized(number)) { return false }
+        let activation = match (cjguiWindowActivationState(lifetime.sessionToken)) { case Some(value) => value; case None => return false }
+        return activation[0] && activation[1] && activation[2]
+    }
+
+    func pumpInitialFocus(): Unit {
+        if (!initialTextFocus.canQueue() || !lifetime.isOpen || lifetime.closeStopsNewOwnerWork()) { return }
+        let session = match (initialTextFocus.sessionForIntent(textBinding.session)) {
+            case Some(bound) => bound
+            case None =>
+                initialTextFocus.clear()
+                return
+        }
+        if (projectedFocus.nodeId > 0 && (projectedFocus.nodeId != textBinding.surface.nodeId ||
+            projectedFocus.resourceId != textBinding.surface.resourceId || projectedFocus.nodeKind != textBinding.surface.nodeKind)) {
+            initialTextFocus.clear()
+            return
+        }
+        if (scenes.input.version <= 0 || !this.initialWindowIsEligible() ||
+            !cjguiInitialTextFocusNodeEligible(scenes.input, session, textBinding.surface.nodeId,
+                textBinding.surface.resourceId, textBinding.surface.nodeKind)) { return }
+        let requestId = this.enqueueOwned(true)
+        if (requestId >= 0) {
+            initialTextFocus.recordQueuedRequest(requestId)
+            getStdOut().writeln("CJGUI_FIRST_FOCUS_INTENT phase=restore_queued id=${requestId} scene=${scenes.input.version}")
+            getStdOut().flush()
+        }
+    }
+
+    func prepareTransfer(ticket: CjguiAcceptedSelectionTicket, targetAnchor16: Int64,
+        targetFocus16: Int64): ?UInt64 {
+        nativeOutcome.recordStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
+        nativeOutcome.recordFailure("selection_transfer_entry")
+        ownerHandoff.validate()
+        if (ownerHandoff.current().isSome() && ownerHandoff.current().getOrThrow().target.isNone()) {
+            return transfer.refusePreparation("owner_handoff_unsealed", CJGUI_INTERNAL_RENDERER_SCENE_STALE,
+                textBinding.nativeEpoch, caretInput)
+        }
+        if (state.pending().isSome() && !this.supersede()) {
+            return transfer.refusePreparation("pending_restore_retirement", CJGUI_INTERNAL_RENDERER_PRESENT_PENDING,
+                textBinding.nativeEpoch, caretInput)
+        }
+        return transfer.prepare(ticket, targetAnchor16, targetFocus16, lifetime, instanceToken, textBinding, scenes,
+            state, caretInput, pointerInput, ownerHandoff, nativeOutcome)
+    }
+
+    /// Advance the original mapped or owned-source request across native B
+    /// preparation, one owner reservation and terminal acknowledgement.
+    /// Only the already validated accepted choice is committed by the window.
+    func advanceMapped(request: CjguiPendingSelectionRestore, session: CjguiTextSession,
+        ownerSelection: ?CjguiSourceSelectionSnapshot,
+        install: (CjguiAcceptedSelectionTicket, Int64, Int64, Bool, UInt64) -> CjguiAcceptedSelectionAttempt,
+        registerAcceptedSource: (Int64, Int64) -> Unit): Bool {
+        let facts = focusRegistration.installedSourceFacts()
+        // The captured preparation keeps this budget. Admission and later
+        // terminal settlement still consult the current turn at their own gates.
+        let ownerTurnBudget = turns.budget
+        let sessionToken = facts.session
+        let restoresOwnedSource = !request.commitSourceSelection &&
+            request.nodeId == facts.sourceNode && request.resourceId == facts.sourceResource &&
+            request.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT
+        if ((request.commitSourceSelection || restoresOwnedSource) && ownerSelection.isSome() &&
+            internalRendererInstalledRangeSupported() && facts.deliversDelta) {
+            let selected = ownerSelection.getOrThrow()
+            if (restoresOwnedSource && (selected.version != request.semantic.contentVersion ||
+                selected.revision != request.semantic.selectionRevision ||
+                selected.anchorByte < 0 || selected.focusByte < 0)) {
+                this.finish(request.id, "identity_superseded")
+                return true
+            }
+            let sourceAnchor = if (restoresOwnedSource) { selected.anchorByte } else { request.sourceAnchor16 }
+            let sourceFocus = if (restoresOwnedSource) { selected.focusByte } else { request.sourceFocus16 }
+            let sourceBytes = restoresOwnedSource || request.sourceCoordinatesAreBytes
+            if (let Some(proof) <- transfer.prepared()) {
+                if (state.transferId() == proof.candidate.transferId &&
+                    proof.candidate.targetSceneVersion != UInt64(scenes.input.version)) {
+                    // Only the private resource has expired. Keep the original
+                    // source ticket and completion callback while retiring it;
+                    // A is restored before input is reopened. Replay may admit
+                    // a new owner choice, so the next turn rechecks all facts.
+                    retirePreparation(proof.candidate.transferId, "preparation_scene_rebase_retained",
+                        sessionToken, ownerTurnBudget, request.id)
+                    return true
+                }
+            }
+            state.observeAttemptScene(scenes.input.version)
+            if (state.attemptLimitReached()) {
+                // A failed install must not gate input forever. Retaining the request past its attempt
+                // budget livelocked the window: `needsNativeSelectionRestore()` stayed true, so every
+                // selection intent was refused (`pendingNative`) and `preparePendingSourceHandoff`
+                // refused, so no keystroke could be claimed -- and because no input landed the scene
+                // version never advanced, so the counter could never reset. Measured: 1466 consecutive
+                // `source_attempt_limit_retained` traces at one scene version, with every following
+                // human keystroke refused as `installed_range_sideband_invalid`.
+                // Retire it BY NAME only. Arming a handoff candidate here does NOT obtain an install
+                // credential -- in the presentation branch that same call is refused by its own pending
+                // gate, and arming one at this point BLOCKED INPUT entirely (measured: the mode button
+                // stopped activating while body clicks still worked). A credential must come from the
+                // real install, never from a retirement.
+                this.finish(request.id, "attempt_limit_exhausted")
+                return true
+            }
+            if (!turns.ownerBudgetAdmits(8000, "selection_install")) {
+                this.traceGate("selection_budget"); return true
+            }
+            let ticket = CjguiAcceptedSelectionTicket(request.bindingEpoch, request.semantic,
+                scenes.input.version, request.nodeId, request.resourceId, request.nodeKind, request.value)
+            if (internalRendererSelectionTransferSupported()) {
+                if (state.transferId() == 0u64) {
+                    // Temporarily detach this same request, so the capture
+                    // entry cannot mistake it for a newer competing choice.
+                    state.suspendForNativeCapture()
+                    let start = if (sourceAnchor <= sourceFocus) { request.anchor16 } else { request.focus16 }
+                    let end = if (sourceAnchor <= sourceFocus) { request.focus16 } else { request.anchor16 }
+                    let captured = pointerInput.withSelectionRestorePointer(request.pointerDispatch, { =>
+                        this.prepareTransfer(ticket, start, end)
+                    })
+                    state.resumeAfterNativeCapture(request, captured)
+                    if (captured.isNone()) {
+                        // Only the exact retained capsule's retirement can
+                        // make this refusal progress without another choice.
+                        // A stale capture/bind has no such dependency: retire
+                        // this original once and export its complete suffix.
+                        let (nativeStatus, nativeFailure) = (nativeOutcome.status, nativeOutcome.failure)
+                        if (nativeStatus == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING &&
+                            transfer.retirementId() != 0u64) {
+                            this.traceWait(request.id, "capsule_retirement_retained")
+                            return true
+                        }
+                        let reason = "source_preparation_rejected:${nativeFailure}:${nativeStatus}"
+                        let originalSequence = if (caretInput.restoreRequestId() == request.id && caretInput.prefix().isSome()) {
+                            caretInput.prefix().getOrThrow().sequence
+                        } else { 0u64 }
+                        this.finish(request.id, reason)
+                        if (originalSequence != 0u64) {
+                            let _ = caretInput.settleVisual(originalSequence, CjguiVisualInputIntentOutcome.Aborted,
+                                None, -1.0, ownerHandoff)
+                            let _ = caretInput.collectRecovery()
+                        }
+                        return true
+                    }
+                }
+                let nativeState = internalRendererSelectionTransferState(sessionToken, state.transferId())
+                if (nativeState[0] != CJGUI_INTERNAL_RENDERER_OK || nativeState[1] != CJGUI_SELECTION_TRANSFER_PENDING) {
+                    this.finish(request.id, "input_superseded")
+                    return true
+                }
+                let sharedDeadline = match (ownerTurnBudget) {
+                    case Some(budget) => budget.deadlineNs()
+                    case None => 0u64
+                }
+                let now = unsafe { cjgui_internal_renderer_owner_clock_ns() }
+                let deadline = if (sharedDeadline != 0u64) { sharedDeadline } else {
+                    if (now <= UInt64.Max - 4000000u64) { now + 4000000u64 } else { UInt64.Max }
+                }
+                let prepared = internalRendererPrepareSelectionTransferB(sessionToken,
+                    state.transferId(), deadline)
+                if (prepared[0] == CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED) {
+                    this.traceWait(request.id, "preparation_capacity_retained")
+                    return true
+                }
+                if (prepared[0] == CJGUI_INTERNAL_RENDERER_SCENE_NOT_STAGED) {
+                    // Native proved that only the viewport or backing scale
+                    // changed. Retire that preparation and keep this exact
+                    // choice until a layout for the new viewport is accepted.
+                    state.deferUntilViewport(request.id)
+                    retirePreparation(state.transferId(), "preparation_viewport_rebase_retained",
+                        sessionToken, ownerTurnBudget, request.id)
+                    return true
+                }
+                if (prepared[0] != CJGUI_INTERNAL_RENDERER_OK) {
+                    this.finish(request.id, "preparation_invalidated:${prepared[0]}")
+                    return true
+                }
+                if (!prepared[1]) {
+                    if (let Some(budget) <- ownerTurnBudget) {
+                        let _ = budget.retainPreparedOwner(sessionToken + 0x8000000000000000u64)
+                    }
+                    this.traceWait(request.id, "private_input_preparing")
+                    return true
+                }
+            }
+            if (!modalReturns.associateInlineRestore(request.id, state.transferId(), lifetime.sessionToken)) {
+                this.finish(request.id, "inline_owned_restore_association_refused")
+                return true
+            }
+            // Transfer preparation sees this same request, held on this stack;
+            // it is not a competing pending selection. A failed attempt puts
+            // it back only while its original owner identity is still current.
+            let preparedTransfer = state.beginTransferInstall()
+            let hadPreparedTransfer = preparedTransfer != 0u64
+            let attempt = install(ticket, sourceAnchor, sourceFocus, sourceBytes, state.transferId())
+            let installed = attempt.committed
+            if (getVariable("CJGUI_SELECTION_ADOPT_TRACE").isSome()) {
+                // Named outcome of each install attempt: an attempt that keeps failing on an unchanged
+                // scene is what burned the budget and kept every keystroke unclaimed.
+                getStdOut().writeln("CJGUI_SEL_RESTORE_ATTEMPT id=${request.id} attempts=${state.attemptCount()} " +
+                    "installed=${installed} committed=${attempt.committed} nativeStatus=${attempt.nativeStatus} " +
+                    "restoredA=${attempt.restoredA} scene=${scenes.input.version} node=${request.nodeId} " +
+                    "sel16=${request.anchor16}:${request.focus16} source=${sourceAnchor}:${sourceFocus}")
+                getStdOut().flush()
+            }
+            state.resumeAfterTransferInstall(request,
+                if (!installed && transfer.prepared().isSome()) { preparedTransfer } else { 0u64 })
+            if (installed) {
+                this.finish(request.id, "installed")
+                // Common commits already installed the input graph and basis.
+                // Registration verifies that same actual receipt without arm /
+                // focus / activation; only legacy first-focus may install here.
+                if (restoresOwnedSource) {
+                    let (restoredStart16, restoredEnd16) = session.selection16()
+                    registerAcceptedSource(restoredStart16, restoredEnd16)
+                }
+            } else if (attempt.pending) {
+                // Observing the same unfinished decision is not another install
+                // attempt or reservation. Keep this request, transfer and FIFO.
+                state.deferAttempt()
+                if (let Some(budget) <- ownerTurnBudget) {
+                    let _ = budget.retainPreparedOwner(sessionToken + 0x8000000000000000u64)
+                }
+                this.traceWait(request.id, "original_owner_reservation_pending")
+            } else if (attempt.nativeStatus == CJGUI_INTERNAL_RENDERER_SCENE_STALE && attempt.restoredA &&
+                request.bindingEpoch == textBinding.nativeEpoch &&
+                session.selectionTicketMatches(request.semantic) && transfer.acceptedSelectionTicketRefusal(textBinding, scenes, ticket).size == 0) {
+                this.traceWait(request.id, "native_input_aborted_pending_retained")
+            } else if (attempt.nativeStatus != CJGUI_INTERNAL_RENDERER_OK &&
+                attempt.nativeStatus != CJGUI_INTERNAL_RENDERER_SCENE_STALE &&
+                attempt.nativeStatus != CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) {
+                // PRESENT_PENDING (20) is BY DEFINITION "not ready yet, come back": the B candidate's
+                // preparation has not finished, which is exactly the waitable case the ruling says must
+                // reuse the existing candidate and its bounded completion instead of being read as a
+                // permanent refusal. Retiring it here destroyed the install credential: the next
+                // keystroke WAS captured natively (`reservation=1 handled=1`, gate all-pass) yet had no
+                // matching proof context left, so the session refused it by name
+                // (`installed_range_sideband_invalid`). Retryable statuses keep the request; only
+                // genuinely terminal ones (32/34) retire.
+                // Only SCENE_STALE is retryable. Retrying TEXT_SERVICE_UNSUPPORTED (32) or
+                // TEXT_RANGE_INVALID (34) burned the whole attempt budget on an UNCHANGED scene and
+                // kept the window deaf: the request stayed pending, so `needsNativeSelectionRestore()`
+                // stayed true, so no keystroke could be claimed (measured on one auto-restore:
+                // attempts 1-3 status=32, attempts 4-8 status=34, then every human keystroke refused as
+                // `installed_range_sideband_invalid`). Retire it BY NAME instead of retaining it.
+                this.finish(request.id, "native_refused_${attempt.nativeStatus}")
+            } else if (hadPreparedTransfer) {
+                this.finish(request.id, "selection_not_admitted")
+            } else if (request.bindingEpoch == textBinding.nativeEpoch &&
+                session.selectionTicketMatches(request.semantic)) {
+                this.traceWait(request.id, "selection_transfer_pending")
+            } else {
+                this.finish(request.id, "identity_superseded")
+            }
+            return true
+        }
+        return false
+    }
+
+    private func retirePreparation(transferId: UInt64, reason: String, sessionToken: UInt64,
+        ownerTurnBudget: ?CjguiOwnerTurnBudget, requestId: Int64): Unit {
+        if (transfer.abort(transferId, sessionToken, caretInput)) {
+            state.clearTransfer()
+            transfer.clearPrepared()
+            if (let Some(budget) <- ownerTurnBudget) {
+                budget.releasePreparedOwner(sessionToken + 0x8000000000000000u64)
+            }
+            this.traceWait(requestId, reason)
+        } else {
+            this.traceWait(requestId, "resource_retirement_retained")
         }
     }
 }

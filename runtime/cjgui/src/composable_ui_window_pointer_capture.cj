@@ -2,6 +2,71 @@ package cjgui
 
 import std.collection.*
 
+/// Scoped participants for gesture routing. Scene/focus facts are read at the
+/// existing phase boundaries, including after a synchronous owner callback.
+struct CjguiWindowPointerContext {
+    let session: () -> UInt64
+    let window: Int64
+    let controller: CjguiComposableUiController
+    let capture: CjguiWindowPointerCapture
+    let scroll: CjguiWindowScrollState
+    let restore: CjguiWindowSelectionRestoreState
+    let layerFocus: CjguiWindowLayerFocus
+    let scene: () -> CjguiComposableUiScene
+    let previousScene: () -> CjguiComposableUiScene
+    let root: () -> CjguiComposableUiNode
+    let windowOpen: () -> Bool
+    let textSession: () -> ?CjguiTextSession
+    let presentPending: () -> Bool
+    let captureTraceEnabled: () -> Bool
+    let captureTraceLatched: () -> Bool
+    let ownerVersion: (CjguiComposableUiLayoutNode) -> Int64
+    let bindingEpoch: (CjguiComposableUiLayoutNode) -> UInt64
+    let installedSelection: () -> ?CjguiInstalledSelectionCompletion
+    let requestRefresh: () -> Unit
+    let nodeRect: (Int64) -> ?(Int64, Int64, Int64, Int64)
+    let rememberInteraction: (CjguiComposableUiLayoutNode, Int64, Int64, Int64) -> Unit
+    private let reportLifecycle: (String, String, Bool) -> Unit
+
+    init(session: () -> UInt64, window: Int64, controller: CjguiComposableUiController,
+        capture: CjguiWindowPointerCapture, scroll: CjguiWindowScrollState, restore: CjguiWindowSelectionRestoreState,
+        layerFocus: CjguiWindowLayerFocus, scene: () -> CjguiComposableUiScene,
+        previousScene: () -> CjguiComposableUiScene, root: () -> CjguiComposableUiNode, windowOpen: () -> Bool,
+        textSession: () -> ?CjguiTextSession, presentPending: () -> Bool, captureTraceEnabled: () -> Bool,
+        captureTraceLatched: () -> Bool, ownerVersion: (CjguiComposableUiLayoutNode) -> Int64,
+        bindingEpoch: (CjguiComposableUiLayoutNode) -> UInt64, installedSelection: () -> ?CjguiInstalledSelectionCompletion,
+        requestRefresh: () -> Unit, nodeRect: (Int64) -> ?(Int64, Int64, Int64, Int64),
+        rememberInteraction: (CjguiComposableUiLayoutNode, Int64, Int64, Int64) -> Unit,
+        reportLifecycle: (String, String, Bool) -> Unit) {
+        this.session = session
+        this.window = window
+        this.controller = controller
+        this.capture = capture
+        this.scroll = scroll
+        this.restore = restore
+        this.layerFocus = layerFocus
+        this.scene = scene
+        this.previousScene = previousScene
+        this.root = root
+        this.windowOpen = windowOpen
+        this.textSession = textSession
+        this.presentPending = presentPending
+        this.captureTraceEnabled = captureTraceEnabled
+        this.captureTraceLatched = captureTraceLatched
+        this.ownerVersion = ownerVersion
+        this.bindingEpoch = bindingEpoch
+        this.installedSelection = installedSelection
+        this.requestRefresh = requestRefresh
+        this.nodeRect = nodeRect
+        this.rememberInteraction = rememberInteraction
+        this.reportLifecycle = reportLifecycle
+    }
+
+    func recordLifecycle(stage: String, reason: String, failure!: Bool = false): Unit {
+        reportLifecycle(stage, reason, failure)
+    }
+}
+
 func cjguiWindowPointerCapturable(node: CjguiComposableUiLayoutNode): Bool {
     if (!node.isEnabled || (node.isReadOnly && node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT)) { return false }
     if ((node.nodeKind == 13 || node.nodeKind == 14) && node.canReceiveInput()) {
@@ -568,4 +633,13 @@ class CjguiWindowPointerCapture {
 
     func adoptOwnerRevision(ownerRevision: Int64): Unit { pointerCaptureOwnerVersion = ownerRevision }
     func certifySplit(sceneVersion: Int64): Unit { pointerCaptureSplitContinuousVersion = sceneVersion }
+}
+
+func cjguiPointerCaptureVersion(controller: CjguiComposableUiController, node: CjguiComposableUiLayoutNode): Int64 {
+    if (let Some(state) <- cjguiWindowSplitStateForDivider(node)) { return state.captureRevision() }
+    let provider = controller as CjguiComposableUiPointerCaptureVersionProvider
+    if (let Some(value) <- provider) {
+        return value.pointerCaptureVersion(node)
+    }
+    return controller.uiSceneVersion()
 }

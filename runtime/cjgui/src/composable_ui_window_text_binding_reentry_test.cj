@@ -1,9 +1,25 @@
 package cjgui
 
+import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
-private class TextBindingReentryController <: CjguiComposableUiController {
+private class TextBindingReentryController <: CjguiComposableUiController & CjguiComposableUiPointerCaptureVersionProvider {
+    var window: ?CjguiComposableUiWindow = None
+    var priorRequest: Int64 = -1
+    var captureReads: Int64 = 0
+    var pendingDuringCapture: Int64 = -2
+    var priorDuringCapture = "unread"
+
+    public func pointerCaptureVersion(node: CjguiComposableUiLayoutNode): Int64 {
+        captureReads += 1
+        if (let Some(value) <- window) {
+            pendingDuringCapture = value.pendingSelectionRestoreId()
+            priorDuringCapture = value.selectionRestoreState(priorRequest)
+        }
+        return node.nodeId + 1
+    }
+
     public func uiSceneVersion(): Int64 { return 1 }
     public func buildUi(): CjguiComposableUiNode {
         return cjguiComposableVertical(9700, "binding-reentry", CjguiComposableUiStyle())
@@ -103,4 +119,49 @@ func selectionRestoreSettlementRejectsStaleRequestWithoutWindow(): Unit {
     @Assert(window.pendingSelectionRestoreId(), -1)
     @Assert(window.cancelSelectionRestoreForAuthorFocus(second), false)
     @Assert(window.textSessionMirrorText(), "original")
+}
+
+@Test
+func mappedSelectionRestoreCapturesAfterRetiringPredecessorWithoutWindow(): Unit {
+    let controller = TextBindingReentryController()
+    let window = CjguiComposableUiWindow(controller)
+    let source = FakeTextOwner("original")
+    let nodeId: Int64 = 9701
+    let resource: Int64 = 9801
+    let kind = CJGUI_COMPOSABLE_UI_TEXT_INPUT
+    let session = window.bindRangeTextSession(nodeId, "mapped-restore", source, source, resource, kind)
+    @Assert(session.isBound(), true)
+    let bounds = CjguiComposableUiRect(0, 0, 240, 80)
+    let field = cjguiComposableTextInput(nodeId, "mapped-restore", "Document", "original", resource, CjguiComposableUiStyle())
+    let scene = CjguiComposableUiScene(1, bounds, ArrayList<CjguiComposableUiLayoutNode>([
+        CjguiComposableUiLayoutNode(field, bounds, bounds)]))
+    // Use the existing input-only fixture. An absent target sets the fixture
+    // scene without dispatching a hover event or invoking application code.
+    @Assert(window.testApplyHoverIntentWithoutWindow(scene, 43u32, nodeId + 1), false)
+    let ticket = window.freezeAcceptedSelection(nodeId).getOrThrow()
+    let first = window.requestTextSelectionRestore(nodeId, resource, kind, "original", 1, 2)
+    @Assert(first > 0, true)
+    @Assert(window.selectionRestoreState(first), "pending")
+    controller.window = Some(window)
+    controller.priorRequest = first
+    var publications: Int64 = 0
+    try {
+        let refused = window.requestAcceptedSelectionRestore(ticket, 3, 4, -1, 4,
+            { => publications += 1 })
+        @Assert(refused, -1)
+        @Assert(controller.captureReads, 0)
+        @Assert(window.pendingSelectionRestoreId(), first)
+        let current = window.requestAcceptedSelectionRestore(ticket, 3, 4, 3, 4,
+            { => publications += 1 })
+        @Assert(current > first, true)
+        @Assert(controller.captureReads, 1)
+        @Assert(controller.pendingDuringCapture, -1)
+        @Assert(controller.priorDuringCapture, "superseded")
+        @Assert(window.pendingSelectionRestoreId(), current)
+        @Assert(publications, 0)
+        @Assert(source.writeCalls, 0)
+        @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    } finally {
+        controller.window = None
+    }
 }

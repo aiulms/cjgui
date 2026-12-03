@@ -292,22 +292,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // 已接受 scene（而非 present 票据未决时的最新 offer），环境修订与恢复请求
     // 随窗口会话重置。
     private let windowBackground = CjguiWindowBackgroundState()
-    private var nextProjectionVersion: Int64
-    // `refreshIfNeeded` consults this Cangjie-owned UI revision plus the
-    // native resize revision before it asks the controller to build/layout.
-    // It never substitutes a domain/content-only version for that contract.
-    private var lastControllerSceneVersion: Int64
-    // Promoted only with an accepted owner projection, never with a rejected
-    // or still-pending candidate. -1 means no reliable owner revision exists.
-    private var lastAcceptedBusinessOwnerRevision: Int64
-    private var lastViewportResizeVersion: UInt64
-    private var lastResourceCompletionVersion: UInt64
-    // Failed candidates must retain the last successful conditions above for
-    // truth, while separately remembering the condition already attempted.
-    // Otherwise the same v2/resize delta repeatedly looks new after failure.
-    private var lastAttemptedControllerSceneVersion: Int64
-    private var lastAttemptedViewportResizeVersion: UInt64
-    private var lastAttemptedResourceCompletionVersion: UInt64
+    private let projectionRevisions = CjguiWindowProjectionRevisions()
     private let refreshState = CjguiWindowRefreshState()
     private var deferredInteractionPaint: Bool
     // A1 票据事务（Astra pending-transaction/answer.md 第 1/2 点）。native 拥有
@@ -675,14 +660,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.lastNativeStatus = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
         this.applicationExitRequested = false
         this.scenes = CjguiWindowScenePublication()
-        this.nextProjectionVersion = 0
-        this.lastControllerSceneVersion = -1
-        this.lastAcceptedBusinessOwnerRevision = -1
-        this.lastViewportResizeVersion = 0u64
-        this.lastResourceCompletionVersion = 0u64
-        this.lastAttemptedControllerSceneVersion = -1
-        this.lastAttemptedViewportResizeVersion = 0u64
-        this.lastAttemptedResourceCompletionVersion = 0u64
         this.deferredInteractionPaint = false
         this.closeIntentPending = false
         this.startingPending = false
@@ -855,13 +832,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         lastNativeSubmissionSnapshotValue = None
         passMetrics.reset()
         layoutPreparation.resetWorkerStartCount()
-        lastControllerSceneVersion = -1
-        lastAcceptedBusinessOwnerRevision = -1
-        lastViewportResizeVersion = 0u64
-        lastResourceCompletionVersion = 0u64
-        lastAttemptedControllerSceneVersion = -1
-        lastAttemptedViewportResizeVersion = 0u64
-        lastAttemptedResourceCompletionVersion = 0u64
+        projectionRevisions.resetForOpen()
         pointerCapture.resetForSession()
         hoveredInteractionNode = CjguiComposableUiLayoutNode.missing()
         pressState.resetForOpen()
@@ -995,8 +966,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             acceptedBytes = scenes.input.nodeForId(request.nodeId).value.size
         }
         let state = "reason=${reason} dirty=${refreshState.requested} epoch=${refreshState.epoch} " +
-            "ui=${controller.uiSceneVersion()} accepted_ui=${lastControllerSceneVersion} " +
-            "attempted_ui=${lastAttemptedControllerSceneVersion} scene=${scenes.input.version} " +
+            "ui=${controller.uiSceneVersion()} accepted_ui=${projectionRevisions.acceptedUiVersion} " +
+            "attempted_ui=${projectionRevisions.attemptedUiVersion} scene=${scenes.input.version} " +
             "deferred=${deferredEventWork} pending_present=${presentSettlement.hasPending()} " +
             "prepared=${preparation.nativeCandidate().isSome()} static=${layoutPreparation.staticLayout().isSome()} " +
             "restore=${restore} request_version=${requestVersion} request_bytes=${requestBytes} " +
@@ -1307,16 +1278,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             preparation.releaseNativeCandidate()
             return submitPreparedCandidate(candidate)
         }
-        if (!refreshState.requested && refreshState.reason != "none" && declaredVersion == lastAttemptedControllerSceneVersion &&
-            viewport.resizeVersion == lastAttemptedViewportResizeVersion && viewport.resourceCompletionVersion ==
-            lastAttemptedResourceCompletionVersion) {
+        if (!refreshState.requested && refreshState.reason != "none" && projectionRevisions.matchesAttempt(declaredVersion, viewport)) {
             if (let Some(budget) <- ownerTurnBudget) { budget.retireRefreshDemand(sessionToken) }
             this.traceProjectionGate("old_failure"); return false
         }
         if (!refreshState.requested && !windowBackground.recoveryRequested() && scenes.rendered.version > 0 &&
-            declaredVersion == lastControllerSceneVersion &&
-            viewport.resizeVersion == lastViewportResizeVersion && viewport.resourceCompletionVersion ==
-            lastResourceCompletionVersion) {
+            projectionRevisions.matchesAccepted(declaredVersion, viewport)) {
             if (let Some(budget) <- ownerTurnBudget) { budget.retireRefreshDemand(sessionToken) }
             this.traceProjectionGate("unchanged"); return true
         }
@@ -1325,9 +1292,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!this.ownerBudgetAdmits(12000, "refresh")) {
             this.traceProjectionGate("budget"); return false
         }
-        lastAttemptedControllerSceneVersion = declaredVersion
-        lastAttemptedViewportResizeVersion = viewport.resizeVersion
-        lastAttemptedResourceCompletionVersion = viewport.resourceCompletionVersion
+        projectionRevisions.recordAttempt(declaredVersion, viewport)
         startupPhase = "scene_sync"
         this.traceProjectionGate("sync_begin")
         let synced = syncProjection(viewport, declaredVersion)
@@ -1563,7 +1528,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     public func animatedNodeTranslation(identityKey: String): ?CjguiComposableUiPositionStatus {
         return motionCoordinator.animatedNodeTranslation(identityKey, windowSessionIdentity, scenes.input,
-            submittedFrameIndex, lastViewportResizeVersion, interactionPaint, animationDriver)
+            submittedFrameIndex, projectionRevisions.acceptedResizeVersion, interactionPaint, animationDriver)
     }
 
     /// Attach a coordinate compensation to the full candidate being built.
@@ -5423,7 +5388,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // A resize generation also advances for a same-point backing-scale
         // transition. AppKit text metrics may legitimately differ while the
         // logical bounds remain equal, so no per-session entry crosses it.
-        if (viewport.resizeVersion != lastViewportResizeVersion) {
+        if (viewport.resizeVersion != projectionRevisions.acceptedResizeVersion) {
             layoutPreparation.resetCache()
         }
         textMeasurer.useMeasurementEnvironment(viewport.resizeVersion)
@@ -5568,11 +5533,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // cannot restyle a pending native ticket.
             let candidateWindowBackgroundColorScheme = if (platformAppearance.deliveredColorSchemeToken() ==
                 CJGUI_COMPOSABLE_UI_PLATFORM_COLOR_SCHEME_LIGHT) { 1u32 } else { 2u32 }
-            let candidateVersion = if (nextProjectionVersion <= 0) {
-                1
-            } else {
-                nextProjectionVersion + 1
-            }
+            let candidateVersion = projectionRevisions.candidateVersion()
             let scrollLayout: ?(Int64, Int64) = match (participant) {
                 case Some(value) => value.candidateScrollContentLayout()
                 case None => None
@@ -5790,13 +5751,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // the path/id/version are unchanged while native now owns a texture.
             // Treat that completion epoch as a real refresh invalidation so a
             // loading placeholder cannot remain permanently accepted.
-            let resourceCompletionChanged = viewport.resourceCompletionVersion != lastResourceCompletionVersion
+            let resourceCompletionChanged = viewport.resourceCompletionVersion != projectionRevisions.acceptedResourceCompletion
             // A same-point backing-scale transition leaves Cangjie's logical
             // scene equal but changes the native drawable and scale-keyed derived
             // text resources. It shares the resize revision with ordinary size
             // changes, so it must reach configure/present rather than publish a
             // semantic-only refresh with former-scale textures still accepted.
-            let geometryChanged = viewport.resizeVersion != lastViewportResizeVersion
+            let geometryChanged = viewport.resizeVersion != projectionRevisions.acceptedResizeVersion
             let sameSceneComparisonStarted = diagnosticTimerStart()
             let matchesRenderedScene = sameRenderedScene(paintScene)
             diagnostics.recordSameSceneComparisonNanoseconds(diagnosticElapsedNanoseconds(sameSceneComparisonStarted))
@@ -5809,7 +5770,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // old editing context cannot survive a semantic-only acceptance.
             let ownerRevisionRequiresNativeTextReconcile = projectedFocus.nodeId >= 0 &&
                 cjguiOwnerRevisionRequiresNativeTextReconcile(
-                lastAcceptedBusinessOwnerRevision, candidateBusinessOwnerRevision,
+                projectionRevisions.acceptedOwnerRevision, candidateBusinessOwnerRevision,
                 scenes.input.nodeForId(projectedFocus.nodeId), projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
             let focusedTextBindingRequiresNativeReconcile = projectedFocus.nodeId >= 0 &&
                 cjguiFocusedTextBindingRequiresNativeReconcile(scenes.input.nodeForId(projectedFocus.nodeId),
@@ -5865,7 +5826,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 flushPendingScopedFocus()
                 flushPendingSemanticFocus()
                 if (!CjguiComposableUiProjectionComparison.sameComponentTree(scenes.root, root)) {
-                    nextProjectionVersion = candidateVersion
+                    projectionRevisions.recordIssuedVersion(candidateVersion)
                     scenes.publishRendered(root, paintScene)
                 }
                 if (let Some(value) <- participant) {
@@ -5887,10 +5848,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 geometryContentVersion = declaredVersion
                 geometryLayoutVersion = semanticSelectionGeometryVersion(candidateVersion)
                 geometryTransformVersion = geometryTransformVersion + 1
-                lastControllerSceneVersion = declaredVersion
-                lastAcceptedBusinessOwnerRevision = candidateBusinessOwnerRevision
-                lastViewportResizeVersion = viewport.resizeVersion
-                lastResourceCompletionVersion = viewport.resourceCompletionVersion
+                projectionRevisions.recordAcceptedOwner(declaredVersion, candidateBusinessOwnerRevision)
+                projectionRevisions.recordAcceptedViewport(viewport.resizeVersion, viewport.resourceCompletionVersion)
                 refreshState.pause("none")
                 promoteAcceptedSelectionGeometry(selectionObservation)
                 // A semantic-only acceptance still clears a failure recorded by
@@ -6125,7 +6084,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func nodeStagingFacts(): CjguiWindowNodeFacts {
         return CjguiWindowNodeFacts({ => sessionToken }, instanceToken, scenes.input,
-            projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind, lastAcceptedBusinessOwnerRevision, localText.pending(),
+            projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind, projectionRevisions.acceptedOwnerRevision, localText.pending(),
             controller as CjguiComposableUiTextPointerRegionProvider)
     }
 
@@ -6168,7 +6127,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func advancePreparedCandidate(candidate: CjguiComposableUiPreparedCandidate,
         budget: CjguiOwnerTurnBudget): Int64 {
         let effects = CjguiNativePreparationEffects(preparedCommandEffects(candidate), instanceToken,
-            lastResourceCompletionVersion, (controller as CjguiComposableUiBusinessOwnerRevisionProvider).isSome(),
+            projectionRevisions.acceptedResourceCompletion, (controller as CjguiComposableUiBusinessOwnerRevisionProvider).isSome(),
             scrollPrivateStageTrace, { index, hasOwnerRevision, resourceChanged =>
                 this.freezePreparedNode(candidate, index, hasOwnerRevision, resourceChanged)
             }, { => this.residentSourceForCandidate(candidate) },
@@ -6186,7 +6145,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func preparedPreserveBasisStillMatches(candidate: CjguiComposableUiPreparedCandidate): Bool {
         return cjguiCandidatePreparedPreserveBasisStillMatches(candidate,
             (controller as CjguiComposableUiBusinessOwnerRevisionProvider).isSome(),
-            lastAcceptedBusinessOwnerRevision, localText.pending(), projectedFocus.nodeId, projectedFocus.resourceId,
+            projectionRevisions.acceptedOwnerRevision, localText.pending(), projectedFocus.nodeId, projectedFocus.resourceId,
             projectedFocus.nodeKind, this.candidateOwnedTextBasis())
     }
 
@@ -6446,7 +6405,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func prepareSynchronousNodeText(node: CjguiComposableUiLayoutNode,
         candidate: CjguiComposableUiPreparedCandidate, hasBusinessOwnerRevisionProvider: Bool): Bool {
         let preserves = cjguiCandidateSynchronousNodeTextPreserves(node, candidate,
-            hasBusinessOwnerRevisionProvider, lastAcceptedBusinessOwnerRevision, localText.pending(),
+            hasBusinessOwnerRevisionProvider, projectionRevisions.acceptedOwnerRevision, localText.pending(),
             projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind, this.candidateOwnedTextBasis())
         if (!preserves) {
             this.noteOwnedCompositionExternalDisruption(node, scenes.input)
@@ -6469,7 +6428,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let candidateDataTransferBindings = candidate.transfers
         let candidateWindowBackgroundToken = candidate.backgroundToken
         let candidateWindowBackgroundColorScheme = candidate.backgroundColorScheme
-        let resourceCompletionChanged = viewport.resourceCompletionVersion != lastResourceCompletionVersion
+        let resourceCompletionChanged = viewport.resourceCompletionVersion != projectionRevisions.acceptedResourceCompletion
         let inputScopes = candidate.packet.inputScopes
         var acceptedCandidate = false
         try {
@@ -6478,7 +6437,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE, selectionTransfer: candidate.selectionTransfer,
                     reason: "scroll_origin_anchor_superseded")
             }
-            nextProjectionVersion = paintScene.version
+            projectionRevisions.recordIssuedVersion(paintScene.version)
             let stageAndSubmitStarted = diagnosticTimerStart()
             if (!candidate.nativeStaged) {
             if (!candidate.sceneBatchConfigured) {
@@ -8019,8 +7978,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // owner base are current. An outstanding full refresh must publish
         // before paint can restage the focused editor under a newer scene.
         let candidateBusinessOwnerRevision = currentBusinessOwnerRevision()
-        if (refreshState.requested || lastControllerSceneVersion != controller.uiSceneVersion() ||
-            lastAcceptedBusinessOwnerRevision != candidateBusinessOwnerRevision) {
+        if (refreshState.requested || projectionRevisions.acceptedUiVersion != controller.uiSceneVersion() ||
+            projectionRevisions.acceptedOwnerRevision != candidateBusinessOwnerRevision) {
             // Owner-only movement otherwise passes refreshIfNeeded's scalar
             // unchanged gate. Establish that existing demand once and keep
             // the replaceable paint intent for its ordinary continuation.
@@ -8048,11 +8007,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
         } else { 0u64 }
         let _ = reconcileInteractionProjection()
-        let candidateVersion = if (nextProjectionVersion <= 0) {
-            1
-        } else {
-            nextProjectionVersion + 1
-        }
+        let candidateVersion = projectionRevisions.candidateVersion()
         let resolutionStarted = MonoTime.now()
         let paintScene = sceneWithResolvedInteractionPaint(scenes.input, version: candidateVersion)
         diagnostics.recordInteractionPaintResolutionNanoseconds(elapsedNanoseconds(resolutionStarted))
@@ -8085,7 +8040,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let cpu = if (cpuValid) { "${paintEndCpu - paintBeginCpu}" } else { "unknown" }
             this.traceInputLink("interaction_cost", "turn=${ownerTraceTurnIdentity()} " +
                 "base_scene=${scenes.input.version} candidate_scene=${candidateVersion} " +
-                "declared_base=${lastControllerSceneVersion} request_current=${refreshState.epoch} " +
+                "declared_base=${projectionRevisions.acceptedUiVersion} request_current=${refreshState.epoch} " +
                 "begin_ns=${paintBeginNs} end_ns=${paintEndNs} tid=${paintEndThread} " +
                 "thread_cpu_ns=${cpu} cpu_valid=${cpuValid} " +
                 "resolve_ns=${diagnostics.paintResolutionNanoseconds()} " +
@@ -8128,7 +8083,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let nativeInputScope = nextInputScopes.codeFor(node.inputScopeId)
             let previousNativeInputScope = previousInputScopes.codeFor(previousNodes[index].inputScopeId)
             let preservesOwnerStableText = node.nodeId == projectedFocus.nodeId && cjguiPreservesOwnerStableText(
-                scenes.input.nodeForId(node.nodeId), node, lastAcceptedBusinessOwnerRevision,
+                scenes.input.nodeForId(node.nodeId), node, projectionRevisions.acceptedOwnerRevision,
                 candidateBusinessOwnerRevision, projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
             // Paint-only native generations must also replace a stale COW hint.
             if (!CjguiComposableUiProjectionComparison.sameLayoutNode(previousNodes[index], node) || previousNativeInputScope != nativeInputScope ||
@@ -8253,7 +8208,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             return noteInteractionPaintFailure(lastNativeStatus)
         }
         finalizeWorkloadAttempt("accepted", acceptedScene: paintScene.version, acceptedFrame: Int64(frame.frameIndex))
-        nextProjectionVersion = candidateVersion
+        projectionRevisions.recordIssuedVersion(candidateVersion)
         scenes.publishPaint(paintScene)
         publishAcceptedBindingEpochs(paintScene)
         scenes.acceptInput(paintScene)
@@ -8275,7 +8230,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         submittedFrameIndex = Int64(frame.frameIndex)
         this.traceViewportCommit("accepted", paintScene, scenes.previousInput.version, frame: submittedFrameIndex)
         if (inputLinkTrace.isActive()) {
-            this.traceInputLink("accepted", "declared=unknown declared_base=${lastControllerSceneVersion} " +
+            this.traceInputLink("accepted", "declared=unknown declared_base=${projectionRevisions.acceptedUiVersion} " +
                 "request_consumed=unknown request_current=${refreshState.epoch} " +
                 "base_scene=${scenes.previousInput.version} scene=${paintScene.version} " +
                 "frame=${frame.frameIndex} kind=interaction")
@@ -8570,7 +8525,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         focusedScope: String, currentOwnerAvailability!: Bool = false): Bool {
         if (!commandTargetIsDeclared(node, declaration) ||
             (declaration.focusScopeId.size > 0 && declaration.focusScopeId != focusedScope)) { return false }
-        if (currentOwnerAvailability && controller.uiSceneVersion() != lastControllerSceneVersion &&
+        if (currentOwnerAvailability && controller.uiSceneVersion() != projectionRevisions.acceptedUiVersion &&
             node.acceptsInput() && !node.isReadOnly) {
             if (let Some(provider) <- (controller as CjguiComposableUiCurrentCommandAvailabilityProvider)) {
                 if (let Some(available) <- provider.currentCommandAvailability(declaration.id, node)) {
@@ -9103,8 +9058,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!proxyRecovery.beginTrace()) { return }
         let candidate = match (preparation.nativeCandidate()) { case Some(value) => value.preparationId; case None => 0u64 }
         println("CJGUI_REFUSED_PROXY_RECOVERY phase=${phase} attempt=${proxyRecovery.attemptCount()} " +
-            "scene=${scenes.input.version} ui=${lastControllerSceneVersion}:${controller.uiSceneVersion()} " +
-            "owner=${lastAcceptedBusinessOwnerRevision}:${currentBusinessOwnerRevision()} " +
+            "scene=${scenes.input.version} ui=${projectionRevisions.acceptedUiVersion}:${controller.uiSceneVersion()} " +
+            "owner=${projectionRevisions.acceptedOwnerRevision}:${currentBusinessOwnerRevision()} " +
             "node=${proxyRecovery.targetIdentity()[0]}:${proxyRecovery.targetIdentity()[1]}:${proxyRecovery.targetIdentity()[2]} " +
             "binding=${proxyRecovery.bindingEpoch()}:${textBinding.nativeEpoch} request=${refreshState.epoch} " +
             "candidate=${candidate} static=${layoutPreparation.staticLayout().isSome()} pending_present=${presentSettlement.hasPending()} " +
@@ -9147,8 +9102,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let attempt = proxyRecovery.beginAttempt(isWindowOpen, textBinding.nativeEpoch, textBinding.session,
             (textBinding.surface.nodeId, textBinding.surface.resourceId, textBinding.surface.nodeKind),
             (textBinding.presentation.nodeId, textBinding.presentation.resourceId), presentSettlement.hasPending(),
-            { => lastControllerSceneVersion == controller.uiSceneVersion() &&
-                lastAcceptedBusinessOwnerRevision == currentBusinessOwnerRevision() },
+            { => projectionRevisions.acceptedUiVersion == controller.uiSceneVersion() &&
+                projectionRevisions.acceptedOwnerRevision == currentBusinessOwnerRevision() },
             { phase => traceRefusedProxyRecovery(phase) }, { => noteOwnedTextSessionRestoreFailure() })
         let (visualTarget, ownedTarget, ownedSingleLine) = match (attempt) {
             case CjguiWindowProxyRecoveryAttempt.Restore(visual, owned, singleLine) => (visual, owned, singleLine)
@@ -11060,12 +11015,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // Only the candidate's immutable request is promoted. A newer live
         // choice makes this observation pending/refused for that new caller.
         let basis = CjguiAcceptedSelectionGeometry(request, scenes.input.version,
-            lastViewportResizeVersion, geometryTransformVersion, currentAcceptedBindingEpoch(node))
+            projectionRevisions.acceptedResizeVersion, geometryTransformVersion, currentAcceptedBindingEpoch(node))
         // A completed identical choice stays complete through paint/wheel turns.
         // Navigation transports the new directed active end through this actual
         // acceptance seam; queries never initiate scrolling or refresh.
         let alreadyRevealed = match (previous) {
-            case Some(value) => value.isRevealedIn(scenes.input.version, lastViewportResizeVersion, request)
+            case Some(value) => value.isRevealedIn(scenes.input.version, projectionRevisions.acceptedResizeVersion, request)
             case None => false
         }
         var revealLease = match (previous) { case Some(value) => value.nativeLayoutLease; case None => 0u64 }
@@ -11087,13 +11042,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             revealLease = lease
         }
         selectionGeometry.publishAccepted(CjguiAcceptedSelectionGeometry(request,
-            scenes.input.version, lastViewportResizeVersion, geometryTransformVersion,
+            scenes.input.version, projectionRevisions.acceptedResizeVersion, geometryTransformVersion,
             currentAcceptedBindingEpoch(node), nativeLayoutLease: revealLease))
     }
 
     private func selectionObservationForInteraction(): ?CjguiSelectionGeometryRequest {
         let old = match (selectionGeometry.accepted()) { case Some(value) => value; case None => return None }
-        return cjguiSelectionObservationForInteraction(old, scenes.input, lastViewportResizeVersion,
+        return cjguiSelectionObservationForInteraction(old, scenes.input, projectionRevisions.acceptedResizeVersion,
             geometryTransformVersion, textBinding.nativeEpoch, acceptedSemanticBindings)
     }
 
@@ -11122,7 +11077,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             return CjguiSelectionGeometryObservation("pending_selection_publication", expected)
         }
         let node = scenes.input.nodeForId(expected.nodeId)
-        if (accepted.scene != scenes.input.version || accepted.resize != lastViewportResizeVersion ||
+        if (accepted.scene != scenes.input.version || accepted.resize != projectionRevisions.acceptedResizeVersion ||
             accepted.transform != geometryTransformVersion ||
             accepted.nativeBinding != currentAcceptedBindingEpoch(node) || node.nodeId != expected.nodeId ||
             node.resourceId != expected.resourceId || node.nodeKind != expected.nodeKind ||
@@ -12308,7 +12263,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (selectionRestore.waitsForViewport(request.id) && selectionRestore.transferId() == 0u64) {
             let viewport = internalRendererComposableViewport(sessionToken)
-            if (viewport.status != CJGUI_INTERNAL_RENDERER_OK || viewport.resizeVersion != lastViewportResizeVersion) {
+            if (viewport.status != CJGUI_INTERNAL_RENDERER_OK || viewport.resizeVersion != projectionRevisions.acceptedResizeVersion) {
                 this.traceSelectionRestoreGate("accepted_viewport"); return
             }
             selectionRestore.clearViewportRetry()
@@ -12737,15 +12692,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (readbackCompleted != 0u8) {
             displayEffects.recordReadback(frameIndex)
         }
-        lastControllerSceneVersion = declaredVersion
-        lastAcceptedBusinessOwnerRevision = candidateBusinessOwnerRevision
+        projectionRevisions.recordAcceptedOwner(declaredVersion, candidateBusinessOwnerRevision)
         inputLinkTrace.acceptedIfTarget(sessionToken, consumedRequestEpoch, paintScene.version, frameIndex)
         if (inputLinkTrace.isActive()) {
             this.traceInputLink("accepted", "declared=${declaredVersion} request_consumed=${consumedRequestEpoch} request_current=${refreshState.epoch} " +
                 "scene=${paintScene.version} frame=${frameIndex}")
         }
-        lastViewportResizeVersion = viewportResizeVersion
-        lastResourceCompletionVersion = viewportResourceCompletionVersion
+        projectionRevisions.recordAcceptedViewport(viewportResizeVersion, viewportResourceCompletionVersion)
         refreshState.settleAccepted(consumedRequestEpoch)
         identityRegistry.commitCandidate()
         } finally {
@@ -12846,7 +12799,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         readbackCompleted!: UInt8, consumedRequestEpoch!: Int64,
         selectionObservation!: ?CjguiSelectionGeometryRequest = None): Bool {
         finalizeWorkloadAttempt("accepted", acceptedScene: paintScene.version, acceptedFrame: frameIndex)
-        nextProjectionVersion = paintScene.version
+        projectionRevisions.recordIssuedVersion(paintScene.version)
         scenes.publishPaint(paintScene)
         publishAcceptedBindingEpochs(paintScene)
         scenes.acceptInput(paintScene)
@@ -12867,7 +12820,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         submittedFrameIndex = frameIndex
         this.traceViewportCommit("accepted", paintScene, scenes.previousInput.version, frame: frameIndex)
         if (inputLinkTrace.isActive()) {
-            this.traceInputLink("accepted", "declared=unknown declared_base=${lastControllerSceneVersion} " +
+            this.traceInputLink("accepted", "declared=unknown declared_base=${projectionRevisions.acceptedUiVersion} " +
                 "request_consumed=${consumedRequestEpoch} request_current=${refreshState.epoch} " +
                 "base_scene=${scenes.previousInput.version} scene=${paintScene.version} " +
                 "frame=${frameIndex} kind=interaction")

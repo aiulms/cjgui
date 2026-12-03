@@ -18,13 +18,16 @@ class CjguiWindowModalFocusFixture {
     private let selectionRestore: CjguiWindowSelectionRestoreState
     private let textBinding: CjguiWindowTextBinding
     private let focusRequests: CjguiWindowFocusRequests
+    private let preparation: CjguiWindowPreparationState
+    private let candidateCancellation: CjguiWindowCandidateCancellation
 
     init(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
         projectedFocus: CjguiWindowFocusState, focusPublication: CjguiWindowFocusPublication,
         identityRegistry: CjguiComposableUiIdentityRegistry, layerFocus: CjguiWindowLayerFocus,
         modalReturns: CjguiWindowModalReturn, modalFocus: CjguiWindowModalFocus,
         selectionRestoration: CjguiWindowSelectionRestoreLifecycle, selectionRestore: CjguiWindowSelectionRestoreState,
-        textBinding: CjguiWindowTextBinding, focusRequests: CjguiWindowFocusRequests) {
+        textBinding: CjguiWindowTextBinding, focusRequests: CjguiWindowFocusRequests,
+        preparation: CjguiWindowPreparationState, candidateCancellation: CjguiWindowCandidateCancellation) {
         this.nativeLifetime = nativeLifetime
         this.scenes = scenes
         this.projectedFocus = projectedFocus
@@ -37,6 +40,8 @@ class CjguiWindowModalFocusFixture {
         this.selectionRestore = selectionRestore
         this.textBinding = textBinding
         this.focusRequests = focusRequests
+        this.preparation = preparation
+        this.candidateCancellation = candidateCancellation
     }
 
     private func manualReturnState(nodeId: Int64): String {
@@ -297,11 +302,13 @@ class CjguiWindowModalFocusFixture {
         return facts
     }
 
+    // Read-only assertion of the real candidate/receipt retirement path.
+    func testHasModalReturnCarrier(): Bool { return modalReturns.carrier().isSome() }
+
     // Package-only, no native window: retire real unsubmitted candidate objects
     // through the production cancellation path, then change the binding. The
     // native modal fixture separately proves the AppKit installation receipt.
-    func testModalReturnCarrierRebuild(preparation: CjguiWindowPreparationState,
-        candidateCancellation: CjguiWindowCandidateCancellation, rebind!: Bool = true, checkUnsettled!: Bool = false): ArrayList<String> {
+    func testModalReturnCarrierRebuild(rebind!: Bool = true, checkUnsettled!: Bool = false): ArrayList<String> {
         let facts = ArrayList<String>()
         let root = cjguiComposableVertical(1, "return-test", CjguiComposableUiStyle())
         let field = cjguiComposableTextInput(401, "return-field", "name", "邮件", 1,

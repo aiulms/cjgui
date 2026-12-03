@@ -934,7 +934,7 @@ func composableTabRejectedPendingOwnerCandidateKeepsAcceptedPressLive(): Unit {
         let (ownerAfterDown, epochAfterDown, leaseAfterDown) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
 
         let newOwner = CjguiComposableUiTabsState("basic")
-        let held = window.testHoldNextComposablePresent()
+        let held = window.projectionProbe().testHoldNextComposablePresent()
         controller.replaceTabs(newOwner)
         let submittedPendingB = !window.refreshIfNeeded()
         let pendingStatus = window.nativeStatus()
@@ -947,7 +947,7 @@ func composableTabRejectedPendingOwnerCandidateKeepsAcceptedPressLive(): Unit {
         // the exact saved B transaction, then reject it through the native seam.
         controller.replaceTabs(oldOwner)
         let armFailure = unsafe { cjgui_internal_renderer_test_set_composable_present_failures(session, 1u32) }
-        let resolveAccepted = window.testResolvePendingComposablePresent()
+        let resolveAccepted = window.projectionProbe().testResolvePendingComposablePresent()
         let settled = !window.refreshIfNeeded()
         let versionAfterReject = window.displayedSceneVersion()
         let projectionAfterReject = window.acceptedSceneDump()
@@ -1021,7 +1021,7 @@ func composableTabAcceptedPendingOwnerTransactionRevokesThenAllowsFreshPress(): 
         let (ownerAfterDown, epochAfterDown, leaseAfterDown) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
 
         let newOwner = CjguiComposableUiTabsState("basic")
-        let held = window.testHoldNextComposablePresent()
+        let held = window.projectionProbe().testHoldNextComposablePresent()
         controller.replaceTabs(newOwner)
         let submittedPendingB = !window.refreshIfNeeded()
         let pendingStatus = window.nativeStatus()
@@ -1034,7 +1034,7 @@ func composableTabAcceptedPendingOwnerTransactionRevokesThenAllowsFreshPress(): 
         // controller's latest tree instead of tx.paintScene, accepted owner B
         // and its epoch cannot be observed here.
         controller.replaceTabs(oldOwner)
-        let resolveAccepted = window.testResolvePendingComposablePresent()
+        let resolveAccepted = window.projectionProbe().testResolvePendingComposablePresent()
         let settled = !window.refreshIfNeeded()
         let versionAfterB = window.displayedSceneVersion()
         let projectionAfterB = window.acceptedSceneDump()

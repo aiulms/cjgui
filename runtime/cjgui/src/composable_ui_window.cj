@@ -971,19 +971,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return finishPositionMotion(nodeId, motionCoordinator.preparePositionClear(nodeId, casToken))
     }
 
-    func testRejectNextPositionPresentation(): Unit {
-        interactionStage.rejectNextPositionPresentation()
-    }
 
-    func testHoldNextComposablePresent(): Bool {
-        return isWindowOpen &&
-            internalRendererTestHoldNextComposablePresent(sessionToken) == CJGUI_INTERNAL_RENDERER_OK
-    }
 
-    func testResolvePendingComposablePresent(): Bool {
-        return presentSettlement.hasPending() &&
-            internalRendererTestResolvePendingComposablePresent(sessionToken) == CJGUI_INTERNAL_RENDERER_OK
-    }
 
     /// 取消一个身份上的动效，恢复该节点为它的 accepted 样式 paint。返回真表示
     /// 确有绑定被取消。
@@ -1566,16 +1555,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return nativeLifetime.markApplicationExit(token)
     }
 
-    // Only the already-committed managed retirement is driven here. No
-    // native window or destroy request is created by this fixture.
-    func testRetireCommittedWindowWithoutNativeWindow(): Bool {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN || !nativeLifetime.canStart()) {
-            return false
-        }
-        nativeLifetime.publishCreated(1u64)
-        nativeLifetime.publishWindowIdentity("fixture-closing-generation")
-        return this.retireCommittedApplicationExit(1u64)
-    }
 
     func finishCommittedApplicationExit(token: UInt64): Bool {
         return sessionRetirement.finishCommittedApplicationExit(token)
@@ -2242,39 +2221,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return dispatch.didApply
     }
 
-
-
-
-
-
-    // Drive the production selection owner against a fixture scene while the
-    // native session is absent. This keeps the controller callback and its
-    // normal close decision in the same route used by the event pump.
-    // Package-local test entry for the real semantic publisher; never opens a session.
-    // Package-local projection probe; no native session may exist.
-    func testProjectionLayoutBasisClosedWithoutWindow(root: CjguiComposableUiNode,
-        participant: CjguiComposableUiSceneRefreshParticipant): ?(String, UInt32, Int64, ?(Int64, Int64)) {
-        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return None }
-        return projectionDeclaration.prepareLayoutBasis(root, Some(participant), layoutPreparation, interactionPaint,
-            projectionFailure, platformAppearance, projectionRevisions)
-    }
-
-    func testSemanticPublicationClosedWithoutWindow(root: CjguiComposableUiNode, scene: CjguiComposableUiScene,
-        participant: CjguiComposableUiSceneRefreshParticipant, commands: ArrayList<CjguiComposableUiCommand>): Bool {
-        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
-        if (!identityRegistry.beginCandidate()) { return false }
-        if (identityRegistry.resolveCandidate(root).size > 0 || !identityRegistry.prepareCandidate()) { return false }
-        semanticPublication.publish(root, scene, scene.version, Some(participant), commands, None,
-            ArrayList<CjguiComposableUiDataTransferBinding>())
-        return true
-    }
-
-    func testRejectEffectWithoutWindow(rejection: CjguiComposableUiEffectRejection,
-        participant: CjguiComposableUiSceneRefreshParticipant): Bool {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
-        return projectionFailure.noteEffectCandidateFailure(rejection, Some(participant))
-    }
-
     func testRouteUnclaimedKeyWithoutWindow(scene: CjguiComposableUiScene,
         event: InternalRendererPumpResult, text: String): (Bool, Bool) {
         if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN ||
@@ -2286,35 +2232,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return keyInput.dispatchUnclaimedNavigation(event, prefix, inputFeedback, pointerInput, scrollState, controller)
     }
 
-    func testRouteSelectionInputWithoutWindow(scene: CjguiComposableUiScene,
-        event: InternalRendererPumpResult): CjguiSelectionInputOutcome {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
-            return CjguiSelectionInputOutcome(false, true, false)
-        }
-        scenes.setFixtureInput(scene)
-        let result = selectionInput.route(event)
-        if (!result.shouldClose) {
-            this.finishWindowsSelectionGestureDecision(event, result.acceptedOriginalSourceChoice)
-        }
-        return result
-    }
-
-    func testConsumedControlSignalWithoutWindow(event: InternalRendererPumpResult): ?CjguiWindowNativeEventEffect {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return None }
-        if (event.eventKind != 11u32 && event.eventKind != 24u32 && event.eventKind != 32u32 &&
-            event.eventKind != 42u32) { return None }
-        return Some(nativeEvents.dispatch(event, 0u64, false, false))
-    }
-
-
-
-
     func testSessionToken(): UInt64 {
         return sessionToken
     }
-
-
-
 
     func commandProbe(): CjguiWindowCommandProbe {
         return CjguiWindowCommandProbe(nativeLifetime, scenes, controller, commandState,
@@ -2333,7 +2253,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     func interactionProbe(): CjguiWindowInteractionProbe {
         return CjguiWindowInteractionProbe(scenes, nativeLifetime, inputFeedback, interactionPaint,
-            animationDriver, hoverState, pressState, acceptedSemanticBindings)
+            animationDriver, hoverState, pressState, acceptedSemanticBindings, interactionStage, controller)
     }
 
     func projectionProbe(): CjguiWindowProjectionProbe {
@@ -2346,6 +2266,21 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             acceptedSemanticBindings, scrollState, scenes, nativeLifetime)
     }
 
+    func closedProjectionProbe(): CjguiWindowClosedProjectionProbe {
+        return CjguiWindowClosedProjectionProbe(nativeLifetime, projectionDeclaration, layoutPreparation,
+            interactionPaint, projectionFailure, platformAppearance, projectionRevisions, identityRegistry,
+            semanticPublication)
+    }
+
+    func nativeControlProbe(): CjguiWindowNativeControlProbe {
+        return CjguiWindowNativeControlProbe(nativeLifetime, sessionRetirement, nativeEvents)
+    }
+
+    func selectionInputProbe(): CjguiWindowSelectionInputProbe {
+        return CjguiWindowSelectionInputProbe(nativeLifetime, scenes, selectionInput, selectionGeometry, textBinding,
+            instanceToken)
+    }
+
     func focusProbe(): CjguiWindowFocusProbe {
         return CjguiWindowFocusProbe(projectedFocus, pageFocus, focusPublication, scenes,
             focusRequests, initialTextFocus, selectionRestore)
@@ -2353,20 +2288,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     func modalFocusFixtureForTest(): CjguiWindowModalFocusFixture {
         return CjguiWindowModalFocusFixture(nativeLifetime, scenes, projectedFocus, focusPublication, identityRegistry,
-            layerFocus, modalReturns, modalFocus, selectionRestoration, selectionRestore, textBinding, focusRequests)
+            layerFocus, modalReturns, modalFocus, selectionRestoration, selectionRestore, textBinding, focusRequests,
+            preparation, candidateCancellation)
     }
 
-
-
-
-
-
-
-    func testModalReturnCarrierRebuild(rebind!: Bool = true, checkUnsettled!: Bool = false): ArrayList<String> {
-        return modalFocusFixtureForTest().testModalReturnCarrierRebuild(preparation, candidateCancellation, rebind: rebind, checkUnsettled: checkUnsettled)
-    }
-    // Read-only assertion of the real candidate/receipt retirement path.
-    func testHasModalReturnCarrier(): Bool { return modalReturns.carrier().isSome() }
     /// Package-only probe：触发一次与事件循环尾部相同的交互绘制投影（含颜色过渡
     /// 目标同步），使被注入的交互状态真正进入投影。
     func testFinishInteractionAfterNewRefreshWithoutWindow(scene: CjguiComposableUiScene,
@@ -2378,13 +2303,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             readbackCompleted: 0u8, consumedRequestEpoch: consumedEpoch)
     }
 
-    func testStageUnchangedInteractionWithoutWindow(): Bool {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
-        match (interactionStage.resolveAndStage(currentBusinessOwnerRevision())) {
-            case CjguiWindowInteractionStageResult.Unchanged => return true
-            case _ => return false
-        }
-    }
 
     func testRefreshInteractionPaint(): Bool {
         return refreshInteractionPaintIfNeeded()

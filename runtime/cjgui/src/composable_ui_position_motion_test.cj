@@ -131,7 +131,7 @@ private func positionPresentFailureProgress(): Unit {
         let key = "semantic:position-parent"
         let original = window.acceptedNodeVisualBounds("position-child") ??
             CjguiComposableUiVisualRect(0.0, 0.0, 0.0, 0.0)
-        window.testRejectNextPositionPresentation()
+        window.interactionProbe().testRejectNextPositionPresentation()
         let zero = CjguiComposableUiAnimationSpec.tween(durationMs: 0)
         @Assert(window.animateNodeTranslation(key, 25.0, 17.0, spec: zero, atTime: MonoTime.now()), true)
         let refusalDeadline = MonoTime.now() + 3 * Duration.second
@@ -197,7 +197,7 @@ func fPositionPublicTargetRequiresAcceptedIdentityAndTracksFailedPresentation():
     @Assert(invalid.admitted, false)
     @Assert((window.positionMotionRead(nodeId) ?? initial).casToken, initial.casToken)
     let _ = window.setReduceMotionEnabled(true)
-    window.testRejectNextPositionPresentation()
+    window.interactionProbe().testRejectNextPositionPresentation()
     let requested = window.positionMotionSet(nodeId, initial.casToken, 25.0, 17.0,
         CjguiGeneratedMotionRegistry.POSITION_TRANSITION)
     @Assert(requested.admitted, true)
@@ -240,7 +240,7 @@ func fPositionPublicReadKeepsFailedIntermediateFramePendingAfterRequestAccepted(
             0.0, 0.0, 0.0, 0.0, 0, 0, false, false, "")
     @Assert(first.requestRevision, first.acceptedRequestRevision)
     @Assert(first.presentedX > 5.0, true)
-    window.testRejectNextPositionPresentation()
+    window.interactionProbe().testRejectNextPositionPresentation()
     let _ = window.advanceAnimations(atTime: start + Duration.millisecond * 200)
     let rejected = window.positionMotionRead(nodeId) ?? first
     @Assert(rejected.presentedX, first.presentedX)
@@ -251,7 +251,7 @@ func fPositionPublicReadKeepsFailedIntermediateFramePendingAfterRequestAccepted(
     let recovered = window.positionMotionRead(nodeId) ?? first
     @Assert(recovered.presentedX > first.presentedX, true)
     @Assert(recovered.lastFailure, "none")
-    window.testRejectNextPositionPresentation()
+    window.interactionProbe().testRejectNextPositionPresentation()
     let _ = window.advanceAnimations(atTime: start + Duration.millisecond * 1000)
     let terminalRejected = window.positionMotionRead(nodeId) ?? first
     @Assert(terminalRejected.presentedX, recovered.presentedX)

@@ -450,7 +450,7 @@ func ordinaryModalReturnMissingBookmarkCannotHideChangedOwner(): Unit {
 @Test
 func modalReturnKeepsOneRequestAcrossUnsubmittedInputRebuildsAndRefusesRebind(): Unit {
     let window = CjguiComposableUiWindow(ModalReturnCarrierTestController())
-    let facts = window.testModalReturnCarrierRebuild()
+    let facts = window.modalFocusFixtureForTest().testModalReturnCarrierRebuild()
     @Assert(facts.size, 8)
     @Assert(facts[0], "true")
     @Assert(facts[1], "0:2")
@@ -465,7 +465,7 @@ func modalReturnKeepsOneRequestAcrossUnsubmittedInputRebuildsAndRefusesRebind():
 @Test
 func modalReturnOldCarrierReceiptCannotCompleteReplacementOrOverwriteInstalled(): Unit {
     let window = CjguiComposableUiWindow(ModalReturnCarrierTestController())
-    let facts = window.testModalReturnCarrierRebuild(rebind: false)
+    let facts = window.modalFocusFixtureForTest().testModalReturnCarrierRebuild(rebind: false)
     @Assert(facts.size, 12)
     @Assert(facts[2], "pending")
     @Assert(facts[3], "true")
@@ -481,32 +481,32 @@ func modalReturnOldCarrierReceiptCannotCompleteReplacementOrOverwriteInstalled()
 @Test
 func modalCloseRetiresInstalledSelectionReturnCarrier(): Unit {
     let window = CjguiComposableUiWindow(ModalReturnCarrierTestController())
-    let facts = window.testModalReturnCarrierRebuild(rebind: false)
+    let facts = window.modalFocusFixtureForTest().testModalReturnCarrierRebuild(rebind: false)
     @Assert(facts[8], "true")
     @Assert(facts[10], "installed")
-    @Assert(window.testHasModalReturnCarrier(), false)
+    @Assert(window.modalFocusFixtureForTest().testHasModalReturnCarrier(), false)
 }
 
 @Test
 func modalCloseRetiresTerminalRebindRefusalCarrier(): Unit {
     let window = CjguiComposableUiWindow(ModalReturnCarrierTestController())
-    let facts = window.testModalReturnCarrierRebuild()
+    let facts = window.modalFocusFixtureForTest().testModalReturnCarrierRebuild()
     @Assert(facts[6], "binding_changed")
     @Assert(facts[7], "binding_changed")
-    @Assert(window.testHasModalReturnCarrier(), false)
+    @Assert(window.modalFocusFixtureForTest().testHasModalReturnCarrier(), false)
 }
 
 @Test
 func modalCloseRetirementKeepsUnsettledReplacementAndRejectsOldReceipt(): Unit {
     let window = CjguiComposableUiWindow(ModalReturnCarrierTestController())
-    let facts = window.testModalReturnCarrierRebuild(rebind: false, checkUnsettled: true)
+    let facts = window.modalFocusFixtureForTest().testModalReturnCarrierRebuild(rebind: false, checkUnsettled: true)
     @Assert(facts[6], "true") // no terminal selection/ACK yet
     @Assert(facts[7], "true") // a result alone is not a terminal ACK
     @Assert(facts[8], "false") // the old candidate's receipt cannot consume the replacement
     @Assert(facts[9], "pending")
     @Assert(facts[10], "true") // the replacement's own receipt still installs
     @Assert(facts[12], "installed")
-    @Assert(window.testHasModalReturnCarrier(), false)
+    @Assert(window.modalFocusFixtureForTest().testHasModalReturnCarrier(), false)
 }
 
 @Test

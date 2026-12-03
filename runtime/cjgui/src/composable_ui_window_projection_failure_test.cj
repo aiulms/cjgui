@@ -34,7 +34,7 @@ private class ReentrantEffectRollback <: CjguiComposableUiController & CjguiComp
         if (reason == "shadow_value_invalid") {
             outerPath = host.lastRefusedEffectPath()
             beforeInner = host.windowProgress().lastNativeFailure
-            let _ = host.testRejectEffectWithoutWindow(CjguiComposableUiEffectRejection("gradient_value_invalid", "/gradient"), this)
+            let _ = host.closedProjectionProbe().testRejectEffectWithoutWindow(CjguiComposableUiEffectRejection("gradient_value_invalid", "/gradient"), this)
             afterInner = host.lastRefusedEffectPath()
         } else {
             innerPath = host.lastRefusedEffectPath()
@@ -49,7 +49,7 @@ func effectRejectionPublishesThePathBeforeRollbackAndKeepsTheReentrantPathWithou
     participant.window = Some(window)
     try {
         let shadow = CjguiComposableUiStyle(shadow: Some(CjguiComposableUiShadowStyle(offsetX: 99999)))
-        @Assert(window.testRejectEffectWithoutWindow(shadow.effectRejection.getOrThrow(), participant), false)
+        @Assert(window.closedProjectionProbe().testRejectEffectWithoutWindow(shadow.effectRejection.getOrThrow(), participant), false)
         @Assert(participant.calls, 2)
         @Assert(participant.outerPath, "/shadow")
         @Assert(participant.beforeInner, "none")
@@ -60,7 +60,7 @@ func effectRejectionPublishesThePathBeforeRollbackAndKeepsTheReentrantPathWithou
         participant.failNext = true
         var threw = false
         try {
-            let _ = window.testRejectEffectWithoutWindow(shadow.effectRejection.getOrThrow(), participant)
+            let _ = window.closedProjectionProbe().testRejectEffectWithoutWindow(shadow.effectRejection.getOrThrow(), participant)
         } catch (error: Exception) { threw = true }
         @Assert(threw, true)
         @Assert(participant.calls, 3)

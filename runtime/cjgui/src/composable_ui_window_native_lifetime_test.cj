@@ -174,7 +174,7 @@ func managedWindowRetirementNotifiesBeforeUnbindingWithoutNativeWindow(): Unit {
     let session = host.bindRangeTextSession(901, "retiring-source", source, source, 902,
         CJGUI_COMPOSABLE_UI_TEXT_INPUT)
 
-    @Assert(host.testRetireCommittedWindowWithoutNativeWindow(), true)
+    @Assert(host.nativeControlProbe().testRetireCommittedWindowWithoutNativeWindow(), true)
     @Assert(probe.calls, "closedispose")
     @Assert(probe.sawClosedIdentity, true)
     @Assert(probe.sawLiveBindingInClose, true)
@@ -201,7 +201,7 @@ func managedWindowRetirementNotifiesBeforeUnbindingWithoutNativeWindow(): Unit {
     @Assert(probe.fileCompletionObserved, false)
     @Assert(source.writeCalls, 0)
     @Assert(host.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
-    @Assert(host.testRetireCommittedWindowWithoutNativeWindow(), false)
+    @Assert(host.nativeControlProbe().testRetireCommittedWindowWithoutNativeWindow(), false)
     @Assert(host.finishCommittedApplicationExit(1u64), false)
     @Assert(probe.calls, "closedispose")
 }

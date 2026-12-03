@@ -208,7 +208,7 @@ private class SourceHandoffController <: CjguiComposableUiController &
         if (holdFirstPresentForLifecycle) {
             if (let Some(host) <- window) {
                 holdFirstPresentForLifecycle = false
-                lifecyclePresentHeld = host.testHoldNextComposablePresent()
+                lifecyclePresentHeld = host.projectionProbe().testHoldNextComposablePresent()
             }
         }
         let root = cjguiComposableVertical(8001, "source-handoff-root",
@@ -1116,7 +1116,7 @@ func sourceHandoffCloseHeldTicketKeepsOriginalRestoreAndRefusesNewRequests(): Un
         let request = window.requestTextSelectionRestore(8002, 8802,
             CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT, owner.text(), 2, 2)
         @Assert(request > 0, true)
-        @Assert(window.testHoldNextComposablePresent(), true)
+        @Assert(window.projectionProbe().testHoldNextComposablePresent(), true)
         controller.revision += 1
         @Assert(window.refreshIfNeeded(), false)
         @Assert(window.nativeStatus(), CJGUI_INTERNAL_RENDERER_PRESENT_PENDING)
@@ -1132,7 +1132,7 @@ func sourceHandoffCloseHeldTicketKeepsOriginalRestoreAndRefusesNewRequests(): Un
         @Assert(owner.ver, 1)
         @Assert(owner.text(), "ABCDE🙂\n")
     } finally {
-        let _ = window.testResolvePendingComposablePresent()
+        let _ = window.projectionProbe().testResolvePendingComposablePresent()
         window.close()
     }
 }
@@ -1207,7 +1207,7 @@ func sourceHandoffCloseHeldTicketDoesNotAdvanceOriginalInstallationAttempt(): Un
         session.setSelection16(2, 2)
         let request = window.requestTextSelectionRestore(8002, 8802,
             CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT, owner.text(), 2, 2)
-        @Assert(window.testHoldNextComposablePresent(), true)
+        @Assert(window.projectionProbe().testHoldNextComposablePresent(), true)
         controller.revision += 1
         @Assert(window.refreshIfNeeded(), false)
         window.close()
@@ -1217,7 +1217,7 @@ func sourceHandoffCloseHeldTicketDoesNotAdvanceOriginalInstallationAttempt(): Un
         @Assert(window.selectionRestoreState(request), "pending")
         @Assert(window.isOpen(), true)
     } finally {
-        let _ = window.testResolvePendingComposablePresent()
+        let _ = window.projectionProbe().testResolvePendingComposablePresent()
         window.close()
     }
 }
@@ -1234,12 +1234,12 @@ func sourceHandoffCloseResolvedTicketKeepsPaintAndAnimationBehindCloseGate(): Un
             spec: CjguiComposableUiAnimationSpec.tween(durationMs: 1000), atTime: MonoTime.now()), true)
         let alpha = window.animatedNodeOpacity("semantic:source-body").getOrThrow()
         let accepted = window.windowProjection().acceptedSceneVersion
-        @Assert(window.testHoldNextComposablePresent(), true)
+        @Assert(window.projectionProbe().testHoldNextComposablePresent(), true)
         controller.revision += 1
         @Assert(window.refreshIfNeeded(), false)
         window.close()
         @Assert(window.isOpen(), true)
-        @Assert(window.testResolvePendingComposablePresent(), true)
+        @Assert(window.projectionProbe().testResolvePendingComposablePresent(), true)
         @Assert(window.testRefreshInteractionPaint(), false)
         @Assert(window.windowProjection().acceptedSceneVersion, accepted)
         @Assert(window.needsAnimationTick(), false)
@@ -1248,7 +1248,7 @@ func sourceHandoffCloseResolvedTicketKeepsPaintAndAnimationBehindCloseGate(): Un
         window.close()
         @Assert(window.isOpen(), false)
     } finally {
-        let _ = window.testResolvePendingComposablePresent()
+        let _ = window.projectionProbe().testResolvePendingComposablePresent()
         window.close()
     }
 }
@@ -1627,10 +1627,10 @@ private func sourceHandoffDirectionScenario(mode: Int64): Unit {
             "choice=${choice.anchorByte}:${choice.focusByte} updates=${controller.pointerUpdateAdmissions}")
         @Assert(sourceHandoffNativeGesture(window), if (mode >= 4) { 0u64 } else { gesture })
         @Assert(owner.writeCalls, 0)
-        @Assert(window.testHoldNextComposablePresent(), true)
+        @Assert(window.projectionProbe().testHoldNextComposablePresent(), true)
         @Assert(window.refresh(), false)
         @Assert(controller.sourceViewport.acceptedOffset(), if (mode == 3) { forward } else { before })
-        @Assert(window.testResolvePendingComposablePresent(), true)
+        @Assert(window.projectionProbe().testResolvePendingComposablePresent(), true)
         let _ = window.refreshIfNeeded()
         println("SOURCE_DIRECTION_COUNTER mode=${mode} phase=after_original_candidate accepted=${controller.sourceViewport.acceptedOffset()} " +
             "forward=${forward} before=${before} source=${choice.anchorByte}:${choice.focusByte}")
@@ -2464,7 +2464,7 @@ func liveWindowSessionIdentityExistsBeforeAcceptedFrameAndRetiresOnClose(): Unit
         @Assert(window.nativeStatus(), status)
         @Assert(window.windowProjection().acceptedSceneVersion, 0)
         @Assert(owner.writeCalls, 0)
-        @Assert(window.testResolvePendingComposablePresent(), true)
+        @Assert(window.projectionProbe().testResolvePendingComposablePresent(), true)
         window.close()
         @Assert(window.isOpen(), false)
         @Assert(window.liveWindowSessionIdentity().isNone(), true)
@@ -2473,7 +2473,7 @@ func liveWindowSessionIdentityExistsBeforeAcceptedFrameAndRetiresOnClose(): Unit
         @Assert(second != first, true)
         @Assert(owner.writeCalls, 0)
     } finally {
-        let _ = window.testResolvePendingComposablePresent()
+        let _ = window.projectionProbe().testResolvePendingComposablePresent()
         window.close()
     }
     @Assert(window.liveWindowSessionIdentity().isNone(), true)
@@ -3019,12 +3019,12 @@ private func sourceHandoffDeferredSourceArrow(holdAck: Bool, forward!: Bool = fa
         @Assert(controller.originalArrowSequence > 0u64, true)
         @Assert(window.pendingVisualInputIntent().isSome(), true)
         if (closeBeforeTarget) {
-            @Assert(window.testHoldNextComposablePresent(), true)
+            @Assert(window.projectionProbe().testHoldNextComposablePresent(), true)
             controller.revision += 1
             @Assert(window.refreshIfNeeded(), false)
             window.close()
             @Assert(window.isOpen(), true)
-            let _ = window.testResolvePendingComposablePresent()
+            let _ = window.projectionProbe().testResolvePendingComposablePresent()
             window.close()
             @Assert(window.isOpen(), false)
             @Assert(owner.body.text(), original)
@@ -3238,7 +3238,7 @@ private func sourceHandoffCandidateCarry(mode: String): Unit {
         sourceHandoffPump(window)
         let head = window.pendingVisualInputIntent().getOrThrow()
         @Assert(head.sequence, base.originalArrowSequence)
-        if (mode == "cancel_pending") { @Assert(window.testHoldNextComposablePresent(), true) }
+        if (mode == "cancel_pending") { @Assert(window.projectionProbe().testHoldNextComposablePresent(), true) }
         if (mode == "present_failure") {
             @Assert(unsafe { cjgui_internal_renderer_test_set_composable_present_failures(
                 window.testSessionToken(), 1u32) }, CJGUI_INTERNAL_RENDERER_OK)
@@ -3268,7 +3268,7 @@ private func sourceHandoffCandidateCarry(mode: String): Unit {
             @Assert(window.acknowledgeTextSessionRecoveryDraftOwnership(drafts[0].draftId), true)
             // The original input has been cancelled, so this old proposal must
             // reject. A pending receipt is not permission to install its B.
-            @Assert(window.testResolvePendingComposablePresent(), false)
+            @Assert(window.projectionProbe().testResolvePendingComposablePresent(), false)
             @Assert(base.completion.getOrThrow().transferId, a.transferId)
             let nativeA = sourceHandoffNativeSelection(window)
             @Assert(nativeA[0], CJGUI_INTERNAL_RENDERER_OK)

@@ -12,11 +12,14 @@ struct CjguiWindowInteractionProbe {
     private let hoverState: CjguiWindowHoverState
     private let pressState: CjguiWindowPressState
     private let acceptedSemanticBindings: CjguiWindowSemanticBindings
+    private let interactionStage: CjguiWindowInteractionStage
+    private let controller: CjguiComposableUiController
 
     init(scenes: CjguiWindowScenePublication, nativeLifetime: CjguiWindowNativeLifetime,
         inputFeedback: CjguiWindowInputFeedback, interactionPaint: CjguiWindowInteractionPaint,
         animationDriver: CjguiComposableUiAnimationDriver, hoverState: CjguiWindowHoverState,
-        pressState: CjguiWindowPressState, acceptedSemanticBindings: CjguiWindowSemanticBindings) {
+        pressState: CjguiWindowPressState, acceptedSemanticBindings: CjguiWindowSemanticBindings,
+        interactionStage: CjguiWindowInteractionStage, controller: CjguiComposableUiController) {
         this.scenes = scenes
         this.nativeLifetime = nativeLifetime
         this.inputFeedback = inputFeedback
@@ -25,6 +28,8 @@ struct CjguiWindowInteractionProbe {
         this.hoverState = hoverState
         this.pressState = pressState
         this.acceptedSemanticBindings = acceptedSemanticBindings
+        this.interactionStage = interactionStage
+        this.controller = controller
     }
 
     /// Package-only probe for the tab TITLE keyboard rule: it runs the SAME
@@ -153,9 +158,21 @@ struct CjguiWindowInteractionProbe {
         let (_, valid) = pressState.leaseObservation()
         return (owner, acceptedSemanticBindings.currentEpoch(node), valid)
     }
+
+    func testRejectNextPositionPresentation(): Unit {
+        interactionStage.rejectNextPositionPresentation()
+    }
+
+    func testStageUnchangedInteractionWithoutWindow(): Bool {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
+        match (interactionStage.resolveAndStage(cjguiCurrentBusinessOwnerRevision(controller))) {
+            case CjguiWindowInteractionStageResult.Unchanged => return true
+            case _ => return false
+        }
+    }
 }
 
-/// Observes actual retained preparation, timing and refresh demand without advancing the renderer.
+/// Observes retained projection data and controls the native test-present gate.
 struct CjguiWindowProjectionProbe {
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let layoutPreparation: CjguiWindowLayoutPreparation
@@ -237,6 +254,16 @@ struct CjguiWindowProjectionProbe {
 
     func testStaticLayoutWorkerStartCount(): Int64 {
         return layoutPreparation.workerStartCount()
+    }
+
+    func testHoldNextComposablePresent(): Bool {
+        return nativeLifetime.isOpen &&
+            internalRendererTestHoldNextComposablePresent(nativeLifetime.sessionToken) == CJGUI_INTERNAL_RENDERER_OK
+    }
+
+    func testResolvePendingComposablePresent(): Bool {
+        return presentSettlement.hasPending() &&
+            internalRendererTestResolvePendingComposablePresent(nativeLifetime.sessionToken) == CJGUI_INTERNAL_RENDERER_OK
     }
 }
 
@@ -603,4 +630,142 @@ struct CjguiWindowCompositionProbe {
         let _ = composition.swapPresentationIdentityForTest(savedCompositionId)
         return routed
     }
+}
+
+/// Exercises declaration, rejection and semantic publication before any native window exists.
+struct CjguiWindowClosedProjectionProbe {
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let projectionDeclaration: CjguiWindowProjectionDeclaration
+    private let layoutPreparation: CjguiWindowLayoutPreparation
+    private let interactionPaint: CjguiWindowInteractionPaint
+    private let projectionFailure: CjguiWindowProjectionFailure
+    private let platformAppearance: CjguiWindowPlatformAppearance
+    private let projectionRevisions: CjguiWindowProjectionRevisions
+    private let identityRegistry: CjguiComposableUiIdentityRegistry
+    private let semanticPublication: CjguiWindowSemanticPublication
+
+    init(
+        nativeLifetime: CjguiWindowNativeLifetime,
+        projectionDeclaration: CjguiWindowProjectionDeclaration,
+        layoutPreparation: CjguiWindowLayoutPreparation,
+        interactionPaint: CjguiWindowInteractionPaint,
+        projectionFailure: CjguiWindowProjectionFailure,
+        platformAppearance: CjguiWindowPlatformAppearance,
+        projectionRevisions: CjguiWindowProjectionRevisions,
+        identityRegistry: CjguiComposableUiIdentityRegistry,
+        semanticPublication: CjguiWindowSemanticPublication) {
+        this.nativeLifetime = nativeLifetime
+        this.projectionDeclaration = projectionDeclaration
+        this.layoutPreparation = layoutPreparation
+        this.interactionPaint = interactionPaint
+        this.projectionFailure = projectionFailure
+        this.platformAppearance = platformAppearance
+        this.projectionRevisions = projectionRevisions
+        this.identityRegistry = identityRegistry
+        this.semanticPublication = semanticPublication
+    }
+
+    func testProjectionLayoutBasisClosedWithoutWindow(root: CjguiComposableUiNode,
+        participant: CjguiComposableUiSceneRefreshParticipant): ?(String, UInt32, Int64, ?(Int64, Int64)) {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return None }
+        return projectionDeclaration.prepareLayoutBasis(root, Some(participant), layoutPreparation, interactionPaint,
+            projectionFailure, platformAppearance, projectionRevisions)
+    }
+
+    func testSemanticPublicationClosedWithoutWindow(root: CjguiComposableUiNode, scene: CjguiComposableUiScene,
+        participant: CjguiComposableUiSceneRefreshParticipant, commands: ArrayList<CjguiComposableUiCommand>): Bool {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
+        if (!identityRegistry.beginCandidate()) { return false }
+        if (identityRegistry.resolveCandidate(root).size > 0 || !identityRegistry.prepareCandidate()) { return false }
+        semanticPublication.publish(root, scene, scene.version, Some(participant), commands, None,
+            ArrayList<CjguiComposableUiDataTransferBinding>())
+        return true
+    }
+
+    func testRejectEffectWithoutWindow(rejection: CjguiComposableUiEffectRejection,
+        participant: CjguiComposableUiSceneRefreshParticipant): Bool {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
+        return projectionFailure.noteEffectCandidateFailure(rejection, Some(participant))
+    }
+}
+
+/// Exercises the managed lifecycle and native control-event decisions without opening a window.
+struct CjguiWindowNativeControlProbe {
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let sessionRetirement: CjguiWindowSessionRetirement
+    private let nativeEvents: CjguiWindowNativeEventDispatch
+
+    init(
+        nativeLifetime: CjguiWindowNativeLifetime,
+        sessionRetirement: CjguiWindowSessionRetirement,
+        nativeEvents: CjguiWindowNativeEventDispatch) {
+        this.nativeLifetime = nativeLifetime
+        this.sessionRetirement = sessionRetirement
+        this.nativeEvents = nativeEvents
+    }
+
+    // Call only managed retirement after simulating a committed window identity.
+    func testRetireCommittedWindowWithoutNativeWindow(): Bool {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN || !nativeLifetime.canStart()) {
+            return false
+        }
+        nativeLifetime.publishCreated(1u64)
+        nativeLifetime.publishWindowIdentity("fixture-closing-generation")
+        return nativeLifetime.markApplicationExit(1u64) && sessionRetirement.finishCommittedApplicationExit(1u64)
+    }
+
+    func testConsumedControlSignalWithoutWindow(event: InternalRendererPumpResult): ?CjguiWindowNativeEventEffect {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return None }
+        if (event.eventKind != 11u32 && event.eventKind != 24u32 && event.eventKind != 32u32 &&
+            event.eventKind != 42u32) { return None }
+        return Some(nativeEvents.dispatch(event, 0u64, false, false))
+    }
+}
+
+/// Drives the real selection event against a fixture scene without opening a window.
+struct CjguiWindowSelectionInputProbe {
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let selectionInput: CjguiWindowSelectionInput
+    private let selectionGeometry: CjguiWindowSelectionGeometryState
+    private let textBinding: CjguiWindowTextBinding
+    private let instanceToken: Int64
+
+    init(
+        nativeLifetime: CjguiWindowNativeLifetime,
+        scenes: CjguiWindowScenePublication,
+        selectionInput: CjguiWindowSelectionInput,
+        selectionGeometry: CjguiWindowSelectionGeometryState,
+        textBinding: CjguiWindowTextBinding,
+        instanceToken: Int64) {
+        this.nativeLifetime = nativeLifetime
+        this.scenes = scenes
+        this.selectionInput = selectionInput
+        this.selectionGeometry = selectionGeometry
+        this.textBinding = textBinding
+        this.instanceToken = instanceToken
+    }
+
+    func testRouteSelectionInputWithoutWindow(scene: CjguiComposableUiScene,
+        event: InternalRendererPumpResult): CjguiSelectionInputOutcome {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
+            return CjguiSelectionInputOutcome(false, true, false)
+        }
+        scenes.setFixtureInput(scene)
+        let result = selectionInput.route(event)
+        if (!result.shouldClose) {
+            this.finishWindowsSelectionGestureDecision(event, result.acceptedOriginalSourceChoice)
+        }
+        return result
+    }
+
+    @When[os == "Windows"]
+    private func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,
+        acceptedSourceChoice: Bool): Unit {
+        selectionGeometry.finishWindowsSelectionGestureDecision(textBinding, nativeLifetime, instanceToken,
+            event, acceptedSourceChoice)
+    }
+    @When[os != "Windows"]
+    private func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,
+        acceptedSourceChoice: Bool): Unit {}
 }

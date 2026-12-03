@@ -187,7 +187,7 @@ func fPositionOriginWindowPendingRetargetAndAckUseExactlyOneCompensation(): Unit
         controller.requestRebase = true
         controller.revision += 1
         // Only the TESTING native sidecar can hold an actual present ticket.
-        if (!window.testHoldNextComposablePresent()) { return }
+        if (!window.projectionProbe().testHoldNextComposablePresent()) { return }
         @Assert(window.refresh(), false)
         @Assert(controller.stageResult, "staged")
         @Assert(controller.acceptedBase, 200)
@@ -196,7 +196,7 @@ func fPositionOriginWindowPendingRetargetAndAckUseExactlyOneCompensation(): Unit
         @Assert(window.animateNodeTranslation(controller.key, 0.0, 40.0, spec: spec,
             atTime: start + Duration.millisecond * 400), true)
         @Assert(originWindowState(window, controller.key).presented.y, before.presented.y)
-        @Assert(window.testResolvePendingComposablePresent(), true)
+        @Assert(window.projectionProbe().testResolvePendingComposablePresent(), true)
         let _ = window.refreshIfNeeded()
         let after = originWindowState(window, controller.key)
         @Assert(controller.acceptedBase, 142)

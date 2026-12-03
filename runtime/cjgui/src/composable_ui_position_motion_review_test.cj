@@ -121,7 +121,7 @@ func fPositionPendingReviewOldTicketKeepsNewTerminalWorkAndRebasesRecreatedChann
     @Assert(window.refresh(), true)
     // A normal macOS sidecar is synchronous. The testing sidecar alone holds
     // the real staged native commit until explicit test resolution.
-    if (!window.testHoldNextComposablePresent()) {
+    if (!window.projectionProbe().testHoldNextComposablePresent()) {
         window.close()
         return
     }
@@ -139,7 +139,7 @@ func fPositionPendingReviewOldTicketKeepsNewTerminalWorkAndRebasesRecreatedChann
     @Assert(window.animateNodeTranslation(key, 200.0, 0.0, spec: slow,
         atTime: start + Duration.millisecond * 500), true)
     @Assert(window.windowProgress().acceptedSceneVersion, oldFrame)
-    @Assert(window.testResolvePendingComposablePresent(), true)
+    @Assert(window.projectionProbe().testResolvePendingComposablePresent(), true)
     // This call settles the old ticket. It must publish x=50 before the new
     // channel projects; the recreated channel keeps target 200.
     let _ = window.refreshIfNeeded()
@@ -157,14 +157,14 @@ func fPositionPendingReviewOldTicketKeepsNewTerminalWorkAndRebasesRecreatedChann
     let alphaWindow = CjguiComposableUiWindow(FPositionReviewIdentityController())
     @Assert(alphaWindow.start(), true)
     @Assert(alphaWindow.refresh(), true)
-    @Assert(alphaWindow.testHoldNextComposablePresent(), true)
+    @Assert(alphaWindow.projectionProbe().testHoldNextComposablePresent(), true)
     let zero = CjguiComposableUiAnimationSpec.tween(durationMs: 0)
     @Assert(alphaWindow.animateNodeTranslation(key, 30.0, 0.0, spec: zero,
         atTime: MonoTime.now()), true)
     let alphaOldFrame = alphaWindow.windowProgress().acceptedSceneVersion
     @Assert(alphaWindow.animateNodeOpacity(key, 0.0, spec: zero, atTime: MonoTime.now()), true)
     @Assert(alphaWindow.windowProgress().acceptedSceneVersion, alphaOldFrame)
-    @Assert(alphaWindow.testResolvePendingComposablePresent(), true)
+    @Assert(alphaWindow.projectionProbe().testResolvePendingComposablePresent(), true)
     let _ = alphaWindow.refreshIfNeeded()
     @Assert(alphaWindow.needsAnimationTick(), true)
     let _ = alphaWindow.advanceAnimations(atTime: MonoTime.now())

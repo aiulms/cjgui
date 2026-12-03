@@ -35,7 +35,7 @@ func projectionBackgroundCallbackUpdatesSchemeBeforeLayoutFreezeWithoutWindow():
     let controller = ProjectionBasisReentryController()
     let window = CjguiComposableUiWindow(controller)
     controller.window = Some(window)
-    let basis = window.testProjectionLayoutBasisClosedWithoutWindow(controller.buildUi(), controller).getOrThrow()
+    let basis = window.closedProjectionProbe().testProjectionLayoutBasisClosedWithoutWindow(controller.buildUi(), controller).getOrThrow()
     @Assert(controller.backgroundCalls, 1)
     @Assert(controller.scrollCalls, 1)
     @Assert(controller.offered, true)

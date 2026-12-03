@@ -49,7 +49,7 @@ func semanticPublisherCallbackThrowKeepsLaterCommandsUnpublishedWithoutWindow():
     let commands = ArrayList<CjguiComposableUiCommand>([CjguiComposableUiCommand("probe", 9960,
         CjguiComposableUiShortcut("x"))])
     var caught = false
-    try { let _ = window.testSemanticPublicationClosedWithoutWindow(root, scene, controller, commands) }
+    try { let _ = window.closedProjectionProbe().testSemanticPublicationClosedWithoutWindow(root, scene, controller, commands) }
     catch (_: Exception) { caught = true }
     @Assert(caught, true)
     @Assert(controller.calls, 1)
@@ -68,7 +68,7 @@ func semanticPublisherCallbackThrowKeepsLaterCommandsUnpublishedWithoutWindow():
     let beforeControl = controlWindow.commandPublicationRevision()
     let controlRoot = control.buildUi()
     let controlScene = CjguiComposableUiScene(20, bounds, ArrayList<CjguiComposableUiLayoutNode>())
-    @Assert(controlWindow.testSemanticPublicationClosedWithoutWindow(controlRoot, controlScene, control, commands), true)
+    @Assert(controlWindow.closedProjectionProbe().testSemanticPublicationClosedWithoutWindow(controlRoot, controlScene, control, commands), true)
     @Assert(control.calls, 1)
     @Assert(control.observedCommands, beforeControl)
     @Assert(controlWindow.commandPublicationRevision() > beforeControl, true)

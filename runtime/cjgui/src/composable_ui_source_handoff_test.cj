@@ -9,8 +9,38 @@ import std.time.*
 import std.collection.*
 
 @Test
+func pointerPresentationProjectionRequiresExactUnrestoredTextChoice(): Unit {
+    let origin = CjguiPointerPresentationCommitOrigin(20u64, 12u64, 3u64, 7u64, 5u64,
+        107u64, 1, UInt32(CJGUI_COMPOSABLE_UI_TEXT))
+    let decision = CjguiTextSessionEdit(2, 13, true, 2, 8, 4, "")
+    let selected = CjguiSourceSelectionSnapshot(2, 11, 2, 1,
+        documentId: "presented", sessionEpoch: 9, viewGeneration: 4)
+    let semantic = CjguiTextSelectionTicket(4, 8, 2, 2, 11)
+    let commit = CjguiPointerPresentationCommit(origin, decision, selected, semantic)
+    let projection = { choice: CjguiSourceSelectionSnapshot, ticket: CjguiTextSelectionTicket, kind: Int64 =>
+        CjguiComposableUiCandidateSelectionProjection(None, choice, ticket, "source-map", 108, -1, kind,
+            "ABC", 2, 1, 1)
+    }
+    let current = projection(selected, semantic, CJGUI_COMPOSABLE_UI_TEXT)
+    let wrongDocument = CjguiSourceSelectionSnapshot(2, 11, 2, 1,
+        documentId: "different", sessionEpoch: 9, viewGeneration: 4)
+    let reversed = CjguiSourceSelectionSnapshot(2, 11, 1, 2,
+        documentId: "presented", sessionEpoch: 9, viewGeneration: 4)
+    let oldVersion = CjguiTextSelectionTicket(4, 8, 1, 1, 11)
+    @Assert(commit.matchesProjection(current, 7u64), true)
+    @Assert(commit.matchesProjection(current, 8u64), false)
+    @Assert(commit.matchesProjection(projection(wrongDocument, semantic, CJGUI_COMPOSABLE_UI_TEXT), 7u64), false)
+    @Assert(commit.matchesProjection(projection(reversed, semantic, CJGUI_COMPOSABLE_UI_TEXT), 7u64), false)
+    @Assert(commit.matchesProjection(projection(selected, oldVersion, CJGUI_COMPOSABLE_UI_TEXT), 7u64), false)
+    @Assert(commit.matchesProjection(projection(selected, semantic, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT), 7u64), false)
+    let restore = CjguiAcceptedSelectionTicket(7u64, semantic, 6, 108, -1, CJGUI_COMPOSABLE_UI_TEXT, "ABC")
+    commit.bindRestore(9, restore)
+    @Assert(commit.matchesProjection(current, 7u64), false)
+}
+
+@Test
 func pointerPresentationCommitCompletesOnlyItsAdoptedRestoreOnce(): Unit {
-    let origin = CjguiPointerPresentationCommitOrigin(20u64, 12u64, 3u64, 7u64,
+    let origin = CjguiPointerPresentationCommitOrigin(20u64, 12u64, 3u64, 7u64, 5u64,
         107u64, 1, UInt32(CJGUI_COMPOSABLE_UI_TEXT))
     let decision = CjguiTextSessionEdit(2, 13, true, 3, 8, 4, "")
     let choice = CjguiSourceSelectionSnapshot(3, 11, 2, 1,

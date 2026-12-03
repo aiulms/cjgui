@@ -250,6 +250,10 @@ cjgui_internal_renderer_present_clear(uint64_t session,
     if (!view || view.invalidated || !view.metalLayer || !view.commandQueue) {
         return CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED;
     }
+    // Drawable acquisition consumes the view's prepared proof before submit.
+    // Retain the proof for this invocation's final input ordering check.
+    CjguiPreparedFrameResourceProof *projectionProof = ctx.composableScenePublishInProgress
+        ? view.preparedFrameResourceProof : nil;
 
     double red = color ? color->red : 0.0;
     double green = color ? color->green : 0.0;
@@ -943,8 +947,8 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         uint64_t diagnosticSubmitStarted = diagnosticCommitTiming ? CjguiDiagnosticMonotonicNanoseconds() : 0;
         CjguiFrameCallEnd(ctx, 376, retentionSpan);
         if (ctx.composableScenePublishInProgress) {
-            CjguiPresentInputDisposition disposition=CjguiPresentInputDispositionOnMain(
-                ctx,ctx.selectionTransferCapsule);
+            CjguiPresentInputDisposition disposition=CjguiPresentInputDispositionForProjectionOnMain(
+                ctx,ctx.selectionTransferCapsule,projectionProof);
             if (disposition==CjguiPresentDispatchOriginalA)
                 return CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING;
             if (disposition==CjguiPresentConflictedInput)

@@ -3294,6 +3294,14 @@ CjguiInternalRendererStatus cjgui_internal_renderer_accept_pointer_presentation_
     uint64_t nodeId, int64_t resourceId, uint32_t nodeKind, int64_t seq, int64_t ticket,
     int64_t context, int64_t version, int64_t mirror, int64_t sourceRevision,
     int64_t anchorByte, int64_t focusByte);
+// Allows this prepared projection to publish while its own original keys wait.
+// The projection itself never installs a selection or authorizes input.
+CjguiInternalRendererStatus cjgui_internal_renderer_stage_pointer_presentation_projection(
+    uint64_t session, uint64_t window, uint64_t composition, uint64_t oldBinding,
+    uint64_t nodeId, int64_t resourceId, uint32_t nodeKind, int64_t seq, int64_t ticket,
+    int64_t context, int64_t version, int64_t mirror, int64_t sourceRevision,
+    int64_t anchorByte, int64_t focusByte, uint64_t terminalScene, uint64_t preparation,
+    uint64_t baseScene, uint64_t scene);
 CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_presentation_commit(
     uint64_t session, uint64_t window, uint64_t composition, uint64_t oldBinding,
     uint64_t nodeId, int64_t resourceId, uint32_t nodeKind, int64_t seq, int64_t ticket,

@@ -868,6 +868,7 @@ typedef NS_ENUM(uint8_t,CjguiOriginalKeyDependency) {
 @property(nonatomic) uint64_t beginInstalledTransfer;
 // A marked run produced while interpreting an original key from this END.
 @property(nonatomic) uint64_t markedCompositionId;
+@property(nonatomic) BOOL markedFromDirectInstalledMove;
 @property(nonatomic, strong) CJGuiInternalQueuedInteraction *markedMove;
 @property(nonatomic) uint64_t markedMoveSequence;
 @property(nonatomic, weak) CjguiCaretInputSnapshot *markedSource;
@@ -1900,7 +1901,18 @@ static BOOL CjguiEnqueueComposableInteraction(CJGuiInternalSession *session,
         CjguiCancelSourceProxyPreparation(session);
     }
     id productionInvocation=nil;
-    if(kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_NAVIGATE ||
+    CjguiOriginalCommandKey *original = session.interpretingOriginalCommandKey;
+    CjguiCaretInputSnapshot *originalSource = original.branch.result;
+    // AppKit emits the resulting selection synchronously from the retained
+    // TEXT key, before its composition terminal is enqueued. Both observations
+    // belong ahead of that key's original successors.
+    BOOL pointerTextSelection = kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_SELECTION_CHANGED &&
+        nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT && original.phase == 1 &&
+        (original.dependency == CjguiOriginalKeyPointerMove ||
+         original.dependency == CjguiOriginalKeyPointerPresentation) &&
+        originalSource.nodeKind == nodeKind && originalSource.candidate.nodeId == nodeId &&
+        originalSource.candidate.resourceId == resourceId;
+    if(pointerTextSelection || kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_NAVIGATE ||
         (kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND &&
          (session.interpretingOriginalCommandKey.dependency==CjguiOriginalKeyOwnerEdit ||
           (session.interpretingOriginalCommandKey.dependency==CjguiOriginalKeyPointerEnd &&
@@ -9768,8 +9780,9 @@ CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_selection_d
                 (unsigned long long)t.originalEnd.pointerStreamBindingEpoch,(unsigned long long)t.originalEnd.pointerStreamLastSequence,
                 (unsigned long long)frozen.transferId,coversEnd,(long long)version,(long long)revision);
         }
+        BOOL keepLiveMove=refusedMove && CjguiRefusedMoveHasProvenLiveSuccessor(ctx,t,p.original,p.source);
         CjguiRetirePointerDispatchCharge(ctx,p);
-        if(refusedMove)CjguiCancelRefusedMoveCapture(ctx,t);
+        if(refusedMove && !keepLiveMove)CjguiCancelRefusedMoveCapture(ctx,t);
         CjguiOwnerPumpTicketNoteWork(ctx);
         return CJGUI_INTERNAL_RENDERER_OK;
     });
@@ -9783,8 +9796,11 @@ CjguiInternalRendererStatus cjgui_internal_renderer_refuse_pointer_selection_dis
             terminal.originalEnd==ctx.pumpedPointerInteraction &&
             ctx.pumpedPointerInteraction.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_END) {
             terminal.refusalReason=@"original_pointer_END_not_admitted_by_consumer";
-            for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions)
-                if(q.originalCommandKey.pointerTerminal==terminal)q.originalCommandKey.refusalReason=terminal.refusalReason;
+            for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions) {
+                CjguiOriginalCommandKey *input=q.originalCommandKey;
+                if(input.pointerTerminal==terminal && input.dependency==CjguiOriginalKeyPointerEnd)
+                    input.refusalReason=terminal.refusalReason;
+            }
             CjguiOwnerPumpTicketNoteWork(ctx);return CJGUI_INTERNAL_RENDERER_OK;
         }
         if(!identity || p.identity!=identity)return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
@@ -9802,11 +9818,15 @@ CjguiInternalRendererStatus cjgui_internal_renderer_refuse_pointer_selection_dis
         if(p.original.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_END &&
             !ctx.pointerTerminalCustody.completed && p.original==ctx.pointerTerminalCustody.originalEnd) {
             CjguiPointerTerminalCustody *t=ctx.pointerTerminalCustody;t.refusalReason=@"original_pointer_END_refused";
-            for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions)
-                if(q.originalCommandKey.pointerTerminal==t)q.originalCommandKey.refusalReason=t.refusalReason;
+            for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions) {
+                CjguiOriginalCommandKey *input=q.originalCommandKey;
+                if(input.pointerTerminal==t && input.dependency==CjguiOriginalKeyPointerEnd)
+                    input.refusalReason=t.refusalReason;
+            }
         }
+        BOOL keepLiveMove=refusedMove && CjguiRefusedMoveHasProvenLiveSuccessor(ctx,terminal,p.original,p.source);
         CjguiRetirePointerDispatchCharge(ctx,p);
-        if(refusedMove)CjguiCancelRefusedMoveCapture(ctx,terminal);
+        if(refusedMove && !keepLiveMove)CjguiCancelRefusedMoveCapture(ctx,terminal);
         CjguiOwnerPumpTicketNoteWork(ctx);return CJGUI_INTERNAL_RENDERER_OK;
     });
 }
@@ -12990,6 +13010,9 @@ static CjguiInternalRendererStatus CjguiCommitComposableCommandMenuWithInstallat
             continue;
         }
         if(input.phase!=0 || input.refusalReason)continue;
+        // Menu publication can precede delivery of the actual restore receipt.
+        // Waiting presentation keys do not carry a menu declaration.
+        if(CjguiOriginalKeyAwaitsPresentationCommit(ctx,input))continue;
         CjguiOwnerSelectionHandoff *h=input.handoff;
         BOOL originalInstallation=installation && h.valid && h.installedBCommitted &&
             input.command.admissionAccepted && input.command.retiredByInstallation &&

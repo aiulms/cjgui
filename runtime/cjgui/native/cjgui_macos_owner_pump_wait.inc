@@ -231,8 +231,45 @@ static void CjguiTraceSelectionActivationOrdering(CJGuiInternalSession *ctx,uint
     }
 }
 
-static CjguiPresentInputDisposition CjguiPresentInputDispositionOnMain(
-    CJGuiInternalSession *ctx,CjguiSelectionTransferCapsule *candidate) {
+CjguiInternalRendererStatus cjgui_internal_renderer_stage_pointer_presentation_projection(
+    uint64_t session, uint64_t window, uint64_t composition, uint64_t binding, uint64_t node,
+    int64_t resource, uint32_t kind, int64_t seq, int64_t ticket, int64_t context, int64_t version,
+    int64_t mirror, int64_t revision, int64_t anchor, int64_t focus, uint64_t terminalScene,
+    uint64_t preparation, uint64_t baseScene, uint64_t scene) {
+    return CjguiInstalledRangeRunOnMainNamed(session, __func__, ^CjguiInternalRendererStatus(CJGuiInternalSession *ctx) {
+        CjguiPreparedFrameResourceProof *proof = ctx.stagedFrameResourceProof;
+        CjguiPointerPresentationEpisode *episode = ctx.pointerPresentationEpisode;
+        if (!proof || !preparation || proof.preparationId != preparation || proof.sceneVersion != scene ||
+            proof.sessionToken != session || proof.sessionGeneration != ctx.sessionGeneration ||
+            proof.view != ctx.view || scene != ctx.stagedComposableSceneVersion || baseScene != ctx.composableSceneVersion ||
+            scene <= baseScene || ctx.destroyed || ctx.closeRequested || !ctx.window.isKeyWindow ||
+            ctx.ownedTextSessionBindingEpoch != binding || episode.presentationReady || episode.presentationRefused ||
+            !CjguiPointerPresentationIdentity(ctx,episode,window,composition,binding,node,resource,kind) ||
+            episode.presentationTerminal.projectionVersion != terminalScene ||
+            !CjguiPointerPresentationDecisionMatches(episode,seq,ticket,context,version,mirror,revision,anchor,focus) ||
+            (proof.pointerPresentationCommit && proof.pointerPresentationCommit != episode))
+            return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        proof.pointerPresentationCommit = episode;
+        proof.pointerPresentationBaseScene = baseScene;
+        return CJGUI_INTERNAL_RENDERER_OK;
+    });
+}
+
+static BOOL CjguiOriginalInputWaitsForPresentationProjection(CJGuiInternalSession *ctx,
+    CJGuiInternalQueuedInteraction *head, CjguiPreparedFrameResourceProof *proof) {
+    CjguiPointerPresentationEpisode *episode = proof.pointerPresentationCommit;
+    CjguiOriginalCommandKey *input = head.originalCommandKey;
+    if (!episode.presentationAccepted || input.presentationEpisode != episode || ctx.selectionTransferCapsule ||
+        episode.presentationTerminal.bindingEpoch != ctx.ownedTextSessionBindingEpoch ||
+        proof.view != ctx.view || proof.sessionToken != ctx.rendererSessionToken ||
+        proof.sessionGeneration != ctx.sessionGeneration || proof.sceneVersion != ctx.stagedComposableSceneVersion ||
+        ctx.composableSceneVersion != (ctx.composableScenePublishInProgress ? proof.sceneVersion : proof.pointerPresentationBaseScene))
+        return NO;
+    return head.kind == CJGUI_INTERNAL_RENDERER_EVENT_NONE && CjguiOriginalKeyAwaitsPresentationCommit(ctx,input);
+}
+
+static CjguiPresentInputDisposition CjguiPresentInputDispositionForProjectionOnMain(
+    CJGuiInternalSession *ctx,CjguiSelectionTransferCapsule *candidate,CjguiPreparedFrameResourceProof *proof) {
     if (!ctx || !CjguiIsMainThread()) return CjguiPresentConflictedInput;
     // A request has no event identity. Only a Ready result removed from the
     // actual FIFO is held by the ticket; it must reach the owner unchanged.
@@ -263,11 +300,25 @@ static CjguiPresentInputDisposition CjguiPresentInputDispositionOnMain(
     if (CjguiInteractionHasOwnerReceiptPolicy(head) && CjguiOwnerCommandSourceMatches(ctx,head))
         return CjguiPresentDispatchOriginalA;
     if (CjguiQueuedInputWaitsForThisB(ctx,head,candidate)) return CjguiPresentSuccessorWaitingThisB;
+    if (CjguiOriginalInputWaitsForPresentationProjection(ctx,head,proof)) {
+        if (getenv("CJGUI_KEY_ENTRY_TRACE")) {
+            fprintf(stderr,"CJGUI_POINTER_PRESENTATION_CUSTODY phase=%s preparation=%llu scene=%llu ticket=%lld mono_ns=%llu\n",
+                ctx.composableScenePublishInProgress ? "map_frame" : "map_scene",
+                (unsigned long long)proof.preparationId, (unsigned long long)proof.sceneVersion,
+                (long long)proof.pointerPresentationCommit.presentationTicket, (unsigned long long)CjguiOwnerTraceNanoseconds());
+        }
+        return CjguiPresentSuccessorWaitingThisB;
+    }
     if ((head.ownerHandoff.valid && !head.ownerHandoff.completed) ||
         (head.afterCaretTextInput.ownerHandoff.valid && !head.afterCaretTextInput.ownerHandoff.completed) ||
         (head.caretInputBranch && ctx.activeCaretNavigation &&
             CjguiQueuedCaretSuccessorOfInflight(ctx,head))) return CjguiPresentConflictedInput;
     return CjguiPresentDispatchOriginalA;
+}
+
+static CjguiPresentInputDisposition CjguiPresentInputDispositionOnMain(
+    CJGuiInternalSession *ctx,CjguiSelectionTransferCapsule *candidate) {
+    return CjguiPresentInputDispositionForProjectionOnMain(ctx,candidate,nil);
 }
 
 static const char *CjguiOriginalActivationControlRefusal(CJGuiInternalSession *ctx,

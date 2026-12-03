@@ -21,19 +21,22 @@ struct CjguiPointerPresentationCommitOrigin {
     let window: UInt64
     let composition: UInt64
     let binding: UInt64
+    let scene: UInt64
     let node: UInt64
     let resource: Int64
     let kind: UInt32
 
-    init(session: UInt64, window: UInt64, composition: UInt64, binding: UInt64,
+    init(session: UInt64, window: UInt64, composition: UInt64, binding: UInt64, scene: UInt64,
         node: UInt64, resource: Int64, kind: UInt32) {
         this.session = session; this.window = window; this.composition = composition; this.binding = binding
+        this.scene = scene
         this.node = node; this.resource = resource; this.kind = kind
     }
 
     func matches(other: CjguiPointerPresentationCommitOrigin): Bool {
         return session == other.session && window == other.window && composition == other.composition &&
-            binding == other.binding && node == other.node && resource == other.resource && kind == other.kind
+            binding == other.binding && scene == other.scene && node == other.node &&
+            resource == other.resource && kind == other.kind
     }
 }
 
@@ -52,14 +55,27 @@ class CjguiPointerPresentationCommit {
         this.origin = origin; this.decision = decision; this.choice = choice; this.semantic = semantic
     }
 
-    func matchesRestore(ticket: CjguiAcceptedSelectionTicket, selected: CjguiSourceSelectionSnapshot,
-        anchor: Int64, focus: Int64): Bool {
-        let requested = ticket.semantic
-        return !settled && ticket.nodeKind == CJGUI_COMPOSABLE_UI_TEXT &&
-            cjguiSameSourceChoice(choice, selected) && choice.anchorByte == anchor && choice.focusByte == focus &&
+    private func matchesChoice(selected: CjguiSourceSelectionSnapshot, requested: CjguiTextSelectionTicket): Bool {
+        return cjguiSameSourceChoice(choice, selected) &&
             semantic.contextEpoch == requested.contextEpoch && semantic.mirrorRevision == requested.mirrorRevision &&
             semantic.contentVersion == requested.contentVersion && semantic.sourceVersion == requested.sourceVersion &&
             semantic.selectionRevision == requested.selectionRevision
+    }
+
+    func matchesRestore(ticket: CjguiAcceptedSelectionTicket, selected: CjguiSourceSelectionSnapshot,
+        anchor: Int64, focus: Int64): Bool {
+        return !settled && ticket.nodeKind == CJGUI_COMPOSABLE_UI_TEXT &&
+            choice.anchorByte == anchor && choice.focusByte == focus && matchesChoice(selected, ticket.semantic)
+    }
+
+    func matchesProjection(projection: CjguiComposableUiCandidateSelectionProjection, binding: UInt64): Bool {
+        // This stage permits publication of the proposed map. The real restore
+        // and the successor key still require their own installation receipt.
+        return !settled && restoreId < 0 && origin.binding == binding &&
+            origin.kind == UInt32(CJGUI_COMPOSABLE_UI_TEXT) && decision.accepted && decision.ticket >= 0 &&
+            decision.reason != CJGUI_RANGE_TEXT_REASON_COMPOSITION_NO_CHANGE && projection.sourceCompletion.isNone() &&
+            projection.targetNodeKind == CJGUI_COMPOSABLE_UI_TEXT && projection.mappingIdentity.size > 0 &&
+            matchesChoice(projection.selection, projection.semantic)
     }
 
     func bindRestore(id: Int64, ticket: CjguiAcceptedSelectionTicket): Unit {
@@ -211,6 +227,8 @@ class CjguiWindowComposition {
         let choice = match (selected) { case Some(value) => value; case None => return None }
         return if (commit.matchesRestore(ticket, choice, anchor, focus)) { Some(commit) } else { None }
     }
+
+    func pendingPointerPresentationCommit(): ?CjguiPointerPresentationCommit { return pointerPresentationCommit }
 
     func bindPointerPresentationRestore(expected: CjguiPointerPresentationCommit,
         id: Int64, ticket: CjguiAcceptedSelectionTicket): Unit {

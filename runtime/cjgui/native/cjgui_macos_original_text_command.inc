@@ -546,6 +546,18 @@ static BOOL CjguiOriginalKeyHasRangeHop(CJGuiInternalSession *ctx,CjguiOriginalC
         [a.body isEqualToData:state.postBody];
 }
 
+static BOOL CjguiOriginalKeyAwaitsPresentationCommit(CJGuiInternalSession *ctx, CjguiOriginalCommandKey *input) {
+    CjguiPointerPresentationEpisode *episode = input.presentationEpisode;
+    CjguiPointerTerminalCustody *pointer = episode.pointer;
+    return input.event && input.dependency == CjguiOriginalKeyPointerPresentation &&
+        input.phase == 0 && !input.refusalReason && !input.declaration && !input.completedB &&
+        episode && episode == ctx.pointerPresentationEpisode && episode.presentationTerminal &&
+        input.presentationPredecessor == episode.presentationTerminal && input.pointerTerminal == pointer &&
+        !episode.presentationReady && !episode.presentationRefused && !ctx.destroyed && !ctx.closeRequested &&
+        pointer.window == ctx.window && pointer.generation == ctx.sessionGeneration &&
+        input.window == ctx.window && input.origin.sessionGeneration == ctx.sessionGeneration && NSApp.keyWindow == ctx.window;
+}
+
 static BOOL CjguiOriginalCommandDeclarationLive(CJGuiInternalSession *ctx,CjguiOriginalCommandKey *input) {
     if(input.dependency==CjguiOriginalKeyPointerPresentation)
         return !input.declaration && input.presentationEpisode && input.presentationEpisode==ctx.pointerPresentationEpisode &&
@@ -1042,6 +1054,34 @@ static void CjguiCancelRefusedMoveCapture(CJGuiInternalSession *ctx,CjguiPointer
         (ctx.pointerPresentationEpisode.pointer==terminal &&
          ctx.pointerPresentationEpisode.presentationTerminal && !ctx.pointerPresentationEpisode.presentationReady))return;
     [o endPointerCaptureAtPoint:NSMakePoint(o.pointerCaptureX,o.pointerCaptureY) cancelled:YES];
+}
+
+// A newer, physically admitted MOVE may outlive one rejected selection
+// installation. This keeps capture only; the newer MOVE still needs its own
+// normal source/owner freeze and actual B before any original key can run.
+static BOOL CjguiRefusedMoveHasProvenLiveSuccessor(CJGuiInternalSession *ctx,
+    CjguiPointerTerminalCustody *t,CJGuiInternalQueuedInteraction *failed,CjguiCaretInputSnapshot *source) {
+    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+    CJGuiInternalQueuedInteraction *next=t.lastMove;
+    if(!ctx || !t || t!=ctx.pointerTerminalCustody || t.window!=ctx.window ||
+        t.generation!=ctx.sessionGeneration || ctx.destroyed || ctx.closeRequested ||
+        !ctx.window.isKeyWindow || !o.pointerCaptureActive || t.originalEnd ||
+        !failed || !next || next==failed || failed.kind!=CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_UPDATE ||
+        next.kind!=CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_UPDATE ||
+        failed.pointerStreamSessionGeneration!=t.generation || next.pointerStreamSessionGeneration!=t.generation ||
+        !failed.pointerStreamBindingEpoch || failed.pointerStreamBindingEpoch!=t.originalBegin.pointerStreamBindingEpoch ||
+        next.pointerStreamBindingEpoch!=failed.pointerStreamBindingEpoch ||
+        o.pointerCaptureGestureEpoch!=failed.pointerStreamBindingEpoch ||
+        !failed.coordinateEpoch || next.coordinateEpoch!=failed.coordinateEpoch ||
+        next.coordinateSessionGeneration!=failed.coordinateSessionGeneration ||
+        next.nodeId!=failed.nodeId || next.resourceId!=failed.resourceId || next.nodeKind!=failed.nodeKind ||
+        failed.pointerStreamLastSequence==UINT64_MAX ||
+        next.pointerStreamPreviousSequence!=failed.pointerStreamLastSequence ||
+        next.pointerStreamFirstSequence!=failed.pointerStreamLastSequence+1 ||
+        next.pointerStreamLastSequence<next.pointerStreamFirstSequence ||
+        [ctx.pendingInteractions indexOfObjectIdenticalTo:next]==NSNotFound ||
+        !CjguiCaretSnapshotMatchesActual(ctx,source))return NO;
+    return YES;
 }
 
 static void CjguiRecordPointerTerminalCustody(CJGuiInternalSession *ctx,CJGuiInternalQueuedInteraction *event) {

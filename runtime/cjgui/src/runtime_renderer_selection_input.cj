@@ -1164,6 +1164,11 @@ foreign {
         composition: UInt64, oldBinding: UInt64, nodeId: UInt64, resourceId: Int64, nodeKind: UInt32,
         seq: Int64, ticket: Int64, context: Int64, version: Int64, mirror: Int64, sourceRevision: Int64,
         anchorByte: Int64, focusByte: Int64): Int32
+    func cjgui_internal_renderer_stage_pointer_presentation_projection(session: UInt64, window: UInt64,
+        composition: UInt64, oldBinding: UInt64, nodeId: UInt64, resourceId: Int64, nodeKind: UInt32,
+        seq: Int64, ticket: Int64, context: Int64, version: Int64, mirror: Int64, sourceRevision: Int64,
+        anchorByte: Int64, focusByte: Int64, terminalScene: UInt64, preparation: UInt64, baseScene: UInt64,
+        scene: UInt64): Int32
     func cjgui_internal_renderer_complete_pointer_presentation_commit(session: UInt64, window: UInt64,
         composition: UInt64, oldBinding: UInt64, nodeId: UInt64, resourceId: Int64, nodeKind: UInt32,
         seq: Int64, ticket: Int64, context: Int64, version: Int64, mirror: Int64, sourceRevision: Int64,
@@ -1188,6 +1193,22 @@ func internalRendererAcceptPointerPresentationCommit(commit: CjguiPointerPresent
 func internalRendererAcceptPointerPresentationCommit(_: CjguiPointerPresentationCommit): Int32 {
     CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED
 }
+
+@When[os == "macOS"]
+func internalRendererStagePointerPresentationProjection(commit: CjguiPointerPresentationCommit,
+    preparation: UInt64, baseScene: UInt64, scene: UInt64): Int32 {
+    let origin = commit.origin
+    let decision = commit.decision
+    let choice = commit.choice
+    return unsafe { cjgui_internal_renderer_stage_pointer_presentation_projection(origin.session, origin.window,
+        origin.composition, origin.binding, origin.node, origin.resource, origin.kind, decision.seq, decision.ticket,
+        decision.contextEpoch, decision.versionAfter, decision.mirrorRevision, choice.revision, choice.anchorByte,
+        choice.focusByte, origin.scene, preparation, baseScene, scene) }
+}
+
+@When[os != "macOS"]
+func internalRendererStagePointerPresentationProjection(_: CjguiPointerPresentationCommit,
+    _: UInt64, _: UInt64, _: UInt64): Int32 { CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED }
 
 @When[os == "macOS"]
 func internalRendererCompletePointerPresentationCommit(commit: CjguiPointerPresentationCommit,

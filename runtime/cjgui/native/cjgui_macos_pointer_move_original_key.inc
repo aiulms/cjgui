@@ -93,6 +93,19 @@ static int CjguiRetainOriginalMoveKey(CJGuiInternalSession *ctx,NSEvent *event,C
 static int CjguiRetainMarkedMoveSuccessor(CJGuiInternalSession *ctx,NSEvent *event,CjguiOriginalCommandKey *first) {
     CjguiPointerTerminalCustody *t=ctx.pointerTerminalCustody;
     CjguiCaretInputBranch *branch=ctx.caretInputBranch;
+    if(t.markedFromDirectInstalledMove && t.lastMove!=t.markedMove) {
+        CJGuiInternalQueuedInteraction *a=t.markedMove,*b=t.lastMove;
+        if(!ctx.composableSceneOverlay.pointerCaptureActive || t.originalEnd ||
+            ctx.composableSceneOverlay.pointerCaptureGestureEpoch!=a.pointerStreamBindingEpoch ||
+            !a.hasPrecisePointer || !b.hasPrecisePointer || !a.coordinateEpoch ||
+            b.pointerStreamSessionGeneration!=a.pointerStreamSessionGeneration ||
+            b.pointerStreamBindingEpoch!=a.pointerStreamBindingEpoch || b.coordinateEpoch!=a.coordinateEpoch ||
+            b.coordinateSessionGeneration!=a.coordinateSessionGeneration || b.projectionVersion!=a.projectionVersion ||
+            b.nodeId!=a.nodeId || b.resourceId!=a.resourceId || b.nodeKind!=a.nodeKind ||
+            b.precisePointerX!=a.precisePointerX || b.precisePointerY!=a.precisePointerY ||
+            b.pointerStreamPreviousSequence!=a.pointerStreamLastSequence ||
+            ([ctx.pendingInteractions indexOfObjectIdenticalTo:b]==NSNotFound && t.lastMoveDisposition!=2))return 0;
+    }
     if(!t.markedMove || !t.markedMoveSequence ||
         (first && (first.dependency!=CjguiOriginalKeyPointerMove || first.pointerTerminal!=t ||
             first.pointerPredecessor!=t.markedMove || first.pointerPredecessorSequence!=t.markedMoveSequence)))return 0;

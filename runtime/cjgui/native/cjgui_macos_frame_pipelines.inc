@@ -10,6 +10,8 @@
 @property(nonatomic, assign) uint64_t sessionGeneration;
 @property(nonatomic, assign) uint64_t preparationId;
 @property(nonatomic, assign) uint64_t sceneVersion;
+@property(nonatomic, weak) CjguiPointerPresentationEpisode *pointerPresentationCommit;
+@property(nonatomic, assign) uint64_t pointerPresentationBaseScene;
 @property(nonatomic, strong) id<MTLRenderPipelineState> scene;
 @property(nonatomic, strong) id<MTLRenderPipelineState> image;
 @property(nonatomic, strong) id<MTLRenderPipelineState> vector;
@@ -23,6 +25,9 @@ static BOOL CjguiPreparedFrameProofMatches(CJGuiInternalSession *ctx,
     CjguiPreparedFrameResourceProof *proof, NSArray<CJGuiInternalComposableSceneNode *> *nodes,
     uint64_t sceneVersion);
 static BOOL CjguiPreparedFrameProofInstalled(CJGuiInternalMetalView *view);
+static CjguiPresentInputDisposition CjguiPresentInputDispositionForProjectionOnMain(
+    CJGuiInternalSession *ctx, CjguiSelectionTransferCapsule *candidate,
+    CjguiPreparedFrameResourceProof *proof);
 
 static CjguiInternalRendererStatus CjguiGetPreparedFramePipelinesOnMain(CJGuiInternalSession *ctx,
     NSUInteger samples, MTLPixelFormat format, uint32_t roles, uint64_t request, uint64_t deadlineNs,

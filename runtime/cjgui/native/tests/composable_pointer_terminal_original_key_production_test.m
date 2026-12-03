@@ -1015,7 +1015,75 @@ static BOOL PointerMarkedCommitHandle(id context,SEL selector,NSEvent *event) {
     return OriginalContextHandle(context,selector,event);
 }
 
-static void PointerHeldMarkedContinuesAfterLaterMove(id<MTLDevice> device,BOOL manualCancel) {
+static void VerifyWaitingPointerPresentationProjection(CJGuiInternalSession *ctx,
+    CjguiPointerPresentationEpisode *episode, NSEvent *event) {
+    uint64_t session = ctx.rendererSessionToken;
+    CJGuiInternalQueuedInteraction *terminal = episode.presentationTerminal;
+    CjguiInternalRendererEvent ignored = {0};
+    (void)cjgui_internal_renderer_pump_event(session,0,&ignored);
+    CJGuiInternalQueuedInteraction *head = ctx.pendingInteractions.firstObject;
+    CHECK(head.originalCommandKey.event == event && !head.originalCommandKey.completedB,
+        "presentation_projection_exact_original_key_waiting");
+    if(head.originalCommandKey.event != event) return;
+
+    // The fixture controls the resource proof tag. The signed window tests
+    // separately exercise native preparation, the frame, and actual restore.
+    uint64_t base = ctx.composableSceneVersion;
+    uint64_t oldTarget = ctx.stagedComposableSceneVersion;
+    CjguiPreparedFrameResourceProof *oldProof = ctx.stagedFrameResourceProof;
+    CjguiPreparedFrameResourceProof *proof = [CjguiPreparedFrameResourceProof new];
+    proof.view = ctx.view; proof.sessionToken = session; proof.sessionGeneration = ctx.sessionGeneration;
+    proof.preparationId = 201; proof.sceneVersion = base + 1;
+    ctx.stagedFrameResourceProof = proof; ctx.stagedComposableSceneVersion = proof.sceneVersion;
+    CjguiInternalRendererStatus (^stage)(uint64_t,uint64_t,int64_t) =
+        ^CjguiInternalRendererStatus(uint64_t prep, uint64_t terminalScene, int64_t focus) {
+            return cjgui_internal_renderer_stage_pointer_presentation_projection(session,episode.presentationWindow,
+                terminal.compositionId,terminal.bindingEpoch,terminal.nodeId,terminal.resourceId,terminal.nodeKind,
+                1,1,4,11,3,4,3,focus,terminalScene,prep,base,base+1);
+        };
+    CHECK(stage(202,terminal.projectionVersion,3)==CJGUI_INTERNAL_RENDERER_SCENE_STALE &&
+        stage(201,terminal.projectionVersion+1,3)==CJGUI_INTERNAL_RENDERER_SCENE_STALE &&
+        stage(201,terminal.projectionVersion,4)==CJGUI_INTERNAL_RENDERER_SCENE_STALE &&
+        CjguiPresentInputDispositionForProjectionOnMain(ctx,nil,proof)==CjguiPresentDispatchOriginalA,
+        "presentation_projection_wrong_preparation_terminal_or_choice_will_not_publish");
+    CHECK(stage(201,terminal.projectionVersion,3)==CJGUI_INTERNAL_RENDERER_OK &&
+        CjguiPresentInputDispositionForProjectionOnMain(ctx,nil,proof)==CjguiPresentSuccessorWaitingThisB &&
+        CjguiPresentInputDispositionOnMain(ctx,nil)==CjguiPresentDispatchOriginalA,
+        "presentation_projection_only_tagged_prepared_scene_can_pass");
+    uint64_t previousMenuScene = ctx.stagedComposableCommandMenuVersion;
+    ctx.stagedComposableCommandMenuVersion = base;
+    CHECK(CjguiCommitComposableCommandMenuWithInstallationOnMain(session,nil)==CJGUI_INTERNAL_RENDERER_OK &&
+        !head.originalCommandKey.refusalReason && !head.originalCommandKey.completedB &&
+        ctx.pendingInteractions.firstObject==head,
+        "presentation_projection_menu_publication_keeps_unresolved_text_key_waiting");
+    ctx.stagedComposableCommandMenuVersion = previousMenuScene;
+
+    NSUInteger index = CjguiOwnerPumpTicketIndex(session);
+    pthread_mutex_lock(&gCjguiOwnerPumpTicketLock);
+    CjguiOwnerPumpTicket previous = gCjguiOwnerPumpTickets[index];
+    gCjguiOwnerPumpTickets[index].session = session;
+    gCjguiOwnerPumpTickets[index].sessionGeneration = ctx.sessionGeneration;
+    gCjguiOwnerPumpTickets[index].state = CjguiOwnerPumpTicketReady;
+    gCjguiOwnerPumpTickets[index].event.kind = CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE;
+    pthread_mutex_unlock(&gCjguiOwnerPumpTicketLock);
+    CHECK(CjguiPresentInputDispositionForProjectionOnMain(ctx,nil,proof)==CjguiPresentDispatchOriginalA,
+        "presentation_projection_ready_independent_event_precedes_prepared_scene");
+    pthread_mutex_lock(&gCjguiOwnerPumpTicketLock);
+    gCjguiOwnerPumpTickets[index] = previous;
+    pthread_mutex_unlock(&gCjguiOwnerPumpTicketLock);
+
+    ctx.composableScenePublishInProgress = YES; ctx.composableSceneVersion = proof.sceneVersion;
+    ctx.stagedFrameResourceProof = nil;
+    CHECK(CjguiPresentInputDispositionForProjectionOnMain(ctx,nil,proof)==CjguiPresentSuccessorWaitingThisB &&
+        CjguiPresentInputDispositionForProjectionOnMain(ctx,nil,nil)==CjguiPresentDispatchOriginalA &&
+        !CjguiMaterializeOriginalCommandKeyAtHead(ctx) && ctx.pendingInteractions.firstObject==head &&
+        head.originalCommandKey.event==event && head.originalCommandKey.phase==0,
+        "presentation_projection_same_proof_at_frame_does_not_release_original_key");
+    ctx.composableScenePublishInProgress = NO; ctx.composableSceneVersion = base;
+    ctx.stagedFrameResourceProof = oldProof; ctx.stagedComposableSceneVersion = oldTarget;
+}
+
+static void PointerHeldMarkedContinuesAfterLaterMove(id<MTLDevice> device,BOOL manualCancel,BOOL samePoint) {
     CjguiInternalSelectionTransferReceipt r={0};
     CJGuiInternalSession *ctx=PointerTerminalFixture(device,&r);if(!ctx)return;
     CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
@@ -1030,7 +1098,7 @@ static void PointerHeldMarkedContinuesAfterLaterMove(id<MTLDevice> device,BOOL m
         NSMakePoint(40,150),o.pointerCaptureGestureEpoch);
     [ctx.window sendEvent:OriginalCommandKey(ctx,@"t",17)];
     moved=moved && CjguiEnqueueComposableCapturedPointerInteraction(ctx,38,o.nodes[1],
-        NSMakePoint(60,150),o.pointerCaptureGestureEpoch);
+        NSMakePoint(samePoint ? 40 : 60,150),o.pointerCaptureGestureEpoch);
     [ctx.window sendEvent:OriginalCommandKey(ctx,@"i",34)];
     CjguiOriginalCommandKey *second=ctx.pendingInteractions.lastObject.originalCommandKey;
     CHECK(moved && second && ctx.pendingInteractions.count==4 && o.pointerCaptureActive,
@@ -1059,6 +1127,13 @@ static void PointerHeldMarkedContinuesAfterLaterMove(id<MTLDevice> device,BOOL m
         "held_marked_move_later_key_continues_same_frozen_composition");
     [ctx.window sendEvent:OriginalCommandKey(ctx,@" ",49)];
     originalCallbackFault=7;(void)cjgui_internal_renderer_pump_event(token,0,&e);
+    CJGuiInternalQueuedInteraction *terminal = ctx.pendingInteractions.firstObject;
+    CHECK(e.kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_SELECTION_CHANGED &&
+        terminal == ctx.pointerPresentationEpisode.presentationTerminal &&
+        e.nodeId == terminal.nodeId && e.resourceId == terminal.resourceId &&
+        e.selectionStart == terminal.selectionStart && e.selectionEnd == terminal.selectionEnd,
+        "held_presentation_selection_callback_precedes_terminal_and_later_original_key");
+    (void)cjgui_internal_renderer_pump_event(token,0,&e);
     fprintf(stderr,"HELD_COMMIT_DIAGNOSTIC kind=%u marked=%d body=%s source_commit=%d pending=%lu disposition=%u\n",
         e.kind,o.inputProxy.hasMarkedText,o.inputProxy.string.UTF8String,ctx.sourceCompositionContinuation.valid,
         (unsigned long)ctx.pendingInteractions.count,ctx.pointerTerminalCustody.lastMoveDisposition);
@@ -1101,6 +1176,7 @@ static void PointerHeldMarkedContinuesAfterLaterMove(id<MTLDevice> device,BOOL m
         CHECK(terminal && cjgui_internal_renderer_accept_pointer_presentation_commit(token,win,comp,binding,
             terminal.nodeId,terminal.resourceId,terminal.nodeKind,1,1,4,11,3,4,3,3)==0,
             "held_presentation_accepts_only_its_actual_terminal_and_decision");
+        VerifyWaitingPointerPresentationProjection(ctx,episode,follow);
         CHECK(cjgui_internal_renderer_accept_pointer_presentation_commit(token,win,comp,binding,
             terminal.nodeId,terminal.resourceId,terminal.nodeKind,1,2,4,11,3,4,3,3)==CJGUI_INTERNAL_RENDERER_SCENE_STALE &&
             cjgui_internal_renderer_refuse_pointer_presentation_commit(token,win,comp,binding,
@@ -1361,6 +1437,352 @@ static void PointerHeldMoveRetiresQueuedOldBranch(id<MTLDevice> device) {
     CjguiReleaseSession(token);
 }
 
+static void PointerMarkedSurvivesEndRefusal(id<MTLDevice> device,BOOL exact) {
+    CjguiInternalSelectionTransferReceipt r={0};
+    CJGuiInternalSession *ctx=PointerTerminalFixture(device,&r);if(!ctx)return;
+    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+    CjguiInternalRendererEvent e={0};uint64_t token=ctx.rendererSessionToken;
+    BOOL started=[o focusCommittedNodeId:403] && !CjguiCaptureCaretInputSnapshot(ctx) &&
+        [o beginPointerCaptureForNode:o.nodes[1] atPoint:NSMakePoint(20,150)] &&
+        cjgui_internal_renderer_pump_event(token,0,&e)==0 && e.kind==37;
+    if(!started){CHECK(NO,"end_probe_begin");CjguiReleaseSession(token);return;}
+    uint64_t begin=FreezeActualPointer(ctx,1,1,4);
+    if(!begin || !InstallActualPointerB(ctx,begin,2,2,2,0)){CjguiReleaseSession(token);return;}
+    BOOL moved=CjguiEnqueueComposableCapturedPointerInteraction(ctx,38,o.nodes[1],
+        NSMakePoint(40,150),o.pointerCaptureGestureEpoch);
+    [ctx.window sendEvent:OriginalCommandKey(ctx,@"t",17)];
+    [o endPointerCaptureAtPoint:NSMakePoint(40,150) cancelled:NO];
+    NSEvent *i=OriginalCommandKey(ctx,@"i",34);[ctx.window sendEvent:i];
+    CjguiOriginalCommandKey *second=ctx.pendingInteractions.lastObject.originalCommandKey;
+    if(!moved || !second || cjgui_internal_renderer_pump_event(token,0,&e)!=0 || e.kind!=38) {
+        CHECK(NO,"end_probe_move");CjguiReleaseSession(token);return;
+    }
+    uint64_t update=FreezeActualPointer(ctx,2,2,2);
+    if(!update || !InstallActualPointerB(ctx,update,2,4,3,0)){CjguiReleaseSession(token);return;}
+    Method method=class_getInstanceMethod(NSTextInputContext.class,@selector(handleEvent:));
+    originalContextHandleIMP=method_setImplementation(method,(IMP)OriginalContextHandle);
+    originalCallbackFault=6;(void)cjgui_internal_renderer_pump_event(token,0,&e);
+    BOOL marked=e.kind==52 && o.inputProxy.hasMarkedText;
+    int beforeDep=second.dependency;BOOL beforeReady=second.completedB!=nil;
+    int endPump=cjgui_internal_renderer_pump_event(token,0,&e);
+    uint64_t identity=0;
+    int freezeStatus=exact ? FreezeActualPointerStatus(ctx,3,2,4,&identity) : 0;
+    int status=cjgui_internal_renderer_refuse_pointer_selection_dispatch(token,exact ? identity : 0);
+    fprintf(stderr,"END_DISPATCH_IDENTITY exact=%d freeze_status=%d identity=%llu\n",exact,freezeStatus,(unsigned long long)identity);
+    NSString *reason=second.refusalReason;int calls=originalContextCalls;originalCallbackFault=6;
+    (void)cjgui_internal_renderer_pump_event(token,0,&e);
+    fprintf(stderr,"END_OBSERVATION marked=%d dep_before=%d completedB=%d end_pump=%d refuse_status=%d refusal=%s phase=%u context_called=%d event_match=%d\n",
+        marked,beforeDep,beforeReady,endPump,status,reason.UTF8String ?: "-",second.phase,
+        originalContextCalls-calls,second.event==i);
+    CHECK(marked && beforeDep==CjguiOriginalKeyPointerMove && beforeReady && endPump==0 && status==0 && second.event==i,
+        "end_real_move_marked_cohort_and_exact_end_refusal_reached");
+    CHECK(!reason && originalContextCalls==calls+1 && originalCallbackFault==0,
+        "held_marked_exact_end_refusal_preserves_same_original_i");
+    originalCallbackFault=0;method_setImplementation(method,originalContextHandleIMP);
+    CjguiReleaseSession(token);
+}
+
+
+// A later real drag sample aborts a PREPARING selection before publication.
+// The rejected sample is not a physical cancellation of the gesture.
+static void PointerMovePublishAbortContinuesGesture(id<MTLDevice> device,int mode) {
+    BOOL trueCancel=mode==1,noIdentity=mode==2;
+    CjguiInternalSelectionTransferReceipt r={0};
+    CJGuiInternalSession *ctx=PointerTerminalFixture(device,&r);if(!ctx)return;
+    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+    CjguiInternalRendererEvent e={0};uint64_t token=ctx.rendererSessionToken;
+    BOOL started=[o focusCommittedNodeId:403] && !CjguiCaptureCaretInputSnapshot(ctx) &&
+        [o beginPointerCaptureForNode:o.nodes[1] atPoint:NSMakePoint(20,150)] &&
+        cjgui_internal_renderer_pump_event(token,0,&e)==0 && e.kind==37;
+    if(!started){CHECK(NO,"move_abort_real_begin");CjguiReleaseSession(token);return;}
+    uint64_t begin=FreezeActualPointer(ctx,1,1,4);
+    if(!begin || !InstallActualPointerB(ctx,begin,2,2,2,0)){CjguiReleaseSession(token);return;}
+    uint64_t gesture=o.pointerCaptureGestureEpoch;
+    BOOL moved=[o updatePointerCaptureAtPoint:NSMakePoint(35,150)];
+    if(!moved || cjgui_internal_renderer_pump_event(token,0,&e)!=0 || e.kind!=38){
+        CHECK(NO,"move_abort_first_actual_dispatch");CjguiReleaseSession(token);return;
+    }
+    uint64_t first=FreezeActualPointer(ctx,2,2,2),transfer=0;
+    CJGuiInternalQueuedInteraction *firstMove=ctx.pumpedPointerInteraction;
+    CjguiInternalPointerSelectionOrigin firstOrigin={.generation=firstMove.pointerStreamSessionGeneration,
+        .gesture=firstMove.pointerStreamBindingEpoch,.first=firstMove.pointerStreamFirstSequence,
+        .last=firstMove.pointerStreamLastSequence,.previous=firstMove.pointerStreamPreviousSequence,
+        .coordinate=firstMove.coordinateEpoch,.scene=firstMove.projectionVersion,.nodeId=firstMove.nodeId,
+        .resourceId=firstMove.resourceId,.nodeKind=firstMove.nodeKind,.phase=firstMove.pointerStreamPhase};
+    BOOL created=first && cjgui_internal_renderer_selection_transfer_create(token,&transfer)==0;
+    NSData *body=[o.nodes[1].value dataUsingEncoding:NSUTF8StringEncoding];uint8_t bytes[65536]={0};
+    CjguiInternalSelectionTransferCandidate candidate=CaptureCandidateForTarget(ctx,transfer,
+        ctx.composableSceneVersion,0,body);
+    int captured=created ? cjgui_internal_renderer_selection_transfer_capture_current(token,&candidate,bytes,sizeof(bytes)) : -1;
+    if(captured!=0){CHECK(NO,"move_abort_selection_capture");CjguiReleaseSession(token);return;}
+    NSEvent *t=OriginalCommandKey(ctx,@"t",17);[ctx.window sendEvent:t];
+    CjguiOriginalCommandKey *old=ctx.pendingInteractions.lastObject.originalCommandKey;
+    NSPoint windowPoint=[o convertPoint:NSMakePoint(60,150) toView:nil];
+    NSEvent *drag=[NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged location:windowPoint modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:ctx.window.windowNumber context:nil
+        eventNumber:0 clickCount:1 pressure:1.0];
+    [o mouseDragged:drag];
+    uint32_t state=0,refs=0;uint8_t cancelled=0;
+    int observed=cjgui_internal_renderer_selection_transfer_state(token,transfer,&state,&cancelled,&refs);
+    int publish=cjgui_internal_renderer_selection_transfer_publish_pending(token,transfer);
+    BOOL later=ctx.pointerTerminalCustody.lastMove &&
+        ctx.pointerTerminalCustody.lastMove!=ctx.pointerSelectionDispatch.original &&
+        ctx.pointerTerminalCustody.lastMove.pointerStreamBindingEpoch==gesture;
+    fprintf(stderr,"MOVE_ABORT_OBSERVATION capture=%d state_status=%d state=%u cancelled=%u publish=%d later=%d queue=%lu\n",
+        o.pointerCaptureActive,observed,state,cancelled,publish,later,(unsigned long)ctx.pendingInteractions.count);
+    CHECK(old.event==t && observed==0 && state==CJGUI_SELECTION_TRANSFER_ABORTED && publish==33 && later,
+        "move_abort_real_later_drag_aborts_only_preparing_transfer");
+    CjguiPointerTerminalCustody *custody=ctx.pointerTerminalCustody;
+    CjguiPointerSelectionDispatchProof *proof=ctx.pointerSelectionDispatch;
+    CJGuiInternalQueuedInteraction *newer=custody.lastMove;
+    CHECK(CjguiRefusedMoveHasProvenLiveSuccessor(ctx,custody,proof.original,proof.source),
+        "move_abort_live_successor_identity_and_actual_source_proven");
+    uint64_t savedGesture=newer.pointerStreamBindingEpoch;newer.pointerStreamBindingEpoch++;
+    CHECK(!CjguiRefusedMoveHasProvenLiveSuccessor(ctx,custody,proof.original,proof.source),
+        "move_abort_other_gesture_cannot_preserve_capture");newer.pointerStreamBindingEpoch=savedGesture;
+    uint64_t savedCoordinate=newer.coordinateEpoch;newer.coordinateEpoch++;
+    CHECK(!CjguiRefusedMoveHasProvenLiveSuccessor(ctx,custody,proof.original,proof.source),
+        "move_abort_wrong_coordinate_cannot_preserve_capture");newer.coordinateEpoch=savedCoordinate;
+    uint64_t savedPrevious=newer.pointerStreamPreviousSequence;newer.pointerStreamPreviousSequence++;
+    CHECK(!CjguiRefusedMoveHasProvenLiveSuccessor(ctx,custody,proof.original,proof.source),
+        "move_abort_wrong_sequence_cannot_preserve_capture");newer.pointerStreamPreviousSequence=savedPrevious;
+    uint64_t savedBinding=ctx.ownedTextSessionBindingEpoch;ctx.ownedTextSessionBindingEpoch++;
+    CHECK(!CjguiRefusedMoveHasProvenLiveSuccessor(ctx,custody,proof.original,proof.source),
+        "move_abort_changed_actual_source_cannot_preserve_capture");ctx.ownedTextSessionBindingEpoch=savedBinding;
+    int replay=cjgui_internal_renderer_selection_transfer_replay_input(token,transfer);
+    int release=cjgui_internal_renderer_selection_transfer_release(token,transfer);
+    CHECK(replay==0 && release==0,"move_abort_owner_retires_aborted_transfer_before_next_install");
+    if(trueCancel)[o endPointerCaptureAtPoint:NSMakePoint(60,150) cancelled:YES];
+    int refusal;
+    if(noIdentity) {
+        CjguiRetirePointerDispatchCharge(ctx,ctx.pointerSelectionDispatch);ctx.pointerSelectionDispatch=nil;
+        refusal=cjgui_internal_renderer_refuse_pointer_selection_update_origin(token,&firstOrigin);
+    } else refusal=cjgui_internal_renderer_refuse_pointer_selection_dispatch(token,first);
+    if(trueCancel) {
+        CHECK(!o.pointerCaptureActive && !ctx.pointerTerminalCustody,
+            "move_abort_true_cancel_never_resurrects_gesture");
+        CjguiReleaseSession(token);return;
+    }
+    CHECK(refusal==0 && old.refusalReason && o.pointerCaptureActive && o.pointerCaptureGestureEpoch==gesture,
+        "move_abort_refuses_exact_old_key_but_keeps_proven_live_later_drag");
+    if(!o.pointerCaptureActive){CjguiReleaseSession(token);return;}
+    NSEvent *y=OriginalCommandKey(ctx,@"y",16);[ctx.window sendEvent:y];
+    CjguiOriginalCommandKey *next=ctx.pendingInteractions.lastObject.originalCommandKey;
+    for(int i=0;i<4 && (!ctx.pumpedPointerInteraction || ctx.pumpedPointerInteraction==firstMove);i++)
+        (void)cjgui_internal_renderer_pump_event(token,0,&e);
+    BOOL target=e.kind==38 && ctx.pumpedPointerInteraction.pointerStreamBindingEpoch==gesture;
+    uint64_t second=target ? FreezeActualPointer(ctx,2,2,2) : 0;
+    BOOL installed=second && InstallActualPointerB(ctx,second,2,4,3,0);
+    for(int i=0;i<4 && next.phase==0;i++)(void)cjgui_internal_renderer_pump_event(token,0,&e);
+    CHECK(installed && next.event==y && next.phase==2 && !next.refusalReason &&
+        [o.inputProxy.string isEqualToString:@"FGyJ"],
+        "move_abort_new_actual_move_selection_owns_following_original_key_once");
+    CjguiReleaseSession(token);
+}
+
+static void PointerEndRefusalStillSettlesDependentKey(id<MTLDevice> device,BOOL exact) {
+    CjguiInternalSelectionTransferReceipt r={0};
+    CJGuiInternalSession *ctx=PointerTerminalFixture(device,&r);if(!ctx)return;
+    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+    CjguiInternalRendererEvent e={0};uint64_t token=ctx.rendererSessionToken;
+    BOOL started=[o focusCommittedNodeId:403] && !CjguiCaptureCaretInputSnapshot(ctx) &&
+        [o beginPointerCaptureForNode:o.nodes[1] atPoint:NSMakePoint(20,150)] &&
+        cjgui_internal_renderer_pump_event(token,0,&e)==0 && e.kind==37;
+    if(!started){CHECK(NO,"end_refusal_dependent_begin");CjguiReleaseSession(token);return;}
+    uint64_t begin=FreezeActualPointer(ctx,1,1,4);
+    if(!begin || !InstallActualPointerB(ctx,begin,2,2,2,0)){CjguiReleaseSession(token);return;}
+    BOOL moved=[o updatePointerCaptureAtPoint:NSMakePoint(40,150)];
+    [o endPointerCaptureAtPoint:NSMakePoint(40,150) cancelled:NO];
+    NSEvent *t=OriginalCommandKey(ctx,@"t",17);[ctx.window sendEvent:t];
+    CjguiOriginalCommandKey *key=ctx.pendingInteractions.lastObject.originalCommandKey;
+    if(!moved || !key || key.dependency!=CjguiOriginalKeyPointerEnd ||
+        cjgui_internal_renderer_pump_event(token,0,&e)!=0 || e.kind!=38){
+        CHECK(NO,"end_refusal_dependent_move");CjguiReleaseSession(token);return;
+    }
+    uint64_t update=FreezeActualPointer(ctx,2,2,2);
+    if(!update || !InstallActualPointerB(ctx,update,2,4,3,0) ||
+        cjgui_internal_renderer_pump_event(token,0,&e)!=0 || e.kind!=39){
+        CHECK(NO,"end_refusal_dependent_actual_up");CjguiReleaseSession(token);return;
+    }
+    uint64_t identity=0;int frozen=exact ? FreezeActualPointerStatus(ctx,3,2,4,&identity) : 0;
+    int status=cjgui_internal_renderer_refuse_pointer_selection_dispatch(token,exact ? identity : 0);
+    CHECK(frozen==0 && status==0 && key.event==t && key.refusalReason &&
+        [o.inputProxy.string isEqualToString:@"FGHIJ"],
+        "end_refusal_still_rejects_its_own_unmarked_dependent_key");
+    CjguiReleaseSession(token);
+}
+
+// An already-installed MOVE allows t to enter the real AppKit context directly.
+// Its owned preedit must survive only a later identical-position MOVE.
+static BOOL DirectMarkedContextHandle(id context,SEL selector,NSEvent *event) {
+    if(event.type==NSEventTypeKeyUp) {originalContextCalls++;originalKeyUpContextCalls++;return YES;}
+    originalCallbackFault=6;return OriginalContextHandle(context,selector,event);
+}
+static void PointerInstalledMoveDirectMarkedLaterMove(id<MTLDevice> device, int mode) {
+    BOOL differentPoint=mode==1,missingReceipt=mode==2,afterRefusal=mode==3;
+    CjguiInternalSelectionTransferReceipt receipt={0};
+    CJGuiInternalSession *ctx=PointerTerminalFixture(device,&receipt);if(!ctx)return;
+    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+    uint64_t token=ctx.rendererSessionToken;CjguiInternalRendererEvent e={0};
+    BOOL started=[o focusCommittedNodeId:403] && !CjguiCaptureCaretInputSnapshot(ctx) &&
+        [o beginPointerCaptureForNode:o.nodes[1] atPoint:NSMakePoint(20,150)] &&
+        cjgui_internal_renderer_pump_event(token,0,&e)==0 && e.kind==37;
+    uint64_t begin=started ? FreezeActualPointer(ctx,1,1,4) : 0;
+    if(!begin || !InstallActualPointerB(ctx,begin,2,2,2,0)) {CHECK(NO,"direct_marked_setup_begin");CjguiReleaseSession(token);return;}
+    BOOL moved=CjguiEnqueueComposableCapturedPointerInteraction(ctx,38,o.nodes[1],NSMakePoint(40,150),o.pointerCaptureGestureEpoch);
+    if(!moved || cjgui_internal_renderer_pump_event(token,0,&e)!=0 || e.kind!=38) {CHECK(NO,"direct_marked_setup_move");CjguiReleaseSession(token);return;}
+    uint64_t first=FreezeActualPointer(ctx,2,2,2);
+    if(!first || !InstallActualPointerB(ctx,first,2,4,3,0)) {CHECK(NO,"direct_marked_setup_install");CjguiReleaseSession(token);return;}
+    Method method=class_getInstanceMethod(NSTextInputContext.class,@selector(handleEvent:));
+    originalContextHandleIMP=method_setImplementation(method,(IMP)DirectMarkedContextHandle);
+    if(missingReceipt)ctx.selectionReceiptPointerDispatch=nil;
+    int before=originalContextCalls;originalCallbackFault=6;
+    CjguiPointerTerminalCustody *traceT=ctx.pointerTerminalCustody;
+    CjguiCaretInputSnapshot *traceA=CjguiCaptureCaretInputSnapshot(ctx);
+    fprintf(stderr,"DIRECT_BEFORE branch=%d disposition=%u source=%d actual=%d sourceNode=%llu moveNode=%llu sourceRange=%lu:%lu coord=%llu:%llu generation=%llu precise=%d\n",
+        ctx.caretInputBranch!=nil,traceT.lastMoveDisposition,traceA!=nil,CjguiCaretSnapshotMatchesActual(ctx,traceA),
+        (unsigned long long)traceA.candidate.nodeId,(unsigned long long)traceT.lastMove.nodeId,
+        (unsigned long)traceA.selection.location,(unsigned long)traceA.selection.length,
+        (unsigned long long)traceT.lastMove.coordinateEpoch,(unsigned long long)traceT.lastMove.coordinateSessionGeneration,
+        (unsigned long long)ctx.sessionGeneration,traceT.lastMove.hasPrecisePointer);
+    NSEvent *t=OriginalCommandKey(ctx,@"t",17);[ctx.window sendEvent:t];
+    fprintf(stderr,"DIRECT_AFTER branch=%d markedId=%llu direct=%d before=%d\n",ctx.caretInputBranch!=nil,
+        (unsigned long long)traceT.markedCompositionId,traceT.markedFromDirectInstalledMove,
+        ((CJGuiInternalComposableInputProxy *)o.inputProxy).compositionSourceBefore!=nil);
+    BOOL marked=originalContextCalls==before+1 && o.inputProxy.hasMarkedText && ((CJGuiInternalComposableInputProxy *)o.inputProxy).compositionSessionOwned;
+    BOOL next=CjguiEnqueueComposableCapturedPointerInteraction(ctx,38,o.nodes[1],
+        NSMakePoint(differentPoint ? 60 : 40,150),o.pointerCaptureGestureEpoch);
+    CJGuiInternalQueuedInteraction *latest=ctx.pointerTerminalCustody.lastMove;
+    NSEvent *probe=OriginalCommandKey(ctx,@"i",34);
+    if(!differentPoint && !missingReceipt) {
+        uint64_t saved=latest.coordinateEpoch;latest.coordinateEpoch++;
+        CHECK(CjguiRetainMarkedMoveSuccessor(ctx,probe,nil)==0,"direct_marked_wrong_coordinate_cannot_borrow_proof");latest.coordinateEpoch=saved;
+        saved=latest.pointerStreamBindingEpoch;latest.pointerStreamBindingEpoch++;
+        CHECK(CjguiRetainMarkedMoveSuccessor(ctx,probe,nil)==0,"direct_marked_wrong_gesture_cannot_borrow_proof");latest.pointerStreamBindingEpoch=saved;
+        saved=latest.nodeId;latest.nodeId++;
+        CHECK(CjguiRetainMarkedMoveSuccessor(ctx,probe,nil)==0,"direct_marked_wrong_node_cannot_borrow_proof");latest.nodeId=saved;
+        NSEvent *shortcut=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+            modifierFlags:NSEventModifierFlagCommand timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:ctx.window.windowNumber context:nil characters:@"s" charactersIgnoringModifiers:@"s"
+            isARepeat:NO keyCode:1];
+        CHECK(CjguiRetainMarkedMoveSuccessor(ctx,shortcut,nil)==0,"direct_marked_shortcut_not_captured");
+    }
+    int firstPump=0,movePump=0,refused=0;
+    if(afterRefusal) {
+        firstPump=cjgui_internal_renderer_pump_event(token,0,&e);
+        movePump=cjgui_internal_renderer_pump_event(token,0,&e);
+        CJGuiInternalQueuedInteraction *q=ctx.pumpedPointerInteraction;
+        CjguiInternalPointerSelectionOrigin origin={.generation=q.pointerStreamSessionGeneration,.gesture=q.pointerStreamBindingEpoch,
+            .first=q.pointerStreamFirstSequence,.last=q.pointerStreamLastSequence,.previous=q.pointerStreamPreviousSequence,
+            .coordinate=q.coordinateEpoch,.scene=q.projectionVersion,.nodeId=q.nodeId,.resourceId=q.resourceId,
+            .nodeKind=q.nodeKind,.phase=q.pointerStreamPhase};
+        refused=cjgui_internal_renderer_refuse_pointer_selection_update_origin(token,&origin);
+        CHECK(refused==0 && traceT.lastMoveDisposition==2 && o.pointerCaptureActive && o.inputProxy.hasMarkedText,
+            "direct_marked_exact_M2_refused_before_late_keys");
+    }
+    NSArray *letters=@[@"i",@"a",@"n"];unsigned short codes[]={34,0,45};
+    NSMutableArray<CjguiOriginalCommandKey *> *keys=[NSMutableArray new];
+    for(NSUInteger j=0;j<letters.count;j++) {
+        NSEvent *down=OriginalCommandKey(ctx,letters[j],codes[j]);[ctx.window sendEvent:down];
+        if(ctx.pendingInteractions.lastObject.originalCommandKey)[keys addObject:ctx.pendingInteractions.lastObject.originalCommandKey];
+        NSEvent *up=[NSEvent keyEventWithType:NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0
+            timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:ctx.window.windowNumber context:nil
+            characters:letters[j] charactersIgnoringModifiers:letters[j] isARepeat:NO keyCode:codes[j]];
+        [ctx.window sendEvent:up];
+        if(ctx.pendingInteractions.lastObject.originalCommandKey)[keys addObject:ctx.pendingInteractions.lastObject.originalCommandKey];
+    }
+    CjguiOriginalCommandKey *key=keys.firstObject;
+    if(!afterRefusal) {
+        firstPump=cjgui_internal_renderer_pump_event(token,0,&e);
+        movePump=cjgui_internal_renderer_pump_event(token,0,&e);
+        CJGuiInternalQueuedInteraction *q=ctx.pumpedPointerInteraction;
+        CjguiInternalPointerSelectionOrigin origin={.generation=q.pointerStreamSessionGeneration,.gesture=q.pointerStreamBindingEpoch,
+            .first=q.pointerStreamFirstSequence,.last=q.pointerStreamLastSequence,.previous=q.pointerStreamPreviousSequence,
+            .coordinate=q.coordinateEpoch,.scene=q.projectionVersion,.nodeId=q.nodeId,.resourceId=q.resourceId,
+            .nodeKind=q.nodeKind,.phase=q.pointerStreamPhase};
+        refused=cjgui_internal_renderer_refuse_pointer_selection_update_origin(token,&origin);
+    }
+    BOOL keyRefused=key.refusalReason!=nil;before=originalContextCalls;
+    for(int tries=0;tries<30;tries++) {
+        BOOL done=YES;for(CjguiOriginalCommandKey *item in keys)if(item.phase!=2){done=NO;break;}
+        if(done)break;(void)cjgui_internal_renderer_pump_event(token,0,&e);
+    }
+    BOOL allDone=keys.count==6,allRefused=keys.count==6,allUpsDispatched=keys.count==6,noneRefused=keys.count==6;
+    for(CjguiOriginalCommandKey *item in keys) {
+        allDone=allDone && item.phase==2;allRefused=allRefused && item.refusalReason!=nil;noneRefused=noneRefused && !item.refusalReason;
+        if(item.event.type==NSEventTypeKeyUp)allUpsDispatched=allUpsDispatched && item.originalDefaultDispatched;
+    }
+    fprintf(stderr,"DIRECT_MARKED_OBSERVE mode=%d marked=%d next=%d pumps=%d:%d refused=%d key_refused=%d calls=%d keys=%lu done=%d\n",
+        mode,marked,next,firstPump,movePump,refused,keyRefused,originalContextCalls-before,(unsigned long)keys.count,allDone);
+    CHECK(marked && next && keys.count==6 && refused==0,"direct_marked_exact_original_and_real_later_move_reached");
+    if(differentPoint || missingReceipt) CHECK(allRefused && originalContextCalls==before,
+        differentPoint ? "direct_marked_different_point_remains_refused" : "direct_marked_missing_actual_receipt_remains_refused");
+    else {
+        CHECK(noneRefused && allDone && allUpsDispatched && originalContextCalls==before+3,
+            "direct_marked_same_point_three_context_down_three_original_up_once");
+        [o endPointerCaptureAtPoint:NSMakePoint(40,150) cancelled:YES];
+        CHECK(!o.pointerCaptureActive && CjguiRetainMarkedMoveSuccessor(ctx,OriginalCommandKey(ctx,@"z",6),nil)==0,
+            "direct_marked_real_cancel_cannot_revive_old_move");
+    }
+    originalCallbackFault=0;method_setImplementation(method,originalContextHandleIMP);CjguiReleaseSession(token);
+}
+
+static void PointerPendingTThenSameMoveSixKeys(id<MTLDevice> device) {
+    CjguiInternalSelectionTransferReceipt receipt={0};
+    CJGuiInternalSession *ctx=PointerTerminalFixture(device,&receipt);if(!ctx)return;
+    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
+    uint64_t token=ctx.rendererSessionToken;CjguiInternalRendererEvent e={0};
+    BOOL started=[o focusCommittedNodeId:403] && !CjguiCaptureCaretInputSnapshot(ctx) &&
+        [o beginPointerCaptureForNode:o.nodes[1] atPoint:NSMakePoint(20,150)] &&
+        cjgui_internal_renderer_pump_event(token,0,&e)==0 && e.kind==37;
+    uint64_t begin=started ? FreezeActualPointer(ctx,1,1,4) : 0;
+    if(!begin || !InstallActualPointerB(ctx,begin,2,2,2,0)){CHECK(NO,"pending_t_group_begin");CjguiReleaseSession(token);return;}
+    BOOL moved=CjguiEnqueueComposableCapturedPointerInteraction(ctx,38,o.nodes[1],NSMakePoint(40,150),o.pointerCaptureGestureEpoch);
+    NSEvent *t=OriginalCommandKey(ctx,@"t",17);[ctx.window sendEvent:t];
+    CjguiOriginalCommandKey *first=ctx.pendingInteractions.lastObject.originalCommandKey;
+    moved=moved && CjguiEnqueueComposableCapturedPointerInteraction(ctx,38,o.nodes[1],NSMakePoint(40,150),o.pointerCaptureGestureEpoch);
+    NSArray *letters=@[@"i",@"a",@"n"];unsigned short codes[]={34,0,45};
+    NSMutableArray<CjguiOriginalCommandKey *> *keys=[NSMutableArray new];
+    for(NSUInteger j=0;j<letters.count;j++) {
+        [ctx.window sendEvent:OriginalCommandKey(ctx,letters[j],codes[j])];
+        if(ctx.pendingInteractions.lastObject.originalCommandKey)[keys addObject:ctx.pendingInteractions.lastObject.originalCommandKey];
+        NSEvent *up=[NSEvent keyEventWithType:NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0
+            timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:ctx.window.windowNumber context:nil
+            characters:letters[j] charactersIgnoringModifiers:letters[j] isARepeat:NO keyCode:codes[j]];
+        [ctx.window sendEvent:up];
+        if(ctx.pendingInteractions.lastObject.originalCommandKey)[keys addObject:ctx.pendingInteractions.lastObject.originalCommandKey];
+    }
+    CHECK(moved && first.event==t && first.phase==0 && keys.count==6 && !o.inputProxy.hasMarkedText,
+        "pending_t_M2_six_raw_events_precede_first_interpretation");
+    if(cjgui_internal_renderer_pump_event(token,0,&e)!=0 || e.kind!=38){CHECK(NO,"pending_t_group_M1");CjguiReleaseSession(token);return;}
+    uint64_t update=FreezeActualPointer(ctx,2,2,2);
+    if(!update || !InstallActualPointerB(ctx,update,2,4,3,0)){CHECK(NO,"pending_t_group_install");CjguiReleaseSession(token);return;}
+    Method method=class_getInstanceMethod(NSTextInputContext.class,@selector(handleEvent:));
+    originalContextHandleIMP=method_setImplementation(method,(IMP)DirectMarkedContextHandle);
+    ctx.pointerTerminalCustody.markedFromDirectInstalledMove=YES; // prior cohort flag; new retained marked must reset it
+    int before=originalContextCalls;(void)cjgui_internal_renderer_pump_event(token,0,&e);
+    BOOL marked=first.phase==2 && originalContextCalls==before+1 && o.inputProxy.hasMarkedText;
+    CHECK(marked && !ctx.pointerTerminalCustody.markedFromDirectInstalledMove,
+        "new_retained_marked_cohort_resets_prior_direct_flag");
+    int movePump=cjgui_internal_renderer_pump_event(token,0,&e);
+    CJGuiInternalQueuedInteraction *q=ctx.pumpedPointerInteraction;
+    CjguiInternalPointerSelectionOrigin origin={.generation=q.pointerStreamSessionGeneration,.gesture=q.pointerStreamBindingEpoch,
+        .first=q.pointerStreamFirstSequence,.last=q.pointerStreamLastSequence,.previous=q.pointerStreamPreviousSequence,
+        .coordinate=q.coordinateEpoch,.scene=q.projectionVersion,.nodeId=q.nodeId,.resourceId=q.resourceId,
+        .nodeKind=q.nodeKind,.phase=q.pointerStreamPhase};
+    int refused=cjgui_internal_renderer_refuse_pointer_selection_update_origin(token,&origin);
+    before=originalContextCalls;
+    for(int tries=0;tries<30;tries++) {BOOL done=YES;for(CjguiOriginalCommandKey *item in keys)if(item.phase!=2){done=NO;break;}
+        if(done)break;(void)cjgui_internal_renderer_pump_event(token,0,&e);}
+    BOOL all=keys.count==6;for(CjguiOriginalCommandKey *item in keys)all=all && item.phase==2 && !item.refusalReason &&
+        (item.event.type!=NSEventTypeKeyUp || item.originalDefaultDispatched);
+    fprintf(stderr,"PENDING_T_GROUP marked=%d move_pump=%d refused=%d count=%lu context_down=%d all=%d\n",
+        marked,movePump,refused,(unsigned long)keys.count,originalContextCalls-before,all);
+    CHECK(marked && movePump==0 && refused==0 && all && originalContextCalls==before+3,
+        "pending_t_same_move_six_original_events_survive_one_by_one");
+    originalCallbackFault=0;method_setImplementation(method,originalContextHandleIMP);CjguiReleaseSession(token);
+}
+
 int main(void) { @autoreleasepool {
     [NSApplication sharedApplication];
     pointerFixtureOffscreen = getenv("CJGUI_POINTER_TERMINAL_OFFSCREEN") != NULL;
@@ -1373,6 +1795,11 @@ int main(void) { @autoreleasepool {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     CHECK(device != nil, "pointer_raw_real_Metal_device");
     if (device) {
+        PointerPendingTThenSameMoveSixKeys(device);
+        PointerInstalledMoveDirectMarkedLaterMove(device,0);
+        PointerInstalledMoveDirectMarkedLaterMove(device,1);
+        PointerInstalledMoveDirectMarkedLaterMove(device,2);
+        PointerInstalledMoveDirectMarkedLaterMove(device,3);
         PointerHeldMoveUnchangedAndRefused(device,0);
         PointerHeldMoveUnchangedAndRefused(device,1);
         PointerHeldMoveUnchangedAndRefused(device,2);
@@ -1383,10 +1810,18 @@ int main(void) { @autoreleasepool {
         PointerHeldMoveTwoOriginalKeys(device);
         PointerHeldMarkedContinuesAfterUp(device,NO);
         PointerHeldMarkedContinuesAfterUp(device,YES);
+        PointerMarkedSurvivesEndRefusal(device,NO);
+        PointerMarkedSurvivesEndRefusal(device,YES);
+        PointerEndRefusalStillSettlesDependentKey(device,NO);
+        PointerEndRefusalStillSettlesDependentKey(device,YES);
+        PointerMovePublishAbortContinuesGesture(device,0);
+        PointerMovePublishAbortContinuesGesture(device,1);
+        PointerMovePublishAbortContinuesGesture(device,2);
         PointerHeldMoveDoesNotBorrowEndProof(device);
         PointerHeldMoveRetiresQueuedOldBranch(device);
-        PointerHeldMarkedContinuesAfterLaterMove(device,NO);
-        PointerHeldMarkedContinuesAfterLaterMove(device,YES);
+        PointerHeldMarkedContinuesAfterLaterMove(device,NO,NO);
+        PointerHeldMarkedContinuesAfterLaterMove(device,NO,YES);
+        PointerHeldMarkedContinuesAfterLaterMove(device,YES,NO);
         PointerPresentationActualReceiptControl(device,0);
         PointerPresentationActualReceiptControl(device,1);
         PointerPresentationActualReceiptControl(device,2);

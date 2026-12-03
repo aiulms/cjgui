@@ -143,6 +143,31 @@
         (original.dependency==CjguiOriginalKeyPointerPresentation ?
             CjguiCompletedOriginalCommandKeySourceIsCurrent(ctx,scope) :
             CjguiCompletedOriginalPointerSourceIsCurrent(ctx,original,scope.event,scope.handoff,scope.source));
+    // A direct (not queued) key may begin marked text immediately after the
+    // actual MOVE installation. Freeze that proof BEFORE AppKit mutates the proxy.
+    CjguiPointerTerminalCustody *directTerminal=ctx.pointerTerminalCustody;
+    CJGuiInternalQueuedInteraction *directMove=directTerminal.lastMove;
+    CjguiPointerSelectionDispatchProof *directReceipt=ctx.selectionReceiptPointerDispatch;
+    CjguiCaretInputSnapshot *directSource=nil;
+    if(!wasMarked && text.length>0 && !original && !ctx.caretInputBranch &&
+        directTerminal && directTerminal.window==ctx.window && directTerminal.generation==ctx.sessionGeneration &&
+        !directTerminal.originalEnd && overlay.pointerCaptureActive &&
+        overlay.pointerCaptureGestureEpoch==directMove.pointerStreamBindingEpoch &&
+        directMove.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_UPDATE &&
+        directMove.pointerStreamSessionGeneration==ctx.sessionGeneration &&
+        directMove.pointerStreamLastSequence==directTerminal.lastMoveSequence &&
+        directTerminal.lastMoveDisposition==1 && directReceipt && directReceipt.original==directMove &&
+        directReceipt.generation==ctx.sessionGeneration && directReceipt.window==ctx.window && directReceipt.actualB &&
+        directMove.hasPrecisePointer &&
+        directMove.coordinateEpoch && directMove.coordinateSessionGeneration==ctx.sessionGeneration &&
+        NSApp.keyWindow==ctx.window && CjguiInputProxyIsFirstResponder(overlay)) {
+        CjguiCaretInputSnapshot *candidate=CjguiCaptureCaretInputSnapshot(ctx);
+        if(candidate && CjguiCaretSnapshotMatchesActual(ctx,candidate) &&
+            CjguiOriginalCommandSnapshotsEqual(candidate,directReceipt.actualB) &&
+            candidate.candidate.nodeId==directMove.nodeId && candidate.candidate.resourceId==directMove.resourceId &&
+            candidate.nodeKind==directMove.nodeKind && NSEqualRanges(effectiveReplacement,candidate.selection))
+            directSource=candidate;
+    }
     if (!wasMarked) {
         self.compositionSourceBefore=nil;self.compositionPredecessor=nil;
         self.compositionBaseString = self.string ?: @"";
@@ -206,8 +231,31 @@
             BOOL queued=CjguiEmitProxyCompositionPhase(self,
                 CJGUI_INTERNAL_RENDERER_TEXT_COMPOSITION_UPDATE, text, selectedRange,
                 effectiveReplacement, self.markedRange);
+            if(queued && directSource && self.hasMarkedText && !ctx.caretInputBranch &&
+                ctx.pointerTerminalCustody==directTerminal && directTerminal.lastMove==directMove &&
+                ctx.selectionReceiptPointerDispatch==directReceipt && directReceipt.original==directMove &&
+                CjguiOriginalCommandSnapshotsEqual(directSource,directReceipt.actualB) &&
+                directTerminal.lastMoveDisposition==1 && overlay.pointerCaptureActive &&
+                overlay.pointerCaptureGestureEpoch==directMove.pointerStreamBindingEpoch &&
+                self.compositionSessionOwned && self.compositionSessionEpoch==directSource.candidate.bindingEpoch &&
+                self.compositionSessionNodeId==directSource.candidate.nodeId &&
+                self.compositionSessionResourceId==directSource.candidate.resourceId &&
+                self.compositionSessionNodeKind==directSource.nodeKind &&
+                NSEqualRanges(self.compositionBaseSelection,directSource.selection) &&
+                [[self.compositionBaseString dataUsingEncoding:NSUTF8StringEncoding] isEqualToData:directSource.body]) {
+                CjguiCaretInputBranch *branch=[CjguiCaretInputBranch new];
+                branch.origin=directSource;branch.result=directSource;branch.valid=YES;
+                branch.settledSequence=ctx.lastVerticalInputSequence;branch.lastProducedSequence=branch.settledSequence;
+                ctx.caretInputBranch=branch;
+                directTerminal.markedCompositionId=self.compositionSessionId;
+                directTerminal.markedSource=directSource;directTerminal.markedHost=overlay.inputHost;
+                directTerminal.markedBase=self.compositionBaseString;directTerminal.markedMove=directMove;
+                directTerminal.markedMoveSequence=directMove.pointerStreamLastSequence;
+                directTerminal.markedFromDirectInstalledMove=YES;
+            }
             if (queued && beginsRetainedComposition && self.hasMarkedText) {
                 CjguiPointerTerminalCustody *terminal=original.pointerTerminal;
+                terminal.markedFromDirectInstalledMove=NO;
                 terminal.markedCompositionId=self.compositionSessionId;
                 terminal.markedSource=scope.source;
                 terminal.markedHost=overlay.inputHost;

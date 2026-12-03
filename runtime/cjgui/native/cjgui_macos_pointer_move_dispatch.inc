@@ -61,9 +61,9 @@ CjguiInternalRendererStatus cjgui_internal_renderer_refuse_pointer_selection_upd
         CjguiPointerSelectionDispatchProof *p=ctx.pointerSelectionDispatch;
         if(CjguiMoveMatchesOrigin(p.original,v) && (p.actualB || p.chargedBytes))
             return CJGUI_INTERNAL_RENDERER_OK;
-        BOOL matched=NO;
+        BOOL matched=NO;CJGuiInternalQueuedInteraction *refused=nil;
         if(CjguiMoveMatchesOrigin(t.lastMove,v) && t.lastMoveSequence==v.last && t.lastMoveDisposition==0) {
-            CjguiSetPointerMoveDisposition(t,t.lastMove,2);matched=YES;
+            refused=t.lastMove;CjguiSetPointerMoveDisposition(t,t.lastMove,2);matched=YES;
         }
         for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions) {
             CjguiOriginalCommandKey *input=q.originalCommandKey;
@@ -71,10 +71,13 @@ CjguiInternalRendererStatus cjgui_internal_renderer_refuse_pointer_selection_upd
                 !input.completedB && input.pointerPredecessorSequence==v.last &&
                 CjguiMoveMatchesOrigin(input.pointerPredecessor,v)) {
                 input.refusalReason=@"original_pointer_move_dispatch_refused";matched=YES;
+                refused=input.pointerPredecessor;
             }
         }
         if(matched) {
-            CjguiCancelRefusedMoveCapture(ctx,t);
+            CjguiCaretInputSnapshot *source=CjguiCaptureCaretInputSnapshot(ctx);
+            if(!CjguiRefusedMoveHasProvenLiveSuccessor(ctx,t,refused,source))
+                CjguiCancelRefusedMoveCapture(ctx,t);
             CjguiOwnerPumpTicketNoteWork(ctx);
         }
         return matched ? CJGUI_INTERNAL_RENDERER_OK : CJGUI_INTERNAL_RENDERER_SCENE_STALE;
@@ -167,6 +170,13 @@ CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_presentatio
             ctx.composableSceneOverlay.pointerCaptureGestureEpoch==t.originalBegin.pointerStreamBindingEpoch) {
             episode.presentationCancelling=YES;
             @try { CjguiCancelRefusedMoveCapture(ctx,t); } @finally { episode.presentationCancelling=NO; }
+        }
+        // The actual commit restore now owns the text position. A rejected UP
+        // from this same, already released gesture cannot claim a later key.
+        if(t==ctx.pointerTerminalCustody && t.originalEnd && t.refusalReason && !t.completed &&
+            !ctx.composableSceneOverlay.pointerCaptureActive) {
+            CjguiRetirePointerTerminalCharge(ctx,t);
+            ctx.pointerTerminalCustody=nil;
         }
         CjguiOwnerPumpTicketNoteWork(ctx);
         return CJGUI_INTERNAL_RENDERER_OK;

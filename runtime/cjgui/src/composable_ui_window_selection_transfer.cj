@@ -265,8 +265,9 @@ class CjguiWindowSelectionTransfer {
         return true
     }
 
-    func retryInstalledRangeSettlement(sessionToken: UInt64,
-        sealHandoff: (UInt64, ?CjguiSourceSelectionSnapshot, Int64) -> Unit, retireHandoff: (String) -> Unit): Bool {
+    func retryInstalledRangeSettlement(lifetime: CjguiWindowNativeLifetime, ownerHandoff: CjguiWindowOwnerHandoff,
+        textOwnerOperations: CjguiWindowTextOwnerOperations): Bool {
+        let sessionToken = lifetime.sessionToken
         let held = match (heldInstalledRangeSettlement) { case Some(value) => value; case None => return true }
         if (!held.nativeAckConfirmed) {
             let status = internalRendererAckInstalledRange(sessionToken, held.claim,
@@ -304,8 +305,8 @@ class CjguiWindowSelectionTransfer {
             "CJGUI_INSTALLED_RANGE_SETTLED seq=${held.claim.raw.seq} transfer=${held.transferId} input=${held.inputId} ownerAccepted=${held.decision.accepted} memoRetired=${held.needsMemoRetirement}")
         if (held.ownerHandoffId != 0u64) {
             if (held.decision.accepted) {
-                sealHandoff(held.ownerHandoffId, held.ownerHandoffTarget, held.decision.ticket)
-            } else { retireHandoff("captured_owner_refused") }
+                textOwnerOperations.sealOwnerSelectionHandoff(held.ownerHandoffId, held.ownerHandoffTarget, held.decision.ticket)
+            } else { ownerHandoff.retire("captured_owner_refused") }
         }
         heldInstalledRangeSettlement = None
         return true
@@ -313,8 +314,9 @@ class CjguiWindowSelectionTransfer {
 
     func holdInstalledRangeSettlement(claim: InternalRendererInstalledRangeClaim, decision: CjguiTextSessionEdit,
         session: CjguiTextSession, transferId: UInt64, inputId: UInt64, needsMemoRetirement: Bool,
-        proofContext: ?CjguiSelectionTransferProofContext, handoffIdentity: UInt64,
-        settleImmediately: () -> Bool): Int32 {
+        proofContext: ?CjguiSelectionTransferProofContext, lifetime: CjguiWindowNativeLifetime,
+        ownerHandoff: CjguiWindowOwnerHandoff, textOwnerOperations: CjguiWindowTextOwnerOperations): Int32 {
+        let handoffIdentity = this.currentHandoffIdentity(ownerHandoff)
         if (heldInstalledRangeSettlement.isSome()) {
             // pumpWithRefreshPolicy gates all dequeues while a settlement is
             // held. Keep the original owner decision if that invariant breaks.
@@ -334,7 +336,7 @@ class CjguiWindowSelectionTransfer {
         heldInstalledRangeSettlement = Some(held)
         cjguiTraceCaretInputSettlement(
             "CJGUI_INSTALLED_RANGE_HELD seq=${claim.raw.seq} transfer=${transferId} input=${inputId} ownerAccepted=${decision.accepted} memoRetire=${needsMemoRetirement}")
-        let _ = settleImmediately()
+        let _ = this.retryInstalledRangeSettlement(lifetime, ownerHandoff, textOwnerOperations)
         return held.lastNativeAckStatus
     }
 

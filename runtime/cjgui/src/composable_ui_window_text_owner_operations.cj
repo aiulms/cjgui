@@ -72,4 +72,66 @@ class CjguiWindowTextOwnerOperations {
         if (!caretInput.retryCandidateCompletion(ownerHandoff)) { return false }
         return caretInput.retryOwnerReceipt(ownerHandoff, selectionRestoration, projectionRefresh)
     }
+
+    func acceptOwnerSelectionChange(session: CjguiTextSession, before: CjguiSourceSelectionSnapshot,
+        identity: UInt64, openingRecoveryDraft: UInt64, outcome: (Bool, Int64, Int64)): Bool {
+        let receipt = cjguiOwnerSelectionReceiptPlan(outcome[0], before.version, outcome[1], outcome[2])
+        if (let Some(reason) <- receipt.retireReason) { ownerHandoff.retire(reason); return receipt.result }
+        let _ = session.refreshMirror()
+        let settlement = cjguiOwnerSelectionSettlement(session.sourceSelectionSnapshot(), outcome[2],
+            openingRecoveryDraft, before)
+        if (settlement.superseded) { ownerHandoff.retire("owner_result_superseded"); return true }
+        if (settlement.draft) { let _ = internalRendererAssociateOpeningTextDraft(nativeLifetime.sessionToken, openingRecoveryDraft,
+            identity, before.anchorByte, before.focusByte) }
+        this.sealOwnerSelectionHandoff(identity, settlement.target, -1)
+        if (cjguiOwnedSelectionRestoreRequired(textBinding.surface.nodeKind, textBinding.presentation.nodeId)) { let _ = selectionRestoration.enqueueOwned(false) }
+        return true
+    }
+
+    func acceptCaretOwnerSelectionChange(session: CjguiTextSession, before: CjguiTextSelectionTicket,
+        input: InternalRendererInputProvenance, source: CjguiSourceSelectionSnapshot,
+        handoff: CjguiOwnerSelectionHandoff, handoffIdentity: UInt64, receiptPolicy: Bool, outcome: (Bool, Int64, Int64),
+        nativeOutcome: CjguiWindowNativeOutcome, controller: CjguiComposableUiController): Bool {
+        if (!outcome[0] && !receiptPolicy) {
+            if (caretInput.finish(2u32, ownerHandoff)) { ownerHandoff.clearAfterBoundaryAcknowledgement() }
+            else { ownerHandoff.retire("caret_history_no_change_unconfirmed") }
+            return false
+        }
+        if (!cjguiCaretOwnerReceiptMatches(outcome[0], before.contentVersion, outcome[1], outcome[2])) {
+            nativeOutcome.recordFailure("caret_history_owner_receipt_mismatch")
+            ownerHandoff.retire("caret_history_owner_receipt_mismatch")
+            let _ = caretInput.finish(3u32, ownerHandoff)
+            projectionRefresh.request()
+            return outcome[0]
+        }
+        let _ = session.refreshMirror()
+        let selected = session.sourceSelectionSnapshot()
+        if (!session.isBound() || session.contextEpochValue() != before.contextEpoch || selected.isNone() ||
+            selected.getOrThrow().version != outcome[2] || session.contentVersion() != outcome[2]) {
+            nativeOutcome.recordFailure("caret_history_owner_result_superseded")
+            ownerHandoff.retire("caret_history_owner_result_superseded")
+            let _ = caretInput.finish(3u32, ownerHandoff)
+            projectionRefresh.request()
+            return outcome[0]
+        }
+        this.sealOwnerSelectionHandoff(handoffIdentity, selected, -1)
+        var commandReceipt: ?CjguiOwnerCommandReceipt = None
+        if (receiptPolicy) {
+            let receipt = CjguiOwnerCommandReceipt(handoffIdentity, input, source, selected.getOrThrow(),
+                session.contextEpochValue(), textBinding.nativeEpoch, caretInput.declaredBusinessRevision(),
+                cjguiCurrentBusinessOwnerRevision(controller), outcome[0], handoff.precedingOwnerReceipt)
+            if (!cjguiOwnerCommandReceiptHeld(receipt.isValid(), ownerHandoff.current(), handoffIdentity)) {
+                ownerHandoff.retire("owner_command_invalid_sealed_receipt")
+                let _ = caretInput.finish(3u32, ownerHandoff)
+            projectionRefresh.request()
+                return outcome[0]
+            }
+            ownerHandoff.recordCommandReceipt(handoffIdentity, receipt)
+            commandReceipt = Some(receipt)
+        }
+        caretInput.holdOwnerReceipt(CjguiHeldCaretOwnerReceipt(input, before,
+            session.freezeSelectionTicket(), outcome[2], ownerCommandReceipt: commandReceipt), outcome[0])
+        let _ = this.retryHeldCaretOwnerReceipt()
+        return outcome[0]
+    }
 }

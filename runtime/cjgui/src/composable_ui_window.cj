@@ -40,6 +40,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let preparedScheduling: CjguiWindowPreparedScheduling
     private let modalFocus: CjguiWindowModalFocus
     private let textOwnerOperations: CjguiWindowTextOwnerOperations
+    private let capturedRangeInput: CjguiWindowCapturedRangeInput
     private let selectionReceipts: CjguiWindowSelectionReceipts
     private let selectionInstallation: CjguiWindowSelectionInstallation
     private let pointerAccess: CjguiWindowPointerContext
@@ -593,6 +594,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             selectionRestoration, selectionCompletionPublication, projectionRefresh)
         this.textOwnerOperations = CjguiWindowTextOwnerOperations(nativeLifetime, textBinding, ownerHandoff,
             caretInput, selectionRestoration, candidateObserver, projectionRefresh, initialTextFocus)
+        this.capturedRangeInput = CjguiWindowCapturedRangeInput(nativeLifetime, instanceToken, textBinding,
+            textSelectionTransfer, ownerHandoff, textOwnerOperations, textSessionCounters, controller, scenes,
+            installedSource, localText, proxyRecovery, ownerTurns)
         this.selectionReceipts = CjguiWindowSelectionReceipts(selectionCompletionPublication, textSelectionTransfer,
             textBinding, nativeLifetime, nativeOutcome, scenes, pointerInput, scrollState, controller,
             candidateObserver, detachedSourceReading, selectionRestoration, projectionRefresh, displayEffects,
@@ -5605,87 +5609,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return internalRendererDeferredTextDraft(sessionToken, textBinding.nativeEpoch,
             4u32, identity, Array<UInt8>())[0] == CJGUI_INTERNAL_RENDERER_OK
     }
-    private func holdCapturedSelectionDecision(claim: InternalRendererInstalledRangeClaim,
-        decision: CjguiTextSessionEdit, session: CjguiTextSession,
-        context: CjguiSelectionTransferProofContext, transferId: UInt64, inputId: UInt64,
-        needsMemoRetirement: Bool): Bool {
-        if (decision.ticket >= 0) { let _ = session.acknowledge(decision.ticket, decision.contextEpoch) }
-        textSessionCounters.recordDecision(decision)
-        let _ = this.beginHeldInstalledRangeSettlement(claim, decision, session,
-            transferId, inputId, needsMemoRetirement, Some(context))
-        // Owner acceptance is final even when native ACK remains held. The
-        // next pump is gated and retries only this claim's ACK.
-        return decision.accepted
-    }
-
-    private func routeCapturedSelectionTransferInput(claim: InternalRendererInstalledRangeClaim,
-        context: CjguiSelectionTransferProofContext): Bool {
-        let session = match (textBinding.session) { case Some(s) => s; case None => return false }
-        let plan = textSelectionTransfer.authorizeCapturedInput(claim, context, session, controller)
-        match (plan) {
-            case TransferRefused(decision, transferId, refusedInputId) =>
-                return this.holdCapturedSelectionDecision(claim, decision, session, context,
-                    transferId, refusedInputId, false)
-            case TransferAuthorized(snapshot, captured, choice, provider) =>
-                // Presentation SourceMap publication is a separate input boundary from
-                // the actual native range ACK. Close it before the genuine Sink call.
-                if (internalRendererOwnerHandoffSupported() &&
-                    (context.candidate.targetNodeKind == UInt32(CJGUI_COMPOSABLE_UI_TEXT) ||
-                     context.candidate.targetNodeKind == UInt32(CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)) &&
-                    !this.beginOwnerSelectionHandoff(snapshot, claim.raw.nonce, claim.raw.seq)) {
-                    let rejected = session.refuseCapturedInstalledRange()
-                    return this.holdCapturedSelectionDecision(claim, rejected, session, context,
-                        captured.transferId, captured.inputId, false)
-                }
-                let (decision, retireMemo) = textSelectionTransfer.submitCapturedInput(session, snapshot, captured, choice, provider)
-                return this.holdCapturedSelectionDecision(claim, decision, session, context,
-                    captured.transferId, captured.inputId, retireMemo)
-        }
-    }
-
     private func routeCapturedInstalledRange(nativeEvent: InternalRendererPumpResult): Bool {
-        let session = match (textBinding.session) { case Some(s) => s; case None => return false }
-        let claim = match (nativeEvent.installedRangeClaim) {
-            case Some(c) => c
-            case None =>
-                // Invalid/released sidebands remain owned events and are
-                // consumed here. No coordinates are interpreted or replayed.
-                if (let Some(decision) <- cjguiRefuseSidebandOnlyCapturedRange(nativeEvent, session,
-                    textBinding.nativeEpoch, textBinding.surface)) {
-                    textSessionCounters.recordRefusedDecision(decision)
-                    scheduleRefusedRangeTextRecovery(textBinding.surface.nodeId, textBinding.surface.resourceId,
-                        textBinding.surface.nodeKind)
-                }
-                return false
-        }
-        if (let Some(context) <- textSelectionTransfer.active()) {
-            if (claim.raw.nodeId == context.candidate.targetNodeId) {
-                return this.routeCapturedSelectionTransferInput(claim, context)
-            }
-        }
-        let plan = cjguiSettleCapturedInstalledRange(claim, session, scenes.input, sessionToken,
-            textBinding.nativeEpoch,
-            textBinding.surface,
-            installedSource.generation(), UInt64(instanceToken))
-        let decision = match (plan.decision) { case Some(value) => value; case None => return false }
-        textSessionCounters.recordDecision(decision)
-        let ack = this.beginHeldInstalledRangeSettlement(claim, decision, session,
-            0u64, 0u64, false, None)
-        if (!decision.accepted && decision.proxyRecoveryRequired) {
-            clearPendingLocalTextValue()
-            scheduleRefusedRangeTextRecovery(textBinding.surface.nodeId, textBinding.surface.resourceId,
-                textBinding.surface.nodeKind)
-        }
-        let ownerTrace = match (getVariable("CJGUI_TRACE_IME_PUMP")) {
-            case Some(v) => v == "1"
-            case None => false
-        }
-        if (ownerTrace) {
-            let writeSpan = this.beginOwnerTracePhase(7u32, request: claim.raw.seq)
-            getStdOut().writeln(cjguiInstalledRangeTraceLine(claim, decision, plan.expectedOwnerVersion, ack))
-            this.endOwnerTracePhase(7u32, writeSpan, request: claim.raw.seq)
-        }
-        return decision.accepted
+        return capturedRangeInput.routeCapturedInstalledRange(nativeEvent)
     }
 
 
@@ -6134,17 +6059,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             this.traceOwnerBoundaryDecision("handoff_change", true)
             let outcome = change()
             returned = true
-            let receipt = cjguiOwnerSelectionReceiptPlan(outcome[0], before.version, outcome[1], outcome[2])
-            if (let Some(reason) <- receipt.retireReason) { this.retireOwnerSelectionHandoff(reason); return receipt.result }
-            let _ = session.refreshMirror()
-            let settlement = cjguiOwnerSelectionSettlement(session.sourceSelectionSnapshot(), outcome[2],
-                openingRecoveryDraft, before)
-            if (settlement.superseded) { this.retireOwnerSelectionHandoff("owner_result_superseded"); return true }
-            if (settlement.draft) { let _ = internalRendererAssociateOpeningTextDraft(sessionToken, openingRecoveryDraft,
-                identity, before.anchorByte, before.focusByte) }
-            textOwnerOperations.sealOwnerSelectionHandoff(identity, settlement.target, -1)
-            if (cjguiOwnedSelectionRestoreRequired(textBinding.surface.nodeKind, textBinding.presentation.nodeId)) { let _ = this.requestOwnedSelectionRestore() }
-            return true
+            return textOwnerOperations.acceptOwnerSelectionChange(session, before, identity, openingRecoveryDraft, outcome)
         } finally {
             if (!returned) { this.retireOwnerSelectionHandoff("owner_operation_failed") }
         }
@@ -6175,47 +6090,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         try {
             let outcome = change()
             returned = true
-            if (!outcome[0] && !receiptPolicy) {
-                if (this.finishMacCaretInput(2u32)) { ownerHandoff.clearAfterBoundaryAcknowledgement() }
-                else { this.retireOwnerSelectionHandoff("caret_history_no_change_unconfirmed") }
-                return false
-            }
-            if (!cjguiCaretOwnerReceiptMatches(outcome[0], before.contentVersion, outcome[1], outcome[2])) {
-                lastNativeFailure = "caret_history_owner_receipt_mismatch"
-                this.retireOwnerSelectionHandoff("caret_history_owner_receipt_mismatch")
-                let _ = this.finishMacCaretInput(3u32)
-                this.requestRefresh()
-                return outcome[0]
-            }
-            let _ = session.refreshMirror()
-            let selected = session.sourceSelectionSnapshot()
-            if (!session.isBound() || session.contextEpochValue() != before.contextEpoch || selected.isNone() ||
-                selected.getOrThrow().version != outcome[2] || session.contentVersion() != outcome[2]) {
-                lastNativeFailure = "caret_history_owner_result_superseded"
-                this.retireOwnerSelectionHandoff("caret_history_owner_result_superseded")
-                let _ = this.finishMacCaretInput(3u32)
-                this.requestRefresh()
-                return outcome[0]
-            }
-            textOwnerOperations.sealOwnerSelectionHandoff(handoffIdentity, selected, -1)
-            var commandReceipt: ?CjguiOwnerCommandReceipt = None
-            if (receiptPolicy) {
-                let receipt = CjguiOwnerCommandReceipt(handoffIdentity, input, source, selected.getOrThrow(),
-                    session.contextEpochValue(), textBinding.nativeEpoch, caretInput.declaredBusinessRevision(),
-                    currentBusinessOwnerRevision(), outcome[0], handoff.precedingOwnerReceipt)
-                if (!cjguiOwnerCommandReceiptHeld(receipt.isValid(), ownerHandoff.current(), handoffIdentity)) {
-                    this.retireOwnerSelectionHandoff("owner_command_invalid_sealed_receipt")
-                    let _ = this.finishMacCaretInput(3u32)
-                this.requestRefresh()
-                    return outcome[0]
-                }
-                ownerHandoff.recordCommandReceipt(handoffIdentity, receipt)
-                commandReceipt = Some(receipt)
-            }
-            caretInput.holdOwnerReceipt(CjguiHeldCaretOwnerReceipt(input, before,
-                session.freezeSelectionTicket(), outcome[2], ownerCommandReceipt: commandReceipt), outcome[0])
-            let _ = textOwnerOperations.retryHeldCaretOwnerReceipt()
-            return outcome[0]
+            return textOwnerOperations.acceptCaretOwnerSelectionChange(session, before, input, source, handoff,
+                handoffIdentity, receiptPolicy, outcome, nativeOutcome, controller)
         } finally {
             if (!returned) {
                 this.retireOwnerSelectionHandoff("owner_command_callback_exception")
@@ -6236,22 +6112,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         ownerHandoff.complete(completed, requested)
     }
 
-    /// Retry only the captured native ACK and its ledger retirement; the owner decision is immutable here.
     private func retryHeldInstalledRangeSettlement(): Bool {
-        return textSelectionTransfer.retryInstalledRangeSettlement(sessionToken,
-            { identity, target, receipt => textOwnerOperations.sealOwnerSelectionHandoff(identity, target, receipt) },
-            { reason => this.retireOwnerSelectionHandoff(reason) })
-    }
-
-    /// Retain an exact claim before attempting its first ACK so failure cannot
-    /// permit another pump to overwrite the native sideband.
-    private func beginHeldInstalledRangeSettlement(claim: InternalRendererInstalledRangeClaim,
-        decision: CjguiTextSessionEdit, session: CjguiTextSession,
-        transferId: UInt64, inputId: UInt64, needsMemoRetirement: Bool,
-        proofContext: ?CjguiSelectionTransferProofContext): Int32 {
-        let handoff = match (ownerHandoff.current()) { case Some(value) => value.identity; case None => 0u64 }
-        return textSelectionTransfer.holdInstalledRangeSettlement(claim, decision, session, transferId, inputId,
-            needsMemoRetirement, proofContext, handoff, { => this.retryHeldInstalledRangeSettlement() })
+        return capturedRangeInput.retryHeldInstalledRangeSettlement()
     }
 
     /// Freeze the current actual installed source A and bind the accepted target

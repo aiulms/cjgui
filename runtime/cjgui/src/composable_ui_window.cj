@@ -578,17 +578,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var ownerTraceChosenRaw: UInt64 = 0u64
     private var inputLinkTraceRows: UInt64 = 0u64
     private var inputLinkEventOrdinal: UInt64 = 0u64
-    private let focusScrollTraceEnabled: Bool = getVariable("CJGUI_FOCUS_SCROLL_TRACE") == Some("1")
-    private let viewportCommitTraceId = getVariable("CJGUI_VIEWPORT_COMMIT_TRACE") ?? ""
-    private let viewportCommitTraceTarget: Int64 = Int64.tryParse(getVariable("CJGUI_VIEWPORT_COMMIT_TARGET") ?? "") ?? -1
-    private let viewportCommitTraceAcceptedOnly = getVariable("CJGUI_VIEWPORT_COMMIT_ACCEPTED_ONLY") == Some("1")
-    private var viewportCommitTraceRows: Int64 = 0
-    // Refresh epoch, declaration revision, owner revision, text binding, viewport request.
-    // Owner turn, refresh epoch, session, accepted input scene.
-    private var focusScrollTraceRows: Int64 = 0
-    private var focusScrollTraceRaw: UInt64 = 0u64
-    private var focusScrollTraceOrdinal: UInt64 = 0u64
-    private var focusScrollTraceNode: Int64 = -1
+    // Bounded focus/scroll and viewport-commit trace rows: owner turn, refresh
+    // epoch, session, last wheel raw id and the accepted input scene.
+    private let focusScrollTrace = CjguiWindowFocusScrollTracer()
     // One context request owns a frozen target/selection while its declarative
     // layer is being installed and while a command is dispatched.
     private let contextMenu = CjguiWindowContextMenu()
@@ -2315,12 +2307,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (!this.retryHeldCaretOwnerReceipt()) { break }
             let pollStarted = this.ownerPhaseStarted()
             let nativeEvent = internalRendererPumpEvent(sessionToken, waitMs, budget: ownerTurnBudget, inputLinkTrace: inputLinkTraceEnabled)
-            if (focusScrollTraceEnabled && focusScrollTraceRaw != 0u64 && nativeEvent.eventKind != 0u32 &&
-                nativeEvent.traceRawId != focusScrollTraceRaw) {
-                if (focusScrollTraceRows < 128) {
-                    this.traceFocusScrollLine("intervening_event", "kind=${nativeEvent.eventKind} next_raw=${nativeEvent.traceRawId}")
-                }
-                focusScrollTraceRaw = 0u64
+            if (focusScrollTrace.isFocusScrollEnabled()) {
+                focusScrollTrace.onInterveningEvent(nativeEvent.eventKind, nativeEvent.traceRawId,
+                    windowSessionIdentity, sessionToken, cjguiFocusScrollTurnIdentity(ownerTurnBudget),
+                    refreshRequestEpoch)
             }
             let inputLinkOrdinal = if (inputLinkTraceEnabled && nativeEvent.eventKind != 0u32) {
                 inputLinkEventOrdinal += 1u64
@@ -3597,14 +3587,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                                             "request_before=${refreshRequestEpoch}")
                                     }
                                 }
-                                if (focusScrollTraceEnabled && nativeEvent.eventKind == 30u32) {
-                                    focusScrollTraceRaw = nativeEvent.traceRawId
-                                    focusScrollTraceOrdinal = inputLinkOrdinal
-                                    focusScrollTraceNode = continuation.nodeId
+                                if (focusScrollTrace.isFocusScrollEnabled() && nativeEvent.eventKind == 30u32) {
+                                    focusScrollTrace.beginWheel(nativeEvent.traceRawId, inputLinkOrdinal,
+                                        continuation.nodeId)
                                     this.traceFocusScrollScene("wheel_before", nativeInputScene, renderedRoot)
                                 }
                                 try { controller.applyUiEvent(dispatchEvent) } finally {
-                                    if (focusScrollTraceEnabled && nativeEvent.eventKind == 30u32) {
+                                    if (focusScrollTrace.isFocusScrollEnabled() && nativeEvent.eventKind == 30u32) {
                                         this.traceFocusScrollScene("wheel_after", nativeInputScene, renderedRoot)
                                     }
                                     if (inputLinkTraceEnabled) {
@@ -9386,35 +9375,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
     }
 
-    /// Resolve the innermost active page in the accepted component ancestry.
-    /// Flat paint order and coincident bounds cannot establish ownership.
-    private func pageContextForNode(node: CjguiComposableUiLayoutNode): ?(Int64, String) {
-        if (nativeInputScene.nodeForId(node.nodeId).nodeId != node.nodeId) {
-            return None
-        }
-        return pageContextInAcceptedTree(renderedRoot, node.nodeId, None)
-    }
-
-    private func pageContextInAcceptedTree(root: CjguiComposableUiNode, nodeId: Int64, parentContext: ?(Int64, String)): ?(Int64,
-        String) {
-        var context = parentContext
-        if (root.isTabPage() && root.tabsPageActive) {
-            if (let Some(state) <- root.tabsState) {
-                context = Some((state.viewStateIdentity(), root.tabsPageKey))
-            }
-        }
-        if (root.nodeId == nodeId) {
-            return context
-        }
-        for (child in root.children()) {
-            let found = pageContextInAcceptedTree(child, nodeId, context)
-            if (found.isSome()) {
-                return found
-            }
-        }
-        return None
-    }
-
     /// Records where the person is INSIDE the page they are on. Only a valid,
     /// focused, page-owned identity is recorded, so a title or a foreign node can
     /// never seed a page bookmark.
@@ -9424,15 +9384,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT || node.nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT ||
             node.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT || node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
-            lastTextFocusBookmark = Some(CjguiComposableUiPageFocusBookmark(0, "", node.nodeId, node.resourceId,
-                node.nodeKind, focusedSelectionStart, focusedSelectionEnd, cjguiSelectionUtf16Length(node.value),
-                windowSession: windowSessionIdentity, semanticId: node.semanticId,
-                semanticIncarnation: node.semanticIncarnation, fieldId: node.fieldId,
-                operationResourceId: node.operationResourceId, operationActionName: node.operationActionName,
-                modalBody: if (node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT ||
-                    node.nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT) { node.value } else { "" }))
+            lastTextFocusBookmark = cjguiBuildTextFocusBookmark(node, focusedSelectionStart, focusedSelectionEnd,
+                windowSessionIdentity)
         }
-        let context = pageContextForNode(node)
+        let context = cjguiPageContextForNode(nativeInputScene, renderedRoot, node)
         if (context.isNone()) {
             return
         }
@@ -9471,7 +9426,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             .nodeKind || !current.canReceiveFocus()) {
             return
         }
-        let context = pageContextForNode(current)
+        let context = cjguiPageContextForNode(nativeInputScene, renderedRoot, current)
         if (context.isNone()) {
             return
         }
@@ -9484,25 +9439,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         // The position is bounded by the value the owner has NOW; the value itself
         // is never replayed from the bookmark.
-        let currentLength = cjguiSelectionUtf16Length(current.value)
-        let bound = if (currentLength < bookmark.valueLength) {
-            currentLength
-        } else {
-            bookmark.valueLength
-        }
-        var start = if (bookmark.selectionStart > bound) {
-            bound
-        } else {
-            bookmark.selectionStart
-        }
-        var end = if (bookmark.selectionEnd > bound) {
-            bound
-        } else {
-            bookmark.selectionEnd
-        }
-        if (end < start) {
-            end = start
-        }
+        let bounded = cjguiBoundedBookmarkSelection(bookmark, current.value)
+        let start = bounded[0]
+        let end = bounded[1]
         let nativeSelection = internalRendererRestoreComposableSelection(sessionToken, current.nodeId,
             current.resourceId, current.nodeKind, nativeInputScene.version, current.value, start, end,
             preserveViewport: current.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
@@ -9529,120 +9468,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // Bounded, opt-in scalar observation only. A virtual list exposes its
     // current mutable offset, not a separate accepted-offset receipt.
     private func traceFocusScrollLine(stage: String, details: String): Unit {
-        if (!focusScrollTraceEnabled || focusScrollTraceRows >= 128) { return }
-        focusScrollTraceRows += 1
-        if (focusScrollTraceRows == 128) {
-            getStdOut().writeln("CJGUI_FOCUS_SCROLL stage=truncated session=${sessionToken}")
-            return
-        }
-        let turn = if (let Some(budget) <- ownerTurnBudget) { budget.turnIdentity() } else { 0 }
-        getStdOut().writeln("CJGUI_FOCUS_SCROLL stage=${stage} window=${windowSessionIdentity} " +
-            "session=${sessionToken} generation=${cjguiInputLinkTraceGeneration(sessionToken)} turn=${turn} " +
-            "raw=${focusScrollTraceRaw} ordinal=${focusScrollTraceOrdinal} scroll_node=${focusScrollTraceNode} " +
-            "request_epoch=${refreshRequestEpoch} ${details}")
+        focusScrollTrace.traceFocusScrollLine(stage, details, windowSessionIdentity, sessionToken,
+            cjguiFocusScrollTurnIdentity(ownerTurnBudget), refreshRequestEpoch)
     }
     private func traceViewportCommit(phase: String, scene: CjguiComposableUiScene, basis: Int64, frame!: Int64 = -1): Unit {
-        if (viewportCommitTraceId == "" || (viewportCommitTraceAcceptedOnly && phase != "accepted")) { return }
-        let limit = if (viewportCommitTraceAcceptedOnly) { 512 } else { 150 }
-        if (viewportCommitTraceRows >= limit) {
-            if (viewportCommitTraceRows == limit && viewportCommitTraceAcceptedOnly) {
-                viewportCommitTraceRows += 1
-                println("CJGUI_VIEWPORT_COMMIT_LIMIT session=${sessionToken} truncated=true limit=${limit}")
-            }
-            return
-        }
-        for (node in scene.nodes()) {
-            if (node.semanticId != viewportCommitTraceId) { continue }
-            if (let Some(viewport) <- node.scrollViewport) {
-                viewportCommitTraceRows += 1
-                if (viewportCommitTraceAcceptedOnly) {
-                    println("CJGUI_VIEWPORT_COMMIT phase=accepted basis=${basis} frame=${frame} " +
-                        "session=${sessionToken} generation=${cjguiInputLinkTraceGeneration(sessionToken)} node=${node.nodeId} " +
-                        "window_session=${windowSessionIdentity} layout_scene=${geometryLayoutVersion} " +
-                        cjguiFocusScrollViewportTargetFacts(viewport, scene.version,
-                            unsafe { cjgui_internal_renderer_owner_clock_ns() }) +
-                        " projected=${viewport.projectedOffset()}")
-                    return
-                }
-                let target = scene.nodeForId(viewportCommitTraceTarget)
-                let focused = scene.nodeForId(focusedNodeId)
-                let position = scene.visualGeometryForId(target.nodeId)
-                let visualY = match (position) {
-                    case Some(value) => value.visualBounds(target.bounds).y
-                    case None => Float64(target.bounds.y)
-                }
-                println("CJGUI_VIEWPORT_COMMIT phase=${phase} basis=${basis} " +
-                    cjguiFocusScrollViewportTargetFacts(viewport, scene.version,
-                        unsafe { cjgui_internal_renderer_owner_clock_ns() }) +
-                    " projected=${viewport.projectedOffset()} clip=${node.bounds.y}:${node.bounds.height}" +
-                    " focus=${focusedNodeId}:${focusedResourceId}:${focusedNodeKind} focus_y=${focused.bounds.y}" +
-                    " focus_h=${focused.bounds.height} focus_w=${focused.bounds.width}" +
-                    " target=${target.nodeId} target_y=${visualY} target_h=${target.bounds.height}" +
-                    " target_clip=${target.clip.y}:${target.clip.height}")
-                return
-            }
-        }
+        focusScrollTrace.traceViewportCommit(phase, scene, basis, frame, windowSessionIdentity, sessionToken,
+            geometryLayoutVersion, focusedNodeId, focusedResourceId, focusedNodeKind)
     }
     private func traceFocusScrollScene(stage: String, scene: CjguiComposableUiScene,
         root: CjguiComposableUiNode): Unit {
-        if (!focusScrollTraceEnabled || focusScrollTraceRaw == 0u64 || focusScrollTraceRows >= 128) { return }
-        let focus = scene.nodeForId(focusedNodeId)
-        let scroll = scene.nodeForId(focusScrollTraceNode)
-        if (scroll.nodeId == focusScrollTraceNode) {
-            if (let Some(viewport) <- scroll.scrollViewport) {
-                let now = unsafe { cjgui_internal_renderer_owner_clock_ns() }
-                this.traceFocusScrollLine(stage, cjguiFocusScrollViewportTargetFacts(viewport, scene.version, now))
-            }
-        }
-        var descendant = false
-        for (clip in focus.clipConstraints()) {
-            if (scroll.nodeId == focusScrollTraceNode && clip.ownerIdentity == scroll.identityKey) {
-                descendant = true
-            }
-        }
-        this.traceFocusScrollLine(stage, "scene=${scene.version} focus=${focusedNodeId}:${focusedResourceId}:${focusedNodeKind} " +
-            "node=${focus.nodeId}:${focus.resourceId}:${focus.nodeKind} semantic=${focus.semanticId} " +
-            "incarnation=${focus.semanticIncarnation} descendant=${descendant} " +
-            "bounds=${focus.bounds.x}:${focus.bounds.y}:${focus.bounds.width}:${focus.bounds.height} " +
-            "clip=${focus.clip.x}:${focus.clip.y}:${focus.clip.width}:${focus.clip.height}")
-        let diagnosticGeometry = scene.visualGeometryForId(focusedNodeId)
-        if (let Some(geometry) <- diagnosticGeometry) {
-            let visual = geometry.visualBounds(focus.bounds)
-            this.traceFocusScrollLine(stage, "visual_bounds=${visual.x}:${visual.y}:${visual.width}:${visual.height} " +
-                "translation=${geometry.translateX}:${geometry.translateY}")
-        }
-        var clipIndex: Int64 = 0
-        for (constraint in focus.clipConstraints()) {
-            if (focusScrollTraceRows >= 128) { break }
-            this.traceFocusScrollLine(stage, "clip_index=${clipIndex} owner=${constraint.ownerIdentity} " +
-                "rect=${constraint.rect.x}:${constraint.rect.y}:${constraint.rect.width}:${constraint.rect.height}")
-            if (let Some(geometry) <- diagnosticGeometry) {
-                if (clipIndex < geometry.clipCount() && focusScrollTraceRows < 128) {
-                    this.traceFocusScrollLine(stage, "clip_index=${clipIndex} " +
-                        "clip_translation=${geometry.clipTranslateX(clipIndex)}:${geometry.clipTranslateY(clipIndex)}")
-                }
-            }
-            clipIndex += 1
-        }
-        if (let Some(declaration) <- cjguiWindowDeclaredNodeForId(root, focusScrollTraceNode)) {
-            if (let Some(state) <- declaration.virtualListState()) {
-                this.traceFocusScrollLine(stage, "virtual_node=${focusScrollTraceNode} " +
-                    "virtual_current=${state.scrollOffset()} virtual_accepted=unknown " +
-                    "materialized=${state.materializedStart()}:${state.materializedEnd()}")
-            }
-        }
-        for (viewportNode in cjguiWindowViewportAncestorsInScene(scene, focus)) {
-            if (let Some(viewport) <- viewportNode.scrollViewport) {
-                this.traceFocusScrollLine(stage, "ancestor=${viewportNode.nodeId} identity=${viewportNode.identityKey} " +
-                    "requested=${viewport.offset()} accepted=${viewport.acceptedOffset()} " +
-                    "generation=${viewport.requestGeneration()}")
-            }
-        }
+        focusScrollTrace.traceFocusScrollScene(stage, scene, root, windowSessionIdentity, sessionToken,
+            cjguiFocusScrollTurnIdentity(ownerTurnBudget), refreshRequestEpoch, focusedNodeId, focusedResourceId,
+            focusedNodeKind)
     }
-    /// A disabled or removed focus target is never allowed to survive as a
-    /// Cangjie identity.  Prefer the next focusable node in its prior scope,
-    /// wrapping once, so an unrelated newly visible layer cannot receive an
-    /// edit merely because an earlier sibling disappeared.
     // Freeze A's offsets before this same acceptance promotes B's staged
     // viewport facts. They are temporary projection evidence, never another
     // scroll position or a long-lived focus/scroll state machine.
@@ -9689,7 +9527,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 prior.fieldId == current.fieldId && prior.resourceId == current.resourceId &&
                 (prior.bounds.x != current.bounds.x || prior.bounds.y != current.bounds.y)) {
                 let explained = focusMovedOnlyByAcceptedScroll(prior, current, scrollOffsets)
-                if (focusScrollTraceEnabled && focusScrollTraceRaw != 0u64 && focusScrollTraceRows < 128) {
+                if (focusScrollTrace.isFocusScrollActive()) {
                     this.traceFocusScrollLine("restore_decision", "focus=${current.nodeId}:${current.resourceId} " +
                         "accepted_scroll_explains=${explained} pending_focus=false")
                 }
@@ -9700,7 +9538,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         focusRequests.rememberSemanticFocus(current, currentAcceptedBindingEpoch(current), fresh: true)
                         requestRefresh()
                     }
-                    if (focusScrollTraceEnabled && focusScrollTraceRaw != 0u64 && focusScrollTraceRows < 128) {
+                    if (focusScrollTrace.isFocusScrollActive()) {
                         this.traceFocusScrollLine("restore_reveal", "focus=${current.nodeId}:${current.resourceId} " +
                             "revealed=${revealed} epoch_before=${epochBefore} epoch_after=${refreshRequestEpoch}")
                     }
@@ -9720,49 +9558,21 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // while its real installed A still owns the responder and FIFO. This
         // is parked input responsibility, not focus on an accepted paint node.
         if (current.nodeId != focusedNodeId && this.hasParkedOwnerTextFocus()) { return }
-        let previous = previousScene.nodeForId(focusedNodeId)
-        if (previous.nodeId != focusedNodeId || previous.resourceId != focusedResourceId || previous.nodeKind !=
-            focusedNodeKind) {
-            clearProjectedFocus()
-            return
-        }
-        let previousNodes = previousScene.nodes()
-        var previousIndex: Int64 = 0
-        while (previousIndex < previousNodes.size && previousNodes[previousIndex].nodeId != focusedNodeId) {
-            previousIndex += 1
-        }
-        let nextNodes = nativeInputScene.nodes()
-        if (nextNodes.size == 0) {
-            clearProjectedFocus();
-            return
-        }
-        var candidateIndex = if (previousIndex < nextNodes.size) {
-            previousIndex
-        } else {
-            0
-        }
-        var checked: Int64 = 0
-        while (checked < nextNodes.size) {
-            let candidate = nextNodes[candidateIndex]
-            if (candidate.inputScopeId == previous.inputScopeId && candidate.canReceiveFocus()) {
-                if (revealAcceptedNodeIfNeeded(candidate.nodeId)) {
-                    // Reuse the bounded accepted-focus continuation. A valid
-                    // fallback in overscan still needs its existing reveal.
-                    focusRequests.rememberSemanticFocus(candidate, currentAcceptedBindingEpoch(candidate), fresh: true)
-                    focusRequests.clearScopedFocus()
-                    requestRefresh()
-                    return
-                }
-                if (focusProjectedNode(candidate.nodeId)) {
-                    return
-                }
-                break
+        let candidate = cjguiFindFocusFallbackCandidate(previousScene, nativeInputScene, focusedNodeId,
+            focusedResourceId, focusedNodeKind)
+        if (candidate.isSome()) {
+            let selected = candidate.getOrThrow()
+            if (revealAcceptedNodeIfNeeded(selected.nodeId)) {
+                // Reuse the bounded accepted-focus continuation. A valid
+                // fallback in overscan still needs its existing reveal.
+                focusRequests.rememberSemanticFocus(selected, currentAcceptedBindingEpoch(selected), fresh: true)
+                focusRequests.clearScopedFocus()
+                requestRefresh()
+                return
             }
-            candidateIndex += 1
-            if (candidateIndex >= nextNodes.size) {
-                candidateIndex = 0
+            if (focusProjectedNode(selected.nodeId)) {
+                return
             }
-            checked += 1
         }
         clearProjectedFocus()
     }
@@ -15159,7 +14969,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (traceModalAcceptance) { this.traceModalCandidate("accept_before", root, paintScene) }
         let phaseStarted = this.beginOwnerTracePhase(106u32)
         try {
-        if (focusScrollTraceEnabled && focusScrollTraceRaw != 0u64 && focusScrollTraceRows < 128) {
+        if (focusScrollTrace.isFocusScrollActive()) {
             this.traceFocusScrollLine("accept", "base_scene=${previouslySubmittedScene.version} scene=${paintScene.version} " +
                 "frame=${frameIndex} consumed_epoch=${consumedRequestEpoch}")
             this.traceFocusScrollScene("accepted_before", previouslySubmittedScene, renderedRoot)
@@ -15299,11 +15109,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // A1：关闭意图挂起时不再恢复焦点（关闭态不得绑定交互状态）。
         partStarted = this.beginOwnerTracePhase(105u32)
         if (!closeIntentPending && modalReturn.isNone() && !authorFocusSuperseded) {
-            if (focusScrollTraceEnabled) { this.traceFocusScrollScene("restore_before", paintScene, root) }
+            if (focusScrollTrace.isFocusScrollEnabled()) { this.traceFocusScrollScene("restore_before", paintScene, root) }
             restoreFocusAfterProjectionChange(previouslySubmittedScene, focusScrollOffsets,
                 consumeReadingLayoutFocus(declaredVersion))
             this.traceViewportCommit("after_focus", paintScene, previouslySubmittedScene.version)
-            if (focusScrollTraceEnabled) { this.traceFocusScrollScene("restore_after", paintScene, root) }
+            if (focusScrollTrace.isFocusScrollEnabled()) { this.traceFocusScrollScene("restore_after", paintScene, root) }
             restoreOwnedTextSelectionAfterAcceptedScene()
         }
         if (traceModalAcceptance) { this.traceModalReturn("accept_fallback_after",

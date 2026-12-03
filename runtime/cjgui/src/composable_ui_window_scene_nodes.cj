@@ -529,10 +529,9 @@ class CjguiWindowCandidateSceneStaging {
     func sendNext(candidate: CjguiComposableUiPreparedCandidate, writer: CjguiWindowSceneNodeWriter,
         chunkNodeLimit: Int64, resourceCompletionChanged: Bool, tracesWrites: Bool,
         instance: Int64, pointerRegions: ?CjguiComposableUiTextPointerRegionProvider,
-        session: () -> UInt64, focusedNode: () -> Int64,
-        preserveText: (CjguiComposableUiLayoutNode) -> Bool,
-        bindingEpoch: (CjguiComposableUiLayoutNode, Int64) -> UInt64,
-        setPhase: (String) -> Unit, setNativeStatus: (Int32) -> Unit): (Int32, String) {
+        lifetime: CjguiWindowNativeLifetime, focus: CjguiWindowFocusState,
+        bindings: CjguiWindowSemanticBindings, startup: CjguiWindowStartupProgress,
+        outcome: CjguiWindowNativeOutcome, hasOwnerRevision: Bool): (Int32, String) {
         let nodes = candidate.packet.sceneNodes
         let paintScene = candidate.paintScene
         let batchIndex = nextIndex
@@ -576,7 +575,7 @@ class CjguiWindowCandidateSceneStaging {
             // transaction explicitly sets or clears that one-shot hint.
             let canReuseStagedNativeNode = !completionNeedsImageRestage && index < previousNativeNodes.size &&
                 CjguiComposableUiProjectionComparison.sameLayoutNode(previousNativeNodes[index], node) && previousNativeInputScope == nativeInputScope &&
-                !(node.nodeId == focusedNode() && cjguiEditableTextFocusKind(node.nodeKind))
+                !(node.nodeId == focus.nodeId && cjguiEditableTextFocusKind(node.nodeKind))
             if (canReuseStagedNativeNode) {
                 if (nativeBatch.chunkNodeFull()) { break }
                 let _ = nativeBatch.addGeometryOnly(nativeGeometry.value)
@@ -622,12 +621,12 @@ class CjguiWindowCandidateSceneStaging {
                     "scope=${previousNativeInputScope}->${nativeInputScope} reuse_candidate=${canReuseStagedNativeNode}")
             }
             let style = node.style
-            let preservesActiveLocalText = preserveText(node)
+            let preservesActiveLocalText = writer.prepareSynchronousNodeText(node, candidate, hasOwnerRevision)
             // Text runs have already been declared for the complete tree.
             let nativeNode = writer.encodeNode(node, paintScene.version, nativeInputScope,
                 preservesActiveLocalText, composableNativeFontWeight(style.fontWeight),
                 pointerRegions,
-                { => bindingEpoch(node, paintScene.version) })
+                { => bindings.candidateEpoch(node, paintScene.version) })
             // R7: the visible label and the accessible name are separate
             // native channels. A hidden label (an external label column
             // draws it) must leave the native label empty - never fall back
@@ -635,10 +634,10 @@ class CjguiWindowCandidateSceneStaging {
             // The accessible name travels in the semanticLabel metadata
             // parameter (`metadataLabel` below), not in the visible label.
             let visibleLabel = node.label
-            setPhase("native_node_${index}")
+            startup.recordPhase("native_node_${index}")
             let transportValue = internalRendererComposableDisplayValue(node.value, preservesActiveLocalText)
             writer.traceSmallDisplayTransport("sync", 0u64, paintScene.version,
-                candidate.businessOwnerRevision, node, transportValue, preservesActiveLocalText, instance, session())
+                candidate.businessOwnerRevision, node, transportValue, preservesActiveLocalText, instance, lifetime.sessionToken)
             let (metadataStatus, bindingKey, rowKey, parentRowKey, metadataLabel, semanticHelp) =
                 cjguiNativeSemanticMetadataFields(node)
             if (metadataStatus != CJGUI_INTERNAL_RENDERER_OK) {
@@ -652,9 +651,9 @@ class CjguiWindowCandidateSceneStaging {
             let nodeStatus = nativeBatch.addStagedNode(nativeNode, nativeGeometry.value, boundedImageVersion,
                 visibleLabel, transportValue, node.imageResourcePath, node.imageResourceId, node.semanticId,
                 bindingKey, rowKey, parentRowKey, metadataLabel, semanticHelp, node.imageTransferOffer)
-            setNativeStatus(nodeStatus)
+            outcome.recordStatus(nodeStatus)
             if (nodeStatus == CJGUI_NATIVE_SCENE_BATCH_CHUNK_FULL) {
-                setNativeStatus(CJGUI_INTERNAL_RENDERER_OK)
+                outcome.recordStatus(CJGUI_INTERNAL_RENDERER_OK)
                 break
             }
             if (nodeStatus != CJGUI_INTERNAL_RENDERER_OK) { return (nodeStatus, "") }
@@ -663,9 +662,9 @@ class CjguiWindowCandidateSceneStaging {
         if (index == chunkFirstIndex) {
             return (CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR, "scene_batch_no_progress")
         }
-        setPhase("native_scene_batch")
-        let status = nativeBatch.flush(session(), paintScene.version, UInt32(chunkFirstIndex), 0u64)
-        setNativeStatus(status)
+        startup.recordPhase("native_scene_batch")
+        let status = nativeBatch.flush(lifetime.sessionToken, paintScene.version, UInt32(chunkFirstIndex), 0u64)
+        outcome.recordStatus(status)
         if (status != CJGUI_INTERNAL_RENDERER_OK) { return (status, "translation_native_stage_failed") }
         nextIndex = index
         return (CJGUI_INTERNAL_RENDERER_OK, "")

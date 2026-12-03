@@ -59,6 +59,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // Presentation selection changes the native declaration before the source
     // proxy is focused. Keep a separate future source basis armed across that
     // gap; it is not active until an actual TextKit install receipt is read back.
+    private let layoutScenePreparation: CjguiWindowLayoutScenePreparation
+    private let layoutCandidateInputs: CjguiWindowLayoutCandidateInputs
+    private let sceneBatchPreparation: CjguiWindowSceneBatchPreparation
     private let nativeSurface: CjguiWindowNativeSurface
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let focusPublication: CjguiWindowFocusPublication
@@ -620,6 +623,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             composition, textSessionCounters, proxyRecovery, modalReturns, layerFocus, commandState,
             activationPrefixGate, scrollState, inputLinkTrace, focusScrollTrace, refreshState, ownerTurns,
             animationDriver, selectionRestoration, localText)
+        this.layoutScenePreparation = CjguiWindowLayoutScenePreparation(viewState, passMetrics, diagnostics,
+            interactionStage, interactionPaint, animationDriver, textMeasurerState, startup, projectionFailure,
+            scenes, pressState, acceptedSemanticBindings)
+        this.layoutCandidateInputs = CjguiWindowLayoutCandidateInputs(controller, identityRegistry, diagnostics,
+            startup, commandState, modalFocus, dataTransferState, projectionFailure)
+        this.sceneBatchPreparation = CjguiWindowSceneBatchPreparation(instanceToken, controller, diagnostics,
+            sceneNodeWriter, nativeLifetime, projectedFocus, acceptedSemanticBindings, startup, nativeOutcome)
     }
 
     /// A1：启动受理与 Ready 结果分别可观察。首帧 PENDING 不是失败：
@@ -3043,25 +3053,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         var acceptedCandidate = false
         interactionPaint.openRebaseCandidate(viewport.resizeVersion)
         try {
-            match (projectionDeclaration.begin(participant)) {
-                case CjguiProjectionBeginResult.Ready => ()
-                case CjguiProjectionBeginResult.ParticipantRefused =>
-                    return projectionFailure.noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-                case CjguiProjectionBeginResult.IdentityRefused(issue) => return projectionFailure.noteIdentityRefreshFailure(issue)
-            }
-            let (ownerRevisionBeforeBuild, selectionPaint, declaredRoot, candidateSelection, effectRejection) =
-                projectionDeclaration.build()
-            if (let Some(rejection) <- effectRejection) {
-                return projectionFailure.noteEffectCandidateFailure(rejection, participant)
-            }
-            let identityIssue = projectionDeclaration.resolve(declaredRoot)
-            if (identityIssue.size > 0) {
-                if (let Some(value) <- participant) {
-                    value.rollbackSceneRefresh(identityIssue)
+            let (ownerRevisionBeforeBuild, selectionPaint, declaredRoot, candidateSelection) =
+                match (projectionDeclaration.buildValidated(participant, projectionFailure)) {
+                    case Some(value) => value
+                    case None => return false
                 }
-                identityRegistry.rollbackCandidate()
-                return projectionFailure.noteIdentityRefreshFailure(identityIssue)
-            }
             // Scoped resolution intentionally writes numeric IDs so a
             // participant can derive its ordinary command bindings from the
             // declaration it supplied. The rendered candidate is then a deep
@@ -3188,83 +3184,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         preparationDependency!: ?Int64 = None): Bool {
         var acceptedCandidate = false
         try {
-            let scene = layoutResult.scene
-            traceTabsCandidateScene("layout", scene)
-            // Candidate viewport facts belong to THIS attempt until the scene is
-            // accepted (or rejected) below.
-            viewState.stageLayoutFacts(layoutResult.viewports, layoutResult.splitTracks)
-            passMetrics.recordLayoutCandidate(layoutResult.metrics)
-            if (let Some(reason) <- diagnostics.noteLayoutCandidate(scene)) {
-                return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR, reason: reason)
-            }
-            let selectionBackgroundVersion = if (scene.hasSelectionBackground) {
-                internalRendererSelectionBackgroundVersion()
-            } else { 0u32 }
-            if ((scene.hasSelectionBackground && selectionBackgroundVersion != 1u32 &&
-                selectionBackgroundVersion != 2u32) ||
-                (scene.hasPlatformSelectionBackground && selectionBackgroundVersion != 2u32)) {
-                return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED,
-                    reason: "selection_background_backend_unsupported")
-            }
-            let candidateModal = if (let Some(layer) <- cjguiTopModalFocusLayer(root)) { layer.layerId() } else { "" }
-            let paintScene = interactionStage.resolveScene(scene, candidateModalLayerId: Some(candidateModal))
-            traceTabsCandidateScene("paint", paintScene)
-            if (!interactionPaint.positionTargetGeometryAllowedInScene(scene, animationDriver,
-                "", None, false, originRebased: true) || !paintScene.isValid()) {
-                return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                    reason: "invalid_target_geometry")
-            }
-            // Do not let deterministic fallback geometry look like a successful
-            // production AppKit projection. The previous committed scene remains
-            // live because no native staging call has occurred yet.
-            startupPhase = "text_measurement"
-            if (textMeasurer.measurementStatus() != CJGUI_INTERNAL_RENDERER_OK) {
-                return projectionFailure.rejectParticipantCandidate(participant, textMeasurer.measurementStatus())
-            }
-            let nodes = paintScene.nodes()
-            diagnostics.recordCandidateNodeCount(nodes.size)
-            if (nodes.size == 0 || nodes.size > 1024) {
-                return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                    reason: "scene_node_count_invalid")
+            let (scene, paintScene, nodes) = match (layoutScenePreparation.prepare(root, layoutResult, participant)) {
+                case Some(value) => value
+                case None => return false
             }
             // The command menu and native scene must use one compact mapping:
             // AppKit can gate equal shortcuts by the same focus domain which
             // the Cangjie input route revalidates after FIFO delivery.
-            let inputScopes = nativeInputScopesFor(paintScene)
-            // Virtual rows are built during the canonical layout pass, so
-            // their scoped declarations join this candidate before, never
-            // after, the one irreversible prepare/commit boundary.
-            let identityCandidatePrepareStarted = diagnosticTimerStart()
-            startupPhase = "identity_prepare"
-            let identityCandidatePrepared = identityRegistry.prepareCandidate()
-            diagnostics.recordIdentityCandidatePrepareNanoseconds(diagnosticElapsedNanoseconds(identityCandidatePrepareStarted))
-            if (!identityCandidatePrepared) {
-                let dynamicIssue = identityRegistry.lastIssue()
-                if (let Some(value) <- participant) {
-                    value.rollbackSceneRefresh(dynamicIssue)
+            let (inputScopes, candidateCommands, candidateDataTransferBindings, candidateBusinessOwnerRevision) =
+                match (layoutCandidateInputs.prepare(root, scene, paintScene, frozenCommands, participant,
+                    ownerRevisionBeforeBuild)) {
+                    case Some(value) => value
+                    case None => return false
                 }
-                identityRegistry.rollbackCandidate()
-                return projectionFailure.noteIdentityRefreshFailure(dynamicIssue)
-            }
-            let candidateCommands = match (commandState.collectCandidateCommands(frozenCommands, participant,
-                scene, diagnostics, startup)) {
-                case Some(value) => value
-                case None => return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                    reason: "candidate_commands_invalid")
-            }
-            modalFocus.rememberModalReturnPosition(root)
-            startupPhase = "data_transfer_bindings"
-            let candidateDataTransferBindings = if (let Some(bindings) <- dataTransferBindingsFor(paintScene)) {
-                bindings
-            } else {
-                return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                    reason: "data_transfer_bindings_invalid")
-            }
-            let candidateBusinessOwnerRevision = if (ownerRevisionBeforeBuild == currentBusinessOwnerRevision()) {
-                ownerRevisionBeforeBuild
-            } else {
-                -1
-            }
             if (semanticEligibility.allows(paintScene, viewport, candidateBusinessOwnerRevision,
                 candidateSelection, selectionObservation, candidateWindowBackgroundToken,
                 candidateWindowBackgroundColorScheme, candidateDataTransferBindings)) {
@@ -3468,43 +3400,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             projectionRevisions.recordIssuedVersion(paintScene.version)
             let stageAndSubmitStarted = diagnosticTimerStart()
-            if (!candidate.nativeStaged) {
-            if (!candidate.sceneBatchConfigured) {
-            match (candidateConfiguration.configure(candidate)) {
-                case CjguiCandidateConfigurationResult.Ready => ()
-                case CjguiCandidateConfigurationResult.Superseded =>
-                    return cancelSubmittedPreparedCandidate(candidate, "native_source_superseded")
-                case CjguiCandidateConfigurationResult.Rejected(status) =>
-                    diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(stageAndSubmitStarted))
-                    return projectionFailure.rejectParticipantCandidate(participant, status, selectionTransfer: candidate.selectionTransfer)
-            }
-            }
-            if (candidate.staging.needsNodes(nodes.size)) {
-                let hasBusinessOwnerRevisionProvider =
-                    (controller as CjguiComposableUiBusinessOwnerRevisionProvider).isSome()
-                let (batchStatus, refusal) = candidate.staging.sendNext(candidate, sceneNodeWriter,
-                    sceneBatchChunkNodeLimit(), resourceCompletionChanged, diagnostics.sceneWriteTraceEnabled(),
-                    instanceToken, controller as CjguiComposableUiTextPointerRegionProvider,
-                    { => sessionToken }, { => projectedFocus.nodeId },
-                    { node => sceneNodeWriter.prepareSynchronousNodeText(node, candidate, hasBusinessOwnerRevisionProvider) },
-                    { node, version => this.candidateBindingEpoch(node, version) },
-                    { phase => startupPhase = phase }, { status => lastNativeStatus = status })
-                if (batchStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                    diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(stageAndSubmitStarted))
-                    return projectionFailure.rejectParticipantCandidate(participant, batchStatus, selectionTransfer: candidate.selectionTransfer,
-                        reason: refusal)
-                }
-                if (candidate.staging.needsNodes(nodes.size)) {
-                    preparation.retainPending(candidate, ownerTurns, nativeLifetime, refreshState, candidateObserver,
-                        "refresh_preparing_scene_batch", "scene_batch_progress")
-                    return false
-                }
-            }
-            let bindingsStatus = candidateConfiguration.stageBindings(candidate, dataTransferState)
-            if (bindingsStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(stageAndSubmitStarted))
-                return projectionFailure.rejectParticipantCandidate(participant, bindingsStatus, selectionTransfer: candidate.selectionTransfer)
-            }
+            if (!sceneBatchPreparation.stage(candidate, nodes, resourceCompletionChanged, stageAndSubmitStarted,
+                candidateConfiguration, candidateCancellation, projectionFailure, preparation, ownerTurns, refreshState,
+                candidateObserver, dataTransferState)) {
+                return false
             }
             let selectionProgress = prepareCandidateSelection(candidate)
             candidateObserver.traceFallbackCandidate(14u32, Int32(selectionProgress), candidate, 0u64)
@@ -3873,9 +3772,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // that owns page selection. The native side chooses one Tab stop per group
     // and falls back to its first enabled title if the selected key vanished.
 
-    private func candidateBindingEpoch(node: CjguiComposableUiLayoutNode, version: Int64): UInt64 {
-        return acceptedSemanticBindings.candidateEpoch(node, version)
-    }
     private func currentAcceptedBindingEpoch(node: CjguiComposableUiLayoutNode): UInt64 {
         return acceptedSemanticBindings.currentEpoch(node)
     }
@@ -4023,9 +3919,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Stage only scalar menu projection data. Native copies every string,
     /// owns no action callback, and promotes the staged values with the scene
     /// transaction (or by this explicit state-only commit).
-    private func nativeInputScopesFor(scene: CjguiComposableUiScene): CjguiComposableUiNativeInputScopeTable {
-        return cjguiNativeInputScopesFor(scene)
-    }
     func dataTransferBindingsFor(scene: CjguiComposableUiScene): ?ArrayList<CjguiComposableUiDataTransferBinding> {
         return dataTransferState.bindingsFor(scene, controller)
     }

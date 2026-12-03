@@ -124,4 +124,32 @@ class CjguiWindowProjectionDeclaration {
         return true
     }
 
+
+    func buildValidated(participant: ?CjguiComposableUiSceneRefreshParticipant,
+        failure: CjguiWindowProjectionFailure): ?(Int64, ?CjguiInstalledSelectionCompletion,
+            CjguiComposableUiNode, ?CjguiCandidateSelectionDeclaration) {
+        match (this.begin(participant)) {
+            case CjguiProjectionBeginResult.Ready => ()
+            case CjguiProjectionBeginResult.ParticipantRefused =>
+                let _ = failure.noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                return None
+            case CjguiProjectionBeginResult.IdentityRefused(issue) =>
+                let _ = failure.noteIdentityRefreshFailure(issue)
+                return None
+        }
+        let (ownerRevision, paint, declaredRoot, selection, rejection) = this.build()
+        if (let Some(value) <- rejection) {
+            let _ = failure.noteEffectCandidateFailure(value, participant)
+            return None
+        }
+        let issue = this.resolve(declaredRoot)
+        if (issue.size > 0) {
+            if (let Some(value) <- participant) { value.rollbackSceneRefresh(issue) }
+            registry.rollbackCandidate()
+            let _ = failure.noteIdentityRefreshFailure(issue)
+            return None
+        }
+        return Some((ownerRevision, paint, declaredRoot, selection))
+    }
+
 }

@@ -1,6 +1,7 @@
 package cjgui
 
 import std.env.*
+import std.collection.*
 
 /// Admits, advances and settles selection restorations before later input
 /// can borrow their target. One state owns the request and native attempt debt.
@@ -1067,6 +1068,20 @@ class CjguiWindowSelectionRestoreLifecycle {
             return false
         }
         return true
+    }
+
+
+    /// Restores accepted focus using the live source and binding at the original focus boundary.
+    func restoreFocusAfterAcceptedScene(previous: CjguiComposableUiScene,
+        offsets: ?ArrayList<(CjguiComposableUiScrollViewport, Int64)>, declaredVersion: Int64,
+        reading: CjguiWindowReadingLayoutFocus, requests: CjguiWindowFocusRequests,
+        navigation: CjguiWindowFocusNavigation, projectionRefresh: CjguiWindowProjectionRefresh,
+        refresh: CjguiWindowRefreshState, focusTrace: CjguiWindowFocusScrollTracer): Unit {
+        let readingLayout = reading.consume(declaredVersion, instanceToken, scenes.input,
+            (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind), textBinding.session,
+            textBinding.nativeEpoch, layerFocus, requests)
+        navigation.restoreFocusAfterProjectionChange(previous, offsets, readingLayout, caretInput, ownerHandoff,
+            projectionRefresh, refresh, focusTrace, turns)
     }
 
 }

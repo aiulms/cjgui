@@ -68,6 +68,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let startupSequence: CjguiWindowStartupSequence
     private let sessionRetirement: CjguiWindowSessionRetirement
     private let semanticPublication: CjguiWindowSemanticPublication
+    private let acceptedFocusRestoration: CjguiWindowAcceptedFocusRestoration
     private let semanticPresentation: CjguiWindowSemanticPresentation
     private let nativeCandidateConstruction: CjguiWindowNativeCandidateConstruction
     private let nativeSurface: CjguiWindowNativeSurface
@@ -634,6 +635,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.semanticPublication = CjguiWindowSemanticPublication(identityRegistry, focusNavigation, projectionRefresh,
             scenes, projectionRevisions, commandState, candidateSelectionState, dataTransferState, transferLedger,
             nativeLifetime, displayEffects)
+        this.acceptedFocusRestoration = CjguiWindowAcceptedFocusRestoration(focusNavigation, selectionRestoration,
+            focusScrollTrace, nativeLifetime, ownerTurns, refreshState, projectedFocus)
         this.semanticPresentation = CjguiWindowSemanticPresentation(viewState, pointerInput, scenes, nativeLifetime,
             displayEffects, diagnostics, platformAppearance, interactionPaint, animationDriver)
         this.nativeCandidateConstruction = CjguiWindowNativeCandidateConstruction(viewState, selectionRestoration,
@@ -3036,11 +3039,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             isWindowOpen, closeIntentPending, layerFocus, focusRequests, controller)
     }
 
-    private func consumeReadingLayoutFocus(declaredVersion: Int64): Bool {
-        return readingLayoutFocus.consume(declaredVersion, instanceToken, scenes.input,
-            (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind), textBinding.session, textBinding.nativeEpoch,
-            layerFocus, focusRequests)
-    }
 
     private func traceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene): Unit {
         if (!diagnostics.sceneWriteTraceEnabled()) { return }
@@ -4166,21 +4164,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (traceModalAcceptance) { this.traceModalReturn("accept_modal_updated",
             "candidate=${paintScene.version} atomic=${modalReturn.isSome()}") }
         // A1：关闭意图挂起时不再恢复焦点（关闭态不得绑定交互状态）。
-        partStarted = this.beginOwnerTracePhase(105u32)
-        if (!closeIntentPending && modalReturn.isNone() && !authorFocusSuperseded) {
-            if (focusScrollTrace.isFocusScrollEnabled()) { this.traceFocusScrollScene("restore_before", paintScene, root) }
-            focusNavigation.restoreFocusAfterProjectionChange(previouslySubmittedScene, focusScrollOffsets,
-                consumeReadingLayoutFocus(declaredVersion), caretInput, ownerHandoff, projectionRefresh,
-                refreshState, focusScrollTrace, ownerTurns)
-            this.traceViewportCommit("after_focus", paintScene, previouslySubmittedScene.version)
-            if (focusScrollTrace.isFocusScrollEnabled()) { this.traceFocusScrollScene("restore_after", paintScene, root) }
-            if (selectionRestoration.admitOwnedRestoreAfterAcceptedScene(refreshState, projectionRefresh)) {
-                this.pumpPendingSelectionRestore()
-            }
-        }
-        if (traceModalAcceptance) { this.traceModalReturn("accept_fallback_after",
-            "candidate=${paintScene.version} atomic=${modalReturn.isSome()}") }
-        this.endOwnerTracePhase(105u32, partStarted)
+        acceptedFocusRestoration.restore(root, paintScene, previouslySubmittedScene, focusScrollOffsets,
+            declaredVersion, modalReturn, authorFocusSuperseded, traceModalAcceptance, this, readingLayoutFocus,
+            focusRequests, projectionRefresh, selectionSubmission)
         acceptedInput.reconcilePointerFrame()
         syncDiagnosticOverlayAfterAcceptance()
         traceTabsCandidateScene("native_accepted", scenes.input)

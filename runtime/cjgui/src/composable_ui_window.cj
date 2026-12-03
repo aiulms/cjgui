@@ -8401,25 +8401,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         clearProjectedFocus()
     }
     private func sameRenderedScene(candidate: CjguiComposableUiScene): Bool {
-        if (renderedScene.version <= 0) {
-            return false
-        }
-        if (!CjguiComposableUiProjectionComparison.sameRect(renderedScene.viewport, candidate.viewport)) {
-            return false
-        }
-        let before = renderedScene.nodes()
-        let after = candidate.nodes()
-        if (before.size != after.size) {
-            return false
-        }
-        var index: Int64 = 0
-        while (index < before.size) {
-            if (!CjguiComposableUiProjectionComparison.sameLayoutNode(before[index], after[index])) {
-                return false
-            }
-            index += 1
-        }
-        return true
+        return cjguiSameRenderedScene(renderedScene, candidate)
     }
     /// 处理一个真实指针交互意图（43 hover / 44 leave / 45 press-down / 46 press-up /
     /// 47 cancel）。它与真实事件循环使用同一决策；返回真表示需要一次交互绘制投影。
@@ -8440,32 +8422,25 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // sequence, even when its original scene is no longer current.
         if ((eventKind == 46u32 || eventKind == 47u32) && pressSequence != 0u64) {
             if (let Some(lease) <- pressLease) {
-                if (lease.sequence != pressSequence || lease.ended || lease.node.nodeId != nodeId ||
-                    lease.node.resourceId != resourceId || lease.node.nodeKind != Int64(nodeKind)) { return false }
-                lease.valid = lease.valid && eventKind == 46u32 && pressLeaseIsContinuous(lease) &&
-                    samePressActivationIdentity(nativeInputScene.hitTestVisual(pointX, pointY), lease.node)
+                let plan = cjguiPlanPressTerminal(lease, eventKind, pressSequence, nodeId, resourceId, nodeKind,
+                    pressLeaseIsContinuous(lease),
+                    cjguiSamePressActivationIdentity(nativeInputScene.hitTestVisual(pointX, pointY), lease.node),
+                    pressedInteractionNode)
+                if (!plan.matched) { return false }
+                lease.valid = plan.valid
                 lease.ended = true
                 lease.endX = pointX; lease.endY = pointY
                 tracePressLease("terminal", lease)
                 lastTerminalPressIdentityChanged = !lease.valid
-                if (sameInteractionSlot(pressedInteractionNode, lease.node)) {
+                if (plan.clearsVisualPress) {
                     pressedInteractionNode = CjguiComposableUiLayoutNode.missing()
                 }
                 return true
             }
             return false
         }
-        let resolved = if (nodeIdValue == 0u64 || Int64(projectionVersion) != nativeInputScene.version) {
-            CjguiComposableUiLayoutNode.missing()
-        } else {
-            let candidate = nativeInputScene.nodeForId(nodeId)
-            if (candidate.nodeId == nodeId && candidate.resourceId == resourceId && candidate.nodeKind == Int64(nodeKind) &&
-                candidate.isEnabled && (candidate.canReceiveInput() || candidate.canReceiveFocus())) {
-                candidate
-            } else {
-                CjguiComposableUiLayoutNode.missing()
-            }
-        }
+        let resolved = cjguiResolveInteractionTarget(nativeInputScene, nodeIdValue, resourceId, nodeKind,
+            projectionVersion)
         if (resolved.nodeId != nodeId) {
             return false
         }
@@ -8490,18 +8465,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         } else if (eventKind == 45u32) {
             if (pressSequence != 0u64) {
                 if (pressSequence <= lastAdmittedPressSequence || resolved.isReadOnly) { return false }
-                let geometry = nativeInputScene.visualGeometryForId(nodeId)
-                if (let Some(value) <- geometry) {
-                    if (!samePressActivationIdentity(nativeInputScene.hitTestVisual(pointX, pointY), resolved)) {
-                        return false
-                    }
-                    let epoch = currentAcceptedBindingEpoch(resolved)
-                    if (epoch == 0u64) { return false }
-                    pressLease = Some(CjguiComposableUiPressLease(pressSequence, resolved, epoch, value,
-                        nativeInputScene.viewport, layerFocus.modalLayerId(), pointX, pointY))
-                    tracePressLease("begin", pressLease.getOrThrow())
-                    lastAdmittedPressSequence = pressSequence
-                } else { return false }
+                let binding = cjguiPlanPressDownBinding(nativeInputScene, resolved, nodeId, pointX, pointY,
+                    currentAcceptedBindingEpoch(resolved))
+                if (binding.isNone()) { return false }
+                let admitted = binding.getOrThrow()
+                pressLease = Some(CjguiComposableUiPressLease(pressSequence, resolved, admitted.epoch,
+                    admitted.geometry, nativeInputScene.viewport, layerFocus.modalLayerId(), pointX, pointY))
+                tracePressLease("begin", pressLease.getOrThrow())
+                lastAdmittedPressSequence = pressSequence
             }
             pressedInteractionNode = resolved
             suppressedPressActivationNode = CjguiComposableUiLayoutNode.missing()
@@ -8527,99 +8498,38 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return true
     }
     private func sameInteractionSlot(left: CjguiComposableUiLayoutNode, right: CjguiComposableUiLayoutNode): Bool {
-        return left.nodeId >= 0 && left.nodeId == right.nodeId && left.resourceId == right.resourceId &&
-            left.nodeKind == right.nodeKind
+        return cjguiSameInteractionSlot(left, right)
     }
     /// A press is bound to the declarative action and focus context seen at
     /// press-down, not merely to a recyclable renderer slot. Hover may retain
     /// its visual slot across a caption/action refresh, but a later release
     /// must never turn an old press into the replacement action.
     private func samePressActivationIdentity(left: CjguiComposableUiLayoutNode, right: CjguiComposableUiLayoutNode): Bool {
-        return sameInteractionSlot(left, right) && left.semanticId == right.semanticId && left.actionName == right
-            .actionName && left.fieldId == right.fieldId && left.operationActionName == right.operationActionName &&
-            left.operationResourceId == right.operationResourceId && left.inputScopeId == right.inputScopeId &&
-            left.identityKey == right.identityKey && left.semanticKey == right.semanticKey &&
-            left.semanticIncarnation == right.semanticIncarnation && left.layerId == right.layerId &&
-            left.layerKind == right.layerKind && left.semanticRole == right.semanticRole &&
-            left.semanticParentKey == right.semanticParentKey &&
-            CjguiComposableUiProjectionComparison.sameTabsBinding(left.tabsState, left.tabsPageKey, right.tabsState, right.tabsPageKey)
+        return cjguiSamePressActivationIdentity(left, right)
     }
 
     private func traceTabsCandidateTree(node: CjguiComposableUiNode): Unit {
-        if (!sceneWriteTraceEnabled || tabsBindingTraceCount >= 256) { return }
-        if (let Some(state) <- node.tabsState) {
-            tabsBindingTraceCount += 1
-            println("CJGUI_TABS_BINDING phase=clone node=${node.nodeId} owner=${state.viewStateIdentity()} " +
-                "page=${node.tabsPageKey} active=${state.activeKey()}")
-        }
-        for (child in node.children()) { traceTabsCandidateTree(child) }
+        if (!sceneWriteTraceEnabled) { return }
+        tabsBindingTraceCount = cjguiTraceTabsCandidateTree(node, tabsBindingTraceCount)
     }
     private func traceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene): Unit {
         if (!sceneWriteTraceEnabled) { return }
-        for (node in scene.nodes()) {
-            if (tabsBindingTraceCount >= 256) { return }
-            if (node.isTabTitle()) {
-                let owner = if (let Some(state) <- node.tabsState) { state.viewStateIdentity() } else { 0 }
-                let input = nativeInputScene.nodeForId(node.nodeId)
-                let inputOwner = if (let Some(state) <- input.tabsState) { state.viewStateIdentity() } else { 0 }
-                let leaseEpoch = if (let Some(lease) <- pressLease) { lease.bindingEpoch } else { 0u64 }
-                let leaseValid = if (let Some(lease) <- pressLease) { lease.valid } else { false }
-                tabsBindingTraceCount += 1
-                println("CJGUI_TABS_BINDING phase=${phase} node=${node.nodeId} owner=${owner} page=${node.tabsPageKey} " +
-                    "input_owner=${inputOwner} current_epoch=${currentAcceptedBindingEpoch(input)} " +
-                    "candidate_epoch=${candidateBindingEpoch(node, scene.version)} lease_epoch=${leaseEpoch} " +
-                    "lease_valid=${leaseValid} scene=${scene.version} input_scene=${nativeInputScene.version}")
-            }
-        }
+        tabsBindingTraceCount = cjguiTraceTabsCandidateScene(phase, scene, nativeInputScene, pressLease,
+            acceptedSemanticBindings, tabsBindingTraceCount)
     }
     private func traceTabsPointerEvent(event: InternalRendererPumpResult): Unit {
-        if (!sceneWriteTraceEnabled || tabsBindingTraceCount >= 256) { return }
-        let node = nativeInputScene.nodeForId(Int64(event.nodeId))
-        if (!node.isTabTitle()) { return }
-        tabsBindingTraceCount += 1
-        let owner = if (let Some(state) <- node.tabsState) { state.viewStateIdentity() } else { 0 }
-        let leaseEpoch = if (let Some(lease) <- pressLease) { lease.bindingEpoch } else { 0u64 }
-        let leaseValid = if (let Some(lease) <- pressLease) { lease.valid } else { false }
-        println("CJGUI_TABS_POINTER kind=${event.eventKind} node=${node.nodeId} owner=${owner} " +
-            "press_seq=${event.bindingEpoch} event_accepted_epoch=${event.acceptedBindingEpoch} " +
-            "current_epoch=${currentAcceptedBindingEpoch(node)} lease_epoch=${leaseEpoch} lease_valid=${leaseValid}")
+        if (!sceneWriteTraceEnabled) { return }
+        tabsBindingTraceCount = cjguiTraceTabsPointerEvent(event, nativeInputScene, pressLease,
+            acceptedSemanticBindings, tabsBindingTraceCount)
     }
     private func pressLeaseIsContinuous(lease: CjguiComposableUiPressLease): Bool {
         let current = nativeInputScene.nodeForId(lease.node.nodeId)
         return pressLeaseIsContinuousInScene(lease, nativeInputScene, layerFocus.modalLayerId(),
             currentAcceptedBindingEpoch(current))
     }
-    // Pure candidate inspection never revokes an accepted lease or publishes
-    // epochs/focus. Rejected pictures leave the original press authorized.
     private func pressLeaseIsContinuousInScene(lease: CjguiComposableUiPressLease,
         scene: CjguiComposableUiScene, modalLayerId: String, bindingEpoch: UInt64): Bool {
-        let current = scene.nodeForId(lease.node.nodeId)
-        if (!samePressActivationIdentity(current, lease.node) || !current.isEnabled || current.isReadOnly ||
-            !current.canReceiveInput() || bindingEpoch != lease.bindingEpoch ||
-            modalLayerId != lease.modalLayerId || !CjguiComposableUiProjectionComparison.sameRect(scene.viewport, lease.viewport) ||
-            !CjguiComposableUiProjectionComparison.sameRect(current.bounds, lease.node.bounds) || !CjguiComposableUiProjectionComparison.sameRect(current.clip, lease.node.clip) ||
-            (current.nodeKind == CJGUI_COMPOSABLE_UI_BOOLEAN_INPUT && current.value != lease.node.value)) {
-            return false
-        }
-        let beforeClips = lease.node.clipConstraints()
-        let afterClips = current.clipConstraints()
-        if (beforeClips.size != afterClips.size) { return false }
-        if (let Some(geometry) <- scene.visualGeometryForId(current.nodeId)) {
-            if (geometry.translateX != lease.geometry.translateX || geometry.translateY != lease.geometry.translateY ||
-                geometry.clipCount() != lease.geometry.clipCount() || geometry.clipCount() != beforeClips.size) {
-                return false
-            }
-            var index: Int64 = 0
-            while (index < beforeClips.size) {
-                if (!CjguiComposableUiProjectionComparison.sameRect(beforeClips[index].rect, afterClips[index].rect) ||
-                    beforeClips[index].cornerRadius != afterClips[index].cornerRadius ||
-                    beforeClips[index].ownerIdentity != afterClips[index].ownerIdentity ||
-                    geometry.clipTranslateX(index) != lease.geometry.clipTranslateX(index) ||
-                    geometry.clipTranslateY(index) != lease.geometry.clipTranslateY(index)) { return false }
-                index += 1
-            }
-        } else { return false }
-        return samePressActivationIdentity(scene.hitTestVisual(lease.downX, lease.downY), lease.node)
+        return cjguiPressLeaseIsContinuousInScene(lease, scene, modalLayerId, bindingEpoch)
     }
     private func reconcilePressLeaseAfterProjection(): Unit {
         if (let Some(lease) <- pressLease) {
@@ -8641,34 +8551,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             tracePressLease("activation", lease)
             if (lease.sequence != sequence) { return CjguiComposableUiLayoutNode.missing() }
             pressLease = None
-            let pairedKind = if (lease.node.nodeKind == CJGUI_COMPOSABLE_UI_BOOLEAN_INPUT) { 29 } else { 27 }
-            let expectedBoolean = if (lease.node.value == "true") { "false" } else { "true" }
-            let allowed = lease.valid && lease.ended && lease.node.nodeId == nodeId &&
-                lease.node.resourceId == resourceId && lease.node.nodeKind == nodeKind && eventKind == pairedKind &&
-                lease.endX == pointX && lease.endY == pointY && pressLeaseIsContinuous(lease) &&
-                samePressActivationIdentity(nativeInputScene.hitTestVisual(pointX, pointY), lease.node) &&
-                (eventKind != 29 || text == expectedBoolean)
+            let allowed = cjguiEvaluatePressActivation(lease, pressLeaseIsContinuous(lease), nativeInputScene,
+                nodeId, resourceId, nodeKind, eventKind, text, pointX, pointY)
             lastPressActivationSuppressed = !allowed
             if (allowed) { return lease.node }
         }
         return CjguiComposableUiLayoutNode.missing()
     }
-    // Read-only, opt-in facts at the actual press decision. No input is
-    // fetched, replayed or authorized by this observation.
     private func tracePressLease(phase: String, lease: CjguiComposableUiPressLease): Unit {
-        if (getVariable("CJGUI_PRESS_LEASE_TRACE").isNone()) { return }
+        let traceEnabled = getVariable("CJGUI_PRESS_LEASE_TRACE").isSome()
+        if (!traceEnabled) { return }
         let current = nativeInputScene.nodeForId(lease.node.nodeId)
-        let geometry = nativeInputScene.visualGeometryForId(current.nodeId)
-        println("CJGUI_PRESS_LEASE phase=${phase} node=${lease.node.nodeId} sequence=${lease.sequence} " +
-            "valid=${lease.valid} ended=${lease.ended} continuous=${pressLeaseIsContinuous(lease)} " +
-            "identity=${samePressActivationIdentity(current, lease.node)} enabled=${current.isEnabled} " +
-            "readonly=${current.isReadOnly} input=${current.canReceiveInput()} " +
-            "epoch=${lease.bindingEpoch}:${currentAcceptedBindingEpoch(current)} " +
-            "modal=${layerFocus.modalLayerId() == lease.modalLayerId} viewport=${CjguiComposableUiProjectionComparison.sameRect(nativeInputScene.viewport, lease.viewport)} " +
-            "bounds=${CjguiComposableUiProjectionComparison.sameRect(current.bounds, lease.node.bounds)} clip=${CjguiComposableUiProjectionComparison.sameRect(current.clip, lease.node.clip)} " +
-            "clips=${lease.node.clipConstraints().size}:${current.clipConstraints().size} geometry=${geometry.isSome()} " +
-            "down_hit=${samePressActivationIdentity(nativeInputScene.hitTestVisual(lease.downX, lease.downY), lease.node)} " +
-            "down=${lease.downX}:${lease.downY} end=${lease.endX}:${lease.endY}")
+        cjguiTracePressLease(phase, lease, nativeInputScene, layerFocus.modalLayerId(),
+            currentAcceptedBindingEpoch(current), traceEnabled)
     }
     private func consumeSuppressedPressActivation(target: CjguiComposableUiLayoutNode): Bool {
         if (!sameInteractionSlot(suppressedPressActivationNode, target)) {
@@ -8679,26 +8574,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return true
     }
     private func interactionStateFor(node: CjguiComposableUiLayoutNode, pressedAllowed!: Bool = true): Int64 {
-        var state = node.ownerInteractionState
-        if (node.semanticSelected) { state = state | CjguiComposableUiInteractionState.SELECTED }
-        if (!node.isEnabled) {
-            state = state | CjguiComposableUiInteractionState.DISABLED
-        } else {
-            if (sameInteractionSlot(node, hoveredInteractionNode)) {
-                state = state | CjguiComposableUiInteractionState.HOVER
-            }
-            if (pressedAllowed && samePressActivationIdentity(node, pressedInteractionNode)) {
-                state = state | CjguiComposableUiInteractionState.PRESSED
-            }
-            if (node.nodeId == focusedNodeId && node.resourceId == focusedResourceId && node.nodeKind == focusedNodeKind) {
-                state = state | CjguiComposableUiInteractionState.FOCUSED
-            }
-        }
-        // 只读输入保留可读文字但不可编辑：不参与焦点/按下高亮，文字弱化（见 resolve）。
-        if (node.isReadOnly) {
-            state = state | CjguiComposableUiInteractionState.READ_ONLY
-        }
-        return state
+        return cjguiInteractionStateFor(node, pressedAllowed, hoveredInteractionNode, pressedInteractionNode,
+            focusedNodeId, focusedResourceId, focusedNodeKind)
     }
     /// Resolve one accepted layout snapshot into paint output without calling
     /// a controller, text measurer or layout engine. The returned nodes keep

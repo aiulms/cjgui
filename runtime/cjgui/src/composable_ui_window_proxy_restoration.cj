@@ -39,6 +39,26 @@ class CjguiWindowProxyRestoration {
         this.instanceToken = instanceToken
     }
 
+    func recover(refresh: CjguiWindowRefreshDriver): Unit {
+        let (visualTarget, ownedTarget, ownedSingleLine) = match (this.begin()) {
+            case Some(target) => target
+            case None => return
+        }
+        if (visualTarget) {
+            refresh.requestRefresh()
+            let _ = refresh.refreshIfNeeded()
+        }
+        let calibration = match (this.calibrate(visualTarget, ownedTarget, ownedSingleLine)) {
+            case Some(value) => value
+            case None => return
+        }
+        if (calibration.refreshProjection) {
+            refresh.requestRefresh()
+            let _ = refresh.refreshIfNeeded()
+        }
+        this.restore(visualTarget, ownedTarget, ownedSingleLine, calibration)
+    }
+
     func begin(): ?(Bool, Bool, Bool) {
         if (!proxyRecovery.isPending() || !nativeLifetime.isOpen) { return None }
         let attempt = proxyRecovery.beginAttempt(nativeLifetime.isOpen, textBinding.nativeEpoch, textBinding.session,

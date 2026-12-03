@@ -440,6 +440,26 @@ class CjguiWindowFocusNavigation {
         focusPublication.recordInteraction()
     }
 
+    func finishInputFocus(projectionPending: Bool, prefix: CjguiMacActivationPrefixGate,
+        contextMenu: CjguiWindowContextMenu): Bool {
+        var requiresProjection = projectionPending
+        // The native focus/activation pair is emitted adjacently for one
+        // pointer-down. An unmatched suppression expires with this FIFO turn.
+        if (!prefix.pending()) {
+            contextMenu.clearOutsideActivation()
+            if (focusRequests.pairedRevealNode() >= 0) {
+                if (projectedFocus.nodeId == focusRequests.pairedRevealNode()) {
+                    requiresProjection = this.revealAcceptedNodeIfNeeded(focusRequests.pairedRevealNode()) || requiresProjection
+                }
+                focusRequests.clearPairedReveal()
+            }
+        }
+        cjguiOwnerTraceBoundary(nativeLifetime.sessionToken, 0u64, 307u32, 0u32, 0u32, 0u64, UInt64.Max)
+        focusRegistration.finishPendingSourceHandoffIfAllowed(prefix.pending())
+        cjguiOwnerTraceBoundary(nativeLifetime.sessionToken, 0u64, 308u32, 0u32, 0u32, 0u64, UInt64.Max)
+        return requiresProjection
+    }
+
     func revealAcceptedNodeIfNeeded(nodeId: Int64): Bool {
         return scrollState.revealAcceptedNodeIfNeeded(scenes.input, nodeId)
     }

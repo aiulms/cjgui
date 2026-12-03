@@ -6,6 +6,8 @@ import std.env.*
 /// Their mutable state stays with the existing owners. This object orders
 /// admission, retry and acknowledgement without taking ownership of the event loop.
 class CjguiWindowInputReceipts {
+    private let scenes: CjguiWindowScenePublication
+    private let textBinding: CjguiWindowTextBinding
     private let rangeInput: CjguiWindowCapturedRangeInput
     private let restoration: CjguiWindowSelectionRestoreLifecycle
     private let textOwners: CjguiWindowTextOwnerOperations
@@ -16,10 +18,12 @@ class CjguiWindowInputReceipts {
     private let modalReturns: CjguiWindowModalReturn
     private let counters: CjguiWindowTextSessionCounters
 
-    init(rangeInput: CjguiWindowCapturedRangeInput, restoration: CjguiWindowSelectionRestoreLifecycle,
+    init(scenes: CjguiWindowScenePublication, textBinding: CjguiWindowTextBinding, rangeInput: CjguiWindowCapturedRangeInput, restoration: CjguiWindowSelectionRestoreLifecycle,
         textOwners: CjguiWindowTextOwnerOperations, pointerInput: CjguiWindowPointerInput,
         prefixGate: CjguiMacActivationPrefixGate, turns: CjguiWindowOwnerTurns, commands: CjguiWindowCommandState,
         modalReturns: CjguiWindowModalReturn, counters: CjguiWindowTextSessionCounters) {
+        this.scenes = scenes
+        this.textBinding = textBinding
         this.rangeInput = rangeInput
         this.restoration = restoration
         this.textOwners = textOwners
@@ -49,8 +53,7 @@ class CjguiWindowInputReceipts {
         prefixGate.notePumpBoundary(turns)
     }
 
-    func admitDequeued(event: InternalRendererPumpResult, wheelBatch: CjguiWindowWheelBatch,
-        scenes: CjguiWindowScenePublication, textBinding: CjguiWindowTextBinding): ?CjguiDequeuedInputAdmission {
+    func admitDequeued(event: InternalRendererPumpResult, wheelBatch: CjguiWindowWheelBatch): ?CjguiDequeuedInputAdmission {
         let (policy, retired, modalProjection) = commands.classifyConsumedInput(event.eventKind, modalReturns)
         if (modalReturns.traceEnabled()) { restoration.traceConsumedModalInput(event) }
         if (event.eventKind == 51u32 && getVariable("CJGUI_RANGE_ROUTE_TRACE").isSome()) {

@@ -278,6 +278,8 @@ class CjguiWindowStartupSequence {
 
 /// Keeps native destroy and managed resource retirement on the same close path.
 class CjguiWindowSessionRetirement {
+    private let activationPrefix: CjguiMacActivationPrefixGate
+    private let projectionFailure: CjguiWindowProjectionFailure
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let nativeOutcome: CjguiWindowNativeOutcome
     private let controller: CjguiComposableUiController
@@ -301,7 +303,10 @@ class CjguiWindowSessionRetirement {
         projectionRefresh: CjguiWindowProjectionRefresh, pointerInput: CjguiWindowPointerInput, viewState:
         CjguiWindowViewState, scrollState: CjguiWindowScrollState, transferLedger:
         CjguiComposableUiTransferLedger, textSessionLifecycle: CjguiWindowTextSessionLifecycle,
-        sessionReset: CjguiWindowSessionReset) {
+        sessionReset: CjguiWindowSessionReset,
+        activationPrefix: CjguiMacActivationPrefixGate, projectionFailure: CjguiWindowProjectionFailure) {
+        this.activationPrefix = activationPrefix
+        this.projectionFailure = projectionFailure
         this.nativeLifetime = nativeLifetime
         this.nativeOutcome = nativeOutcome
         this.controller = controller
@@ -319,8 +324,8 @@ class CjguiWindowSessionRetirement {
         this.sessionReset = sessionReset
     }
 
-    func finishNativePumpFailure(kind: UInt32, status: Int32, activationPrefix: CjguiMacActivationPrefixGate,
-        projectionFailure: CjguiWindowProjectionFailure): Bool {
+
+    func finishNativePumpFailure(kind: UInt32, status: Int32): Bool {
         if (kind == 1u32) {
             closeRequests.observeCloseEvent(Int64(kind), status)
             this.discardSession("pump_session_closed")
@@ -429,6 +434,27 @@ class CjguiWindowSessionRetirement {
 
     func serviceDeferredHostCloseDecision(): Bool {
         return this.applyCloseDecision(closeRequests.serviceHostDecision(exitReadiness))
+    }
+
+    func canProjectAfterSettlement(): Bool {
+        if (!nativeLifetime.isOpen) {
+            return false
+        }
+        // A prior destroy rejection leaves the native session and all accepted
+        // resources with this window. Retry that exact close before any new
+        // viewport, candidate or animation work on a legal owner turn.
+        if (nativeLifetime.discardReason.size > 0) {
+            this.discardSession(nativeLifetime.discardReason)
+            return false
+        }
+        if (nativeLifetime.hasCloseIntent) {
+            if (nativeLifetime.isOpen) {
+                internalRendererRequestCloseBeforeDestroy(nativeLifetime.sessionToken)
+            }
+            this.discardSession("close_after_settlement")
+            return false
+        }
+        return true
     }
 
     func resumeDiscardAfterPresent(): Unit {

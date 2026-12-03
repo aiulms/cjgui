@@ -633,6 +633,16 @@ class CjguiWindowScrollState {
         return ""
     }
 
+    func configureScrollPhysicsToken(token: String): String {
+        if (token == "platform_default") {
+            return this.configureScrollPhysics(CjguiComposableUiScrollPhysicsPolicy.PlatformDefault)
+        }
+        if (token == "experimental_exponential") {
+            return this.configureScrollPhysics(CjguiComposableUiScrollPhysicsPolicy.ExperimentalExponential)
+        }
+        return "scroll_physics_unknown_token_${token}"
+    }
+
     func scrollPhysicsInfo(): CjguiComposableUiScrollPhysicsInfo {
         let declared = scrollPhysicsDeclaration
         let declaredText = match (declared) {

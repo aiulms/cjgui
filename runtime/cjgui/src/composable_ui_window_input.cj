@@ -984,6 +984,10 @@ class CjguiWindowInputFeedback {
         return (needsPaint, consumeHelpRefresh && hoverState.takeHelpRefresh())
     }
 
+    func traceConsumedTabPointer(diagnostics: CjguiWindowDiagnostics, event: InternalRendererPumpResult): Unit {
+        diagnostics.traceTabsPointerEvent(event, scenes.input, pressState, acceptedSemanticBindings)
+    }
+
     func rejectRefusedInput(caretInput: CjguiWindowCaretInput): (CjguiComposableUiDispatchResult, Bool) {
         let _ = caretInput.collectRecovery()
         // A native refusal owes cleanup of the previously admitted press

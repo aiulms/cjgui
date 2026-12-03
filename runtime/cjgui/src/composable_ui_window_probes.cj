@@ -727,23 +727,12 @@ struct CjguiWindowSelectionInputProbe {
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let scenes: CjguiWindowScenePublication
     private let selectionInput: CjguiWindowSelectionInput
-    private let selectionGeometry: CjguiWindowSelectionGeometryState
-    private let textBinding: CjguiWindowTextBinding
-    private let instanceToken: Int64
 
-    init(
-        nativeLifetime: CjguiWindowNativeLifetime,
-        scenes: CjguiWindowScenePublication,
-        selectionInput: CjguiWindowSelectionInput,
-        selectionGeometry: CjguiWindowSelectionGeometryState,
-        textBinding: CjguiWindowTextBinding,
-        instanceToken: Int64) {
+    init(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        selectionInput: CjguiWindowSelectionInput) {
         this.nativeLifetime = nativeLifetime
         this.scenes = scenes
         this.selectionInput = selectionInput
-        this.selectionGeometry = selectionGeometry
-        this.textBinding = textBinding
-        this.instanceToken = instanceToken
     }
 
     func testRouteSelectionInputWithoutWindow(scene: CjguiComposableUiScene,
@@ -752,20 +741,6 @@ struct CjguiWindowSelectionInputProbe {
             return CjguiSelectionInputOutcome(false, true, false)
         }
         scenes.setFixtureInput(scene)
-        let result = selectionInput.route(event)
-        if (!result.shouldClose) {
-            this.finishWindowsSelectionGestureDecision(event, result.acceptedOriginalSourceChoice)
-        }
-        return result
+        return selectionInput.deliverConsumed(event)
     }
-
-    @When[os == "Windows"]
-    private func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,
-        acceptedSourceChoice: Bool): Unit {
-        selectionGeometry.finishWindowsSelectionGestureDecision(textBinding, nativeLifetime, instanceToken,
-            event, acceptedSourceChoice)
-    }
-    @When[os != "Windows"]
-    private func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,
-        acceptedSourceChoice: Bool): Unit {}
 }

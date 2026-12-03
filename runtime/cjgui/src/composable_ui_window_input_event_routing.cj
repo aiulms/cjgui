@@ -62,6 +62,19 @@ class CjguiWindowSelectionInput {
     func resetForOpen(): Unit { staleOwnedSelectionEvents = 0 }
     func staleCount(): Int64 { return staleOwnedSelectionEvents }
 
+    @When[os == "Windows"]
+    func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,
+        acceptedSourceChoice: Bool): Unit {
+        selectionGeometry.finishWindowsSelectionGestureDecision(textBinding, nativeLifetime, instanceToken,
+            event, acceptedSourceChoice)
+    }
+
+    func deliverConsumed(event: InternalRendererPumpResult): CjguiSelectionInputOutcome {
+        let result = this.route(event)
+        if (!result.shouldClose) { cjguiFinishWindowSelectionGesture(this, event, result.acceptedOriginalSourceChoice) }
+        return result
+    }
+
     func route(event: InternalRendererPumpResult): CjguiSelectionInputOutcome {
         var didApply = false
         var acceptedOriginalSourceChoice = false
@@ -371,6 +384,8 @@ class CjguiWindowKeyInput {
     /// Dispatch the ordinary event-35 path in original order: freeze its text
     /// prefix, settle source clicks, honor install deferral, route owned-session
     /// navigation/editing, then give the live fallback to the product.
+    func finishBoundaryCaret(): Bool { return textOwnerOperations.finishBoundaryCaret() }
+
     func dispatchPlainEvent35(event: InternalRendererPumpResult,
         navigation: CjguiWindowPlainKeyNavigation): CjguiKeyPumpOutcome {
         let prefix = this.routePrefix(event)
@@ -527,6 +542,10 @@ class CjguiWindowNodeInput {
         this.animationDriver = animationDriver
         this.selectionRestoration = selectionRestoration
         this.localText = localText
+    }
+
+    func rejectMalformedWheel(nodeId: Int64): CjguiComposableUiDispatchResult {
+        return controller.rejectUiEvent(30, nodeId)
     }
 
     func admitConsumedNode(event: InternalRendererPumpResult, wheel: CjguiWindowWheelPayload,

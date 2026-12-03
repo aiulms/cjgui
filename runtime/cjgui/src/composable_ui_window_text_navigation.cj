@@ -482,6 +482,12 @@ class CjguiWindowTextPositions {
 
 /// Completes a plain-text position intent after the window has refreshed the
 /// accepted layout. A refresh can replace either the scene or the binding.
+/// Drives a synchronous refresh at its original point in a text operation. Implementations are not retained.
+interface CjguiWindowRefreshDriver {
+    func requestRefresh(): Unit
+    func refreshIfNeeded(): Bool
+}
+
 class CjguiWindowPlainNavigation {
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let scenes: CjguiWindowScenePublication
@@ -504,6 +510,43 @@ class CjguiWindowPlainNavigation {
         this.selectionSubmission = selectionSubmission
         this.textSessionCounters = textSessionCounters
         this.composition = composition
+    }
+
+    func horizontal(left: Bool, shift: Bool, refresh: CjguiWindowRefreshDriver): CjguiPlainIntentDisposition {
+        let outcome = this.handlePositionIntent(true, !left, shift, refresh)
+        if (getVariable("CJGUI_CARET_FINISH_TRACE").isSome()) {
+            let reason = match (outcome) {
+                case Refused(value) => value
+                case NeedPrepare(value) => value
+                case NotApplicable => "not_applicable"
+                case _ => "settled_or_retained"
+            }
+            println("CJGUI_PLAIN_HORIZONTAL left=${left} shift=${shift} reason=${reason} " +
+                "node=${textBinding.surface.nodeId} scene=${scenes.input.version}")
+        }
+        return outcome
+    }
+
+    func handlePositionIntent(horizontal: Bool, forward: Bool, shift: Bool,
+        refresh: CjguiWindowRefreshDriver): CjguiPlainIntentDisposition {
+        let session = match (textBinding.session) { case Some(s) => s; case None => return CjguiPlainIntentDisposition.NotApplicable }
+        if (!cjguiPlainPositionApplies(session, textBinding.surface.nodeId)) {
+            return CjguiPlainIntentDisposition.NotApplicable
+        }
+        let semantic = session.freezeSelectionTicket()
+        let text = session.mirrorText()
+        let (lo, hi) = session.selection16()
+        // A new click/edit/binding retires the old concrete stop even when the
+        // new byte happens to equal the old byte. Own navigation publications
+        // explicitly carry the new revision below.
+        textPositions.retirePlainBranchIfChanged(semantic, textBinding.nativeEpoch, textBinding.surface.nodeId)
+        let binding = textBinding.nativeEpoch
+        let current = scenes.input.nodeForId(textBinding.surface.nodeId)
+        if (current.nodeId != textBinding.surface.nodeId || current.value != text) {
+            refresh.requestRefresh()
+            if (!refresh.refreshIfNeeded()) { return CjguiPlainIntentDisposition.NeedPrepare("refresh_failed") }
+        }
+        return this.continueAfterRefresh(session, semantic, binding, text, lo, hi, horizontal, forward, shift)
     }
 
     func continueAfterRefresh(session: CjguiTextSession, semantic: CjguiTextSelectionTicket, binding: UInt64,

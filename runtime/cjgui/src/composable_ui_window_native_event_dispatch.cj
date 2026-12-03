@@ -18,6 +18,7 @@ struct CjguiWindowNativeEventEffect {
 /// Dispatches native signals against this window's live input owners. The drain combines the returned
 /// flags and performs a requested close before settling the original native FIFO item.
 class CjguiWindowNativeEventDispatch {
+    private let selectionInput: CjguiWindowSelectionInput
     private let closeRequests: CjguiWindowCloseRequests
     private let inputFeedback: CjguiWindowInputFeedback
     private let pointerInput: CjguiWindowPointerInput
@@ -36,7 +37,7 @@ class CjguiWindowNativeEventDispatch {
     private let compositionDelivery: CjguiWindowCompositionDelivery
     private let textSelectionTransfer: CjguiWindowSelectionTransfer
 
-    init(closeRequests: CjguiWindowCloseRequests, inputFeedback: CjguiWindowInputFeedback,
+    init(selectionInput: CjguiWindowSelectionInput, closeRequests: CjguiWindowCloseRequests, inputFeedback: CjguiWindowInputFeedback,
         pointerInput: CjguiWindowPointerInput, pointerAccess: CjguiWindowPointerContext,
         inputLinkTrace: CjguiWindowInputLinkTracer, ownerTurns: CjguiWindowOwnerTurns,
         nativeLifetime: CjguiWindowNativeLifetime, nativeOutcome: CjguiWindowNativeOutcome,
@@ -45,6 +46,7 @@ class CjguiWindowNativeEventDispatch {
         commandState: CjguiWindowCommandState, contextMenu: CjguiWindowContextMenu,
         focusPublication: CjguiWindowFocusPublication, caretInput: CjguiWindowCaretInput,
         compositionDelivery: CjguiWindowCompositionDelivery, textSelectionTransfer: CjguiWindowSelectionTransfer) {
+        this.selectionInput = selectionInput
         this.closeRequests = closeRequests
         this.inputFeedback = inputFeedback
         this.pointerInput = pointerInput
@@ -62,6 +64,47 @@ class CjguiWindowNativeEventDispatch {
         this.caretInput = caretInput
         this.compositionDelivery = compositionDelivery
         this.textSelectionTransfer = textSelectionTransfer
+    }
+
+    func rejectPrefix(event: InternalRendererPumpResult): CjguiWindowNativeEventEffect {
+        if (event.eventKind == 47u32 && event.bindingEpoch != 0u64) {
+            let paint = inputFeedback.dispatchPumpedInteraction(event, consumeHelpRefresh: false)[0]
+            return CjguiWindowNativeEventEffect(paint: paint)
+        }
+        let refused = controller.rejectUiEvent(Int64(event.eventKind), Int64(event.nodeId))
+        return CjguiWindowNativeEventEffect(applied: refused.didApply, projection: true, close: refused.shouldClose)
+    }
+
+    func beginCaretDispatch(event: InternalRendererPumpResult,
+        target: CjguiComposableUiLayoutNode): ?CjguiWindowNativeEventEffect {
+        if ((event.eventKind == 35u32 || event.eventKind == 34u32) && event.inputSequence != 0u64) {
+            caretInput.beginPumpedDispatch(event, target)
+        }
+        if (event.eventKind == 35u32 && event.inputSequence != 0u64 && target.nodeId != Int64(event.nodeId)) {
+            if (let Some(result) <- caretInput.dispatchResidentTextIntent(event, controller)) {
+                return Some(CjguiWindowNativeEventEffect(applied: result.didApply, close: result.shouldClose))
+            }
+            return Some(CjguiWindowNativeEventEffect())
+        }
+        return None
+    }
+
+    func routeContextMenuDismiss(event: InternalRendererPumpResult, surface: CjguiWindowInputActions): Bool {
+        let dispatch = match (contextMenu.dispatchDismiss(event, focusPublication)) {
+            case Some(value) => value
+            case None => return false
+        }
+        if (dispatch.shouldClose) { surface.close() }
+        return dispatch.didApply || dispatch.shouldClose
+    }
+
+    func routeContextMenuOutsideFocus(event: InternalRendererPumpResult, surface: CjguiWindowInputActions): Bool {
+        let dispatch = match (contextMenu.dispatchOutsideFocus(event, focusPublication)) {
+            case Some(value) => value
+            case None => return false
+        }
+        if (dispatch.shouldClose) { surface.close() }
+        return true
     }
 
     func dispatch(event: InternalRendererPumpResult, inputOrdinal: UInt64, deferOwnerDisplayRetirement: Bool,
@@ -94,6 +137,9 @@ class CjguiWindowNativeEventDispatch {
                     close: delivery.shouldClose)
             }
             return CjguiWindowNativeEventEffect(projection: transfer.requiresProjection)
+        } else if (kind == 33u32) {
+            let routed = selectionInput.deliverConsumed(event)
+            return CjguiWindowNativeEventEffect(applied: routed.didApply, close: routed.shouldClose)
         } else if (kind == 41u32 || kind == 34u32) {
             let command = commandState.dispatchPumpCommand(internalRendererFormEventText(nativeLifetime.sessionToken), event,
                 deferOwnerDisplayRetirement, contextMenu, focusPublication, caretInput)

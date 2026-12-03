@@ -44,6 +44,15 @@ class CjguiWindowScenePublication {
     /// The existing window fixtures supply input alone without accepting a frame.
     func setFixtureInput(scene: CjguiComposableUiScene): Unit { inputValue = scene }
 
+    func inputSceneNodeValue(nodeId: Int64, resourceId: Int64): ?String {
+        let node = inputValue.resolvePointerTarget(nodeId, resourceId,
+            CJGUI_COMPOSABLE_UI_TEXT, inputValue.version)
+        if (node.nodeId != nodeId || node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT) {
+            return None
+        }
+        return node.value
+    }
+
     func retireInput(): Unit {
         inputValue = CjguiWindowScenePublication.emptyScene()
         previousInputValue = inputValue

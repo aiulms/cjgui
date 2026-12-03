@@ -67,6 +67,15 @@ class CjguiWindowNativeSurface {
         return Some(viewport)
     }
 
+    func contentBounds(): ?CjguiComposableUiRect {
+        if (!nativeLifetime.isOpen) { return None }
+        let viewport = internalRendererComposableViewport(nativeLifetime.sessionToken)
+        if (viewport.status != CJGUI_INTERNAL_RENDERER_OK || viewport.width == 0u32 || viewport.height == 0u32) {
+            return None
+        }
+        return Some(CjguiComposableUiRect(0, 0, Int64(viewport.width), Int64(viewport.height)))
+    }
+
     func validConfiguration(): Bool {
         if (!configuration.isValid()) {
             nativeOutcome.recordStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)

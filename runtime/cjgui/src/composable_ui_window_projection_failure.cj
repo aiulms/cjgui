@@ -75,6 +75,12 @@ class CjguiWindowProjectionFailure {
         return true
     }
 
+    func recordScrollPolicyResult(reason: String): Bool {
+        if (reason.isEmpty()) { return true }
+        this.rememberReportedReason(reason)
+        return false
+    }
+
     func rememberReportedReason(reason: String): Unit { lastReportedSceneRejection = reason }
     func clearEffectPath(): Unit { lastRefusedEffectPathValue = "" }
 
@@ -182,6 +188,21 @@ class CjguiWindowProjectionFailure {
         reportSceneRejection(reason)
         refreshState.stop()
         return false
+    }
+
+    func rejectStaticLayout(failure: CjguiLayoutPreparationFailure,
+        candidateCancellation: CjguiWindowCandidateCancellation, startup: CjguiWindowStartupProgress): Bool {
+        candidateCancellation.cancel("static_layout_failed")
+        startup.recordPhase(failure.message)
+        this.rememberReportedReason(failure.message)
+        getStdOut().writeln("CJGUI_STATIC_LAYOUT_REFUSED stage=preparation reason=${failure.message}")
+        return this.noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+    }
+
+    func rejectStaticLayoutException(candidateCancellation: CjguiWindowCandidateCancellation): Bool {
+        candidateCancellation.cancel("static_layout_exception")
+        getStdOut().writeln("CJGUI_STATIC_LAYOUT_REFUSED stage=exception")
+        return this.noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
     }
 
     func noteRefreshFailure(status: Int32): Bool {

@@ -116,6 +116,16 @@ func wrongNativePumpThreadIsRefusedBeforeWindowLookup(): Unit {
             let event = internalRendererPumpEvent(CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN, 0u32)
             @Assert(event.status, CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD)
             @Assert(event.eventKind, 0u32)
+
+            let window = CjguiComposableUiWindow(ReentrantCloseDecisionController())
+            let observed = window.testRefusedNativeDrainWithoutWindow()
+            @Assert(observed.isSome(), true)
+            let (result, draining, reason) = observed.getOrThrow()
+            @Assert(result.nativeStatus, CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD)
+            @Assert(result.isOpen, false)
+            @Assert(result.didApplyHumanAction, false)
+            @Assert(draining, false)
+            @Assert(reason, "not_main_thread")
         } finally {
             let _ = unsafe { cjgui_internal_renderer_test_set_main_thread_dispatch_enabled(1) }
         }

@@ -54,6 +54,24 @@ class CjguiWindowWheelPreparation {
         inputLinkTrace.trace(stage, details, nativeLifetime.sessionToken)
     }
 
+    func requestAfterDrain(wheelBatch: CjguiWindowWheelBatch, requiresInteractionPaint: Bool,
+        textBinding: CjguiWindowTextBinding): Unit {
+        if (getVariable("CJGUI_VIEWPORT_HANDOFF_TRACE").isSome()) {
+            println("CJGUI_VIEWPORT_HANDOFF phase=batch only_wheel=${wheelBatch.isWheelOnly()} " +
+                "wheel_count=${wheelBatch.inputCount()} requests=${wheelBatch.requestCount()} " +
+                "paint=${requiresInteractionPaint} prepared=${preparation.nativeCandidate().isSome()} " +
+                "static=${layoutPreparation.staticLayout().isSome()}")
+        }
+        if (wheelBatch.usesViewportRefresh(requiresInteractionPaint)) {
+            this.requestViewportRefresh(wheelBatch)
+            if (scrollState.wheelEndContinuationEnabled() && nativeLifetime.isOpen) {
+                scrollState.rememberWheelEndRefreshBasis(wheelBatch, refreshState.epoch, controller, textBinding.nativeEpoch)
+            }
+        } else {
+            projectionRefresh.request(reason: "request_changed")
+        }
+    }
+
     func requestViewportRefresh(requests: CjguiWindowWheelBatch): Unit {
         if (let Some(candidate) <- preparation.nativeCandidate()) {
             if (traceStages && requests.requestCount() == 1) {

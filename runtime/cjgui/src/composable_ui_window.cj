@@ -12230,19 +12230,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         // Deferral keeps the request, semantic ticket and attempts unchanged.
         if (!this.ownerBudgetAdmits(8000, "selection_install")) { return }
-        // This path installs an ordinary source-range basis. Cross-selection
-        // transfer support is a separate capability; Windows also needs this
-        // receipt after IME/Undo/public writes replace the owner version.
-        let carriesInstalledSource = internalRendererSourceRangeSupported() && textRangeEditDeltaDeliveryEnabled &&
-            request.nodeId == ownedTextSessionNodeId && request.resourceId == ownedTextSessionResourceId &&
-            request.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT
-        // A ranged source restore needs the actual installation receipt even
-        // when its caller has not attached a shared owner budget. Keep the
-        // same ticket on the prepared-proxy path; the legacy focus-then-arm
-        // path cannot establish this candidate's input provenance.
-        let sourceInstall = (ownerTurnBudget.isSome() || carriesInstalledSource) && request.nodeId == ownedTextSessionNodeId &&
-            request.resourceId == ownedTextSessionResourceId &&
-            request.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT && request.value.size <= 65536
+        let (carriesInstalledSource, sourceInstall) = cjguiSelectionRestoreInstallDecision(request,
+            internalRendererSourceRangeSupported(), textRangeEditDeltaDeliveryEnabled,
+            ownedTextSessionNodeId, ownedTextSessionResourceId, ownerTurnBudget.isSome())
         if (sourceInstall && revealAcceptedNodeIfNeeded(request.nodeId)) {
             this.requestRefresh()
             return
@@ -12263,46 +12253,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (carriesInstalledSource) {
             sourceBasis = installedSource.basisForRestore(sessionToken, session, request.id, installScene,
                 instanceToken, textSessionBindingEpoch)
-            let basis = match (sourceBasis) {
-                case Some(b) => b
-                case None => this.traceSelectionRestoreWait(request.id, "source_basis_unavailable"); return
-            }
-            if (basis.text != request.value) {
-                this.traceSelectionRestoreWait(request.id, "source_basis_text_changed")
-                return
-            }
-            let armed = internalRendererArmInstalledRange(sessionToken, basis,
-                UInt64(installScene), UInt64(request.nodeId), request.resourceId)
-            if (armed != CJGUI_INTERNAL_RENDERER_OK) {
-                this.traceSelectionRestoreWait(request.id, "source_basis_arm:${armed}")
-                return
-            }
+            let armDelay = cjguiSelectionRestoreArmBasis(sourceBasis, sessionToken, request, installScene)
+            if (armDelay != "") { this.traceSelectionRestoreWait(request.id, armDelay); return }
         }
         let install = { =>
             if (request.bindingEpoch != textSessionBindingEpoch ||
                 !session.selectionTicketMatches(request.semantic)) { return false }
             let installStarted = this.ownerPhaseStarted()
-            let result = if (sourceInstall) {
-                let sharedDeadline = match (ownerTurnBudget) {
-                    case Some(budget) => budget.deadlineNs()
-                    case None => 0u64
-                }
-                let now = unsafe { cjgui_internal_renderer_owner_clock_ns() }
-                // No active shared turn still gets a bounded preparation
-                // unit, rather than deadline=0's synchronous legacy tail.
-                let deadline = if (sharedDeadline != 0u64) { sharedDeadline } else {
-                    if (now <= UInt64.Max - 8000000u64) { now + 8000000u64 } else { UInt64.Max }
-                }
-                internalRendererInstallOwnedSourceSelection(sessionToken, request.nodeId, request.resourceId,
-                    installScene, request.bindingEpoch, request.id, deadline,
-                    request.value, request.anchor16, request.focus16)
-            } else {
-                let legacy = internalRendererRestoreComposableSelectionForPaint(sessionToken, request.nodeId, request.resourceId,
-                    request.nodeKind, installScene, request.value, request.anchor16, request.focus16,
-                    request.bindingEpoch, request.id)
-                ordinaryPaintNative.value = legacy[3]
-                (legacy[0], legacy[1], legacy[2], false)
-            }
+            let result = cjguiSelectionRestoreNativeInstall(sessionToken, request, installScene, sourceInstall,
+                ownerTurnBudget, ordinaryPaintNative)
             this.traceOwnerPhase("selection_native_install", installStarted)
             if (result[3]) {
                 if (let Some(budget) <- ownerTurnBudget) {
@@ -12320,15 +12279,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 session.selectionTicketMatches(request.semantic) &&
                 this.stageSelectionSurface(request.nodeId, request.resourceId, request.nodeKind)
         }
-        textSelectionTransfer.beginInstall()
-        let installed = if (request.commitSourceSelection) {
-            if (request.sourceCoordinatesAreBytes) {
-                session.commitSourceSelectionInMirrorTicket(request.semantic,
-                    request.sourceAnchor16, request.sourceFocus16, install)
-            } else {
-                session.commitSelectionTicket(request.semantic, request.sourceAnchor16, request.sourceFocus16, install)
-            }
-        } else { install() }
+        let installed = cjguiSelectionRestoreCommitInstalled(session, request, install, textSelectionTransfer)
         if (!installed) {
             let _ = this.declareOwnedTextSession()
             textSelectionTransfer.endInstall()
@@ -12344,10 +12295,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             installedSource.clearRestoreCandidate()
         }
-        if (!request.commitSourceSelection && session.needsNativeSelectionRestore() &&
-            !session.confirmNativeSelectionRestored(request.semantic.contentVersion,
-                if (request.sourceAnchor16 < request.sourceFocus16) { request.sourceAnchor16 } else { request.sourceFocus16 },
-                if (request.sourceAnchor16 > request.sourceFocus16) { request.sourceAnchor16 } else { request.sourceFocus16 })) {
+        if (cjguiSelectionRestoreConfirmRefused(request, session)) {
             this.traceSelectionRestoreWait(request.id, "session_confirm:${session.lastRejectReason()}")
             let _ = this.declareOwnedTextSession()
             textSelectionTransfer.endInstall()

@@ -52,6 +52,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let candidateBasis: CjguiWindowCandidateBasis
     private let projectionDeclaration: CjguiWindowProjectionDeclaration
     private let candidateObserver: CjguiWindowCandidateObserver
+    private let candidateConfiguration: CjguiWindowCandidateConfiguration
     private let candidateRollback: CjguiWindowCandidateRollback
     private let candidateCancellation: CjguiWindowCandidateCancellation
     private let projectionRefresh: CjguiWindowProjectionRefresh
@@ -581,6 +582,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             startup, ownerTurns, candidateBasis, preparation, layoutPreparation, scenes, refreshState, textBinding,
             projectedFocus, pointerInput, scrollState, candidateFailureTrace, preparationCorrelation,
             textSelectionTransfer, ownerHandoff, preparationHandoffTraceEnabled)
+        this.candidateConfiguration = CjguiWindowCandidateConfiguration(nativeLifetime, startup, nativeOutcome,
+            ownerTurns, commandState, diagnostics, candidateObserver, composition, scenes, textBinding)
         this.selectionRestoration = CjguiWindowSelectionRestoreLifecycle(selectionRestore, selectionRestoreTrace,
             nativeLifetime, ownerTurns, nativeOutcome, textBinding, textSelectionTransfer, caretInput, ownerHandoff,
             controller, composition, initialTextFocus, modalReturns, layerFocus, scenes, projectedFocus, instanceToken,
@@ -5067,14 +5070,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
 
 
-    private func tracePreparedScenePacket(candidate: CjguiComposableUiPreparedCandidate): Unit {
-        cjguiCandidateTracePreparedScenePacket(candidate, diagnostics.sceneWriteTraceEnabled())
-    }
-
-    private func installPreparedRunDeclarations(candidate: CjguiComposableUiPreparedCandidate): Int32 {
-        return candidate.packet.installRunDeclarations(sessionToken, UInt64(candidate.paintScene.version))
-    }
-
     private func cancelNativePreparation(candidate: CjguiComposableUiPreparedCandidate): Unit {
         candidate.packet.cancelNativeWithOutcome(candidate, nativeOutcome)
     }
@@ -5292,78 +5287,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let stageAndSubmitStarted = diagnosticTimerStart()
             if (!candidate.nativeStaged) {
             if (!candidate.sceneBatchConfigured) {
-            startupPhase = "native_menu"
-            if (candidate.packet.commandMenuReady) {
-                candidate.packet.stagePendingMenuBindings(commandState)
-                lastNativeStatus = CJGUI_INTERNAL_RENDERER_OK
-            } else {
-                lastNativeStatus = commandState.stageNativeCommandMenu(candidateCommands, UInt64(paintScene.version), inputScopes,
-                    paintScene, true, candidateBusinessOwnerRevision)
-            }
-            if (candidate.packet.syncFallback) {
-                candidateObserver.traceFallbackCandidate(18u32, lastNativeStatus, candidate, 0u64)
-            }
-            if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                if (candidate.packet.ownedProtocolUsed || candidate.packet.nativeBegun) { cancelNativePreparation(candidate) }
-                diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(stageAndSubmitStarted))
-                return rejectParticipantCandidate(participant, lastNativeStatus, selectionTransfer: candidate.selectionTransfer)
-            }
-            startupPhase = "native_prepare"
-            lastNativeStatus = internalRendererConfigureComposableScene(sessionToken, UInt64(paintScene.version),
-                UInt32(nodes.size))
-            if (candidate.packet.syncFallback) {
-                candidateObserver.traceFallbackCandidate(4u32, lastNativeStatus, candidate, 0u64)
-            }
-            if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                if (candidate.packet.ownedProtocolUsed || candidate.packet.nativeBegun) { cancelNativePreparation(candidate) }
-                diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(stageAndSubmitStarted))
-                return rejectParticipantCandidate(participant, lastNativeStatus, selectionTransfer: candidate.selectionTransfer)
-            }
-            // S1（Astra P4 顺序）：configure 成功后安装本候选的 run 声明（含空）。
-            // 失败必须终止本次窗口尝试（native 已把候选标 Failed），不得把错误
-            // 留给后续 stage 覆盖成 OK。
-            let runSpan = this.beginOwnerTracePhase(108u32, request: candidate.preparationId)
-            let runInstallStatus = try {
-                if (candidate.packet.ready && candidate.packet.nativeBegun) {
-                installPreparedRunDeclarations(candidate)
-            } else {
-                internalRendererInstallComposableTextRuns(sessionToken, root, UInt64(paintScene.version))
-                }
-            } finally {
-                this.endOwnerTracePhase(108u32, runSpan, request: candidate.preparationId)
-            }
-            if (runInstallStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                if (candidate.packet.ownedProtocolUsed || candidate.packet.nativeBegun) { cancelNativePreparation(candidate) }
-                diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(stageAndSubmitStarted))
-                return rejectParticipantCandidate(participant, runInstallStatus, selectionTransfer: candidate.selectionTransfer)
-            }
-            if (candidate.packet.ready && candidate.packet.nativeBegun) {
-                tracePreparedScenePacket(candidate)
-                startupPhase = "native_promote_prepared"
-                lastNativeStatus = internalRendererPromoteComposablePreparation(sessionToken,
-                    candidate.preparationId)
-                if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_SCENE_STALE) {
+            match (candidateConfiguration.configure(candidate)) {
+                case CjguiCandidateConfigurationResult.Ready => ()
+                case CjguiCandidateConfigurationResult.Superseded =>
                     return cancelSubmittedPreparedCandidate(candidate, "native_source_superseded")
-                }
-                if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                    if (candidate.packet.ownedProtocolUsed || candidate.packet.nativeBegun) { cancelNativePreparation(candidate) }
+                case CjguiCandidateConfigurationResult.Rejected(status) =>
                     diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(stageAndSubmitStarted))
-                    return rejectParticipantCandidate(participant, lastNativeStatus, selectionTransfer: candidate.selectionTransfer)
-                }
-                candidate.packet.retireNativeAdmission()
-                candidate.staging.beginNodeWrites(nodes.size)
-                // These effects belong to the accepted source transition.
-                // A stale private graph must not disturb the still-live A.
-                for (index in 0..candidate.packet.preparedNodeCount()) {
-                    let packetNode = candidate.packet.preparedNode(index)
-                    if (packetNode.shouldPrepare && packetNode.hasDisruptionIntent) {
-                        composition.prepareReplacement(packetNode.node, nativeLifetime, scenes, textBinding)
-                    }
-                }
-            } else {
-                candidate.staging.beginNodeWrites(0)
+                    return rejectParticipantCandidate(participant, status, selectionTransfer: candidate.selectionTransfer)
             }
-            candidate.staging.completeConfiguration()
             }
             if (candidate.staging.needsNodes(nodes.size)) {
                 let hasBusinessOwnerRevisionProvider =
@@ -5388,27 +5319,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     return false
                 }
             }
-            startupPhase = "native_data_transfer"
-            lastNativeStatus = dataTransferState.stageNative(sessionToken, candidateDataTransferBindings, paintScene.version)
-            if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
+            let bindingsStatus = candidateConfiguration.stageBindings(candidate, dataTransferState)
+            if (bindingsStatus != CJGUI_INTERNAL_RENDERER_OK) {
                 diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(stageAndSubmitStarted))
-                return rejectParticipantCandidate(participant, lastNativeStatus, selectionTransfer: candidate.selectionTransfer)
+                return rejectParticipantCandidate(participant, bindingsStatus, selectionTransfer: candidate.selectionTransfer)
             }
-            startupPhase = "native_window_background"
-            lastNativeStatus = internalRendererStageWindowBackground(sessionToken, UInt64(paintScene.version),
-                if (candidateWindowBackgroundToken == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
-                    1u32
-                } else {
-                    0u32
-                }, candidateWindowBackgroundColorScheme)
-            if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                    diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(
-                        stageAndSubmitStarted))
-                    return rejectParticipantCandidate(participant, lastNativeStatus,
-                        selectionTransfer: candidate.selectionTransfer)
-                }
-                candidate.staging.completeStaging()
-                candidateObserver.traceFallbackCandidate(8u32, lastNativeStatus, candidate, 0u64)
             }
             let selectionProgress = prepareCandidateSelection(candidate)
             candidateObserver.traceFallbackCandidate(14u32, Int32(selectionProgress), candidate, 0u64)

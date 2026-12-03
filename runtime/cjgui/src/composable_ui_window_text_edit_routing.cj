@@ -176,6 +176,12 @@ class CjguiWindowCapturedRangeInput {
         this.ownerTurns = ownerTurns
     }
 
+    func traceConsumedRange(nativeEvent: InternalRendererPumpResult): Unit {
+        println("CJGUI_EVENT51_PUMPED epoch=${nativeEvent.bindingEpoch} " +
+            "node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
+            "scene=${nativeEvent.projectionVersion} installedOwned=${nativeEvent.installedRangeOwned}")
+    }
+
     func routeCapturedInstalledRange(nativeEvent: InternalRendererPumpResult): Bool {
         let session = match (textBinding.session) { case Some(s) => s; case None => return false }
         let claim = match (nativeEvent.installedRangeClaim) {

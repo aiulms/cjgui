@@ -967,6 +967,15 @@ class CjguiWindowInputFeedback {
 
     func reconcileHoverAfterProjection(): Unit { hoverState.reconcileAcceptedScene(scenes.input) }
 
+    // A rejected prefix still owes cleanup to the matching retained press.
+    func settleRejectedPrefixPress(nativeEvent: InternalRendererPumpResult): Bool {
+        return this.applyInteractionIntent(47u32, nativeEvent.nodeId,
+            nativeEvent.resourceId, nativeEvent.nodeKind, nativeEvent.projectionVersion,
+            pressSequence: nativeEvent.bindingEpoch,
+            pointX: if (nativeEvent.pointerGeometryAccepted) { nativeEvent.pointerVisualX } else { Float64(nativeEvent.pointerX) },
+            pointY: if (nativeEvent.pointerGeometryAccepted) { nativeEvent.pointerVisualY } else { Float64(nativeEvent.pointerY) })
+    }
+
     func applyInteractionIntent(eventKind: UInt32, nodeIdValue: UInt64, resourceId: Int64, nodeKind: UInt32,
         projectionVersion: UInt64, pressSequence!: UInt64 = 0, pointX!: Float64 = 0.0,
         pointY!: Float64 = 0.0): Bool {

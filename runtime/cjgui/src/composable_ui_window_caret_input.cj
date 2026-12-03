@@ -52,6 +52,64 @@ class CjguiWindowCaretInput {
         this.projectedFocus = projectedFocus
     }
 
+    func beginPumpedDispatch(nativeEvent: InternalRendererPumpResult, prefixTarget: CjguiComposableUiLayoutNode): Unit {
+        if (textBinding.session.isSome()) {
+            this.beginDispatch(nativeEvent, textBinding.session.getOrThrow())
+            if (getVariable("CJGUI_CARET_FINISH_TRACE").isSome()) {
+                println("CJGUI_CARET_ROUTE seq=${nativeEvent.inputSequence} " +
+                    "native=${nativeEvent.nodeId}:${nativeEvent.nodeKind} " +
+                    "resolved=${prefixTarget.nodeId}:${prefixTarget.nodeKind} " +
+                    "owned=${textBinding.surface.nodeId}:${textBinding.surface.nodeKind} " +
+                    "presentation=${textBinding.presentation.nodeId} scene=${scenes.input.version}")
+            }
+        }
+    }
+
+    func dispatchResidentTextIntent(nativeEvent: InternalRendererPumpResult,
+        controller: CjguiComposableUiController): ?CjguiComposableUiDispatchResult {
+        let captured = this.captureResidentTextIntent(nativeEvent)
+        let provider = controller as CjguiComposableUiInstalledTextIntentProvider
+        if (captured.isSome() && provider.isSome()) {
+            return Some(provider.getOrThrow().applyInstalledTextIntent(captured.getOrThrow()))
+        }
+        nativeOutcome.recordFailure("resident_text_intent_source_refused")
+        println("CJGUI_INPUT_REFUSED reason=resident_text_intent_source_refused " +
+            "sequence=${nativeEvent.inputSequence} wrote_owner=false")
+        return None
+    }
+
+    /// A physical caret input keeps its own receipt through the callback.
+    /// Ending a dispatch must release only the handoff that actually ran.
+    func finishPumpedDispatch(kind: UInt32, sequence: UInt64, previousSequence: UInt64,
+        ownerHandoff: CjguiWindowOwnerHandoff, observer: CjguiWindowCandidateObserver,
+        counters: CjguiWindowTextSessionCounters): Unit {
+        let _ = this.recordAppliedEdit(ownerHandoff, observer, counters)
+        let sourceClick = ownerHandoff.isSelectionOnlyFor(this.handoffIdentity())
+        if (!this.editApplied() && !sourceClick && this.handoffIdentity() != 0u64 && ownerHandoff.current().isSome() &&
+            ownerHandoff.current().getOrThrow().identity == this.handoffIdentity()) {
+            ownerHandoff.retire("caret_mutation_no_owner_receipt")
+        }
+        this.endDispatch()
+        let retained = this.containsVisualHead(sequence)
+        let arrivingIntent = if (kind == 35u32) {
+            internalRendererFormEventText(lifetime.sessionToken)
+        } else {
+            ""
+        }
+        if (getVariable("CJGUI_CARET_FINISH_TRACE").isSome()) {
+            let headSeq = this.visualHeadSequenceOr(UInt64.Max)
+            println(
+                "CJGUI_CARET_FINISH kind=${kind} " +
+                    "intent=[${arrivingIntent}] seq=${sequence} " +
+                    "prev=${previousSequence} head=${headSeq} " +
+                    "retained=${retained} " +
+                    "restoreId=${this.restoreRequestId()} hasInput=${this.prefix().isSome()}")
+        }
+        if (!retained && !this.editApplied() && !sourceClick && this.restoreRequestId() < 0 && this.prefix().isSome()) {
+            let _ = this.finish(3u32, ownerHandoff)
+        }
+    }
+
     func beginDispatch(event: InternalRendererPumpResult, owner: CjguiTextSession): Unit {
         macCaretInput = Some(InternalRendererInputProvenance(event.inputSessionGeneration,
             event.inputSequence, event.inputPreviousSequence, event.eventKind))

@@ -1,10 +1,12 @@
 package cjgui
 
 import std.collection.*
+import std.env.*
 
 // One sealed, actually queued macOS callback prefix. NONE and owner budget
 // yields are not FIFO completion. Each member retains its own input identity.
 class CjguiMacActivationPrefixGate {
+    private let traceConsumedOrder = getVariable("CJGUI_ORIGINAL_ACTIVATION_ORDER_TRACE") == Some("1")
     private var active: ?InternalRendererActivationPrefix = None
     private var nextOrdinal: UInt32 = 0u32
     // FIFO64 plus the single READY ticket; no unbounded cancellation history.
@@ -13,6 +15,39 @@ class CjguiMacActivationPrefixGate {
     private var completedGeneration: UInt64 = 0u64
     private var completedNonce: UInt64 = 0u64
     private var observedGeneration: UInt64 = 0u64
+
+    func notePumpBoundary(ownerTurns: CjguiWindowOwnerTurns): Unit {
+        ownerTurns.traceInputActivationPrefix(34u32, this.snapshot())
+    }
+
+    func finishPumpMember(prefix: InternalRendererActivationPrefix, ownerTurns: CjguiWindowOwnerTurns): Unit {
+        ownerTurns.traceInputActivationPrefix(35u32, prefix)
+        this.settleTerminal(prefix)
+    }
+
+    func admitPumpedInput(nativeEvent: InternalRendererPumpResult, scenes: CjguiWindowScenePublication,
+        textBinding: CjguiWindowTextBinding, ownerTurns: CjguiWindowOwnerTurns): (CjguiComposableUiLayoutNode, Int64) {
+        let prefixTarget = scenes.input.resolvePointerTarget(Int64(nativeEvent.nodeId),
+            nativeEvent.resourceId, Int64(nativeEvent.nodeKind), Int64(nativeEvent.projectionVersion))
+        let prefixMember = this.admitMember(nativeEvent.activationPrefix, nativeEvent.eventKind, nativeEvent.nodeId,
+            nativeEvent.resourceId, nativeEvent.nodeKind, nativeEvent.projectionVersion, nativeEvent.bindingEpoch,
+            textBinding.nativeEpoch, prefixTarget.nodeId == Int64(nativeEvent.nodeId))
+        if (traceConsumedOrder && (nativeEvent.activationPrefix.nonce != 0u64 ||
+            nativeEvent.eventKind == 27u32 || nativeEvent.eventKind == 45u32 || nativeEvent.eventKind == 46u32 ||
+            nativeEvent.eventKind == 47u32)) {
+            let member = nativeEvent.activationPrefix
+            println("CJGUI_ORIGINAL_ACTIVATION_DISPATCH dequeue_ns=${nativeEvent.traceDequeueNs} " +
+                "raw=${nativeEvent.traceRawId} kind=${nativeEvent.eventKind} node=${nativeEvent.nodeId} " +
+                "scene=${nativeEvent.projectionVersion} accepted=${scenes.input.version} " +
+                "actual_binding=${textBinding.nativeEpoch} press=${nativeEvent.bindingEpoch} " +
+                "prefix_generation=${member.sessionGeneration} nonce=${member.nonce} " +
+                "member=${member.ordinal}:${member.memberCount} prefix_binding=${member.bindingEpoch} " +
+                "resolved=${prefixTarget.nodeId} admitted=${prefixMember}")
+        }
+        if (prefixMember < 0) { ownerTurns.traceInputActivationPrefix(36u32, nativeEvent.activationPrefix) }
+        if (prefixMember == 1) { ownerTurns.traceInputActivationPrefix(33u32, nativeEvent.activationPrefix) }
+        return (prefixTarget, prefixMember)
+    }
 
     func pending(): Bool {
         active.isSome()
@@ -62,12 +97,17 @@ class CjguiMacActivationPrefixGate {
     // -1 rejected; 0 independent; 1 admitted nonterminal; 2 admitted terminal.
     // These are member states, never the producer's ordinal.
     func admit(event: InternalRendererPumpResult, binding: UInt64, targetReady: Bool): Int64 {
-        let p = event.activationPrefix
-        if (event.eventKind == 0u32) {
+        return this.admitMember(event.activationPrefix, event.eventKind, event.nodeId, event.resourceId,
+            event.nodeKind, event.projectionVersion, event.bindingEpoch, binding, targetReady)
+    }
+
+    private func admitMember(p: InternalRendererActivationPrefix, kind: UInt32, nodeId: UInt64, resourceId: Int64,
+        nodeKind: UInt32, sceneVersion: UInt64, eventBinding: UInt64, binding: UInt64, targetReady: Bool): Int64 {
+        if (kind == 0u32) {
             return 0
         }
         let physical = p.secondKind == 45u32
-        let shaped = p.nonce != 0u64 && p.sessionGeneration != 0u64 && p.memberKind == event.eventKind &&
+        let shaped = p.nonce != 0u64 && p.sessionGeneration != 0u64 && p.memberKind == kind &&
             p.memberCount > 0u32 && p.memberCount <= 64u32 && p.ordinal > 0u32 && p.ordinal <= p.memberCount && (if (physical) {
             physicalKind(p)
         } else {
@@ -79,9 +119,8 @@ class CjguiMacActivationPrefixGate {
         })
         // A retained 47 may name a removed node. It grants cleanup of its old
         // sequence only; the ordinary lease terminal handler remains decisive.
-        let ready = targetReady || (physical && event.eventKind == 47u32 && event.bindingEpoch != 0u64)
-        let exact = shaped && p.sceneVersion == event.projectionVersion && p.nodeId == event.nodeId && p.resourceId == event
-            .resourceId && p.nodeKind == event.nodeKind && (p.bindingEpoch == 0u64 || p.bindingEpoch == binding) && ready
+        let ready = targetReady || (physical && kind == 47u32 && eventBinding != 0u64)
+        let exact = shaped && p.sceneVersion == sceneVersion && p.nodeId == nodeId && p.resourceId == resourceId && p.nodeKind == nodeKind && (p.bindingEpoch == 0u64 || p.bindingEpoch == binding) && ready
         // The private native allocator never reuses a renderer generation.
         // A terminated session's suffix cannot revoke a newer active prefix.
         if (p.nonce != 0u64 && p.sessionGeneration < observedGeneration) {
@@ -117,7 +156,7 @@ class CjguiMacActivationPrefixGate {
             if (old.sessionGeneration == p.sessionGeneration && old.nonce == p.nonce) {
                 // The retained descriptor, not a malformed packet's self-claimed
                 // last ordinal/count, determines suffix reclamation.
-                if (terminalMatches(old, p) && p.memberKind == event.eventKind) {
+                if (terminalMatches(old, p) && p.memberKind == kind) {
                     retire(old)
                     cancelled.remove(at: index)
                 }

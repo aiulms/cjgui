@@ -71,6 +71,14 @@ class CjguiWindowOwnerTurns {
         return unsafe { cjgui_internal_renderer_owner_trace_ns() }
     }
 
+    func traceInputActivationPrefix(phase: UInt32, prefix: InternalRendererActivationPrefix): Unit {
+        if (prefix.nonce == 0u64) { return }
+        let span = cjguiOwnerTraceRecord(3u32, lifetime.sessionToken, this.ownerTraceTurnIdentity(), prefix.nonce,
+            0u64, prefix.sessionGeneration, phase, 0u64)
+        let _ = cjguiOwnerTraceRecord(4u32, lifetime.sessionToken, this.ownerTraceTurnIdentity(), prefix.nonce,
+            0u64, prefix.sessionGeneration, phase, span)
+    }
+
     func ownerTraceTurnIdentity(): UInt64 {
         if (let Some(budget) <- currentBudget) {
             if (budget.isActive()) { return UInt64(budget.turnIdentity()) }

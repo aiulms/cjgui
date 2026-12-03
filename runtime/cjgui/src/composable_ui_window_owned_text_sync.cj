@@ -70,6 +70,30 @@ class CjguiWindowTextBinding {
 
     func recordRangeDeltaDeliveryEnabled(enabled: Bool): Unit { rangeDeltaEnabled = enabled }
 
+    func rejectCapturedLegacyRange(nativeEvent: InternalRendererPumpResult): Bool {
+        // Windows keyboard edits carry the binding that owned their value
+        // and UTF-16 range at capture time. Binding retirement can happen
+        // before this queued event is consumed, so retire it here rather
+        // than letting a controller reinterpret stale coordinates.
+        // A sealed installed-range input names the actual presentation
+        // proxy, which need not be the source mirror node. Its complete
+        // receipt is settled below before legacy scene/binding routing.
+        if (!nativeEvent.installedRangeOwned &&
+            nativeEvent.bindingEpoch != 0u64 &&
+            (nativeEvent.bindingEpoch != this.nativeEpoch || this.session.isNone() ||
+            Int64(nativeEvent.nodeId) != this.surface.nodeId ||
+            nativeEvent.resourceId != this.surface.resourceId ||
+            Int64(nativeEvent.nodeKind) != this.surface.nodeKind)) {
+            if (getVariable("CJGUI_RANGE_ROUTE_TRACE").isSome()) {
+                println("CJGUI_EVENT51_IDENTITY_DROP evEpoch=${nativeEvent.bindingEpoch} " +
+                    "ownedEpoch=${this.nativeEpoch} node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
+                    "owned=${this.surface.nodeId}:${this.surface.resourceId}:${this.surface.nodeKind}")
+            }
+            return true
+        }
+        return false
+    }
+
     func matchesSession(expected: CjguiTextSession): Bool {
         if (let Some(current) <- sourceSession) {
             return refEq(current, expected)

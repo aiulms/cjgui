@@ -90,15 +90,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let proxyRestoration: CjguiWindowProxyRestoration
     private let textBinding = CjguiWindowTextBinding()
     private let activationPrefixGate = CjguiMacActivationPrefixGate()
-    private let activationOrderTraceEnabled = getVariable("CJGUI_ORIGINAL_ACTIVATION_ORDER_TRACE") == Some("1")
     private func activationPrefixPending(): Bool { activationPrefixGate.pending() }
-    private func traceActivationPrefixMarker(phase: UInt32, prefix: InternalRendererActivationPrefix): Unit {
-        if (prefix.nonce == 0u64) { return }
-        let span = cjguiOwnerTraceRecord(3u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), prefix.nonce,
-            0u64, prefix.sessionGeneration, phase, 0u64)
-        let _ = cjguiOwnerTraceRecord(4u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), prefix.nonce,
-            0u64, prefix.sessionGeneration, phase, span)
-    }
     private let detachedSourceReading: CjguiWindowDetachedSourceReading
     private let composition = CjguiWindowComposition()
     private let presentationSurface: CjguiWindowPresentationSurface
@@ -1288,110 +1280,29 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             waitMs = 0u32
             lastNativeStatus = nativeEvent.status
-            if (nativeEvent.eventKind == 1u32) {
-                closeRequests.observeCloseEvent(Int64(nativeEvent.eventKind), nativeEvent.status)
-                discardSession("pump_session_closed")
-                return result(isWindowOpen, didApply)
-            }
-            if (nativeEvent.status != CJGUI_INTERNAL_RENDERER_OK) {
-                activationPrefixGate.cancel()
-                if (nativeEvent.status == CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD) {
-                    // AppKit rejected this call before reading the FIFO or touching
-                    // the session. The accepted projection and pending work remain
-                    // owned by this live window for a later legal owner turn.
-                    lastNativeFailure = "not_main_thread"
-                    return result(isWindowOpen, didApply)
-                }
-                if (!isRecoverableNativeStatus(nativeEvent.status)) {
-                    closeRequests.observeCloseEvent(Int64(nativeEvent.eventKind), nativeEvent.status)
-                    discardSession("pump_native_status")
-                    return result(isWindowOpen, didApply)
-                }
-                let _ = projectionFailure.noteRefreshFailure(nativeEvent.status)
-                return result(true, didApply)
+            if (nativeEvent.eventKind == 1u32 || nativeEvent.status != CJGUI_INTERNAL_RENDERER_OK) {
+                let open = sessionRetirement.finishNativePumpFailure(nativeEvent.eventKind, nativeEvent.status,
+                    activationPrefixGate, projectionFailure)
+                return result(open, didApply)
             }
             if (nativeEvent.eventKind == 0u32) {
                 wheelBatch.reachedInputBoundary()
-                traceActivationPrefixMarker(34u32, activationPrefixGate.snapshot())
+                activationPrefixGate.notePumpBoundary(ownerTurns)
                 break
             }
-            let (consumedCommandPolicy, commandRetirement) = if (nativeEvent.eventKind == 34u32 ||
-                nativeEvent.eventKind == 41u32) {
-                internalRendererConsumedCommandClassification(sessionToken)
-            } else {
-                (0u32, 0u32)
-            }
-            let retiredCommand = commandRetirement == CJGUI_INTERNAL_COMMAND_SOURCE_DOCUMENT_BINDING_CHANGED
-            if (!retiredCommand && (nativeEvent.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE) ||
-                nativeEvent.eventKind == 34u32 || nativeEvent.eventKind == 36u32 || nativeEvent.eventKind == 41u32)) {
-                let exitInteraction = internalRendererModalExitInteraction(sessionToken)
-                if (exitInteraction != 0u64) {
-                    modalReturns.beginExit(exitInteraction)
-                    if (nativeEvent.eventKind == 36u32 || (nativeEvent.eventKind == 34u32 &&
-                        internalRendererFormEventText(sessionToken) == "shortcut:escape")) {
-                        modalReturns.markDismissal(exitInteraction)
-                    }
-                    // A rejected/no-op command also owes its original keys a
-                    // decision, based on the actual next layer declaration.
-                    requiresProjection = true
-                }
-            }
-            if (modalReturns.traceEnabled()) { this.traceModalReturn("pump_event",
-                "kind=${nativeEvent.eventKind} node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
-                "event_scene=${nativeEvent.projectionVersion} captured_binding=${nativeEvent.bindingEpoch} " +
-                "range=${nativeEvent.selectionStart}:${nativeEvent.selectionEnd} installed=${nativeEvent.installedRangeOwned}") }
+            let (consumedCommandPolicy, retiredCommand, owesModalProjection) =
+                commandState.classifyConsumedInput(nativeEvent.eventKind, modalReturns)
+            if (owesModalProjection) { requiresProjection = true }
+            if (modalReturns.traceEnabled()) { selectionRestoration.traceConsumedModalInput(nativeEvent) }
             if (nativeEvent.eventKind == 51u32 && getVariable("CJGUI_RANGE_ROUTE_TRACE").isSome()) {
-                println("CJGUI_EVENT51_PUMPED epoch=${nativeEvent.bindingEpoch} " +
-                    "node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
-                    "scene=${nativeEvent.projectionVersion} installedOwned=${nativeEvent.installedRangeOwned}")
+                capturedRangeInput.traceConsumedRange(nativeEvent)
             }
             wheelBatch.recordInput(nativeEvent)
-            // Windows keyboard edits carry the binding that owned their value
-            // and UTF-16 range at capture time. Binding retirement can happen
-            // before this queued event is consumed, so retire it here rather
-            // than letting a controller reinterpret stale coordinates.
-            // A sealed installed-range input names the actual presentation
-            // proxy, which need not be the source mirror node. Its complete
-            // receipt is settled below before legacy scene/binding routing.
-            if (nativeEvent.eventKind == 51u32 && !nativeEvent.installedRangeOwned &&
-                nativeEvent.bindingEpoch != 0u64 &&
-                (nativeEvent.bindingEpoch != textBinding.nativeEpoch || textBinding.session.isNone() ||
-                Int64(nativeEvent.nodeId) != textBinding.surface.nodeId ||
-                nativeEvent.resourceId != textBinding.surface.resourceId ||
-                Int64(nativeEvent.nodeKind) != textBinding.surface.nodeKind)) {
-                if (getVariable("CJGUI_RANGE_ROUTE_TRACE").isSome()) {
-                    println("CJGUI_EVENT51_IDENTITY_DROP evEpoch=${nativeEvent.bindingEpoch} " +
-                        "ownedEpoch=${textBinding.nativeEpoch} node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
-                        "owned=${textBinding.surface.nodeId}:${textBinding.surface.resourceId}:${textBinding.surface.nodeKind}")
-                }
-                continue
-            }
-            let prefixTarget = scenes.input.resolvePointerTarget(Int64(nativeEvent.nodeId),
-                nativeEvent.resourceId, Int64(nativeEvent.nodeKind), Int64(nativeEvent.projectionVersion))
-            let prefixMember = activationPrefixGate.admit(nativeEvent, textBinding.nativeEpoch,
-                prefixTarget.nodeId == Int64(nativeEvent.nodeId))
-            if (activationOrderTraceEnabled && (nativeEvent.activationPrefix.nonce != 0u64 ||
-                nativeEvent.eventKind == 27u32 || nativeEvent.eventKind == 45u32 || nativeEvent.eventKind == 46u32 ||
-                nativeEvent.eventKind == 47u32)) {
-                let member = nativeEvent.activationPrefix
-                println("CJGUI_ORIGINAL_ACTIVATION_DISPATCH dequeue_ns=${nativeEvent.traceDequeueNs} " +
-                    "raw=${nativeEvent.traceRawId} kind=${nativeEvent.eventKind} node=${nativeEvent.nodeId} " +
-                    "scene=${nativeEvent.projectionVersion} accepted=${scenes.input.version} " +
-                    "actual_binding=${textBinding.nativeEpoch} press=${nativeEvent.bindingEpoch} " +
-                    "prefix_generation=${member.sessionGeneration} nonce=${member.nonce} " +
-                    "member=${member.ordinal}:${member.memberCount} prefix_binding=${member.bindingEpoch} " +
-                    "resolved=${prefixTarget.nodeId} admitted=${prefixMember}")
-            }
+            if (nativeEvent.eventKind == 51u32 && textBinding.rejectCapturedLegacyRange(nativeEvent)) { continue }
+            let (prefixTarget, prefixMember) = activationPrefixGate.admitPumpedInput(nativeEvent, scenes, textBinding, ownerTurns)
             if (prefixMember < 0) {
-                traceActivationPrefixMarker(36u32, nativeEvent.activationPrefix)
-                // Prefix rejection cannot swallow cleanup of a retained old
-                // press. This handler can only terminate the matching lease.
                 if (nativeEvent.eventKind == 47u32 && nativeEvent.bindingEpoch != 0u64) {
-                    requiresInteractionPaint = inputFeedback.applyInteractionIntent(47u32, nativeEvent.nodeId,
-                        nativeEvent.resourceId, nativeEvent.nodeKind, nativeEvent.projectionVersion,
-                        pressSequence: nativeEvent.bindingEpoch,
-                        pointX: if (nativeEvent.pointerGeometryAccepted) { nativeEvent.pointerVisualX } else { Float64(nativeEvent.pointerX) },
-                        pointY: if (nativeEvent.pointerGeometryAccepted) { nativeEvent.pointerVisualY } else { Float64(nativeEvent.pointerY) }) || requiresInteractionPaint
+                    requiresInteractionPaint = inputFeedback.settleRejectedPrefixPress(nativeEvent) || requiresInteractionPaint
                     continue
                 }
                 let rejection = controller.rejectUiEvent(Int64(nativeEvent.eventKind), Int64(nativeEvent.nodeId))
@@ -1400,55 +1311,23 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 if (rejection.shouldClose) { close(); return result(isWindowOpen, didApply) }
                 continue
             }
-            if (prefixMember == 1) { traceActivationPrefixMarker(33u32, nativeEvent.activationPrefix) }
             var dragEdgeFractionConsumed = false
             try {
-                    if ((nativeEvent.eventKind == 35u32 || nativeEvent.eventKind == 34u32) &&
-                        nativeEvent.inputSequence != 0u64 && textBinding.session.isSome()) {
-                        caretInput.beginDispatch(nativeEvent, textBinding.session.getOrThrow())
-                        if (getVariable("CJGUI_CARET_FINISH_TRACE").isSome()) {
-                            println("CJGUI_CARET_ROUTE seq=${nativeEvent.inputSequence} " +
-                                "native=${nativeEvent.nodeId}:${nativeEvent.nodeKind} " +
-                                "resolved=${prefixTarget.nodeId}:${prefixTarget.nodeKind} " +
-                                "owned=${textBinding.surface.nodeId}:${textBinding.surface.nodeKind} " +
-                                "presentation=${textBinding.presentation.nodeId} scene=${scenes.input.version}")
-                        }
-                    }
+            if ((nativeEvent.eventKind == 35u32 || nativeEvent.eventKind == 34u32) && nativeEvent.inputSequence != 0u64) {
+                caretInput.beginPumpedDispatch(nativeEvent, prefixTarget)
+            }
             if (nativeEvent.eventKind == 35u32 && nativeEvent.inputSequence != 0u64 &&
                 prefixTarget.nodeId != Int64(nativeEvent.nodeId)) {
-                let captured = caretInput.captureResidentTextIntent(nativeEvent)
-                let provider = controller as CjguiComposableUiInstalledTextIntentProvider
-                if (captured.isSome() && provider.isSome()) {
-                    let dispatch = provider.getOrThrow().applyInstalledTextIntent(captured.getOrThrow())
+                if (let Some(dispatch) <- caretInput.dispatchResidentTextIntent(nativeEvent, controller)) {
                     didApply = didApply || dispatch.didApply
                     if (dispatch.shouldClose) { close() }
-                } else {
-                    lastNativeFailure = "resident_text_intent_source_refused"
-                    println("CJGUI_INPUT_REFUSED reason=resident_text_intent_source_refused " +
-                        "sequence=${nativeEvent.inputSequence} wrote_owner=false")
                 }
                 // No fallback to another visible node. Original finally owns
                 // retained or refused terminal confirmation for this same head.
                 return result(isWindowOpen, didApply)
             }
             if (retiredCommand) {
-                // A system open can supersede a command while the old scene
-                // is still accepted. Settle only this dequeued command's
-                // original keys, and preserve the new document's candidate.
-                let reason = "command_document_binding_changed"
-                let interaction = internalRendererModalExitInteraction(sessionToken)
-                if (interaction != 0u64) {
-                    if (modalReturns.pendingExit() == interaction) {
-                        this.terminatePendingModalExit(reason)
-                    } else {
-                        let _ = internalRendererSettleModalExit(sessionToken, interaction, 2u32, 0u64, reason)
-                    }
-                }
-                if (getVariable("CJGUI_COMMAND_ORIGIN_TRACE").isSome()) {
-                    println("CJGUI_COMMAND_ORIGIN_RETIRED reason=${reason} kind=${nativeEvent.eventKind} " +
-                        "event_scene=${nativeEvent.projectionVersion} accepted_scene=${scenes.input.version} " +
-                        "binding=${textBinding.nativeEpoch} interaction=${interaction}")
-                }
+                commandState.retireConsumedInput(nativeEvent.eventKind, nativeEvent.projectionVersion, modalReturns)
                 continue
             }
             // Owner/selection input retires an unsubmitted candidate before its
@@ -1716,43 +1595,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 requiresProjection = true
             }
             } catch (error: Exception) {
-                this.terminatePendingModalExit("modal_exit_dispatch_exception")
+                modalReturns.terminateExit("modal_exit_dispatch_exception", sessionToken)
                 if (prefixMember > 0) { activationPrefixGate.cancel() }
                 throw error
             } finally {
                 if (nativeEvent.eventKind == 30u32 && nativeEvent.bindingEpoch != 0u64) {
-                    pointerInput.settleDragEdgeWheel(nativeEvent, sessionToken, scenes.input.version, dragEdgeFractionConsumed)
-                    }
-                    if (caretInput.isDispatching()) {
-                        let _ = this.recordMacCaretOwnerEditIfApplied()
-                        let sourceClick = this.macCaretHasSelectionOnlyHandoff()
-                        if (!caretInput.editApplied() && !sourceClick && caretInput.handoffIdentity() != 0u64 && ownerHandoff.current().isSome() &&
-                            ownerHandoff.current().getOrThrow().identity == caretInput.handoffIdentity()) {
-                            this.retireOwnerSelectionHandoff("caret_mutation_no_owner_receipt")
-                        }
-                        caretInput.endDispatch()
-                        let retained = caretInput.containsVisualHead(nativeEvent.inputSequence)
-                        let arrivingIntent = if (nativeEvent.eventKind == 35u32) {
-                            internalRendererFormEventText(sessionToken)
-                        } else {
-                            ""
-                        }
-                        if (getVariable("CJGUI_CARET_FINISH_TRACE").isSome()) {
-                            let headSeq = caretInput.visualHeadSequenceOr(UInt64.Max)
-                            println(
-                                "CJGUI_CARET_FINISH kind=${nativeEvent.eventKind} " +
-                                    "intent=[${arrivingIntent}] seq=${nativeEvent.inputSequence} " +
-                                    "prev=${nativeEvent.inputPreviousSequence} head=${headSeq} " +
-                                    "retained=${retained} " +
-                                    "restoreId=${caretInput.restoreRequestId()} hasInput=${caretInput.prefix().isSome()}")
-                        }
-                        if (!retained && !caretInput.editApplied() && !sourceClick && caretInput.restoreRequestId() < 0 && caretInput.prefix().isSome()) {
-                            let _ = this.finishMacCaretInput(3u32)
-                        }
-                    }
-                    if (prefixMember == 2) {
-                    traceActivationPrefixMarker(35u32, nativeEvent.activationPrefix)
-                    activationPrefixGate.settleTerminal(nativeEvent.activationPrefix)
+                    pointerInput.settlePumpedDragEdgeWheel(nativeEvent, dragEdgeFractionConsumed)
+                }
+                if (caretInput.isDispatching()) {
+                    caretInput.finishPumpedDispatch(nativeEvent.eventKind, nativeEvent.inputSequence,
+                        nativeEvent.inputPreviousSequence, ownerHandoff, candidateObserver, textSessionCounters)
+                }
+                if (prefixMember == 2) {
+                    activationPrefixGate.finishPumpMember(nativeEvent.activationPrefix, ownerTurns)
                 }
             }
         }
@@ -4026,13 +3881,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             resident.completed, resident.container.nodeId, resident.container.resourceId)
     }
 
-    // Product SourceMap callbacks and the plain-text consumer settle through
-    // the same genuine session receipt. Exactly one edit must have happened
-    // during this physical command; no mirror inference or replay is allowed.
-    private func recordMacCaretOwnerEditIfApplied(): Bool {
-        return caretInput.recordAppliedEdit(ownerHandoff, candidateObserver, textSessionCounters)
-    }
-
     private func collectCaretInputRecovery(): Bool {
         return caretInput.collectRecovery()
     }
@@ -4203,10 +4051,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// The callback runs once, without pumping events or replacing the session.
     public func performTextOwnerSelectionMove(change: () -> Bool): Bool {
         return textOwnerOperations.performSourceSelectionMove(change)
-    }
-
-    private func macCaretHasSelectionOnlyHandoff(): Bool {
-        return ownerHandoff.isSelectionOnlyFor(caretInput.handoffIdentity())
     }
 
     /// The recovery draft is optional and must still belong to this operation's

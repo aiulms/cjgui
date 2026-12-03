@@ -80,6 +80,13 @@ class CjguiWindowSelectionRestoreLifecycle {
             cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, lifetime, scenes, projectedFocus))
     }
 
+    func traceConsumedModalInput(nativeEvent: InternalRendererPumpResult): Unit {
+        this.traceModalReturn("pump_event",
+            "kind=${nativeEvent.eventKind} node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
+            "event_scene=${nativeEvent.projectionVersion} captured_binding=${nativeEvent.bindingEpoch} " +
+            "range=${nativeEvent.selectionStart}:${nativeEvent.selectionEnd} installed=${nativeEvent.installedRangeOwned}")
+    }
+
     func finishInlineDismissalReturnFromReceipt(value: CjguiInstalledSelectionCompletion,
         commandDeclarationsReady: Bool): Unit {
         modalReturns.finishInlineRestore(value, commandDeclarationsReady, lifetime.sessionToken,

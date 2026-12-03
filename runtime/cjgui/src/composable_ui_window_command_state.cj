@@ -83,6 +83,51 @@ class CjguiWindowCommandState {
     private var commandPublicationRevisionValue: Int64 = 0
     private var commandPublicationFingerprint: String = ""
 
+    func classifyConsumedInput(kind: UInt32, modalReturns: CjguiWindowModalReturn): (UInt32, Bool, Bool) {
+        let (consumedCommandPolicy, commandRetirement) = if (kind == 34u32 ||
+            kind == 41u32) {
+            internalRendererConsumedCommandClassification(nativeLifetime.sessionToken)
+        } else {
+            (0u32, 0u32)
+        }
+        let retiredCommand = commandRetirement == CJGUI_INTERNAL_COMMAND_SOURCE_DOCUMENT_BINDING_CHANGED
+        if (!retiredCommand && (kind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE) ||
+            kind == 34u32 || kind == 36u32 || kind == 41u32)) {
+            let exitInteraction = internalRendererModalExitInteraction(nativeLifetime.sessionToken)
+            if (exitInteraction != 0u64) {
+                modalReturns.beginExit(exitInteraction)
+                if (kind == 36u32 || (kind == 34u32 &&
+                    internalRendererFormEventText(nativeLifetime.sessionToken) == "shortcut:escape")) {
+                    modalReturns.markDismissal(exitInteraction)
+                }
+                // A rejected/no-op command also owes its original keys a
+                // decision, based on the actual next layer declaration.
+                return (consumedCommandPolicy, retiredCommand, true)
+            }
+        }
+        return (consumedCommandPolicy, retiredCommand, false)
+    }
+
+    func retireConsumedInput(kind: UInt32, version: UInt64, modalReturns: CjguiWindowModalReturn): Unit {
+        // A system open can supersede a command while the old scene
+        // is still accepted. Settle only this dequeued command's
+        // original keys, and preserve the new document's candidate.
+        let reason = "command_document_binding_changed"
+        let interaction = internalRendererModalExitInteraction(nativeLifetime.sessionToken)
+        if (interaction != 0u64) {
+            if (modalReturns.pendingExit() == interaction) {
+                modalReturns.terminateExit(reason, nativeLifetime.sessionToken)
+            } else {
+                let _ = internalRendererSettleModalExit(nativeLifetime.sessionToken, interaction, 2u32, 0u64, reason)
+            }
+        }
+        if (getVariable("CJGUI_COMMAND_ORIGIN_TRACE").isSome()) {
+            println("CJGUI_COMMAND_ORIGIN_RETIRED reason=${reason} kind=${kind} " +
+                "event_scene=${version} accepted_scene=${scenes.input.version} " +
+                "binding=${textBinding.nativeEpoch} interaction=${interaction}")
+        }
+    }
+
     func reusableCommandOriginToken(identity: CjguiComposableUiCommandOriginIdentity): UInt64 {
         for (binding in commandBindings) {
             if (binding.originToken != 0u64) {

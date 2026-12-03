@@ -60,8 +60,9 @@ class CjguiWindowPointerInput {
     func selectionPaintHandled(): Unit { pointerUpdateSelectionPaintHandled = true }
     func completeDispatch(identity: UInt64): Unit { macTextPointerCompletedDispatch = identity }
 
-    func settleDragEdgeWheel(event: InternalRendererPumpResult, session: UInt64, scene: Int64,
-        fractionConsumed: Bool): Unit {
+    func settlePumpedDragEdgeWheel(event: InternalRendererPumpResult, fractionConsumed: Bool): Unit {
+        let session = nativeLifetime.sessionToken
+        let scene = scenes.input.version
         let facts = match (macTextCapture) { case Some(value) => value; case None => return }
         let scroll = match (facts.scroll) { case Some(value) => value; case None => return }
         if (facts.revokedReason.size != 0 || event.bindingEpoch != facts.gestureEpoch ||

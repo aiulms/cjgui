@@ -319,6 +319,29 @@ class CjguiWindowSessionRetirement {
         this.sessionReset = sessionReset
     }
 
+    func finishNativePumpFailure(kind: UInt32, status: Int32, activationPrefix: CjguiMacActivationPrefixGate,
+        projectionFailure: CjguiWindowProjectionFailure): Bool {
+        if (kind == 1u32) {
+            closeRequests.observeCloseEvent(Int64(kind), status)
+            this.discardSession("pump_session_closed")
+            return nativeLifetime.isOpen
+        }
+        activationPrefix.cancel()
+        if (status == CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD) {
+            // AppKit refused before reading the FIFO or touching the session.
+            // Accepted state stays available for the next legal owner turn.
+            nativeOutcome.recordFailure("not_main_thread")
+            return nativeLifetime.isOpen
+        }
+        if (!isRecoverableNativeStatus(status)) {
+            closeRequests.observeCloseEvent(Int64(kind), status)
+            this.discardSession("pump_native_status")
+            return nativeLifetime.isOpen
+        }
+        let _ = projectionFailure.noteRefreshFailure(status)
+        return true
+    }
+
     func discardSession(reason: String) {
         selectionRestoration.retireModalForWindowClose()
         candidateCancellation.cancel("window_close")

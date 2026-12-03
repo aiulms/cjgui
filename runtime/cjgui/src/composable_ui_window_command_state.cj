@@ -21,6 +21,18 @@ func cjguiCurrentBusinessOwnerRevision(controller: CjguiComposableUiController):
     return -1
 }
 
+struct CjguiPumpCommandOutcome {
+    let dispatch: ?CjguiComposableUiDispatchResult
+    let didApply: Bool
+    let requiresProjection: Bool
+
+    init(dispatch: ?CjguiComposableUiDispatchResult, didApply: Bool, requiresProjection: Bool) {
+        this.dispatch = dispatch
+        this.didApply = didApply
+        this.requiresProjection = requiresProjection
+    }
+}
+
 /// Owns command identities, staged menu rows, and accepted publication revision.
 class CjguiWindowCommandState {
     private var activeTextCommandSerial: UInt64 = 0u64
@@ -391,6 +403,80 @@ class CjguiWindowCommandState {
                 return None
         }
         return this.resolveNativeCommandSource(command, matchesId, nativeEvent, source, traceOrigin)
+    }
+
+    /// Routes native menu-command (41) and shortcut (34) events against the
+    /// live accepted command publication. The context-menu callback may
+    /// publish another scene, so scene identity is deliberately read only
+    /// after that callback returns.
+    func dispatchPumpCommand(command: String, nativeEvent: InternalRendererPumpResult,
+        deferOwnerDisplayRetirement: Bool, contextMenu: CjguiWindowContextMenu,
+        focusPublication: CjguiWindowFocusPublication, caretInput: CjguiWindowCaretInput): CjguiPumpCommandOutcome {
+        let isShortcut = nativeEvent.eventKind == 34u32
+        let menuIntent = contextMenuOpenIntent(command)
+        var didApply = false
+        var requiresProjection = false
+        if (menuIntent.declared && menuIntent.target.nodeId >= 0 && contextMenu.requestContextMenuForFocusedNode()) {
+            didApply = true
+            requiresProjection = true
+        }
+
+        let sameAcceptedScene = nativeEvent.projectionVersion == UInt64(scenes.input.version)
+        let ownerPolicy = isShortcut && deferOwnerDisplayRetirement
+        let useAcceptedBinding = sameAcceptedScene && !ownerPolicy
+        let originDispatch: ?CjguiResolvedNativeCommandDispatch = if (useAcceptedBinding) { None } else {
+            nativeBoundCommandDispatch(command, !isShortcut, nativeEvent)
+        }
+        let target = if (useAcceptedBinding) {
+            boundCommandTarget(command, !isShortcut, Int64(nativeEvent.projectionVersion),
+                currentOwnerAvailability: isShortcut)
+        } else if (let Some(value) <- originDispatch) {
+            value.target
+        } else {
+            CjguiComposableUiLayoutNode.missing()
+        }
+        if (isShortcut && getVariable("CJGUI_CARET_FINISH_TRACE").isSome()) {
+            let focused = scenes.input.nodeForId(projectedFocus.nodeId)
+            println("CJGUI_CARET_COMMAND seq=${nativeEvent.inputSequence} " +
+                "command=[${command}] captured_scene=${nativeEvent.projectionVersion} " +
+                "accepted_scene=${scenes.input.version} focus=${projectedFocus.nodeId} " +
+                "scope=[${focused.inputScopeId}] bindings=${acceptedCount()} " +
+                "target=${target.nodeId} action=[${target.actionName}]")
+            for (commandIndex in 0..acceptedCount()) {
+                let binding = acceptedAt(commandIndex)
+                let declaration = binding.declaration
+                if (cjguiCommandMatches(declaration, command, false)) {
+                    let node = commandTargetForAcceptedScene(scenes.input, declaration)
+                    println("CJGUI_CARET_COMMAND_CANDIDATE id=${declaration.id} " +
+                        "node=${node.nodeId} enabled=${declaration.isEnabled} " +
+                        "declared=${cjguiCommandTargetIsDeclared(node, declaration)} " +
+                        "receives_input=${node.canReceiveInput()} scope=[${declaration.focusScopeId}]")
+                }
+            }
+        }
+
+        if (!menuIntent.declared && target.nodeId >= 0) {
+            if (ownerPolicy) {
+                for (commandIndex in 0..acceptedCount()) {
+                    let binding = acceptedAt(commandIndex)
+                    if (cjguiCommandMatches(binding.declaration, command, false) &&
+                        cjguiCommandCompletionPolicyCode(binding.declaration.completionPolicy) == 1u32) {
+                        if (let Some(identity) <- binding.identity) {
+                            caretInput.requireOwnerCommandReceipt(identity.businessOwnerRevision)
+                        }
+                    }
+                }
+            }
+            let proof: ?CjguiComposableUiCommandDispatchProof = if (let Some(value) <- originDispatch) {
+                Some(value.proof)
+            } else { None }
+            let dispatch = focusPublication.applyBoundCommand(target, Int64(nativeEvent.projectionVersion),
+                commandId: command, commandProof: proof)
+            didApply = didApply || dispatch.didApply
+            requiresProjection = true
+            return CjguiPumpCommandOutcome(Some(dispatch), didApply, requiresProjection)
+        }
+        return CjguiPumpCommandOutcome(None, didApply, requiresProjection)
     }
 
     func resolveNativeCommandSource(command: String, matchesId: Bool, nativeEvent: InternalRendererPumpResult,

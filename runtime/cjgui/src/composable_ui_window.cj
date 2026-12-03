@@ -1838,76 +1838,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 if (routed.shouldClose) { close(); return result(isWindowOpen, didApply) }
                 this.finishWindowsSelectionGestureDecision(nativeEvent, routed.acceptedOriginalSourceChoice)
             } else if (nativeEvent.eventKind == 41u32 || nativeEvent.eventKind == 34u32) {
-                // Menu commands match a declaration ID. Window shortcuts match the key binding.
-                let isShortcut = nativeEvent.eventKind == 34u32
-                let command = internalRendererFormEventText(sessionToken)
-                let menuIntent = commandState.contextMenuOpenIntent(command)
-                if (menuIntent.declared) {
-                    if (menuIntent.target.nodeId >= 0 && this.requestContextMenuForFocusedNode()) {
-                        didApply = true
-                        requiresProjection = true
-                    }
-                }
-                // The menu callback can publish a new accepted scene.
-                let sameAcceptedScene = nativeEvent.projectionVersion == UInt64(scenes.input.version)
-                let ownerPolicy = isShortcut && deferOwnerDisplayRetirement
-                let useAcceptedBinding = sameAcceptedScene && !ownerPolicy
-                let originDispatch: ?CjguiResolvedNativeCommandDispatch = if (useAcceptedBinding) { None } else {
-                    commandState.nativeBoundCommandDispatch(command, !isShortcut, nativeEvent)
-                }
-                let target = if (useAcceptedBinding) {
-                    commandState.boundCommandTarget(command, !isShortcut, Int64(nativeEvent.projectionVersion),
-                        currentOwnerAvailability: isShortcut)
-                } else if (let Some(value) <- originDispatch) {
-                    value.target
-                } else {
-                    CjguiComposableUiLayoutNode.missing()
-                }
-                if (isShortcut && getVariable("CJGUI_CARET_FINISH_TRACE").isSome()) {
-                    let focused = scenes.input.nodeForId(projectedFocus.nodeId)
-                    println("CJGUI_CARET_COMMAND seq=${nativeEvent.inputSequence} " +
-                        "command=[${command}] captured_scene=${nativeEvent.projectionVersion} " +
-                        "accepted_scene=${scenes.input.version} focus=${projectedFocus.nodeId} " +
-                        "scope=[${focused.inputScopeId}] bindings=${commandState.acceptedCount()} " +
-                        "target=${target.nodeId} action=[${target.actionName}]")
-                    for (commandIndex in 0..commandState.acceptedCount()) {
-                        let binding = commandState.acceptedAt(commandIndex)
-
-                        let declaration = binding.declaration
-                        if (cjguiCommandMatches(declaration, command, false)) {
-                            let node = commandState.commandTargetForAcceptedScene(scenes.input, declaration)
-                            println("CJGUI_CARET_COMMAND_CANDIDATE id=${declaration.id} " +
-                                "node=${node.nodeId} enabled=${declaration.isEnabled} " +
-                                "declared=${cjguiCommandTargetIsDeclared(node, declaration)} " +
-                                "receives_input=${node.canReceiveInput()} " +
-                                "scope=[${declaration.focusScopeId}]")
-                        }
-                    }
-                }
-                if (!menuIntent.declared && target.nodeId >= 0) {
-                    if (ownerPolicy) {
-                        for (commandIndex in 0..commandState.acceptedCount()) {
-                            let binding = commandState.acceptedAt(commandIndex)
-
-                            if (cjguiCommandMatches(binding.declaration, command, false) &&
-                                cjguiCommandCompletionPolicyCode(binding.declaration.completionPolicy) == 1u32) {
-                                if (let Some(identity) <- binding.identity) {
-                                    caretInput.requireOwnerCommandReceipt(identity.businessOwnerRevision)
-                                }
-                            }
-                        }
-                    }
-                    let proof: ?CjguiComposableUiCommandDispatchProof = if (let Some(value) <- originDispatch) {
-                        Some(value.proof)
-                    } else { None }
-                    let dispatch = focusPublication.applyBoundCommand(target, Int64(nativeEvent.projectionVersion),
-                        commandId: command, commandProof: proof)
-                    didApply = didApply || dispatch.didApply
+                let routed = commandState.dispatchPumpCommand(internalRendererFormEventText(sessionToken), nativeEvent,
+                    deferOwnerDisplayRetirement, contextMenu, focusPublication, caretInput)
+                didApply = didApply || routed.didApply
+                requiresProjection = requiresProjection || routed.requiresProjection
+                if (let Some(dispatch) <- routed.dispatch) {
                     if (dispatch.shouldClose) {
                         close()
                         return result(isWindowOpen, didApply)
                     }
-                    requiresProjection = true
                 }
             } else if (nativeEvent.eventKind == 35u32) {
                 let keyPrefix = keyInput.routePrefix(nativeEvent)
@@ -3304,6 +3243,16 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             originToken: token, identity: Some(identity)))
         commandState.replaceCommandBindings(ArrayList<CjguiComposableUiCommand>([command]))
         return token
+    }
+
+    func testDispatchPumpCommandWithoutWindow(scene: CjguiComposableUiScene, command: String,
+        event: InternalRendererPumpResult): CjguiPumpCommandOutcome {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN ||
+            event.eventKind != 34u32 && event.eventKind != 41u32) {
+            return CjguiPumpCommandOutcome(None, false, false)
+        }
+        scenes.setFixtureInput(scene)
+        return commandState.dispatchPumpCommand(command, event, false, contextMenu, focusPublication, caretInput)
     }
 
     func testApplyConsumedCommandSource(shortcut: String, source: CjguiInternalRendererCommandSource): Bool {

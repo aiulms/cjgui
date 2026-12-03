@@ -78,6 +78,7 @@ func commandDispatchProofPreservesNoBodyOwnerSentinel(): Unit {
 
 private class CommandOriginWriteFixture <: CjguiComposableUiController {
     var writes: Int64 = 0
+    var allowUnprovedPumpDispatch = false
     var action = ""
     var owner: Int64 = -1
     var incarnation: Int64 = -1
@@ -87,7 +88,8 @@ private class CommandOriginWriteFixture <: CjguiComposableUiController {
         return cjguiComposableVertical(1, "command-origin-root", CjguiComposableUiStyle())
     }
     public func applyUiEvent(event: CjguiComposableUiEvent): CjguiComposableUiDispatchResult {
-        if (event.eventKind != CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE || event.commandProof.isNone()) {
+        if (event.eventKind != CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE ||
+            (event.commandProof.isNone() && !allowUnprovedPumpDispatch)) {
             return CjguiComposableUiDispatchResult(false)
         }
         writes += 1
@@ -171,6 +173,29 @@ func commandOriginKeepsHandwrittenShortcutAcrossPureRedraw(): Unit {
     @Assert(window.testAcceptCommandOriginScene(commandOriginScene(18, "", -1, 0,
         action: "SAVE", label: "Save document"), command), token)
     @Assert(window.testApplyConsumedCommandSource(shortcut.encoded(), beforeRedraw), true)
+    @Assert(fixture.writes, 1)
+    @Assert(fixture.action, "SAVE")
+}
+
+
+@Test
+func commandPumpEventRoutesAcceptedShortcutWithoutWindow(): Unit {
+    let fixture = CommandOriginWriteFixture()
+    fixture.allowUnprovedPumpDispatch = true
+    let window = CjguiComposableUiWindow(fixture)
+    let shortcut = CjguiComposableUiShortcut("s")
+    let command = CjguiComposableUiCommand("save", 41, shortcut)
+    let scene = commandOriginScene(17, "", -1, 0, action: "SAVE", label: "Save")
+    @Assert(window.testAcceptCommandOriginScene(scene, command) > 0u64, true)
+    let event = InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK, 34u32,
+        0u32, 0u32, 0u32, 41u64, 17u64, 3, UInt32(CJGUI_COMPOSABLE_UI_BUTTON),
+        0, 0, 0.0, 0.0, 0.0, 0.0, false, 0, 0u32, -1, 0, -1, 0,
+        0u64, 0u64, 0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
+    let outcome = window.testDispatchPumpCommandWithoutWindow(scene, shortcut.encoded(), event)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(outcome.dispatch.isSome(), true)
+    @Assert(outcome.didApply, true)
+    @Assert(outcome.requiresProjection, true)
     @Assert(fixture.writes, 1)
     @Assert(fixture.action, "SAVE")
 }

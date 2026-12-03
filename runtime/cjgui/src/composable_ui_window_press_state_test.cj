@@ -17,17 +17,17 @@ private func pressStateTestScene(version: Int64, node: CjguiComposableUiLayoutNo
     return CjguiComposableUiScene(version, CjguiComposableUiRect(0, 0, 200, 100), nodes)
 }
 
-private func pressStateTestBindings(node: CjguiComposableUiLayoutNode, epoch: UInt64): HashMap<Int64, (String, UInt64)> {
-    let bindings = HashMap<Int64, (String, UInt64)>()
-    bindings[node.nodeId] = (cjguiWindowNativeSemanticBindingKey(node), epoch)
+private func pressStateTestBindings(node: CjguiComposableUiLayoutNode, epoch: Int64): CjguiWindowSemanticBindings {
+    let bindings = CjguiWindowSemanticBindings()
+    bindings.publishAccepted(pressStateTestScene(epoch, node))
     return bindings
 }
 
 @Test
 func windowPressStateIgnoresOldTerminalSequence(): Unit {
     let node = pressStateTestNode()
-    let scene = pressStateTestScene(4, node)
-    let bindings = pressStateTestBindings(node, 7u64)
+    let scene = pressStateTestScene(14, node)
+    let bindings = pressStateTestBindings(node, 7)
     let state = CjguiWindowPressState()
     @Assert(state.beginPress(node, sequence: 12u64, pointX: 20.0, pointY: 20.0,
         scene: scene, layerFocus: CjguiWindowLayerFocus(), bindings: bindings), true)
@@ -42,8 +42,8 @@ func windowPressStateIgnoresOldTerminalSequence(): Unit {
 @Test
 func windowPressStateConsumesPairedBooleanActivationOnce(): Unit {
     let node = pressStateTestNode()
-    let scene = pressStateTestScene(5, node)
-    let bindings = pressStateTestBindings(node, 8u64)
+    let scene = pressStateTestScene(15, node)
+    let bindings = pressStateTestBindings(node, 8)
     let state = CjguiWindowPressState()
     @Assert(state.beginPress(node, sequence: 21u64, pointX: 20.0, pointY: 20.0,
         scene: scene, layerFocus: CjguiWindowLayerFocus(), bindings: bindings), true)
@@ -64,12 +64,12 @@ func windowPressStateConsumesPairedBooleanActivationOnce(): Unit {
 @Test
 func windowPressStateDoesNotReviveAfterBindingOrGeometryRefusal(): Unit {
     let node = pressStateTestNode()
-    let scene = pressStateTestScene(6, node)
-    let bindings = pressStateTestBindings(node, 9u64)
+    let scene = pressStateTestScene(16, node)
+    let bindings = pressStateTestBindings(node, 9)
     let state = CjguiWindowPressState()
     @Assert(state.beginPress(node, sequence: 31u64, pointX: 20.0, pointY: 20.0,
         scene: scene, layerFocus: CjguiWindowLayerFocus(), bindings: bindings), true)
-    let rebound = pressStateTestBindings(node, 10u64)
+    let rebound = pressStateTestBindings(node, 10)
     @Assert(state.reconcileAcceptedScene(scene, CjguiWindowLayerFocus(), rebound), true)
     @Assert(state.isPressed(node), false)
     let (hadLease, liveLease) = state.paintLease()
@@ -91,8 +91,8 @@ func windowPressStateDoesNotReviveAfterBindingOrGeometryRefusal(): Unit {
 @Test
 func windowPressStateDiscardIsIdempotentAndRetireResetsOpenState(): Unit {
     let node = pressStateTestNode()
-    let scene = pressStateTestScene(7, node)
-    let bindings = pressStateTestBindings(node, 11u64)
+    let scene = pressStateTestScene(17, node)
+    let bindings = pressStateTestBindings(node, 11)
     let state = CjguiWindowPressState()
     @Assert(state.beginPress(node, sequence: 41u64, pointX: 20.0, pointY: 20.0,
         scene: scene, layerFocus: CjguiWindowLayerFocus(), bindings: bindings), true)
@@ -124,9 +124,9 @@ func windowPressStateDiscardIsIdempotentAndRetireResetsOpenState(): Unit {
 @Test
 func windowPressStateRejectsMismatchedBooleanActivation(): Unit {
     let node = pressStateTestNode()
-    let scene = pressStateTestScene(8, node)
+    let scene = pressStateTestScene(18, node)
     let layer = CjguiWindowLayerFocus()
-    let bindings = pressStateTestBindings(node, 12u64)
+    let bindings = pressStateTestBindings(node, 12)
     let state = CjguiWindowPressState()
     let target = (9101, 9102, CJGUI_COMPOSABLE_UI_BOOLEAN_INPUT)
     let point = (20.0, 20.0)

@@ -301,7 +301,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // `reconcilePointerCaptureAfterProjection`, so BEGIN was the only half
     // without a continuation.
     private var previousNativeInputScene: CjguiComposableUiScene
-    private var acceptedSemanticBindings: HashMap<Int64, (String, UInt64)>
+    private let acceptedSemanticBindings = CjguiWindowSemanticBindings()
     // 窗口背景/材质事实归 CjguiWindowBackgroundState：accepted token 与外观属于
     // 已接受 scene（而非 present 票据未决时的最新 offer），环境修订与恢复请求
     // 随窗口会话重置。
@@ -704,7 +704,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             ArrayList<CjguiComposableUiLayoutNode>())
         this.previousNativeInputScene = CjguiComposableUiScene(0, CjguiComposableUiRect(0, 0, 0, 0),
             ArrayList<CjguiComposableUiLayoutNode>())
-        this.acceptedSemanticBindings = HashMap<Int64, (String, UInt64)>()
         this.nextProjectionVersion = 0
         this.lastControllerSceneVersion = -1
         this.lastAcceptedBusinessOwnerRevision = -1
@@ -7250,7 +7249,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         cancelPreparedCandidate("accepted_focus")
         if (revealAcceptedNodeIfNeeded(target.node.nodeId)) {
             cjguiRememberDeferredFocus(this, focusRequests, target.node,
-                cjguiCurrentAcceptedBindingEpoch(acceptedSemanticBindings, target.node))
+                acceptedSemanticBindings.currentEpoch(target.node))
             return true
         }
         return focusProjectedNode(target.node.nodeId)
@@ -7346,7 +7345,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (revealAcceptedNodeIfNeeded(nodeId)) {
             cjguiRememberDeferredFocus(this, focusRequests, target.node,
-                cjguiCurrentAcceptedBindingEpoch(acceptedSemanticBindings, target.node), fresh: true)
+                acceptedSemanticBindings.currentEpoch(target.node), fresh: true)
             return true
         }
         return focusProjectedNode(nodeId)
@@ -7408,37 +7407,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // that owns page selection. The native side chooses one Tab stop per group
     // and falls back to its first enabled title if the selected key vanished.
 
-    // Epochs are derived against the last accepted scene and published only
-    // after native acceptance. The accepted projection version is monotonic;
-    // using it for a changed binding distinguishes remove/recreate and ABA.
-    private func acceptedBindingEpochForKey(nodeId: Int64, key: String): UInt64 {
-        if (let Some((acceptedKey, epoch)) <- acceptedSemanticBindings.get(nodeId)) {
-            if (acceptedKey == key) { return epoch }
-        }
-        return 0u64
-    }
-
     private func candidateBindingEpoch(node: CjguiComposableUiLayoutNode, version: Int64): UInt64 {
-        let prior = acceptedBindingEpochForKey(node.nodeId, cjguiWindowNativeSemanticBindingKey(node))
-        return if (prior == 0u64) { UInt64(version) } else { prior }
+        return acceptedSemanticBindings.candidateEpoch(node, version)
     }
     private func publishAcceptedBindingEpochs(scene: CjguiComposableUiScene): Unit {
-        // Prepared packets walk the new layout in order. A retained node may
-        // now precede its old index, so binding lookup uses the whole accepted
-        // scene rather than the old prefix the packet has visited so far.
-        let bindings = HashMap<Int64, (String, UInt64)>()
-        for (node in scene.nodes()) {
-            let key = cjguiWindowNativeSemanticBindingKey(node)
-            let prior = acceptedBindingEpochForKey(node.nodeId, key)
-            let epoch = if (prior == 0u64) { UInt64(scene.version) } else { prior }
-            bindings.add(node.nodeId, (key, epoch))
-        }
-        acceptedSemanticBindings = bindings
+        acceptedSemanticBindings.publishAccepted(scene)
         scrollState.publishAcceptedWheelBindings(scene)
     }
-
     private func currentAcceptedBindingEpoch(node: CjguiComposableUiLayoutNode): UInt64 {
-        return acceptedBindingEpochForKey(node.nodeId, cjguiWindowNativeSemanticBindingKey(node))
+        return acceptedSemanticBindings.currentEpoch(node)
     }
 
     private func nativeSceneBatchDeadlineNs(): UInt64 {

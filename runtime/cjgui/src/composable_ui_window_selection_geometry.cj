@@ -12,21 +12,13 @@ func cjguiFindSelectionObservationNode(root: CjguiComposableUiNode, node: Int64)
     return None
 }
 
-/// The accepted binding epoch of one node. It reuses the package-local lookup
-/// over the window's published table instead of adding a second definition.
-func cjguiCurrentAcceptedBindingEpoch(bindings: HashMap<Int64, (String, UInt64)>,
-    node: CjguiComposableUiLayoutNode): UInt64 {
-    return cjguiAcceptedBindingEpochIn(bindings, node.nodeId, cjguiWindowNativeSemanticBindingKey(node))
-}
-
-
 func cjguiSelectionObservationForInteraction(previous: CjguiAcceptedSelectionGeometry,
     scene: CjguiComposableUiScene, resize: UInt64, transform: Int64, bindingEpoch: UInt64,
-    bindings: HashMap<Int64, (String, UInt64)>): ?CjguiSelectionGeometryRequest {
+    bindings: CjguiWindowSemanticBindings): ?CjguiSelectionGeometryRequest {
     let node = scene.nodeForId(previous.request.nodeId)
     if (previous.scene != scene.version || previous.resize != resize ||
         previous.transform != transform ||
-        previous.nativeBinding != cjguiCurrentAcceptedBindingEpoch(bindings, node) ||
+        previous.nativeBinding != bindings.currentEpoch(node) ||
         previous.request.binding != bindingEpoch || node.nodeId != previous.request.nodeId ||
         node.resourceId != previous.request.resourceId || node.nodeKind != previous.request.nodeKind ||
         node.value != previous.request.mirror.text) { return None }

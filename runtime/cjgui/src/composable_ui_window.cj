@@ -66,9 +66,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let fileChoice = CjguiComposableUiFileChoice()
     /// True when this window asked the native renderer to deliver explicit
     /// edit deltas for text nodes (see `rangeTextEditDeltaDeliveryEnabled`).
-    private mut prop textRangeEditDeltaDeliveryEnabled: Bool {
+    private prop textRangeEditDeltaDeliveryEnabled: Bool {
         get() { return textBinding.rangeDeltaDeliveryEnabled }
-        set(value) { textBinding.recordRangeDeltaDeliveryEnabled(value) }
     }
     /// A range edit the application refused. The hidden proxy still holds the
     /// refused local text, so the next drain must roll it back to the value the
@@ -4301,9 +4300,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
 
-    private func candidateSelectionIsCurrent(value: CjguiComposableUiCandidateSelectionProjection): Bool {
-        return cjguiCandidateSelectionIsCurrent(value, textBinding.session)
-    }
 
 
     private func prepareCandidateSelection(candidate: CjguiComposableUiPreparedCandidate): Int64 {

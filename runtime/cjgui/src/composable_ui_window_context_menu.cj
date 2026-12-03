@@ -33,6 +33,33 @@ func cjguiCommandTargetReferenceKey(command: CjguiComposableUiCommand): String {
 /// outside activation suppression. Native and document work is handed back
 /// through the established guard and selection restoration entry points.
 class CjguiWindowContextMenu {
+    private let controller: CjguiComposableUiController
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let projectedFocus: CjguiWindowFocusState
+    private let textBinding: CjguiWindowTextBinding
+    private let commandState: CjguiWindowCommandState
+    private let identityRegistry: CjguiComposableUiIdentityRegistry
+    private let nativeOutcome: CjguiWindowNativeOutcome
+
+    init(controller: CjguiComposableUiController,
+        nativeLifetime: CjguiWindowNativeLifetime,
+        scenes: CjguiWindowScenePublication,
+        projectedFocus: CjguiWindowFocusState,
+        textBinding: CjguiWindowTextBinding,
+        commandState: CjguiWindowCommandState,
+        identityRegistry: CjguiComposableUiIdentityRegistry,
+        nativeOutcome: CjguiWindowNativeOutcome) {
+        this.controller = controller
+        this.nativeLifetime = nativeLifetime
+        this.scenes = scenes
+        this.projectedFocus = projectedFocus
+        this.textBinding = textBinding
+        this.commandState = commandState
+        this.identityRegistry = identityRegistry
+        this.nativeOutcome = nativeOutcome
+    }
+
     private var activeContextMenuRequest: ?CjguiComposableUiContextMenuRequest = None
     private var contextMenuRequestSequence: Int64 = 0
     private var contextMenuAcceptedSceneVersion: Int64 = -1
@@ -304,5 +331,137 @@ class CjguiWindowContextMenu {
                 ticket.selectionRevision == request.selectionRevision
         }
         return true
+    }
+
+    // A request owns its ticket until supersession, refusal or dismissal.
+    func routeContextMenuRequest(event: InternalRendererPumpResult): Bool {
+        let target = scenes.input.resolvePointerTarget(Int64(event.nodeId), event.resourceId,
+            Int64(event.nodeKind), Int64(event.projectionVersion))
+        if (target.nodeId < 0) { return false }
+        let handler = controller as CjguiComposableUiContextMenuRequestHandler
+        let consumer = match (handler) { case Some(value) => value; case None => return false }
+        return this.beginContextMenuRequest(consumer, target, Int64(event.projectionVersion),
+            Int64(event.pointerX) - scenes.input.viewport.x,
+            Int64(event.pointerY) - scenes.input.viewport.y, "pointer")
+    }
+
+    private func beginContextMenuRequest(consumer: CjguiComposableUiContextMenuRequestHandler,
+        target: CjguiComposableUiLayoutNode, projectionVersion: Int64, hostLocalX: Int64, hostLocalY: Int64,
+        origin: String): Bool {
+        if (let Some(previous) <- this.currentRequest()) {
+            this.withdrawGuard(previous, nativeLifetime.sessionToken)
+            consumer.contextMenuRequestEnded(previous.requestId, "superseded")
+            getStdOut().writeln("CJGUI_CONTEXT_MENU phase=ended request_id=${previous.requestId} reason=superseded")
+            getStdOut().flush()
+        }
+        this.startRequest()
+        let binding = textBinding.nativeEpoch
+        var ticket: ?CjguiTextSelectionTicket = None
+        var contextEpoch: Int64 = -1
+        var sourceVersion: Int64 = -1
+        var selectionRevision: Int64 = -1
+        var anchor: Int64 = 0
+        var focus: Int64 = 0
+        var proxyStart: Int64 = -1
+        var proxyEnd: Int64 = -1
+        if (let Some(session) <- textBinding.session) {
+            let ownsTarget = target.nodeId == textBinding.surface.nodeId ||
+                (target.nodeKind == CJGUI_COMPOSABLE_UI_TEXT && target.nodeId == textBinding.presentation.nodeId)
+            if (ownsTarget && session.isBound()) {
+                let semantic = session.freezeSelectionTicket()
+                let range = session.selection16()
+                ticket = Some(semantic)
+                contextEpoch = semantic.contextEpoch
+                sourceVersion = semantic.sourceVersion
+                selectionRevision = semantic.selectionRevision
+                anchor = range[0]
+                focus = range[1]
+                // An owned INPUT uses exactly the source mirror's coordinates.
+                // A presentation TEXT range must be read in its own value.
+                if (target.nodeId == textBinding.surface.nodeId && target.value == session.mirrorText()) {
+                    proxyStart = range[0]
+                    proxyEnd = range[1]
+                }
+            }
+        }
+        let nativeSelection = internalRendererReadComposableSelection(nativeLifetime.sessionToken, target.nodeId,
+            target.resourceId, target.nodeKind, scenes.input.version, target.value)
+        if (nativeSelection[0] == CJGUI_INTERNAL_RENDERER_OK) {
+            proxyStart = nativeSelection[1]
+            proxyEnd = nativeSelection[2]
+        }
+        if (ticket.isNone() && projectedFocus.nodeId == target.nodeId && projectedFocus.resourceId == target.resourceId &&
+            projectedFocus.nodeKind == target.nodeKind) {
+            anchor = projectedFocus.selectionStart
+            focus = projectedFocus.selectionEnd
+        }
+        let request = CjguiComposableUiContextMenuRequest(this.requestSequence(), target,
+            projectionVersion, hostLocalX, hostLocalY, binding, ticket, contextEpoch,
+            sourceVersion, selectionRevision, anchor, focus, proxyStart, proxyEnd)
+        this.publishRequest(request)
+        getStdOut().writeln("CJGUI_CONTEXT_MENU phase=request request_id=${request.requestId} origin=${origin} " +
+            "node=${request.nodeId} resource=${request.resourceId} kind=${request.nodeKind} " +
+            "identity=${request.identityKey} host=${request.hostLocalX},${request.hostLocalY} " +
+            "scene=${scenes.input.version}")
+        getStdOut().flush()
+        if (consumer.requestContextMenu(request)) { return true }
+        this.withdrawGuard(request, nativeLifetime.sessionToken)
+        this.retireRequest()
+        consumer.contextMenuRequestEnded(request.requestId, "request_refused")
+        getStdOut().writeln("CJGUI_CONTEXT_MENU phase=ended request_id=${request.requestId} reason=request_refused")
+        getStdOut().flush()
+        return false
+    }
+
+    func requestContextMenuForFocusedNode(): Bool {
+        if (!nativeLifetime.isOpen || projectedFocus.nodeId < 0) {
+            nativeOutcome.recordFailure("context_menu_focus_unavailable")
+            return false
+        }
+        let target = scenes.input.nodeForId(projectedFocus.nodeId)
+        if (target.nodeId != projectedFocus.nodeId || target.resourceId != projectedFocus.resourceId ||
+            target.nodeKind != projectedFocus.nodeKind || !target.canReceiveInput()) {
+            nativeOutcome.recordFailure("context_menu_focus_unavailable")
+            return false
+        }
+        let geometry = match (scenes.input.visualGeometryForId(target.nodeId)) {
+            case Some(value) => value
+            case None =>
+                nativeOutcome.recordFailure("context_menu_focus_geometry_unavailable")
+                return false
+        }
+        let handler = controller as CjguiComposableUiContextMenuRequestHandler
+        let consumer = match (handler) { case Some(value) => value; case None => return false }
+        let bounds = geometry.visualBounds(target.bounds)
+        return this.beginContextMenuRequest(consumer, target, Int64(scenes.input.version),
+            Int64(bounds.x), Int64(bounds.y + bounds.height), "keyboard")
+    }
+
+    func contextMenuRequestMatches(request: CjguiComposableUiContextMenuRequest): Bool {
+        return this.requestMatches(request, scenes.input, textBinding.nativeEpoch, textBinding.session)
+    }
+
+    func installContextMenuGuard(request: CjguiComposableUiContextMenuRequest): Bool {
+        var layer = CjguiComposableUiLayoutNode.missing()
+        for (node in scenes.input.nodes()) {
+            if (node.layerId == request.layerId) { layer = node; break }
+        }
+        if (layer.nodeId < 0 || layer.inputScopeId != request.layerId) { return false }
+        let scope = cjguiNativeInputScopesFor(scenes.input).codeFor(request.layerId)
+        if (scope == 0u64) { return false }
+        nativeOutcome.recordStatus(internalRendererSetComposableContextMenuGuard(nativeLifetime.sessionToken,
+            UInt64(scenes.input.version), scope, UInt64(request.requestId), UInt64(layer.nodeId),
+            layer.resourceId, UInt32(layer.nodeKind), layer.bounds.x, layer.bounds.y,
+            layer.bounds.width, layer.bounds.height, true))
+        return nativeOutcome.status == CJGUI_INTERNAL_RENDERER_OK
+    }
+
+    func declareContextMenuCommand(requestId: Int64, command: CjguiComposableUiCommand,
+        source!: CjguiContextMenuCommandSource = CjguiContextMenuCommandSource.RequestLocal): Bool {
+        let request = match (this.currentRequest()) { case Some(value) => value; case None => return false }
+        if (request.requestId != requestId || !command.isValid() || command.id.size == 0 ||
+            !command.isEnabled || !contextMenuRequestMatches(request)) { return false }
+        return this.declareBoundCommand(request, command, source, scenes.input, commandState,
+            identityRegistry)
     }
 }

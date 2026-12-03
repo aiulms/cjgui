@@ -1793,13 +1793,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // Nested intervals are intentionally retained; consumers take interval
     // unions rather than adding a refresh to its contained native work.
 
-    private func diagnosticElapsedNanoseconds(started: ?MonoTime): Int64 {
-        if (let Some(begin) <- started) {
-            let elapsed = (MonoTime.now() - begin).toNanoseconds()
-            return if (elapsed < 0) { 0 } else { elapsed }
-        }
-        return -1
-    }
 
     /// Captures the session totals at the start of one refresh attempt so its
     /// own cost can be attributed at the accept/reject terminal.
@@ -2668,54 +2661,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 pointerInput.offerMacTextCaptureContinuation(pointerContext(), paintScene)
             }
             if (!modalFocus.stageCandidateReturn(candidate, projectionFailure)) { return false }
-            composition.stagePointerPresentationProjection(candidate, nativeLifetime, instanceToken, textBinding,
-                scenes, projectedFocus, inputLinkTrace)
-            let frame = internalRendererPresentComposableScene(sessionToken)
-            if (candidate.packet.syncFallback) {
-                candidateObserver.traceFallbackCandidate(9u32, frame.status, candidate, 0u64)
+            let frame = sceneBatchPreparation.present(candidate, stageAndSubmitStarted, composition, textBinding,
+                scenes, inputLinkTrace, candidateObserver, passMetrics, preparation, presentSettlement, projectionFailure)
+            if (frame.status == CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING ||
+                frame.status == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING ||
+                (frame.status != CJGUI_INTERNAL_RENDERER_OK && frame.status != CJGUI_INTERNAL_RENDERER_READBACK_FAILED &&
+                    frame.status != CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE)) { return false }
+            if (frame.status == CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE) {
+                acceptedCandidate = true
+                candidateObserver.traceFallbackCandidate(11u32, lastNativeStatus, candidate, 0u64)
+                return finishAcceptedPreparedCandidate(candidate, Int64(frame.frameIndex), 0u8)
             }
-            let nativeStageAndSubmitElapsed = diagnosticElapsedNanoseconds(stageAndSubmitStarted)
-            passMetrics.setLastStageAndSubmitElapsedMs(if (nativeStageAndSubmitElapsed >= 0) {
-                nativeStageAndSubmitElapsed / 1000000
-            } else {
-                -1
-            })
-            diagnostics.recordNativeStageAndSubmitNanoseconds(nativeStageAndSubmitElapsed)
-            lastNativeStatus = frame.status
-            if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING) {
-                // No Present ticket exists. Keep this finite candidate until
-                // the original A event is consumed or its owner basis changes.
-                preparation.retainNativeCandidate(candidate)
-                candidateObserver.recordCandidateLifecycle("retain", "original_A_input")
-                return false
-            }
-            if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) {
-                // 提交未定：不得回滚候选，也不得声称拒绝。把本次提交的原事实
-                // 收进事务，等 native 票据的终态由前置结算门一次性接受或回滚。
-                // 不再由下一次 present“顺便结算”。
-                return presentSettlement.retainFullCandidate(candidate, frame.ticketId)
-            }
-            if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK && lastNativeStatus !=
-                CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
-                if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE) {
-                    // native 在跳过不可绘制窗口前已经把候选提交为接受场景（首帧
-                    // 早于真实窗口管理器完成映射，或交换链暂时 out-of-date），因此
-                    // 这是"已接受、尚无帧"，不是场景失败：保留接受投影并把重绘交给
-                    // 后续 Map/EXPOSE 或下一次刷新，窗口打开本身仍成功。若在这里按
-                    // 终止拒绝处理，真实 WM 下第二个窗口的首次提交会失败并关闭应用。
-                    acceptedCandidate = true
-                    candidateObserver.traceFallbackCandidate(11u32, lastNativeStatus, candidate, 0u64)
-                    return finishAcceptedPreparedCandidate(candidate, Int64(frame.frameIndex), 0u8)
-                }
-                // Native rolled back its input/overlay snapshot before this
-                // terminal presentation refusal. Keep the accepted scene and
-                // owner body intact while retiring only its matching handoff.
-                return projectionFailure.rejectParticipantCandidate(participant, lastNativeStatus,
-                    selectionTransfer: candidate.selectionTransfer, reason: "present_settlement_rejected",
-                    terminalPresentRejected: true)
-            }
-            // 同步成功：native 已当场接受。先标记不可回滚（收到 Accepted 后必须
-            // 在任何焦点恢复或 participant 调用之前设置），再执行共用的收尾链。
             acceptedCandidate = true
             candidateObserver.traceFallbackCandidate(10u32, lastNativeStatus, candidate, 0u64)
             return finishAcceptedPreparedCandidate(candidate, Int64(frame.frameIndex), frame.readbackCompleted)

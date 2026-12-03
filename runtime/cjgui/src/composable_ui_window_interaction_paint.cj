@@ -565,36 +565,34 @@ class CjguiWindowInteractionPaint {
 
     func resolveScene(source: CjguiComposableUiScene, version: Int64,
         animationDriver: CjguiComposableUiAnimationDriver, deliveredPlatformAccentToken: String,
-        reuseUnchangedScrollPaint: Bool, pressLease: ?CjguiComposableUiPressLease,
+        reuseUnchangedScrollPaint: Bool, pressState: CjguiWindowPressState,
         candidateBindingEpoch: (CjguiComposableUiLayoutNode, Int64) -> UInt64,
         pressLeaseIsContinuous: (CjguiComposableUiPressLease, CjguiComposableUiScene) -> Bool,
         interactionStateFor: (CjguiComposableUiLayoutNode, Bool) -> Int64): CjguiComposableUiScene {
         stageAnimationBindings(source, animationDriver, candidateBindingEpoch)
         let effectiveVersion = if (version > 0) { version } else { source.version }
-        var pressPaintAllowed = true
+        let (hasLease, liveLease) = pressState.paintLease()
+        var pressPaintAllowed = !hasLease
         var positionsPrepared = false
-        if (let Some(lease) <- pressLease) {
-            pressPaintAllowed = false
-            if (lease.valid && !lease.ended) {
-                // Resolve each position/rebase exactly once before inspecting
-                // the candidate's final cumulative geometry and clip owners.
-                // Ordinary paints with no live press keep the single-pass path.
-                let geometryNodes = ArrayList<CjguiComposableUiLayoutNode>()
-                for (node in source.nodes()) {
-                    let binding = match (stagedAnimationBindingTable.get(node.identityKey)) {
-                        case Some(value) => value
-                        case None => CjguiWindowInteractionPaint.animationBindingFor(node)
-                    }
-                    let style = if (let Some(sample) <- stagePositionSampleForPaint(node, binding, animationDriver)) {
-                        cjguiComposableUiStyleWithTranslation(node.declaredStyle, sample.value.x, sample.value.y)
-                    } else { node.declaredStyle }
-                    geometryNodes.add(node.withResolvedPaintStyle(style))
+        if (let Some(lease) <- liveLease) {
+            // Resolve each position/rebase exactly once before inspecting
+            // the candidate's final cumulative geometry and clip owners.
+            // Ordinary paints with no live press keep the single-pass path.
+            let geometryNodes = ArrayList<CjguiComposableUiLayoutNode>()
+            for (node in source.nodes()) {
+                let binding = match (stagedAnimationBindingTable.get(node.identityKey)) {
+                    case Some(value) => value
+                    case None => CjguiWindowInteractionPaint.animationBindingFor(node)
                 }
-                positionsPrepared = true
-                let geometryScene = CjguiComposableUiScene(effectiveVersion, source.viewport, geometryNodes,
-                    valid: source.isValid() && originRebaseCandidateFailure == "none")
-                pressPaintAllowed = pressLeaseIsContinuous(lease, geometryScene)
+                let style = if (let Some(sample) <- stagePositionSampleForPaint(node, binding, animationDriver)) {
+                    cjguiComposableUiStyleWithTranslation(node.declaredStyle, sample.value.x, sample.value.y)
+                } else { node.declaredStyle }
+                geometryNodes.add(node.withResolvedPaintStyle(style))
             }
+            positionsPrepared = true
+            let geometryScene = CjguiComposableUiScene(effectiveVersion, source.viewport, geometryNodes,
+                valid: source.isValid() && originRebaseCandidateFailure == "none")
+            pressPaintAllowed = pressLeaseIsContinuous(lease, geometryScene)
         }
         let resolved = ArrayList<CjguiComposableUiLayoutNode>()
         var changed = false

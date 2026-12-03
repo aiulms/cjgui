@@ -1,11 +1,7 @@
 package cjgui
 
 import std.collection.*
-
-/// Press-lease and pointer-intent decisions shared by the real event loop, the
-/// accepted-projection reconciler and deterministic probes. Every helper here
-/// only reads values its caller already owns; the window remains the single
-/// writer of hover, press, focus, lease and deferred-paint state.
+import std.env.*
 
 /// Scene equality controls reuse and replacement of accepted native paint.
 func cjguiSameRenderedScene(renderedScene: CjguiComposableUiScene,
@@ -89,7 +85,7 @@ func cjguiTraceTabsCandidateTree(node: CjguiComposableUiNode, traceCount: Int64)
 /// derived from the same accepted-binding table and candidate version the
 /// window publishes, never by promoting the candidate first.
 func cjguiTraceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene,
-    nativeInputScene: CjguiComposableUiScene, pressLease: ?CjguiComposableUiPressLease,
+    nativeInputScene: CjguiComposableUiScene, pressState: CjguiWindowPressState,
     acceptedSemanticBindings: HashMap<Int64, (String, UInt64)>, traceCount: Int64): Int64 {
     var count = traceCount
     for (node in scene.nodes()) {
@@ -98,8 +94,7 @@ func cjguiTraceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene,
             let owner = if (let Some(state) <- node.tabsState) { state.viewStateIdentity() } else { 0 }
             let input = nativeInputScene.nodeForId(node.nodeId)
             let inputOwner = if (let Some(state) <- input.tabsState) { state.viewStateIdentity() } else { 0 }
-            let leaseEpoch = if (let Some(lease) <- pressLease) { lease.bindingEpoch } else { 0u64 }
-            let leaseValid = if (let Some(lease) <- pressLease) { lease.valid } else { false }
+            let (leaseEpoch, leaseValid) = pressState.leaseObservation()
             count += 1
             println("CJGUI_TABS_BINDING phase=${phase} node=${node.nodeId} owner=${owner} page=${node.tabsPageKey} " +
                 "input_owner=${inputOwner} current_epoch=${cjguiAcceptedBindingEpochIn(acceptedSemanticBindings, input.nodeId, cjguiWindowNativeSemanticBindingKey(input))} " +
@@ -113,14 +108,13 @@ func cjguiTraceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene,
 /// Bounded tabs binding trace for one real pointer event. It observes the
 /// accepted scene only; no input is fetched, replayed or authorized.
 func cjguiTraceTabsPointerEvent(event: InternalRendererPumpResult,
-    nativeInputScene: CjguiComposableUiScene, pressLease: ?CjguiComposableUiPressLease,
+    nativeInputScene: CjguiComposableUiScene, pressState: CjguiWindowPressState,
     acceptedSemanticBindings: HashMap<Int64, (String, UInt64)>, traceCount: Int64): Int64 {
     if (traceCount >= 256) { return traceCount }
     let node = nativeInputScene.nodeForId(Int64(event.nodeId))
     if (!node.isTabTitle()) { return traceCount }
     let owner = if (let Some(state) <- node.tabsState) { state.viewStateIdentity() } else { 0 }
-    let leaseEpoch = if (let Some(lease) <- pressLease) { lease.bindingEpoch } else { 0u64 }
-    let leaseValid = if (let Some(lease) <- pressLease) { lease.valid } else { false }
+    let (leaseEpoch, leaseValid) = pressState.leaseObservation()
     println("CJGUI_TABS_POINTER kind=${event.eventKind} node=${node.nodeId} owner=${owner} " +
         "press_seq=${event.bindingEpoch} event_accepted_epoch=${event.acceptedBindingEpoch} " +
         "current_epoch=${cjguiAcceptedBindingEpochIn(acceptedSemanticBindings, node.nodeId, cjguiWindowNativeSemanticBindingKey(node))} lease_epoch=${leaseEpoch} lease_valid=${leaseValid}")
@@ -162,26 +156,6 @@ func cjguiPressLeaseIsContinuousInScene(lease: CjguiComposableUiPressLease, scen
     return cjguiSamePressActivationIdentity(scene.hitTestVisual(lease.downX, lease.downY), lease.node)
 }
 
-/// Read-only, opt-in facts at the actual press decision. No input is fetched,
-/// replayed or authorized by this observation.
-func cjguiTracePressLease(phase: String, lease: CjguiComposableUiPressLease,
-    nativeInputScene: CjguiComposableUiScene, modalLayerId: String, currentBindingEpoch: UInt64,
-    pressLeaseTraceEnabled: Bool): Unit {
-    if (!pressLeaseTraceEnabled) { return }
-    let current = nativeInputScene.nodeForId(lease.node.nodeId)
-    let geometry = nativeInputScene.visualGeometryForId(current.nodeId)
-    println("CJGUI_PRESS_LEASE phase=${phase} node=${lease.node.nodeId} sequence=${lease.sequence} " +
-        "valid=${lease.valid} ended=${lease.ended} continuous=${cjguiPressLeaseIsContinuousInScene(lease, nativeInputScene, modalLayerId, currentBindingEpoch)} " +
-        "identity=${cjguiSamePressActivationIdentity(current, lease.node)} enabled=${current.isEnabled} " +
-        "readonly=${current.isReadOnly} input=${current.canReceiveInput()} " +
-        "epoch=${lease.bindingEpoch}:${currentBindingEpoch} " +
-        "modal=${modalLayerId == lease.modalLayerId} viewport=${CjguiComposableUiProjectionComparison.sameRect(nativeInputScene.viewport, lease.viewport)} " +
-        "bounds=${CjguiComposableUiProjectionComparison.sameRect(current.bounds, lease.node.bounds)} clip=${CjguiComposableUiProjectionComparison.sameRect(current.clip, lease.node.clip)} " +
-        "clips=${lease.node.clipConstraints().size}:${current.clipConstraints().size} geometry=${geometry.isSome()} " +
-        "down_hit=${cjguiSamePressActivationIdentity(nativeInputScene.hitTestVisual(lease.downX, lease.downY), lease.node)} " +
-        "down=${lease.downX}:${lease.downY} end=${lease.endX}:${lease.endY}")
-}
-
 /// The one accepted target of an interaction intent, or `missing()` when the
 /// event scene is stale, the identity no longer resolves, or the node accepts
 /// neither input nor focus.
@@ -204,7 +178,7 @@ func cjguiResolveInteractionTarget(scene: CjguiComposableUiScene, nodeIdValue: U
 /// snapshot identities the window still projects; this helper never mutates
 /// them, so a paint-only scene can be resolved repeatedly.
 func cjguiInteractionStateFor(node: CjguiComposableUiLayoutNode, pressedAllowed: Bool,
-    hoveredInteractionNode: CjguiComposableUiLayoutNode, pressedInteractionNode: CjguiComposableUiLayoutNode,
+    hoveredInteractionNode: CjguiComposableUiLayoutNode, pressState: CjguiWindowPressState,
     focusedNodeId: Int64, focusedResourceId: Int64, focusedNodeKind: Int64): Int64 {
     var state = node.ownerInteractionState
     if (node.semanticSelected) { state = state | CjguiComposableUiInteractionState.SELECTED }
@@ -214,7 +188,7 @@ func cjguiInteractionStateFor(node: CjguiComposableUiLayoutNode, pressedAllowed:
         if (cjguiSameInteractionSlot(node, hoveredInteractionNode)) {
             state = state | CjguiComposableUiInteractionState.HOVER
         }
-        if (pressedAllowed && cjguiSamePressActivationIdentity(node, pressedInteractionNode)) {
+        if (pressedAllowed && pressState.isPressed(node)) {
             state = state | CjguiComposableUiInteractionState.PRESSED
         }
         if (node.nodeId == focusedNodeId && node.resourceId == focusedResourceId && node.nodeKind == focusedNodeKind) {
@@ -226,4 +200,203 @@ func cjguiInteractionStateFor(node: CjguiComposableUiLayoutNode, pressedAllowed:
         state = state | CjguiComposableUiInteractionState.READ_ONLY
     }
     return state
+}
+
+
+/// Owns the physical press from admission through a terminal event and its
+/// paired activation. It inspects the scene supplied at each boundary.
+class CjguiWindowPressState {
+    private var pressedNode = CjguiComposableUiLayoutNode.missing()
+    private var pressLease: ?CjguiComposableUiPressLease = None
+    private var lastAdmittedPressSequence: UInt64 = 0u64
+    private var leaseValid = false
+    private var leaseEnded = false
+    private var leaseEndX = 0.0
+    private var leaseEndY = 0.0
+    // Keep the routing slot for an unsequenced release on a replaced action.
+    private var suppressedActivationNode = CjguiComposableUiLayoutNode.missing()
+    private var terminalIdentityChanged = false
+    private var activationSuppressed = false
+
+    func beginPress(node: CjguiComposableUiLayoutNode, sequence!: UInt64, pointX!: Float64, pointY!: Float64,
+        scene!: CjguiComposableUiScene, layerFocus!: CjguiWindowLayerFocus,
+        bindings!: HashMap<Int64, (String, UInt64)>): Bool {
+        if (sequence != 0u64) {
+            if (sequence <= lastAdmittedPressSequence || node.isReadOnly) { return false }
+            let geometry = scene.visualGeometryForId(node.nodeId)
+            if (let Some(value) <- geometry) {
+                if (!cjguiSamePressActivationIdentity(scene.hitTestVisual(pointX, pointY), node)) { return false }
+                let epoch = cjguiAcceptedBindingEpochIn(bindings, node.nodeId, cjguiWindowNativeSemanticBindingKey(node))
+                if (epoch == 0u64) { return false }
+                let lease = CjguiComposableUiPressLease(sequence, node, epoch, value, scene.viewport,
+                    layerFocus.modalLayerId(), pointX, pointY)
+                pressLease = Some(lease)
+                leaseValid = true
+                leaseEnded = false
+                leaseEndX = 0.0
+                leaseEndY = 0.0
+                traceLease("begin", lease, scene, layerFocus, bindings)
+                lastAdmittedPressSequence = sequence
+            } else { return false }
+        }
+        pressedNode = node
+        suppressedActivationNode = CjguiComposableUiLayoutNode.missing()
+        terminalIdentityChanged = false
+        activationSuppressed = false
+        return true
+    }
+
+    func finishLease(eventKind!: UInt32, sequence!: UInt64, target!: (Int64, Int64, Int64), point!: (Float64, Float64),
+        scene!: CjguiComposableUiScene, layerFocus!: CjguiWindowLayerFocus,
+        bindings!: HashMap<Int64, (String, UInt64)>): Bool {
+        if (let Some(lease) <- pressLease) {
+            let (nodeId, resourceId, nodeKind) = target
+            if (lease.sequence != sequence || leaseEnded || lease.node.nodeId != nodeId ||
+                lease.node.resourceId != resourceId || lease.node.nodeKind != nodeKind) { return false }
+            let (pointX, pointY) = point
+            leaseValid = leaseValid && eventKind == 46u32 && isContinuous(lease, scene, layerFocus, bindings) &&
+                cjguiSamePressActivationIdentity(scene.hitTestVisual(pointX, pointY), lease.node)
+            leaseEnded = true
+            leaseEndX = pointX
+            leaseEndY = pointY
+            traceLease("terminal", lease, scene, layerFocus, bindings)
+            terminalIdentityChanged = !leaseValid
+            clearPressedSlot(lease.node)
+            return true
+        }
+        return false
+    }
+
+    func releaseUnsequencedPress(node: CjguiComposableUiLayoutNode, cancelled!: Bool): Unit {
+        if (!cjguiSameInteractionSlot(pressedNode, node)) { return }
+        if (!cancelled) {
+            let identityChanged = !cjguiSamePressActivationIdentity(pressedNode, node)
+            terminalIdentityChanged = identityChanged
+            if (identityChanged) { suppressedActivationNode = node }
+        }
+        pressedNode = CjguiComposableUiLayoutNode.missing()
+    }
+
+    func consumeActivation(sequence: UInt64, target!: (Int64, Int64, Int64), eventKind!: Int64, text!: String,
+        point!: (Float64, Float64), scene!: CjguiComposableUiScene, layerFocus!: CjguiWindowLayerFocus,
+        bindings!: HashMap<Int64, (String, UInt64)>): CjguiComposableUiLayoutNode {
+        if (let Some(lease) <- pressLease) {
+            traceLease("activation", lease, scene, layerFocus, bindings)
+            if (lease.sequence != sequence) { return CjguiComposableUiLayoutNode.missing() }
+            pressLease = None
+            let pairedKind = if (lease.node.nodeKind == CJGUI_COMPOSABLE_UI_BOOLEAN_INPUT) { 29 } else { 27 }
+            let expectedBoolean = if (lease.node.value == "true") { "false" } else { "true" }
+            let (nodeId, resourceId, nodeKind) = target
+            let (pointX, pointY) = point
+            let allowed = leaseValid && leaseEnded && lease.node.nodeId == nodeId &&
+                lease.node.resourceId == resourceId && lease.node.nodeKind == nodeKind && eventKind == pairedKind &&
+                leaseEndX == pointX && leaseEndY == pointY && isContinuous(lease, scene, layerFocus, bindings) &&
+                cjguiSamePressActivationIdentity(scene.hitTestVisual(pointX, pointY), lease.node) &&
+                (eventKind != 29 || text == expectedBoolean)
+            activationSuppressed = !allowed
+            if (allowed) { return lease.node }
+        }
+        return CjguiComposableUiLayoutNode.missing()
+    }
+
+    func consumeSuppressedActivation(target: CjguiComposableUiLayoutNode): Bool {
+        if (!cjguiSameInteractionSlot(suppressedActivationNode, target)) { return false }
+        suppressedActivationNode = CjguiComposableUiLayoutNode.missing()
+        activationSuppressed = true
+        return true
+    }
+
+    func reconcileAcceptedScene(scene: CjguiComposableUiScene, layerFocus: CjguiWindowLayerFocus,
+        bindings: HashMap<Int64, (String, UInt64)>): Bool {
+        if (let Some(lease) <- pressLease) {
+            if (leaseValid && !isContinuous(lease, scene, layerFocus, bindings)) {
+                traceLease("revoke", lease, scene, layerFocus, bindings)
+                // Later projections cannot revive a revoked press.
+                leaseValid = false
+                return clearPressedSlot(lease.node)
+            }
+        }
+        return false
+    }
+
+    func hasContinuousLease(scene: CjguiComposableUiScene, layerFocus: CjguiWindowLayerFocus,
+        bindings: HashMap<Int64, (String, UInt64)>): Bool {
+        if (let Some(lease) <- pressLease) {
+            return leaseValid && isContinuous(lease, scene, layerFocus, bindings)
+        }
+        return false
+    }
+
+    func discardRefusedPress(): Bool {
+        if (pressLease.isNone()) { return false }
+        pressLease = None
+        pressedNode = CjguiComposableUiLayoutNode.missing()
+        return true
+    }
+
+    func isPressed(node: CjguiComposableUiLayoutNode): Bool {
+        return cjguiSamePressActivationIdentity(node, pressedNode)
+    }
+
+    func hasLease(): Bool { return pressLease.isSome() }
+    func pressedActionName(): String { return pressedNode.actionName }
+    func lastTerminalIdentityChanged(): Bool { return terminalIdentityChanged }
+    func lastActivationSuppressed(): Bool { return activationSuppressed }
+
+    func paintLease(): (Bool, ?CjguiComposableUiPressLease) {
+        if (pressLease.isNone()) { return (false, None) }
+        return (true, if (leaseValid && !leaseEnded) { pressLease } else { None })
+    }
+
+    func leaseObservation(): (UInt64, Bool) {
+        if (let Some(lease) <- pressLease) { return (lease.bindingEpoch, leaseValid) }
+        return (0u64, false)
+    }
+
+    func resetForOpen(): Unit {
+        retire()
+        terminalIdentityChanged = false
+        activationSuppressed = false
+    }
+
+    func retire(): Unit {
+        pressedNode = CjguiComposableUiLayoutNode.missing()
+        suppressedActivationNode = CjguiComposableUiLayoutNode.missing()
+        pressLease = None
+        lastAdmittedPressSequence = 0u64
+    }
+
+    private func clearPressedSlot(node: CjguiComposableUiLayoutNode): Bool {
+        if (!cjguiSameInteractionSlot(pressedNode, node)) { return false }
+        pressedNode = CjguiComposableUiLayoutNode.missing()
+        return true
+    }
+
+    private func isContinuous(lease: CjguiComposableUiPressLease, scene: CjguiComposableUiScene,
+        layerFocus: CjguiWindowLayerFocus, bindings: HashMap<Int64, (String, UInt64)>): Bool {
+        let current = scene.nodeForId(lease.node.nodeId)
+        return cjguiPressLeaseIsContinuousInScene(lease, scene, layerFocus.modalLayerId(),
+            cjguiAcceptedBindingEpochIn(bindings, current.nodeId, cjguiWindowNativeSemanticBindingKey(current)))
+    }
+
+    /// Opt-in facts at the decision boundary. This trace never authorizes input.
+    private func traceLease(phase: String, lease: CjguiComposableUiPressLease, scene: CjguiComposableUiScene,
+        layerFocus: CjguiWindowLayerFocus, bindings: HashMap<Int64, (String, UInt64)>): Unit {
+        if (getVariable("CJGUI_PRESS_LEASE_TRACE").isNone()) { return }
+        let current = scene.nodeForId(lease.node.nodeId)
+        let modalLayerId = layerFocus.modalLayerId()
+        let currentBindingEpoch = cjguiAcceptedBindingEpochIn(bindings, current.nodeId,
+            cjguiWindowNativeSemanticBindingKey(current))
+        let geometry = scene.visualGeometryForId(current.nodeId)
+        println("CJGUI_PRESS_LEASE phase=${phase} node=${lease.node.nodeId} sequence=${lease.sequence} " +
+            "valid=${leaseValid} ended=${leaseEnded} continuous=${cjguiPressLeaseIsContinuousInScene(lease, scene, modalLayerId, currentBindingEpoch)} " +
+            "identity=${cjguiSamePressActivationIdentity(current, lease.node)} enabled=${current.isEnabled} " +
+            "readonly=${current.isReadOnly} input=${current.canReceiveInput()} " +
+            "epoch=${lease.bindingEpoch}:${currentBindingEpoch} " +
+            "modal=${modalLayerId == lease.modalLayerId} viewport=${CjguiComposableUiProjectionComparison.sameRect(scene.viewport, lease.viewport)} " +
+            "bounds=${CjguiComposableUiProjectionComparison.sameRect(current.bounds, lease.node.bounds)} clip=${CjguiComposableUiProjectionComparison.sameRect(current.clip, lease.node.clip)} " +
+            "clips=${lease.node.clipConstraints().size}:${current.clipConstraints().size} geometry=${geometry.isSome()} " +
+            "down_hit=${cjguiSamePressActivationIdentity(scene.hitTestVisual(lease.downX, lease.downY), lease.node)} " +
+            "down=${lease.downX}:${lease.downY} end=${leaseEndX}:${leaseEndY}")
+    }
 }

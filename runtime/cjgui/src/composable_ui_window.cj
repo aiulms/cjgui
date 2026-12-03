@@ -191,10 +191,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         let remaining = if (let Some(value) <- ownerTurnBudget) { value.remainingMicroseconds() } else { -1 }
         let record = "CJGUI_CANDIDATE_LIFECYCLE session=${sessionToken} ${candidateFailureTrace.operationDetails()} turn=${ownerTraceTurnIdentity()} " +
-            "gesture=${gesture} phase=${phase} reason=${reason} native_status=${lastNativeStatus} startup=${startupPhase} " +
+            "gesture=${gesture} phase=${phase} reason=${reason} native_status=${lastNativeStatus} startup=${startup.phase} " +
             "refresh=${refreshState.requested} budget_us=${remaining} ${basis}${scroll}"
         recordPreparationCorrelation("${phase}:${reason}:${progress}",
-            "turn=${ownerTraceTurnIdentity()} phase=${phase} reason=${reason} startup=${startupPhase} " +
+            "turn=${ownerTraceTurnIdentity()} phase=${phase} reason=${reason} startup=${startup.phase} " +
                 "gesture=${gesture} refresh=${refreshState.requested} budget_us=${remaining} ${basis}${scroll}")
         if (candidateFailureTrace.append(record, failure)) {
             candidateFailureTrace.exportFirstFailure(sessionToken, phase, reason)
@@ -305,7 +305,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var closeIntentPending: Bool
     // A1：首帧以 PENDING 受理后的启动状态。native 已收下首帧票据（终态未定），
     // 会话与原事务保留，宿主继续泵送至 Ready/失败；真实 Ready 时清零。
-    private var startingPending: Bool
+    private let startup = CjguiWindowStartupProgress()
     // A1：最近一次核心收尾未完整的命名原因（终止收敛路径的可观察出口）。
     private var lastSettlementFault: String
     // A1：destroy 被拒绝（未确认票据在结算槽）时保留会话，待结算后重试 discard。
@@ -321,8 +321,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // The initial scene may fail before a progress snapshot exists. Keep the
     // first rejecting stage through teardown; a later destroy status must not
     // replace the cause that made start() return false.
-    private var startupPhase: String
-    private var firstStartupFailure: String
     private var windowSessionIdentity: String
     private var acceptedSceneVersion: Int64
     private var submittedSceneVersion: Int64
@@ -654,14 +652,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.scenes = CjguiWindowScenePublication()
         this.deferredInteractionPaint = false
         this.closeIntentPending = false
-        this.startingPending = false
         this.lastSettlementFault = ""
         this.discardRetryReason = ""
         this.deferredEventWork = false
         this.lastNativeFailure = "none"
         this.lastReportedSceneRejection = ""
-        this.startupPhase = "none"
-        this.firstStartupFailure = "none"
         this.windowSessionIdentity = ""
         this.acceptedSceneVersion = 0
         this.submittedSceneVersion = -1
@@ -707,7 +702,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (!configuration.isValid()) {
             lastNativeStatus = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
-            firstStartupFailure = "invalid_configuration"
+            startup.recordStartFailure("invalid_configuration")
             return StartFailed
         }
         // Charge all startup work, including renderer creation and native
@@ -727,7 +722,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
         }
         if (!startupTurnAvailable) {
-            firstStartupFailure = "owner_turn_unavailable"
+            startup.recordStartFailure("owner_turn_unavailable")
             return StartFailed
         }
         try {
@@ -739,7 +734,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             startupTraceSpan = beginOwnerTraceTurn(startupTraceTurn)
             startupTraceStarted = true
         }
-        startupPhase = "renderer_create"
+        startup.enterPhase("renderer_create")
         let created = internalRendererCreate(
             CjguiInternalRendererConfig(
                 windowWidth: configuration.width,
@@ -753,11 +748,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (created.status != CJGUI_INTERNAL_RENDERER_OK || created.token ==
             CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
             lastNativeStatus = created.status
-            firstStartupFailure = if (created.status == CJGUI_INTERNAL_RENDERER_OK) {
+            startup.recordStartFailure(if (created.status == CJGUI_INTERNAL_RENDERER_OK) {
                 "renderer_create_invalid_token"
             } else {
                 "renderer_create_${nativeStatusReason(created.status)}"
-            }
+            })
             return StartFailed
         }
         nativeLifetime.publishCreated(created.token)
@@ -768,14 +763,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 textRangeEditDeltaDeliveryEnabled = true
             } else {
                 lastNativeStatus = deltaStatus
-                firstStartupFailure = "renderer_range_edit_${nativeStatusReason(deltaStatus)}"
+                startup.recordStartFailure("renderer_range_edit_${nativeStatusReason(deltaStatus)}")
                 discardSession("start_range_edit_failed")
                 return StartFailed
             }
         }
         lastNativeStatus = internalRendererSetWindowTitle(sessionToken, configuration.title)
         if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-            firstStartupFailure = "renderer_title_${nativeStatusReason(lastNativeStatus)}"
+            startup.recordStartFailure("renderer_title_${nativeStatusReason(lastNativeStatus)}")
             discardSession("start_title_failed")
             return StartFailed
         }
@@ -785,7 +780,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let declarationStatus = this.declareOwnedTextSession()
             if (declarationStatus != CJGUI_INTERNAL_RENDERER_OK) {
                 lastNativeStatus = declarationStatus
-                firstStartupFailure = "renderer_owned_text_session_${nativeStatusReason(declarationStatus)}"
+                startup.recordStartFailure("renderer_owned_text_session_${nativeStatusReason(declarationStatus)}")
                 discardSession("start_owned_text_session_failed")
                 return StartFailed
             }
@@ -806,8 +801,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         refreshState.recordReason("none")
         deferredInteractionPaint = false
         deferredEventWork = false
-        firstStartupFailure = "none"
-        startupPhase = "viewport"
+        startup.beginViewport()
         acceptedSceneVersion = 0
         windowBackground.reset()
         submittedSceneVersion = -1
@@ -849,26 +843,22 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 case None => pendingNow = false
             }
             if (isWindowOpen && pendingNow) {
-                startingPending = true
-                startupPhase = "starting_pending"
-                firstStartupFailure = "none"
+                startup.acceptPendingFirstFrame()
                 return StartAcceptedPending
             }
             // A cold layout may have yielded before any native scene ticket
             // exists. This is a live empty initial surface, not an accepted
             // first frame; normal owner turns continue the retained request.
-            if (isWindowOpen && refreshState.requested && firstStartupFailure == "none" &&
+            if (isWindowOpen && refreshState.requested && startup.failure == "none" &&
                 lastNativeFailure == "none") {
-                startupPhase = if (layoutPreparation.staticLayout().isSome()) {
+                startup.enterPhase(if (layoutPreparation.staticLayout().isSome()) {
                     "starting_preparation"
                 } else {
                     "starting_preparation_deferred"
-                }
+                })
                 return StartPreparing
             }
-            if (firstStartupFailure == "none") {
-                firstStartupFailure = "refresh_unknown_failure"
-            }
+            startup.recordUnexplainedStartupFailure()
             discardSession("start_refresh_failed")
             return StartFailed
         }
@@ -908,14 +898,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// A1：首帧受理状态。native 已收下首帧票据但终态未定；真实 Ready 清零。
     public func isStartingPending(): Bool {
-        return isWindowOpen && startingPending
+        return isWindowOpen && startup.pending
     }
 
     /// The empty renderer has not received an accepted first scene yet, but a
     /// budgeted startup projection is retained for later owner turns.
     public func isStartingPreparing(): Bool {
         return isWindowOpen && scenes.rendered.version <= 0 && refreshState.requested &&
-            firstStartupFailure == "none" && lastNativeFailure == "none" && !presentSettlement.hasPending()
+            startup.failure == "none" && lastNativeFailure == "none" && !presentSettlement.hasPending()
     }
 
     /// A1：最近一次「核心收尾未完整」的命名原因（终止收敛可观察出口）；
@@ -1161,7 +1151,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
         }
         this.endOwnerTracePhase(2u32, nativeStateSpan)
-        startupPhase = "viewport"
+        startup.enterPhase("viewport")
         let viewportSpan = this.beginOwnerTracePhase(3u32)
         let viewport = internalRendererComposableViewport(sessionToken)
         this.endOwnerTracePhase(3u32, viewportSpan)
@@ -1284,7 +1274,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             this.traceProjectionGate("budget"); return false
         }
         projectionRevisions.recordAttempt(declaredVersion, viewport)
-        startupPhase = "scene_sync"
+        startup.enterPhase("scene_sync")
         this.traceProjectionGate("sync_begin")
         let synced = syncProjection(viewport, declaredVersion)
         this.traceProjectionGate(if (synced) { "sync_accepted" } else { "sync_pending_or_refused" })
@@ -5085,7 +5075,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// request a refresh.
     public func windowProgress(): CjguiSharedOperationWindowProgress {
         if (!isWindowOpen || scenes.rendered.version <= 0) {
-            return cjguiInactiveWindowProgress(firstStartupFailure, lastNativeFailure, refreshState.reason,
+            return cjguiInactiveWindowProgress(startup.failure, lastNativeFailure, refreshState.reason,
                 interactionVersion)
         }
         observeDisplayProgress(155u32)
@@ -5338,7 +5328,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 preparationDependency: candidate.preparationDependency)
         } catch (failure: CjguiLayoutPreparationFailure) {
             cancelPreparedCandidate("static_layout_failed")
-            startupPhase = failure.message
+            startup.enterPhase(failure.message)
             lastReportedSceneRejection = failure.message
             getStdOut().writeln("CJGUI_STATIC_LAYOUT_REFUSED stage=preparation reason=${failure.message}")
             return noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
@@ -5397,13 +5387,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         interactionPaint.openRebaseCandidate(viewport.resizeVersion)
         try {
             if (let Some(value) <- participant) {
-                startupPhase = "participant_begin"
+                startup.enterPhase("participant_begin")
                 let began = value.beginSceneRefresh()
                 if (!began) {
                     return noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
                 }
             }
-            startupPhase = "identity_begin"
+            startup.enterPhase("identity_begin")
             let identityBegan = identityRegistry.beginCandidate()
             if (!identityBegan) {
                 if (let Some(value) <- participant) {
@@ -5414,7 +5404,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             let buildStarted = diagnosticTimerStart()
             let buildSpan = this.beginOwnerTracePhase(60u32)
-            startupPhase = "controller_build"
+            startup.enterPhase("controller_build")
             let ownerRevisionBeforeBuild = currentBusinessOwnerRevision()
             let selectionPaint = selectionPaintState.transferForCandidate()
             let declaredRoot = controller.buildUi()
@@ -5438,7 +5428,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             let identityResolutionStarted = diagnosticTimerStart()
             let identitySpan = this.beginOwnerTracePhase(61u32)
-            startupPhase = "identity_resolve"
+            startup.enterPhase("identity_resolve")
             let identityIssue = identityRegistry.resolveCandidate(declaredRoot)
             this.endOwnerTracePhase(61u32, identitySpan)
             diagnostics.recordIdentityResolutionNanoseconds(diagnosticElapsedNanoseconds(identityResolutionStarted))
@@ -5456,7 +5446,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // cannot mutate this window's accepted projection or virtual rows.
             let candidateCloneStarted = diagnosticTimerStart()
             let cloneSpan = this.beginOwnerTracePhase(62u32)
-            startupPhase = "candidate_clone"
+            startup.enterPhase("candidate_clone")
             let root = declaredRoot.cloneForWindowCandidate()
             this.settleModalExitFromRoot(root)
             let selectionObservation = freezeCandidateSelectionObservation(root)
@@ -5468,7 +5458,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // letting either window move the other's accepted geometry. Ownership
             // is only VALIDATED here and published with the accepted scene, so a
             // candidate that fails later leaves nothing claimed.
-            startupPhase = "view_state_ownership"
+            startup.enterPhase("view_state_ownership")
             let ownershipIssue = viewState.validateCandidateViewStateOwnership(root)
             if (ownershipIssue.size > 0) {
                 viewState.discardStagedViewStateOwnership()
@@ -5478,7 +5468,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 identityRegistry.rollbackCandidate()
                 return noteIdentityRefreshFailure(ownershipIssue)
             }
-            startupPhase = "identity_replace_root"
+            startup.enterPhase("identity_replace_root")
             let candidateRootIssue = identityRegistry.replaceCandidateRoot(root)
             diagnostics.recordCandidateCloneNanoseconds(diagnosticElapsedNanoseconds(candidateCloneStarted))
             if (candidateRootIssue.size > 0) {
@@ -5490,7 +5480,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             if (let Some(value) <- participant) {
                 let participantPreparationStarted = diagnosticTimerStart()
-                startupPhase = "participant_prepare"
+                startup.enterPhase("participant_prepare")
                 let prepared = value.prepareSceneRefresh()
                 diagnostics.recordParticipantPreparationNanoseconds(diagnosticElapsedNanoseconds(participantPreparationStarted))
                 if (!prepared) {
@@ -5505,7 +5495,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 // Reject this already impossible candidate at the common
                 // participant/registry rollback seam, before any cold layout.
                 // The final actual scene/paint node ceiling remains unchanged.
-                startupPhase = "scene_node_capacity"
+                startup.enterPhase("scene_node_capacity")
                 return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
                     reason: "scene_node_count_invalid")
             }
@@ -5571,7 +5561,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             let layoutStarted = diagnosticTimerStart()
             let layoutSpan = this.beginOwnerTracePhase(63u32)
-            startupPhase = "layout"
+            startup.enterPhase("layout")
             textMeasurer.beginMeasurementPass()
             // S1（Astra P4 顺序）：run 安装移到 configure 之后、stage 之前——
             // 「configure 之前预装给下一候选」与「候选期间声明」在 native 接缝
@@ -5599,10 +5589,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // ordinary controller exception can return to the accepted scene
             // and one later explicit retry may begin a fresh candidate.
             if (let Some(value) <- participant) {
-                value.rollbackSceneRefresh("candidate_exception_after_${startupPhase}")
+                value.rollbackSceneRefresh("candidate_exception_after_${startup.phase}")
             }
             identityRegistry.rollbackCandidate()
-            startupPhase = "candidate_exception_after_${startupPhase}"
+            startup.enterPhase("candidate_exception_after_${startup.phase}")
             return noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
         } finally {
             interactionPaint.closeRebaseCandidate()
@@ -5664,7 +5654,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // Do not let deterministic fallback geometry look like a successful
             // production AppKit projection. The previous committed scene remains
             // live because no native staging call has occurred yet.
-            startupPhase = "text_measurement"
+            startup.enterPhase("text_measurement")
             if (textMeasurer.measurementStatus() != CJGUI_INTERNAL_RENDERER_OK) {
                 return rejectParticipantCandidate(participant, textMeasurer.measurementStatus())
             }
@@ -5682,7 +5672,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // their scoped declarations join this candidate before, never
             // after, the one irreversible prepare/commit boundary.
             let identityCandidatePrepareStarted = diagnosticTimerStart()
-            startupPhase = "identity_prepare"
+            startup.enterPhase("identity_prepare")
             let identityCandidatePrepared = identityRegistry.prepareCandidate()
             diagnostics.recordIdentityCandidatePrepareNanoseconds(diagnosticElapsedNanoseconds(identityCandidatePrepareStarted))
             if (!identityCandidatePrepared) {
@@ -5694,7 +5684,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 return noteIdentityRefreshFailure(dynamicIssue)
             }
             let commandBindingStarted = diagnosticTimerStart()
-            startupPhase = "command_bindings"
+            startup.enterPhase("command_bindings")
             let candidateCommands = ArrayList<CjguiComposableUiCommand>()
             if (let Some(frozen) <- frozenCommands) {
                 for (command in frozen) { candidateCommands.add(command) }
@@ -5720,7 +5710,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             diagnostics.recordCommandBindingNanoseconds(diagnosticElapsedNanoseconds(commandBindingStarted))
             this.rememberModalReturnPosition(root)
-            startupPhase = "data_transfer_bindings"
+            startup.enterPhase("data_transfer_bindings")
             let candidateDataTransferBindings = if (let Some(bindings) <- dataTransferBindingsFor(paintScene)) {
                 bindings
             } else {
@@ -5801,7 +5791,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 // commands.  Mark that real acceptance boundary before either
                 // write so an application callback cannot trigger a false
                 // rollback of the already-published semantic candidate.
-                startupPhase = "semantic_menu"
+                startup.enterPhase("semantic_menu")
                 traceTabsCandidateScene("semantic_candidate", paintScene)
                 if (!replaceNativeCommandMenu(candidateCommands, UInt64(scenes.input.version), inputScopes,
                     paintScene, true, candidateBusinessOwnerRevision)) {
@@ -5919,9 +5909,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 close()
                 return false
             }
-            if (let Some(value) <- participant) { value.rollbackSceneRefresh("candidate_exception_after_${startupPhase}") }
+            if (let Some(value) <- participant) { value.rollbackSceneRefresh("candidate_exception_after_${startup.phase}") }
             identityRegistry.rollbackCandidate()
-            startupPhase = "candidate_exception_after_${startupPhase}"
+            startup.enterPhase("candidate_exception_after_${startup.phase}")
             return noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
         }
     }
@@ -5959,7 +5949,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (cancelStatus != CJGUI_INTERNAL_RENDERER_OK) {
                 nativeCancelled = false
                 lastNativeStatus = cancelStatus
-                startupPhase = "prepare_cancel_native_${reason}"
+                startup.enterPhase("prepare_cancel_native_${reason}")
             }
             candidate.packet.retireNativeAdmission()
         }
@@ -5972,7 +5962,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (discardStatus != CJGUI_INTERNAL_RENDERER_OK) {
                 nativeCancelled = false
                 lastNativeStatus = discardStatus
-                startupPhase = "scene_batch_cancel_${reason}"
+                startup.enterPhase("scene_batch_cancel_${reason}")
                 recordCandidateLifecycle("cancel", "scene_batch_discard_failed", failure: true)
             }
         }
@@ -5984,7 +5974,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (drawableCancel != CJGUI_INTERNAL_RENDERER_OK) {
                 nativeCancelled = false
                 lastNativeStatus = drawableCancel
-                startupPhase = "drawable_cancel_${reason}"
+                startup.enterPhase("drawable_cancel_${reason}")
                 recordCandidateLifecycle("cancel", "drawable_cancel_failed", failure: true)
             }
         }
@@ -6431,7 +6421,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let stageAndSubmitStarted = diagnosticTimerStart()
             if (!candidate.nativeStaged) {
             if (!candidate.sceneBatchConfigured) {
-            startupPhase = "native_menu"
+            startup.enterPhase("native_menu")
             if (candidate.packet.commandMenuReady) {
                 candidate.packet.stagePendingMenuBindings(commandState)
                 lastNativeStatus = CJGUI_INTERNAL_RENDERER_OK
@@ -6447,7 +6437,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(stageAndSubmitStarted))
                 return rejectParticipantCandidate(participant, lastNativeStatus, selectionTransfer: candidate.selectionTransfer)
             }
-            startupPhase = "native_prepare"
+            startup.enterPhase("native_prepare")
             lastNativeStatus = internalRendererConfigureComposableScene(sessionToken, UInt64(paintScene.version),
                 UInt32(nodes.size))
             if (candidate.packet.syncFallback) {
@@ -6478,7 +6468,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             if (candidate.packet.ready && candidate.packet.nativeBegun) {
                 tracePreparedScenePacket(candidate)
-                startupPhase = "native_promote_prepared"
+                startup.enterPhase("native_promote_prepared")
                 lastNativeStatus = internalRendererPromoteComposablePreparation(sessionToken,
                     candidate.preparationId)
                 if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_SCENE_STALE) {
@@ -6514,7 +6504,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     { => sessionToken }, { => projectedFocus.nodeId },
                     { node => this.prepareSynchronousNodeText(node, candidate, hasBusinessOwnerRevisionProvider) },
                     { node, version => this.candidateBindingEpoch(node, version) },
-                    { phase => startupPhase = phase }, { status => lastNativeStatus = status })
+                    { phase => startup.enterPhase(phase) }, { status => lastNativeStatus = status })
                 if (batchStatus != CJGUI_INTERNAL_RENDERER_OK) {
                     diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(stageAndSubmitStarted))
                     return rejectParticipantCandidate(participant, batchStatus, selectionTransfer: candidate.selectionTransfer,
@@ -6528,13 +6518,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     return false
                 }
             }
-            startupPhase = "native_data_transfer"
+            startup.enterPhase("native_data_transfer")
             lastNativeStatus = dataTransferState.stageNative(sessionToken, candidateDataTransferBindings, paintScene.version)
             if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
                 diagnostics.recordNativeStageAndSubmitNanoseconds(diagnosticElapsedNanoseconds(stageAndSubmitStarted))
                 return rejectParticipantCandidate(participant, lastNativeStatus, selectionTransfer: candidate.selectionTransfer)
             }
-            startupPhase = "native_window_background"
+            startup.enterPhase("native_window_background")
             lastNativeStatus = internalRendererStageWindowBackground(sessionToken, UInt64(paintScene.version),
                 if (candidateWindowBackgroundToken == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
                     1u32
@@ -6669,7 +6659,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         selectionTransfer: candidate.selectionTransfer, reason: "candidate_caret_stale")
                 }
             }
-            startupPhase = "native_present"
+            startup.enterPhase("native_present")
             if (!this.residentSourceCandidateStillCurrent(candidate)) {
                 return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE,
                     selectionTransfer: candidate.selectionTransfer, reason: "resident_source_superseded")
@@ -12859,8 +12849,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let attempt = presentSettlement.nextAttempt()
         if (ticketId == 0) {
             lastNativeFailure = "present_pending_without_ticket"
-            startupPhase = "pending_without_ticket"
-            recordStartupFailure("present_pending_without_ticket")
+            startup.enterPhase("pending_without_ticket")
+            startup.recordProjectionFailure("present_pending_without_ticket", acceptedSceneVersion)
             refreshState.pause("refresh_present_pending_without_ticket")
             return false
         }
@@ -12922,7 +12912,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 resumeDiscardAfterPresent()
                 return false
             case CjguiWindowPresentAdvance.Accepted =>
-                if (startingPending) { startingPending = false }
+                startup.settleAcceptedFirstFrame()
                 presentSettlement.retire()
                 resumeDiscardAfterPresent()
             case CjguiWindowPresentAdvance.Rejected =>
@@ -13158,7 +13148,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             lastNativeStatus = status
             lastNativeFailure = reason
             refreshState.recordReason("refresh_${reason}")
-            recordStartupFailure(reason)
+            startup.recordProjectionFailure(reason, acceptedSceneVersion)
             reportSceneRejection(reason)
             refreshState.stop()
             return false
@@ -13232,12 +13222,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             { reason => lastReportedSceneRejection = reason })
     }
 
-    private func recordStartupFailure(reason: String): Unit {
-        if (acceptedSceneVersion <= 0 && firstStartupFailure == "none") {
-            firstStartupFailure = "${startupPhase}_${reason}"
-        }
-    }
-
     /// 接受 scene 前拒绝含非法效果的候选：回滚 participant 与身份事务后，用既有
     /// lastNativeFailure（windowProgress 可读）报告具名 reason，并单独暴露声明
     /// 路径。此时尚未发生任何不可逆写入，旧场景/身份/样式/action 全部保持。
@@ -13283,7 +13267,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         lastNativeFailure = resolvedIssue
         refreshState.recordReason("refresh_${resolvedIssue}")
-        recordStartupFailure(resolvedIssue)
+        startup.recordProjectionFailure(resolvedIssue, acceptedSceneVersion)
         reportSceneRejection(resolvedIssue)
         refreshState.stop()
         return false
@@ -13317,7 +13301,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         recordCandidateLifecycle("reject", nativeStatusReason(status), failure: true)
         pointerInput.terminateFailedDragEdgeRequest(pointerContext())
         if (status == CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR) {
-            getStdOut().writeln("CJGUI_REFRESH_INTERNAL_ERROR startup_phase=${startupPhase} " +
+            getStdOut().writeln("CJGUI_REFRESH_INTERNAL_ERROR startup_phase=${startup.phase} " +
                 "prepared=${preparation.nativeCandidate().isSome()} static=${layoutPreparation.staticLayout().isSome()}")
         }
         if (sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN && isWindowOpen) {
@@ -13333,7 +13317,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let reason = nativeStatusReason(status)
         lastNativeFailure = reason
         refreshState.recordReason("refresh_${reason}")
-        recordStartupFailure(reason)
+        startup.recordProjectionFailure(reason, acceptedSceneVersion)
         reportSceneRejection(reason)
         // Do not turn a temporarily unavailable drawable into a 60 Hz retry
         // loop. The retained scene stays live until an explicit retry, a new

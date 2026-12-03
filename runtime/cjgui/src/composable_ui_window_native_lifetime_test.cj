@@ -87,3 +87,26 @@ func invalidWindowConfigurationLeavesNoNativeIdentityOrCloseRequest(): Unit {
     @Assert(controller.builds, 0)
     @Assert(controller.closeRequests, 0)
 }
+
+@When[os == "macOS"]
+@Test
+func nativeLifetimeKeepsCloseIntentThroughRetryAndRetiresIdentityInOrder(): Unit {
+    let lifetime = CjguiWindowNativeLifetime()
+    lifetime.publishCreated(82u64)
+    @Assert(lifetime.liveWindowIdentity().isNone(), true)
+    lifetime.publishWindowIdentity("session-a")
+    lifetime.deferDiscard("awaiting_ack")
+    @Assert(lifetime.closeStopsNewOwnerWork(), true)
+    @Assert(lifetime.takeDiscardRetry(), "awaiting_ack")
+    @Assert(lifetime.discardReason, "")
+    @Assert(lifetime.closeStopsNewOwnerWork(), true)
+    @Assert(lifetime.liveWindowIdentity().getOrThrow(), "session-a")
+    lifetime.completeDiscard()
+    @Assert(lifetime.closeStopsNewOwnerWork(), false)
+    lifetime.retireNativeIdentity()
+    @Assert(lifetime.liveWindowIdentity().isNone(), true)
+    @Assert(lifetime.windowIdentity, "session-a")
+    lifetime.publishWindowIdentity("")
+    lifetime.publishCreated(83u64)
+    @Assert(lifetime.liveWindowIdentity().isNone(), true)
+}

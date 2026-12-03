@@ -5,11 +5,45 @@ package cjgui
 class CjguiWindowNativeLifetime {
     private var nativeToken: UInt64 = CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN
     private var open = false
+    private var publishedIdentity = ""
+    private var closePending = false
+    private var retryReason = ""
     private var retirementToken: UInt64 = 0u64
     private var committedApplicationExit = false
 
     prop sessionToken: UInt64 { get() { return nativeToken } }
     prop isOpen: Bool { get() { return open } }
+
+    prop windowIdentity: String { get() { return publishedIdentity } }
+    prop hasCloseIntent: Bool { get() { return closePending } }
+    prop discardReason: String { get() { return retryReason } }
+
+    func publishWindowIdentity(identity: String): Unit { publishedIdentity = identity }
+
+    func liveWindowIdentity(): ?String {
+        if (!open || publishedIdentity == "") { return None }
+        return Some(publishedIdentity)
+    }
+
+    func closeStopsNewOwnerWork(): Bool {
+        return internalRendererCloseStopsNewOwnerWork(closePending, retryReason.size > 0)
+    }
+
+    func deferDiscard(reason: String): Unit {
+        retryReason = reason
+        closePending = true
+    }
+
+    func takeDiscardRetry(): String {
+        let reason = retryReason
+        retryReason = ""
+        return reason
+    }
+
+    func completeDiscard(): Unit {
+        retryReason = ""
+        closePending = false
+    }
 
     func canStart(): Bool { return !committedApplicationExit && retirementToken == 0u64 }
 

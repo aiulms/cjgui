@@ -306,14 +306,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // 每窗口最多一个在途事务；attemptId 是它的护栏。
     private let presentSettlement = CjguiWindowPresentSettlement()
     // A1：close 在票据未决时的持久意图；结算完成后由刷新门自动完成关闭。
-    private var closeIntentPending: Bool
+    private prop closeIntentPending: Bool { get() { return nativeLifetime.hasCloseIntent } }
     // A1：首帧以 PENDING 受理后的启动状态。native 已收下首帧票据（终态未定），
     // 会话与原事务保留，宿主继续泵送至 Ready/失败；真实 Ready 时清零。
     private let startup = CjguiWindowStartupProgress()
     // A1：最近一次核心收尾未完整的命名原因（终止收敛路径的可观察出口）。
     private var lastSettlementFault: String
     // A1：destroy 被拒绝（未确认票据在结算槽）时保留会话，待结算后重试 discard。
-    private var discardRetryReason: String
+    private prop discardRetryReason: String { get() { return nativeLifetime.discardReason } }
     private var deferredEventWork: Bool
     private mut prop lastNativeFailure: String {
         get() { return nativeOutcome.failure }
@@ -329,7 +329,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // first rejecting stage through teardown; a later destroy status must not
     // replace the cause that made start() return false.
     private var startupPhase: String
-    private var windowSessionIdentity: String
+    private prop windowSessionIdentity: String { get() { return nativeLifetime.windowIdentity } }
     /// 最近一次因手写非法效果被拒的声明路径；与 lastNativeFailure 的具名 reason
     /// 一起构成完整的拒绝证据。空串 = 无。
     private var lastRefusedEffectPathValue: String
@@ -641,13 +641,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.applicationExitRequested = false
         this.scenes = CjguiWindowScenePublication()
         this.deferredInteractionPaint = false
-        this.closeIntentPending = false
         this.lastSettlementFault = ""
-        this.discardRetryReason = ""
         this.deferredEventWork = false
         this.lastReportedSceneRejection = ""
         this.startupPhase = "none"
-        this.windowSessionIdentity = ""
         this.lastRefusedEffectPathValue = ""
         this.displayEffects.reset()
         testCloseReason = ""
@@ -774,7 +771,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 return StartFailed
             }
         }
-        windowSessionIdentity = CjguiComposableUiWindowSessionIdentityAllocator.allocate()
+        nativeLifetime.publishWindowIdentity(CjguiComposableUiWindowSessionIdentityAllocator.allocate())
         // Native delivery ordinals belong to one renderer session. The
         // retained receipts/revision remain on this window object so an old
         // (session, event) can be read independently after restart.
@@ -1314,7 +1311,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // replacement scene models an intervening accepted owner/identity change.
     func testEditingReturnAfterAcceptedScene(original: CjguiComposableUiLayoutNode,
         replacement: ?CjguiComposableUiLayoutNode, newSession!: Bool = false): Bool {
-        windowSessionIdentity = "editing-return-original"
+        nativeLifetime.publishWindowIdentity("editing-return-original")
         projectedFocus.setFixtureNodeId(original.nodeId)
         projectedFocus.recordSelection(2, 2)
         refreshPageFocusBookmark(original)
@@ -1322,7 +1319,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let rows = ArrayList<CjguiComposableUiLayoutNode>()
         if (let Some(node) <- replacement) { rows.add(node) }
         scenes.setFixtureInput(CjguiComposableUiScene(2, CjguiComposableUiRect(0, 0, 400, 200), rows))
-        if (newSession) { windowSessionIdentity = "editing-return-reopened" }
+        if (newSession) { nativeLifetime.publishWindowIdentity("editing-return-reopened") }
         return editingFocusReference().isSome()
     }
 
@@ -1342,7 +1339,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let rect = CjguiComposableUiRect(0, 0, 220, 36)
         let layout = CjguiComposableUiLayoutNode(field, rect, rect)
         scenes.setFixtureInput(CjguiComposableUiScene(1, rect, ArrayList<CjguiComposableUiLayoutNode>([layout])))
-        windowSessionIdentity = "scoped-return-session"
+        nativeLifetime.publishWindowIdentity("scoped-return-session")
         projectedFocus.setFixtureNodeId(field.nodeId)
         refreshPageFocusBookmark(layout)
         let target = if (editing) { editingFocusReference() } else { focusedNodeReference() }
@@ -3089,7 +3086,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func closeStopsNewOwnerWork(): Bool {
-        return internalRendererCloseStopsNewOwnerWork(closeIntentPending, discardRetryReason.size > 0)
+        return nativeLifetime.closeStopsNewOwnerWork()
     }
 
     private func traceCloseLifecycle(state: String): Unit {
@@ -3385,8 +3382,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// This read does not advance a frame or prove focus, installation, or admission.
     /// Stability: experimental. No native handle is exposed.
     public func liveWindowSessionIdentity(): ?String {
-        if (!isWindowOpen || windowSessionIdentity == "") { return None }
-        return Some(windowSessionIdentity)
+        return nativeLifetime.liveWindowIdentity()
     }
 
     func retainApplicationExitRequest(): Unit { applicationExitRequested = true }
@@ -12469,8 +12465,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func resumeDiscardAfterPresent(): Unit {
         if (discardRetryReason == "") { return }
-        let reason = discardRetryReason
-        discardRetryReason = ""
+        let reason = nativeLifetime.takeDiscardRetry()
         discardSession(reason)
     }
 
@@ -12882,8 +12877,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (let Some(request) <- selectionRestore.pending()) {
             this.finishSelectionRestore(request.id, "window_closed")
             if (selectionRestore.pending().isSome()) {
-                discardRetryReason = reason
-                closeIntentPending = true
+                nativeLifetime.deferDiscard(reason)
                 return
             }
         }
@@ -12899,8 +12893,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 // 与窗口状态，记录重试原因；结算 + ACK 完成后重试本 discard。
                 // 不能无视拒绝清 token——那会让 native 会话变成不可寻址的孤儿。
                 lastNativeStatus = status
-                discardRetryReason = reason
-                closeIntentPending = true
+                nativeLifetime.deferDiscard(reason)
                 return
             }
         }
@@ -12912,8 +12905,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         deferredSafeClose = false
         deferredSafeCloseDecision = None
         hostCloseDecisionRequested = false
-        discardRetryReason = ""
-        closeIntentPending = false
+        nativeLifetime.completeDiscard()
         if (testCloseReason.size == 0) {
             testCloseReason = reason
         }
@@ -12954,7 +12946,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         animationDriver.cancelAll()
         motionTickHandler = None
         interactionPaint.retireSession()
-        windowSessionIdentity = ""
+        nativeLifetime.publishWindowIdentity("")
         scenes.retireInput()
         acceptedSemanticBindings.clear()
         scrollState.clearWheelBindings()

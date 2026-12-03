@@ -36,7 +36,7 @@ class CjguiWindowSelectionGeometryState {
     func readGesture(windowOpen: Bool, fact: Array<UInt64>):
         (CjguiSelectionGestureReading, ?CjguiSelectionGeometryRequest) {
         let reading = cjguiReadSelectionGesture(windowOpen, fact, signedGestureIdentity, signedGestureRequest)
-        let request = match (reading) {
+        let request: ?CjguiSelectionGeometryRequest = match (reading) {
             case CjguiSelectionGestureReading.OwnerCandidate => signedGestureRequest
             case _ => None
         }

@@ -4,9 +4,14 @@ package cjgui
 class CjguiWindowStartupProgress {
     private var failureValue = "none"
     private var awaitingFirstFrame = false
+    private var currentPhase = "none"
 
     prop failure: String { get() { return failureValue } }
     prop pending: Bool { get() { return awaitingFirstFrame } }
+
+    prop phase: String { get() { return currentPhase } }
+
+    func recordPhase(value: String): Unit { currentPhase = value }
 
     func recordStartFailure(reason: String): Unit { failureValue = reason }
 

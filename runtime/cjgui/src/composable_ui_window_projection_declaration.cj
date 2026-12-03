@@ -1,0 +1,73 @@
+package cjgui
+
+import std.time.*
+
+/// Builds the declaration and resolves its identities in the current refresh.
+/// Transaction rollback and promotion remain with the window.
+class CjguiWindowProjectionDeclaration {
+    private let controller: CjguiComposableUiController
+    private let startup: CjguiWindowStartupProgress
+    private let turns: CjguiWindowOwnerTurns
+    private let selectionPaint: CjguiWindowSelectionPaintState
+    private let diagnostics: CjguiWindowDiagnostics
+    private let passMetrics: CjguiWindowPassMetrics
+    private let registry: CjguiComposableUiIdentityRegistry
+
+    init(controller: CjguiComposableUiController, startup: CjguiWindowStartupProgress,
+        turns: CjguiWindowOwnerTurns, selectionPaint: CjguiWindowSelectionPaintState,
+        diagnostics: CjguiWindowDiagnostics, passMetrics: CjguiWindowPassMetrics,
+        registry: CjguiComposableUiIdentityRegistry) {
+        this.controller = controller; this.startup = startup; this.turns = turns
+        this.selectionPaint = selectionPaint; this.diagnostics = diagnostics
+        this.passMetrics = passMetrics; this.registry = registry
+    }
+
+    private func timerStart(): ?MonoTime {
+        if (!diagnostics.timingEnabled()) { return None }
+        return Some(MonoTime.now())
+    }
+
+    private func elapsedNanoseconds(started: ?MonoTime): Int64 {
+        if (let Some(begin) <- started) {
+            let elapsed = (MonoTime.now() - begin).toNanoseconds()
+            return if (elapsed < 0) { 0 } else { elapsed }
+        }
+        return -1
+    }
+
+    func build(): (Int64, ?CjguiInstalledSelectionCompletion, CjguiComposableUiNode,
+        ?CjguiCandidateSelectionDeclaration, ?CjguiComposableUiEffectRejection) {
+        let started = timerStart()
+        let span = turns.beginOwnerTracePhase(60u32)
+        startup.recordPhase("controller_build")
+        let revision = if (let Some(provider) <- (controller as CjguiComposableUiBusinessOwnerRevisionProvider)) {
+            provider.uiBusinessOwnerRevision()
+        } else { -1 }
+        let paint = selectionPaint.transferForCandidate()
+        let root = controller.buildUi()
+        let selection: ?CjguiCandidateSelectionDeclaration =
+            if (let Some(provider) <- (controller as CjguiComposableUiCandidateSelectionProvider)) {
+                Some(CjguiCandidateSelectionDeclaration(provider.candidateSelectionProjection()))
+            } else { None }
+        turns.endOwnerTracePhase(60u32, span)
+        let timingSpan = turns.beginOwnerTracePhase(86u32)
+        let elapsed = elapsedNanoseconds(started)
+        diagnostics.recordBuildNanoseconds(elapsed)
+        passMetrics.recordBuildPass(if (elapsed >= 0) { elapsed / 1000000 } else { -1 })
+        turns.endOwnerTracePhase(86u32, timingSpan)
+        let effectSpan = turns.beginOwnerTracePhase(87u32)
+        let rejection = candidateEffectRejection(root)
+        turns.endOwnerTracePhase(87u32, effectSpan)
+        return (revision, paint, root, selection, rejection)
+    }
+
+    func resolve(root: CjguiComposableUiNode): String {
+        let started = timerStart()
+        let span = turns.beginOwnerTracePhase(61u32)
+        startup.recordPhase("identity_resolve")
+        let issue = registry.resolveCandidate(root)
+        turns.endOwnerTracePhase(61u32, span)
+        diagnostics.recordIdentityResolutionNanoseconds(elapsedNanoseconds(started))
+        return issue
+    }
+}

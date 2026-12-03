@@ -50,6 +50,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     CjguiSharedOperationPositionMotionProvider & CjguiSharedOperationUiStructureProvider {
     private let controller: CjguiComposableUiController
     private let candidateBasis: CjguiWindowCandidateBasis
+    private let projectionDeclaration: CjguiWindowProjectionDeclaration
     /// The per-process identity of THIS window instance, used to detect a
     /// declaration that tries to share one mutable view object between windows.
     private let instanceToken: Int64 = CjguiComposableUiWindowInstanceAllocator.allocate()
@@ -82,16 +83,16 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func activationPrefixPending(): Bool { activationPrefixGate.pending() }
     private func traceActivationPrefixMarker(phase: UInt32, prefix: InternalRendererActivationPrefix): Unit {
         if (prefix.nonce == 0u64) { return }
-        let span = cjguiOwnerTraceRecord(3u32, sessionToken, ownerTraceTurnIdentity(), prefix.nonce,
+        let span = cjguiOwnerTraceRecord(3u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), prefix.nonce,
             0u64, prefix.sessionGeneration, phase, 0u64)
-        let _ = cjguiOwnerTraceRecord(4u32, sessionToken, ownerTraceTurnIdentity(), prefix.nonce,
+        let _ = cjguiOwnerTraceRecord(4u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), prefix.nonce,
             0u64, prefix.sessionGeneration, phase, span)
     }
     private let detachedSourceReading: CjguiWindowDetachedSourceReading
     private let composition = CjguiWindowComposition()
     private var staleOwnedSelectionEvents: Int64 = 0
-    private var ownerTurnBudget: ?CjguiOwnerTurnBudget = None
-    private var ownerTurnBudgetExplicit: Bool = false
+    private let ownerTurns: CjguiWindowOwnerTurns
+    private prop ownerTurnBudget: ?CjguiOwnerTurnBudget { get() { return ownerTurns.budget } }
     private var servicingSharedWaitTail: Bool = false
     private let preparation = CjguiWindowPreparationState()
     // Diagnostic-only bounded history. The first rejection freezes this ring
@@ -107,26 +108,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         endSemantic: getVariable("CJGUI_PREPARATION_CORRELATION_END_SEMANTIC_PREFIX") ?? "",
         selection: getVariable("CJGUI_PREPARATION_CORRELATION_FIRST_DRAG_SELECTION") == Some("1"))
 
-    @When[os == "macOS"]
-    private func preparationCorrelationThread(): UInt64 {
-        return unsafe { cjgui_internal_renderer_owner_thread_id() }
-    }
-    @When[os != "macOS"]
-    private func preparationCorrelationThread(): UInt64 { return UInt64.Max }
 
-    private func recordPreparationCorrelation(key: String, facts: String): Unit {
-        if (!preparationCorrelation.shouldRecord()) { return }
-        let now = unsafe { cjgui_internal_renderer_owner_clock_ns() }
-        let beforeThread = preparationCorrelationThread()
-        let cpu = unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
-        let afterThread = preparationCorrelationThread()
-        let thread = if (beforeThread == afterThread) { beforeThread } else { UInt64.Max }
-        let trace = this.beginOwnerTracePhase(399u32)
-        this.endOwnerTracePhase(399u32, trace)
-        if (!preparationCorrelation.prepareToAppend(key, now, cpu, trace, thread)) { return }
-        let deadline = match (ownerTurnBudget) { case Some(value) => value.deadlineNs(); case None => 0u64 }
-        preparationCorrelation.append(key, facts, now, cpu, trace, thread, deadline)
-    }
 
     private func finishPreparationCorrelation(scene: CjguiComposableUiScene, frame: Int64): Unit {
         if (!preparationCorrelation.matchesAcceptedBody(scene)) { return }
@@ -134,7 +116,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             case Some(value) => if (value.active) { value.candidate.transferId } else { 0u64 }
             case None => 0u64
         }
-        recordPreparationCorrelation("promote:${scene.version}",
+        ownerTurns.recordPreparationCorrelation("promote:${scene.version}",
             preparationCorrelation.promoteDetails(scene.version, frame, refreshState.epoch, currentTransfer))
         preparationCorrelation.finish(sessionToken, scene.version, frame)
     }
@@ -144,7 +126,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!candidateFailureTrace.arm(handoff.identity)) { return }
         let operation = "operation=owner_after handoff=${handoff.identity} " +
             "before=${handoff.before.version} after=${selected.version} choice_revision=${selected.revision} " +
-            "source=${selected.anchorByte}:${selected.focusByte} operation_start_ns=${this.ownerPhaseStarted()}"
+            "source=${selected.anchorByte}:${selected.focusByte} operation_start_ns=${ownerTurns.ownerPhaseStarted()}"
         candidateFailureTrace.beginOperation(operation, sessionToken)
         this.recordCandidateLifecycle("owner_after_sealed", "original_result_choice")
     }
@@ -193,11 +175,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 "${value.acceptedRequestGeneration()}:${value.offset()}:${value.acceptedOffset()}"
         }
         let remaining = if (let Some(value) <- ownerTurnBudget) { value.remainingMicroseconds() } else { -1 }
-        let record = "CJGUI_CANDIDATE_LIFECYCLE session=${sessionToken} ${candidateFailureTrace.operationDetails()} turn=${ownerTraceTurnIdentity()} " +
+        let record = "CJGUI_CANDIDATE_LIFECYCLE session=${sessionToken} ${candidateFailureTrace.operationDetails()} turn=${ownerTurns.ownerTraceTurnIdentity()} " +
             "gesture=${gesture} phase=${phase} reason=${reason} native_status=${lastNativeStatus} startup=${startupPhase} " +
             "refresh=${refreshState.requested} budget_us=${remaining} ${basis}${scroll}"
-        recordPreparationCorrelation("${phase}:${reason}:${progress}",
-            "turn=${ownerTraceTurnIdentity()} phase=${phase} reason=${reason} startup=${startupPhase} " +
+        ownerTurns.recordPreparationCorrelation("${phase}:${reason}:${progress}",
+            "turn=${ownerTurns.ownerTraceTurnIdentity()} phase=${phase} reason=${reason} startup=${startupPhase} " +
                 "gesture=${gesture} refresh=${refreshState.requested} budget_us=${remaining} ${basis}${scroll}")
         if (candidateFailureTrace.append(record, failure)) {
             candidateFailureTrace.exportFirstFailure(sessionToken, phase, reason)
@@ -208,23 +190,22 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Attaching does not begin/reset it, including inside callbacks.
     public func useOwnerTurnBudget(budget: CjguiOwnerTurnBudget): Unit {
         cancelPreparedCandidate("owner_budget_changed")
-        ownerTurnBudget = Some(budget)
-        ownerTurnBudgetExplicit = true
+        ownerTurns.attachExplicit(budget)
     }
 
     func attachedOwnerTurnBudget(): ?CjguiOwnerTurnBudget { return ownerTurnBudget }
-    func hasExplicitOwnerTurnBudget(): Bool { return ownerTurnBudgetExplicit }
+    func hasExplicitOwnerTurnBudget(): Bool { return ownerTurns.hasExplicitBudget }
 
     // Ordinary hosts share one stable budget object. Explicit attachments
     // remain caller-owned; adopting a different shared default cancels only
     // that obsolete preparation, through the established change seam.
     func installDefaultOwnerTurnBudget(budget: CjguiOwnerTurnBudget): Unit {
-        if (ownerTurnBudgetExplicit) { return }
+        if (ownerTurns.hasExplicitBudget) { return }
         if (let Some(previous) <- ownerTurnBudget) {
             if (refEq(previous,budget)) { return }
             cancelPreparedCandidate("owner_budget_changed")
         }
-        ownerTurnBudget = Some(budget)
+        ownerTurns.adoptDefault(budget)
     }
 
     // Attached consumers finish one shared wait only after all sibling hosts
@@ -260,23 +241,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return requestedMs
     }
 
-    private func ownerBudgetAdmits(reserveUs: Int64, phase: String): Bool {
-        if (let Some(budget) <- ownerTurnBudget) {
-            let admitted = if (phase == "refresh" || phase == "layout_advance" || phase == "layout_finish" ||
-                phase == "prepared_advance" || phase == "prepared_submit") {
-                budget.admitsRefresh(sessionToken, reserveUs)
-            } else { budget.admits(reserveUs) }
-            if (!admitted) {
-                budget.needsReadyContinuation()
-                recordPreparationCorrelation("budget:${phase}:${reserveUs}",
-                    "turn=${ownerTraceTurnIdentity()} phase=budget_yield reserve_us=${reserveUs} " +
-                        "budget_us=${budget.remainingMicroseconds()} original_phase=${phase}")
-                this.traceOwnerPhase("budget_defer_${phase}", this.ownerPhaseStarted())
-                return false
-            }
-        }
-        return true
-    }
     /// 换绑/销毁代次：native 在组合开始时快照声明里的这个值，旧队列事件带着它回来。
     /// 窗口拒绝代次不符的事件（具名，不落回 owner dispatcher），即使 node/resource
     /// 原地复用也一样。
@@ -331,7 +295,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // The initial scene may fail before a progress snapshot exists. Keep the
     // first rejecting stage through teardown; a later destroy status must not
     // replace the cause that made start() return false.
-    private var startupPhase: String
+    private mut prop startupPhase: String {
+        get() { return startup.phase }
+        set(value) { startup.recordPhase(value) }
+    }
     private prop windowSessionIdentity: String { get() { return nativeLifetime.windowIdentity } }
     /// 最近一次因手写非法效果被拒的声明路径；与 lastNativeFailure 的具名 reason
     /// 一起构成完整的拒绝证据。空串 = 无。
@@ -646,7 +613,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.lastSettlementFault = ""
         this.deferredEventWork = false
         this.lastReportedSceneRejection = ""
-        this.startupPhase = "none"
         this.lastRefusedEffectPathValue = ""
         this.displayEffects.reset()
         testCloseReason = ""
@@ -668,6 +634,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             textBinding, refreshState, projectedFocus, viewState, animationDriver, interactionPaint, scrollState)
         this.detachedSourceReading = CjguiWindowDetachedSourceReading(nativeLifetime, scenes, textBinding,
             layerFocus, selectionCompletionPublication, textSelectionTransfer)
+        this.ownerTurns = CjguiWindowOwnerTurns(nativeLifetime, layoutSliceTrace, layoutPreparation,
+            candidateBasis, preparationCorrelation)
+        this.projectionDeclaration = CjguiWindowProjectionDeclaration(controller, startup, ownerTurns,
+            selectionPaintState, diagnostics, passMetrics, identityRegistry)
     }
 
     /// A1：启动受理与 Ready 结果分别可观察。首帧 PENDING 不是失败：
@@ -1079,7 +1049,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// only the controller's declared UI revision and native viewport until a
     /// real change, resize, or explicit request requires one full projection.
     public func refreshIfNeeded(): Bool {
-        let phaseStarted = this.ownerPhaseStarted()
+        let phaseStarted = ownerTurns.ownerPhaseStarted()
         try {
         if (!isWindowOpen) {
             this.traceProjectionGate("closed")
@@ -1166,7 +1136,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // Only actual retained work competes for preparation admission. Quiet
         // siblings must reach their unchanged check without queuing each other.
         if ((layoutPreparation.staticLayout().isSome() || preparation.nativeCandidate().isSome()) &&
-            !this.ownerBudgetAdmits(if (layoutPreparation.staticLayout().isSome()) { 5000 } else { 2000 }, "refresh")) {
+            !ownerTurns.ownerBudgetAdmits(if (layoutPreparation.staticLayout().isSome()) { 5000 } else { 2000 }, "refresh")) {
             // A retained native preparation advances in bounded 2ms steps, so
             // it must not be held behind a whole-refresh reserve that a shared
             // turn can no longer satisfy after sibling event drain.
@@ -1218,7 +1188,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     // Resume the retained scene transfer at its cursor. The
                     // native generation, command menu and run declarations
                     // were installed on the first turn and must not be rebuilt.
-                    if (!this.ownerBudgetAdmits(14000, "scene_batch_submit")) {
+                    if (!ownerTurns.ownerBudgetAdmits(14000, "scene_batch_submit")) {
                         budget.needsReadyContinuation()
                         recordCandidateLifecycle("retain", "scene_batch_submit_allowance")
                         return false
@@ -1239,7 +1209,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 // preparation until this SAME owner allowance admits its tail.
                 // No idle or retry is inserted; hasPreparedWork keeps the host
                 // demand active and input is drained against the accepted scene.
-                if (!this.ownerBudgetAdmits(14000, "prepared_submit")) {
+                if (!ownerTurns.ownerBudgetAdmits(14000, "prepared_submit")) {
                     budget.needsReadyContinuation()
                     recordCandidateLifecycle("retain", "ready_submit_allowance")
                     return false
@@ -1265,7 +1235,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         // The scalar invalidation facts above prove that a new projection is
         // needed. Admission still precedes all candidate/staging mutations.
-        if (!this.ownerBudgetAdmits(12000, "refresh")) {
+        if (!ownerTurns.ownerBudgetAdmits(12000, "refresh")) {
             this.traceProjectionGate("budget"); return false
         }
         projectionRevisions.recordAttempt(declaredVersion, viewport)
@@ -1275,7 +1245,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.traceProjectionGate(if (synced) { "sync_accepted" } else { "sync_pending_or_refused" })
         return synced
         } finally {
-            this.traceOwnerPhase("refresh", phaseStarted)
+            ownerTurns.traceOwnerPhase("refresh", phaseStarted)
         }
     }
 
@@ -1951,13 +1921,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // then publish once. Rebuilding after each event used to invalidate
         // later accepted keystrokes from that same displayed scene.
         drainingInputEvents = true
-        let drainStarted = this.ownerPhaseStarted()
+        let drainStarted = ownerTurns.ownerPhaseStarted()
         try {
         while (drainBudget.consumeOne()) {
             // Leave the next event in the native FIFO when the outer owner
             // allowance is nearly spent. Accepted callbacks finish atomically;
             // a fast producer cannot reopen a budget or discard an input.
-            if (!this.ownerBudgetAdmits(4000, "input_event")) { break }
+            if (!ownerTurns.ownerBudgetAdmits(4000, "input_event")) { break }
             // A route may have accepted its owner edit but failed native ACK
             // earlier in this same drain. Retry the held claim before asking
             // native for another event, which would replace its pump sideband.
@@ -1966,7 +1936,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 break
             }
             if (!this.retryHeldCaretOwnerReceipt()) { break }
-            let pollStarted = this.ownerPhaseStarted()
+            let pollStarted = ownerTurns.ownerPhaseStarted()
             let nativeEvent = internalRendererPumpEvent(sessionToken, waitMs, budget: ownerTurnBudget,
                 inputLinkTrace: inputLinkTrace.isEnabled())
             if (focusScrollTrace.isFocusScrollEnabled()) {
@@ -1991,7 +1961,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             cjguiOwnerTraceBoundary(sessionToken, 0u64, 305u32, nativeEvent.eventKind, 0u32,
                 nativeEvent.inputSequence, UInt64.Max)
-            this.traceOwnerPhase("pump_native_poll", pollStarted)
+            ownerTurns.traceOwnerPhase("pump_native_poll", pollStarted)
             cjguiOwnerTraceBoundary(sessionToken, 0u64, 306u32, nativeEvent.eventKind, 0u32,
                 nativeEvent.inputSequence, UInt64.Max)
             if ((nativeEvent.eventKind == 27u32 || (nativeEvent.eventKind >= 45u32 && nativeEvent.eventKind <= 47u32)) &&
@@ -2958,7 +2928,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         } finally {
             drainingInputEvents = false
-            this.traceOwnerPhase("pump_fifo_drain", drainStarted)
+            ownerTurns.traceOwnerPhase("pump_fifo_drain", drainStarted)
         }
         // The native focus/activation pair is emitted adjacently for one
         // pointer-down. An unmatched suppression expires with this FIFO turn.
@@ -3046,11 +3016,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // The FIFO is drained for this turn. Only now is it safe to roll a
         // refused range edit's proxy back: every queued delta has been judged
         // against the accepted value, and no later event is pending.
-        let recoveryStarted = this.ownerPhaseStarted()
+        let recoveryStarted = ownerTurns.ownerPhaseStarted()
         cjguiOwnerTraceBoundary(sessionToken, 0u64, 309u32, 0u32, 0u32, 0u64, UInt64.Max)
         recoverRefusedRangeTextProxy()
         cjguiOwnerTraceBoundary(sessionToken, 0u64, 310u32, 0u32, 0u32, 0u64, UInt64.Max)
-        this.traceOwnerPhase("pump_refused_proxy_recovery", recoveryStarted)
+        ownerTurns.traceOwnerPhase("pump_refused_proxy_recovery", recoveryStarted)
         if (deferredSafeClose && isWindowOpen) {
             if (let Some(previous) <- deferredSafeCloseDecision) {
                 if (previous != applicationExitDecisionVersion()) {
@@ -3534,34 +3504,22 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return Some(MonoTime.now())
     }
 
-    private func ownerPhaseStarted(): UInt64 {
-        return unsafe { cjgui_internal_renderer_owner_trace_ns() }
-    }
 
-    private func ownerTraceTurnIdentity(): UInt64 {
-        if (let Some(budget) <- ownerTurnBudget) {
-            if (budget.isActive()) { return UInt64(budget.turnIdentity()) }
-        }
-        return cjguiOrdinaryOwnerCostObservation.identity()
-    }
 
     /// Diagnostic hooks used by the product's opt-in owner trace. Native
     /// session tokens stay owned by this window.
     public func beginOwnerTraceTurn(turn: Int64): UInt64 {
-        cjguiOwnerTraceBoundary(sessionToken, UInt64(turn), 144u32, 1u32, 0u32, 0u64, UInt64.Max)
-        return cjguiOwnerTraceRecord(1u32, sessionToken, UInt64(turn), 0u64, 0u64,
-            UInt64.Max, 0u32, 0u64)
+        return ownerTurns.beginOwnerTraceTurn(turn)
     }
 
     public func endOwnerTraceTurn(turn: Int64, span: UInt64): Unit {
-        let _ = cjguiOwnerTraceRecord(2u32, sessionToken, UInt64(turn), 0u64, 0u64,
-            UInt64.Max, 0u32, span)
+        return ownerTurns.endOwnerTraceTurn(turn, span)
     }
 
     /// Experimental diagnostic boundary. Fixed native storage only; this
     /// does not change the budget or ask for a managed thread identity.
     public func recordOwnerTraceBoundary(turn: Int64, phase: UInt32): Unit {
-        cjguiOwnerTraceBoundary(sessionToken, UInt64(turn), phase, 0u32, 0u32, 0u64, UInt64.Max)
+        return ownerTurns.recordOwnerTraceBoundary(turn, phase)
     }
 
     public func exportOwnerTrace(): Unit {
@@ -3572,56 +3530,24 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Reuses the native FIFO's identity; empty means unknown. This key is not
     /// selection authority and must not be retained as an input capability.
     public func consumedPointerTraceIdentity(expectedEventKind: Int64): String {
-        let fifo = internalRendererConsumedPointerFifo(sessionToken)
-        if (fifo.generation == 0u64 || fifo.binding == 0u64 || fifo.first == 0u64 ||
-            fifo.last < fifo.first || Int64(fifo.phase) != expectedEventKind) { return "" }
-        return "${sessionToken}:${fifo.generation}:${fifo.binding}:${fifo.first}:${fifo.last}"
+        return ownerTurns.consumedPointerTraceIdentity(expectedEventKind)
     }
 
     public func recordOwnerTraceLegacyPhase(phase: UInt32, startedNs: UInt64): Unit {
-        cjguiOwnerTraceLegacySpan(sessionToken, ownerTraceTurnIdentity(), 0u64, UInt64.Max,
-            phase, startedNs)
+        return ownerTurns.recordOwnerTraceLegacyPhase(phase, startedNs)
     }
 
     public func beginOwnerTracePhase(phase: UInt32, request!: UInt64 = 0u64): UInt64 {
-        if (phase == 63u32) { layoutSliceTrace.beginSampling() }
-        return cjguiOwnerTraceRecord(3u32, sessionToken, ownerTraceTurnIdentity(), request,
-            0u64, UInt64.Max, phase, 0u64)
+        return ownerTurns.beginOwnerTracePhase(phase, request: request)
     }
 
     public func endOwnerTracePhase(phase: UInt32, span: UInt64, request!: UInt64 = 0u64): Unit {
-        if (phase == 63u32) { this.endLayoutSliceObservation() }
-        let _ = cjguiOwnerTraceRecord(4u32, sessionToken, ownerTraceTurnIdentity(), request,
-            0u64, UInt64.Max, phase, span)
+        return ownerTurns.endOwnerTracePhase(phase, span, request: request)
     }
 
-    @When[os == "macOS"]
-    private func endLayoutSliceObservation(): Unit {
-        let sample = match (layoutSliceTrace.sampleEnd()) {
-            case Some(value) => value
-            case None => return
-        }
-        let request = if (let Some(candidate) <- layoutPreparation.staticLayout()) { candidate.attemptId } else { 0u64 }
-        let index = layoutSliceTrace.nextRecordIndex()
-        layoutSliceTrace.finishRow("session=${sessionToken} turn=${ownerTraceTurnIdentity()} " +
-            "request=${request} index=${index} " + layoutSliceTrace.timingDetails(sample) +
-            " prepared=${layoutPreparation.staticLayout().isSome()} movement_idle=${candidateBasis.staticLayoutMovementIdle()}")
-    }
-    @When[os != "macOS"]
-    private func endLayoutSliceObservation(): Unit {}
 
     // Nested intervals are intentionally retained; consumers take interval
     // unions rather than adding a refresh to its contained native work.
-    private func traceOwnerPhase(name: String, started: UInt64): Unit {
-        if (started == 0u64) { return }
-        let phase = if (name == "pump_native_poll") { 9u32 }
-            else if (name == "pump_fifo_drain") { 9u32 }
-            else if (name == "sync_projection") { 4u32 }
-            else if (name == "refresh") { 19u32 }
-            else if (name == "pump_refused_proxy_recovery") { 317u32 }
-            else { 0u32 }
-        cjguiOwnerTraceLegacySpan(sessionToken, ownerTraceTurnIdentity(), 0u64, 0u64, phase, started)
-    }
 
     private func diagnosticElapsedNanoseconds(started: ?MonoTime): Int64 {
         if (let Some(begin) <- started) {
@@ -3634,13 +3560,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Captures the session totals at the start of one refresh attempt so its
     /// own cost can be attributed at the accept/reject terminal.
     private func recordDiagnosticEnableTrace(): Unit {
-        diagnostics.recordEnableTrace(sessionToken, ownerTraceTurnIdentity())
+        diagnostics.recordEnableTrace(sessionToken, ownerTurns.ownerTraceTurnIdentity())
     }
 
     private func beginWorkloadAttempt(): Unit {
         // Close an observed wait before starting another attempt.
         if (diagnostics.attemptActive()) { finalizeWorkloadAttempt("cancelled") }
-        diagnostics.beginWorkloadAttempt(sessionToken, isWindowOpen, { => ownerTraceTurnIdentity() },
+        diagnostics.beginWorkloadAttempt(sessionToken, isWindowOpen, { => ownerTurns.ownerTraceTurnIdentity() },
             { => recordDiagnosticEnableTrace() }, { phase => beginOwnerTracePhase(phase) },
             { phase, span => endOwnerTracePhase(phase, span) })
     }
@@ -3650,7 +3576,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func finalizeWorkloadAttempt(result: String, acceptedScene!: Int64 = -1,
         acceptedFrame!: Int64 = -1): Unit {
         diagnostics.finalizeWorkloadAttempt(sessionToken, result, acceptedScene, acceptedFrame,
-            { => CjguiWindowDiagnosticCostFacts(ownerTraceTurnIdentity(), scenes.input.version,
+            { => CjguiWindowDiagnosticCostFacts(ownerTurns.ownerTraceTurnIdentity(), scenes.input.version,
                 passMetrics.lastNativeMeasurementCalls(), passMetrics.lastLayoutReuseHits(),
                 passMetrics.lastLayoutReuseReplayedNodes()) },
             { phase => beginOwnerTracePhase(phase) }, { phase, span => endOwnerTracePhase(phase, span) })
@@ -4803,19 +4729,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // request or window-generation identity. Unknown stays Max.
         let nativeMeasurementCalls = passMetrics.lastNativeMeasurementCalls()
         let nativeMeasurementMs = passMetrics.lastNativeMeasurementMs()
-        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTraceTurnIdentity(), 0u64,
+        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), 0u64,
             0u64, UInt64.Max, 69u32, if (nativeMeasurementCalls >= 0) {
                 UInt64(nativeMeasurementCalls)
             } else { UInt64.Max })
-        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTraceTurnIdentity(), 0u64,
+        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), 0u64,
             0u64, UInt64.Max, 70u32, if (nativeMeasurementMs >= 0) {
                 UInt64(nativeMeasurementMs)
             } else { UInt64.Max })
-        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTraceTurnIdentity(), 0u64,
+        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), 0u64,
             0u64, UInt64.Max, 91u32, UInt64(textMeasurer.measurementPassCacheHitCount()))
-        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTraceTurnIdentity(), 0u64,
+        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), 0u64,
             0u64, UInt64.Max, 92u32, UInt64(textMeasurer.measurementPassCacheEvictionCount()))
-        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTraceTurnIdentity(), 0u64,
+        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), 0u64,
             0u64, UInt64.Max, 93u32, UInt64(textMeasurer.measurementCacheEntryCount()))
         return layoutElapsed
     }
@@ -4862,7 +4788,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             { => candidateBasis.staticLayoutMovementIdle() }, { reason, node, depth, nodes, bytes =>
                 println(
                     "CJGUI_STATIC_LAYOUT_ADMISSION_REFUSED session=${sessionToken} " +
-                        "turn=${ownerTraceTurnIdentity()} scene=${scenes.input.version} reason=${reason} " +
+                        "turn=${ownerTurns.ownerTraceTurnIdentity()} scene=${scenes.input.version} reason=${reason} " +
                         "node=${node} depth=${depth} nodes=${nodes} bytes=${bytes} " +
                         "animation=${animationDriver.hasActive()} presentation=${animationDriver.hasPendingPresentation()} " +
                         "origin_rebases=${interactionPaint.rebaseCount()} activities=${hasActiveWindowActivities()} " +
@@ -4879,23 +4805,23 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         recordCandidateLifecycle("retain", "layout_preparation")
         let budget = match (ownerTurnBudget) { case Some(value) => value; case None => return false }
         if (!candidate.claimTurn(budget, servicingSharedWaitTail)) { return false }
-        let trace = cjguiOwnerTraceRecord(3u32, sessionToken, ownerTraceTurnIdentity(), candidate.attemptId,
+        let trace = cjguiOwnerTraceRecord(3u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), candidate.attemptId,
             0u64, UInt64.Max, 94u32, 0u64)
         try {
             if (!candidate.advanceLayout(layoutPreparation, budget, textMeasurer, identityRegistry, viewState,
-                { => this.ownerBudgetAdmits(10000, "layout_advance") },
+                { => ownerTurns.ownerBudgetAdmits(10000, "layout_advance") },
                 { => (diagnosticTimerStart(), this.beginOwnerTracePhase(63u32)) },
                 { started, span => this.recordLayoutMeasurementSlice(started, span) },
                 { elapsed: Int64, attempt: UInt64, pins: UInt64, keyBytes: UInt64 =>
                     diagnostics.recordLayoutNanoseconds(elapsed)
-                    let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTraceTurnIdentity(), attempt,
+                    let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), attempt,
                         0u64, UInt64.Max, 95u32, pins)
-                    let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTraceTurnIdentity(), attempt,
+                    let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), attempt,
                         0u64, UInt64.Max, 96u32, keyBytes)
                 })) { return false }
             // Completed geometry is kept as Ready. A fresh full allowance is
             // still needed for command/paint/packet and semantic acceptance.
-            if (!ownerBudgetAdmits(10000, "layout_finish")) {
+            if (!ownerTurns.ownerBudgetAdmits(10000, "layout_finish")) {
                 budget.needsReadyContinuation()
                 return false
             }
@@ -4932,14 +4858,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             getStdOut().writeln("CJGUI_STATIC_LAYOUT_REFUSED stage=exception")
             return noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
         } finally {
-            let _ = cjguiOwnerTraceRecord(4u32, sessionToken, ownerTraceTurnIdentity(), candidate.attemptId,
+            let _ = cjguiOwnerTraceRecord(4u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), candidate.attemptId,
                 0u64, UInt64.Max, 94u32, trace)
         }
     }
 
     private func syncProjection(viewport: InternalRendererViewportResult, declaredVersion: Int64): Bool {
         if (activationPrefixPending()) { return false }
-        let phaseStarted = this.ownerPhaseStarted()
+        let phaseStarted = ownerTurns.ownerPhaseStarted()
         let projectionSpan = this.beginOwnerTracePhase(4u32)
         // A participant prepares only a Cangjie candidate. It is deliberately
         // opened before buildUi, then either promoted with the accepted native
@@ -4991,36 +4917,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 identityRegistry.rollbackCandidate()
                 return noteIdentityRefreshFailure(identityRegistry.lastIssue())
             }
-            let buildStarted = diagnosticTimerStart()
-            let buildSpan = this.beginOwnerTracePhase(60u32)
-            startupPhase = "controller_build"
-            let ownerRevisionBeforeBuild = currentBusinessOwnerRevision()
-            let selectionPaint = selectionPaintState.transferForCandidate()
-            let declaredRoot = controller.buildUi()
-            let candidateSelection: ?CjguiCandidateSelectionDeclaration =
-                if (let Some(provider) <- (controller as CjguiComposableUiCandidateSelectionProvider)) {
-                    Some(CjguiCandidateSelectionDeclaration(provider.candidateSelectionProjection()))
-                } else { None }
-            this.endOwnerTracePhase(60u32, buildSpan)
-            let buildTimingSpan = this.beginOwnerTracePhase(86u32)
-            let buildElapsed = diagnosticElapsedNanoseconds(buildStarted)
-            diagnostics.recordBuildNanoseconds(buildElapsed)
-            passMetrics.recordBuildPass(if (buildElapsed >= 0) { buildElapsed / 1000000 } else { -1 })
-            this.endOwnerTracePhase(86u32, buildTimingSpan)
-            // 手写非法效果：与生成侧一致，在接受 scene 前拒绝整个候选（具名
-            // reason + 声明路径），而不是静默丢弃效果后接受一个被改写的样式。
-            let effectSpan = this.beginOwnerTracePhase(87u32)
-            let effectRejection = candidateEffectRejection(declaredRoot)
-            this.endOwnerTracePhase(87u32, effectSpan)
+            let (ownerRevisionBeforeBuild, selectionPaint, declaredRoot, candidateSelection, effectRejection) =
+                projectionDeclaration.build()
             if (let Some(rejection) <- effectRejection) {
                 return noteEffectCandidateFailure(rejection, participant)
             }
-            let identityResolutionStarted = diagnosticTimerStart()
-            let identitySpan = this.beginOwnerTracePhase(61u32)
-            startupPhase = "identity_resolve"
-            let identityIssue = identityRegistry.resolveCandidate(declaredRoot)
-            this.endOwnerTracePhase(61u32, identitySpan)
-            diagnostics.recordIdentityResolutionNanoseconds(diagnosticElapsedNanoseconds(identityResolutionStarted))
+            let identityIssue = projectionDeclaration.resolve(declaredRoot)
             if (identityIssue.size > 0) {
                 if (let Some(value) <- participant) {
                     value.rollbackSceneRefresh(identityIssue)
@@ -5186,7 +5088,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         } finally {
             interactionPaint.closeRebaseCandidate()
             this.endOwnerTracePhase(4u32, projectionSpan)
-            this.traceOwnerPhase("sync_projection", phaseStarted)
+            ownerTurns.traceOwnerPhase("sync_projection", phaseStarted)
         }
     }
 
@@ -5571,7 +5473,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         identityRegistry.rollbackCandidate()
         finalizeWorkloadAttempt("cancelled")
         refreshState.retainFor("none")
-        this.traceOwnerPhase("prepare_cancel_${reason}", this.ownerPhaseStarted())
+        ownerTurns.traceOwnerPhase("prepare_cancel_${reason}", ownerTurns.ownerPhaseStarted())
     }
 
     // The packet has already left preparation.nativeCandidate() when native promotion
@@ -5588,8 +5490,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // A stale promotion is safe to retry only after native has actually
         // released the old private graph. Keep a failed cancellation visible
         // instead of overwriting its status with OK below.
-        recordPreparationCorrelation("submitted_cancel:${candidate.preparationId}",
-            "turn=${ownerTraceTurnIdentity()} phase=submitted_cancel reason=${reason} " +
+        ownerTurns.recordPreparationCorrelation("submitted_cancel:${candidate.preparationId}",
+            "turn=${ownerTurns.ownerTraceTurnIdentity()} phase=submitted_cancel reason=${reason} " +
                 "candidate=${candidate.preparationId} scene=${candidate.paintScene.version} status=${lastNativeStatus}")
         lastNativeStatus = CJGUI_INTERNAL_RENDERER_OK
         if (candidate.packet.ownedProtocolUsed || candidate.packet.nativeBegun) { cancelNativePreparation(candidate) }
@@ -5614,7 +5516,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         lastNativeFailure = "none"
         refreshState.recordReason("none")
         refreshState.retain()
-        this.traceOwnerPhase("prepare_cancel_${reason}", this.ownerPhaseStarted())
+        ownerTurns.traceOwnerPhase("prepare_cancel_${reason}", ownerTurns.ownerPhaseStarted())
         return false
     }
 
@@ -5687,7 +5589,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 this.freezePreparedNode(candidate, index, hasOwnerRevision, resourceChanged)
             }, { => this.residentSourceForCandidate(candidate) },
             { selection => this.candidateCaretInstalledOrigin(candidate, selection) },
-            { usec, stage => this.ownerBudgetAdmits(usec, stage) },
+            { usec, stage => ownerTurns.ownerBudgetAdmits(usec, stage) },
             { stage, reason => this.recordCandidateLifecycle(stage, reason, failure: true) },
             { status => this.noteRefreshFailure(status) },
             { phase => this.beginOwnerTracePhase(phase, request: candidate.preparationId) },
@@ -6642,7 +6544,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// 重做等）把框架焦点移到按钮后，用它把 IME 焦点还给 caret 所在的文字节点
     /// ——走同一正式 focus 路径（安装代理文本与 responder），不是私自改状态。
     public func focusAcceptedNodeById(nodeId: Int64): Bool {
-        let phaseStarted = this.ownerPhaseStarted()
+        let phaseStarted = ownerTurns.ownerPhaseStarted()
         try {
         focusRequests.clearSemanticTarget()
         if (!isWindowOpen || nodeId < 0) {
@@ -6662,7 +6564,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         return focusProjectedNode(target.node.nodeId)
         } finally {
-            this.traceOwnerPhase("focus_accepted", phaseStarted)
+            ownerTurns.traceOwnerPhase("focus_accepted", phaseStarted)
         }
     }
 
@@ -7465,7 +7367,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let paintBeginNs = if (observePaintCost) {
             unsafe { cjgui_internal_renderer_owner_clock_ns() }
         } else { 0u64 }
-        let paintBeginThread = if (observePaintCost) { preparationCorrelationThread() } else { UInt64.Max }
+        let paintBeginThread = if (observePaintCost) { ownerTurns.preparationCorrelationThread() } else { UInt64.Max }
         let paintBeginCpu = if (observePaintCost) {
             unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
         } else { 0u64 }
@@ -7494,7 +7396,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         diagnostics.recordInteractionPaintComparisonNanoseconds(elapsedNanoseconds(comparisonStarted))
         if (observePaintCost) {
             let paintEndCpu = unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
-            let paintEndThread = preparationCorrelationThread()
+            let paintEndThread = ownerTurns.preparationCorrelationThread()
             // Enclose both CPU samples inside the wall-clock interval. A
             // CPU-bound resolve must not fail validity just because reading
             // the ending CPU clock occurred after the ending wall clock.
@@ -7503,7 +7405,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 paintBeginCpu > 0u64 && paintEndCpu >= paintBeginCpu && paintEndNs >= paintBeginNs &&
                 paintEndCpu - paintBeginCpu <= paintEndNs - paintBeginNs
             let cpu = if (cpuValid) { "${paintEndCpu - paintBeginCpu}" } else { "unknown" }
-            this.traceInputLink("interaction_cost", "turn=${ownerTraceTurnIdentity()} " +
+            this.traceInputLink("interaction_cost", "turn=${ownerTurns.ownerTraceTurnIdentity()} " +
                 "base_scene=${scenes.input.version} candidate_scene=${candidateVersion} " +
                 "declared_base=${projectionRevisions.acceptedUiVersion} request_current=${refreshState.epoch} " +
                 "begin_ns=${paintBeginNs} end_ns=${paintEndNs} tid=${paintEndThread} " +
@@ -7593,7 +7495,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let (drawableStatus, drawableReady) = interactionDrawableReadiness(candidateVersion)
         if (observePaintCost && inputLinkTrace.isActive()) {
             let readinessEndNs = unsafe { cjgui_internal_renderer_owner_clock_ns() }
-            this.traceInputLink("interaction_drawable", "turn=${ownerTraceTurnIdentity()} " +
+            this.traceInputLink("interaction_drawable", "turn=${ownerTurns.ownerTraceTurnIdentity()} " +
                 "base_scene=${scenes.input.version} candidate_scene=${candidateVersion} " +
                 "begin_ns=${readinessBeginNs} end_ns=${readinessEndNs} " +
                 "status=${drawableStatus} ready=${drawableReady}")
@@ -9938,14 +9840,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // setter validates the session before any mutation and cannot fail after
     // applying a nonzero accepted node. The semantic ticket remains unchanged.
     private func stageSelectionSurface(nodeId: Int64, resourceId: Int64, kind: Int64): Bool {
-        let phaseStarted = this.ownerPhaseStarted()
+        let phaseStarted = ownerTurns.ownerPhaseStarted()
         try {
         if (kind != CJGUI_COMPOSABLE_UI_TEXT ||
             (textBinding.presentation.nodeId == nodeId && textBinding.presentation.resourceId == resourceId)) { return true }
         return internalRendererSetComposableOwnedTextSession(sessionToken, UInt64(nodeId), resourceId,
             UInt32(kind), textBinding.nativeEpoch + 1u64, true) == CJGUI_INTERNAL_RENDERER_OK
         } finally {
-            this.traceOwnerPhase("selection_surface_stage", phaseStarted)
+            ownerTurns.traceOwnerPhase("selection_surface_stage", phaseStarted)
         }
     }
 
@@ -10629,8 +10531,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (preparationCorrelation.shouldArmSelection() && pointerInput.activeTextCapture().isSome() &&
             selected.anchorByte != selected.focusByte) {
             preparationCorrelation.armSelection(completed.transferId, completed.targetNodeId)
-            recordPreparationCorrelation("selection:${completed.transferId}",
-                "turn=${ownerTraceTurnIdentity()} phase=selection_installed transfer=${completed.transferId} " +
+            ownerTurns.recordPreparationCorrelation("selection:${completed.transferId}",
+                "turn=${ownerTurns.ownerTraceTurnIdentity()} phase=selection_installed transfer=${completed.transferId} " +
                     "owner_version=${selected.version} owner_revision=${selected.revision} " +
                     "source=${selected.anchorByte}:${selected.focusByte} target=${completed.targetNodeId} " +
                     "scene=${completed.targetSceneVersion} binding=${completed.targetBindingEpoch}")
@@ -10638,7 +10540,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!selectionCompletionPublication.confirmInstalledSource(completed, session,
             textBinding, scenes, scrollState, nativeOutcome)) { return None }
         if (getVariable("CJGUI_OWNER_RETURN_SOURCE_TRACE") == Some("1")) {
-            cjguiTraceSelectionOwnerReturn(this.ownerTraceTurnIdentity(), sessionToken, completed, selected)
+            cjguiTraceSelectionOwnerReturn(ownerTurns.ownerTraceTurnIdentity(), sessionToken, completed, selected)
         }
         cjguiTraceInstalledSelectionReceipt(completed, selected)
         selectionCompletionPublication.completeInstalledPointerDispatch(completed, context.pointerDispatch,
@@ -10766,7 +10668,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     public func pumpPendingSelectionRestore(): Unit {
         this.validateOwnerSelectionHandoff()
-        let phaseStarted = this.ownerPhaseStarted()
+        let phaseStarted = ownerTurns.ownerPhaseStarted()
         try {
         if (textSelectionTransfer.installInProgress() || this.closeStopsNewOwnerWork()) {
             this.traceSelectionRestoreGate("selection_commit_or_close"); return
@@ -10850,7 +10752,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (selectionRestore.advanceMapped(request, session, ownerSelection, installedSourceFacts(), ownerTurnBudget, caretInput,
             textSelectionTransfer, { => scenes.input.version }, { => textBinding.nativeEpoch },
             { => (lastNativeStatus, lastNativeFailure) }, { ticket => this.acceptedSelectionTicketMatches(ticket) },
-            { => this.ownerBudgetAdmits(8000, "selection_install") }, { => this.traceSelectionRestoreGate("selection_budget") },
+            { => ownerTurns.ownerBudgetAdmits(8000, "selection_install") }, { => this.traceSelectionRestoreGate("selection_budget") },
             { reason => this.traceSelectionRestoreWait(request.id, reason) }, { reason => this.finishSelectionRestore(request.id, reason) },
             { ticket, anchor, focus => pointerInput.withSelectionRestorePointer(request.pointerDispatch,
                 { => this.prepareSelectionTransferFromInstalledSource(ticket, anchor, focus) }) },
@@ -10880,7 +10782,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             return
         }
         // Deferral keeps the request, semantic ticket and attempts unchanged.
-        if (!this.ownerBudgetAdmits(8000, "selection_install")) { return }
+        if (!ownerTurns.ownerBudgetAdmits(8000, "selection_install")) { return }
         let (carriesInstalledSource, sourceInstall) = cjguiSelectionRestoreInstallDecision(request,
             internalRendererSourceRangeSupported(), textRangeEditDeltaDeliveryEnabled,
             textBinding.surface.nodeId, textBinding.surface.resourceId, ownerTurnBudget.isSome())
@@ -10910,10 +10812,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let install = { =>
             if (request.bindingEpoch != textBinding.nativeEpoch ||
                 !session.selectionTicketMatches(request.semantic)) { return false }
-            let installStarted = this.ownerPhaseStarted()
+            let installStarted = ownerTurns.ownerPhaseStarted()
             let result = cjguiSelectionRestoreNativeInstall(sessionToken, request, installScene, sourceInstall,
                 ownerTurnBudget, ordinaryPaintNative)
-            this.traceOwnerPhase("selection_native_install", installStarted)
+            ownerTurns.traceOwnerPhase("selection_native_install", installStarted)
             if (result[3]) {
                 if (let Some(budget) <- ownerTurnBudget) {
                     let _ = budget.retainPreparedOwner(sessionToken + 0x8000000000000000u64)
@@ -10952,7 +10854,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             textSelectionTransfer.endInstall()
             return
         }
-        let publishStarted = this.ownerPhaseStarted()
+        let publishStarted = ownerTurns.ownerPhaseStarted()
         if (sourceInstall) {
             this.recordProjectedFocus(node, rememberBookmark: false,
                 installedRange: Some((request.anchor16, request.focus16)))
@@ -10973,14 +10875,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         interactionVersion += 1
         this.invalidatePlainPositionBranch()
         request.publish()
-        this.traceOwnerPhase("selection_publish", publishStarted)
+        ownerTurns.traceOwnerPhase("selection_publish", publishStarted)
         textSelectionTransfer.endInstall()
         this.restageAcceptedPreviewSelectionDecoration()
         getStdOut().writeln("CJGUI_SEL_RESTORE_DONE id=${request.id} attempts=${selectionRestore.attemptCount()} sel=${result[1]}:${result[2]}")
         getStdOut().flush()
         this.finishSelectionRestore(request.id, "installed")
         } finally {
-            this.traceOwnerPhase("selection_restore", phaseStarted)
+            ownerTurns.traceOwnerPhase("selection_restore", phaseStarted)
         }
     }
 
@@ -11221,9 +11123,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         geometryContentVersion = declaredVersion
         geometryLayoutVersion = paintScene.version
         geometryTransformVersion = geometryTransformVersion + 1
-        var partStarted = this.ownerPhaseStarted()
+        var partStarted = ownerTurns.ownerPhaseStarted()
         reconcilePresentationTextSessionSurface()
-        this.traceOwnerPhase("accepted_text_surface", partStarted)
+        ownerTurns.traceOwnerPhase("accepted_text_surface", partStarted)
         let viewSpan = this.beginOwnerTracePhase(107u32)
         try {
         reconcileAnimationBindingsAfterAcceptedChange()

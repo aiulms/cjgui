@@ -214,6 +214,44 @@ class CjguiWindowKeyInput {
         return CjguiKeyPrefix(kind, resolved, resolvedNavigate, text, nodeId,
             Int64(event.selectionStart), Int64(event.selectionEnd))
     }
+
+    /// A tab title, bound divider or scrollbar can consume a navigation
+    /// key after the owned text path declines. Re-read native text at each
+    /// original read because an earlier focus callback can change it.
+    func dispatchUnclaimedNavigation(event: InternalRendererPumpResult, prefix: CjguiKeyPrefix,
+        inputFeedback: CjguiWindowInputFeedback, pointerInput: CjguiWindowPointerInput,
+        scrollState: CjguiWindowScrollState, controller: CjguiComposableUiController): (Bool, Bool) {
+        let node = prefix.resolved
+        let nodeId = prefix.nodeId
+        let text = prefix.text
+        let titleOwnsKeyboard = cjguiPumpKeyTabsTitleOwned(node, nodeId, text)
+        let titleStepApplied = titleOwnsKeyboard && inputFeedback.applyTabsTitleNavigation(node, text)
+        let splitKeyboardText = internalRendererFormEventText(nativeLifetime.sessionToken)
+        let splitOwnsKeyboard = node.nodeId == nodeId && inputFeedback.isSplitSizeNavigation(splitKeyboardText) &&
+            cjguiWindowSplitStateForDivider(node).isSome()
+        let splitStepApplied = splitOwnsKeyboard && inputFeedback.applySplitStateKeyboardStep(node, splitKeyboardText)
+        let scrollbarStep = cjguiPumpKeyScrollbarStep(pointerInput, scrollState, node, nodeId,
+            internalRendererFormEventText(nativeLifetime.sessionToken))
+        if (cjguiPumpKeyCaretIntentOwned(prefix.resolvedNavigate, nodeId, text)) {
+            // The product resolves this intent against its own SourceMap;
+            // the framework only reports which key was pressed.
+            let dispatch = controller.applyUiEvent(cjguiPumpKeyNavigationEvent(prefix.resolvedNavigate, text, event))
+            return (dispatch.didApply, dispatch.shouldClose)
+        } else if (titleOwnsKeyboard) {
+            return (titleStepApplied, false)
+        } else if (splitOwnsKeyboard) {
+            return (splitStepApplied, false)
+        } else if (scrollbarStep.owns) {
+            return (scrollbarStep.applied, false)
+        } else if (cjguiPumpKeyPresentationOwned(node, nodeId, nativeLifetime.sessionToken)) {
+            let dispatch = controller.applyUiEvent(cjguiPumpKeyNavigationEvent(node,
+                internalRendererFormEventText(nativeLifetime.sessionToken), event))
+            return (dispatch.didApply, dispatch.shouldClose)
+        } else {
+            let rejection = controller.rejectUiEvent(35, nodeId)
+            return (rejection.didApply, rejection.shouldClose)
+        }
+    }
 }
 
 /// The owner-resolved part of node routing. The two-stage boundary is required

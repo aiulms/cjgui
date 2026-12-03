@@ -2,6 +2,7 @@ package cjgui
 
 import std.collection.*
 import std.convert.*
+import std.env.*
 import std.math.*
 
 /// A slider with this pointer-control role leaves keyboard focus with the
@@ -347,7 +348,61 @@ class CjguiWindowDetachedSourceReading {
             readingStart: reading.slice.actualStart, readingBytes: content.size, detachedLease: reading.lease))
     }
 
-    func applyClickChoice(session: CjguiTextSession, version: Int64, sourceByte: Int64): Bool {
+    // The native hit was captured against the still-installed choice. Bind the
+    // absolute owner choice and its new proxy through the same terminal as a
+    // click on a detached reading pane, before admitting its following keys.
+    func applyInstalledSourceClick(node: CjguiComposableUiLayoutNode, start16: Int64, end16: Int64,
+        caretInput: CjguiWindowCaretInput, textOwnerOperations: CjguiWindowTextOwnerOperations): Bool {
+        if (!caretInput.isDispatching() || start16 != end16 || start16 < 0) { return false }
+        let input = match (caretInput.prefix()) { case Some(value) => value; case None => return false }
+        let before = match (caretInput.sourceTicket()) { case Some(value) => value; case None => return false }
+        let session = match (textBinding.session) { case Some(value) => value; case None => return false }
+        let old = match (this.installedCompletion()) { case Some(value) => value; case None => return false }
+        let mirror = session.mirrorSnapshot()
+        if (old.targetNodeId != node.nodeId || old.targetResourceId != node.resourceId ||
+            old.targetNodeKind != node.nodeKind || node.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT ||
+            old.targetBindingEpoch != textBinding.nativeEpoch || old.targetBody != node.value ||
+            mirror.text != node.value || !mirror.prepared || mirror.contentVersion != mirror.sourceVersion ||
+            !session.selectionTicketMatches(before) || cjguiUtf16OffsetToUtf8(mirror.text, start16).isNone()) { return false }
+        let applied = textOwnerOperations.performSourceSelectionMove({ =>
+            session.setSelection16(start16, end16)
+            return true
+        }, clickSequence: input.sequence)
+        if (getVariable("CJGUI_SOURCE_VIEWPORT_TRACE").isSome()) {
+            println("CJGUI_SOURCE_MIRROR_CLICK sequence=${input.sequence} utf16=${start16} applied=${applied}")
+        }
+        return applied
+    }
+
+    func applyDetachedSourceClick(intent: String,
+        caretInput: CjguiWindowCaretInput, textOwnerOperations: CjguiWindowTextOwnerOperations): Bool {
+        let reading = match (this.current()) { case Some(value) => value; case None => return false }
+        let fields = intent.split(":")
+        if (fields.size != 3 || UInt64.tryParse(fields[1]) != Some(reading.lease) ||
+            reading.binding != textBinding.nativeEpoch || lifetime.liveWindowIdentity() != Some(reading.window) ||
+            !caretInput.isDispatching() || caretInput.prefix().isNone() || caretInput.sourceTicket().isNone()) { return false }
+        let utf16 = match (Int64.tryParse(fields[2])) { case Some(value) => value; case None => return false }
+        let local = match (cjguiUtf16OffsetToUtf8(reading.slice.content, utf16)) {
+            case Some(value) => value; case None => return false
+        }
+        let sourceByte = reading.slice.actualStart + local
+        let session = textBinding.session.getOrThrow()
+        let selection = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return false }
+        let before = caretInput.sourceTicket().getOrThrow()
+        let installation = this.installedCompletion()
+        if (!cjguiSameSourceChoice(reading.selection, selection) || !session.selectionTicketMatches(before) ||
+            installation.isNone() || installation.getOrThrow().transferId != reading.transfer) { return false }
+        let applied = textOwnerOperations.performSourceSelectionMove({ =>
+            this.applyClickChoice(session, selection.version, sourceByte)
+        }, clickSequence: caretInput.prefix().getOrThrow().sequence)
+        if (!applied) { this.clear() }
+        if (getVariable("CJGUI_SOURCE_VIEWPORT_TRACE").isSome()) {
+            println("CJGUI_DETACHED_SOURCE_CLICK byte=${sourceByte} lease=${reading.lease} applied=${applied}")
+        }
+        return applied
+    }
+
+    private func applyClickChoice(session: CjguiTextSession, version: Int64, sourceByte: Int64): Bool {
         let _ = session.revealByte(sourceByte)
         if (session.prepareSourceRange(version, sourceByte, sourceByte).isNone()) { return false }
         let mirror = session.mirrorSnapshot()
@@ -470,7 +525,7 @@ class CjguiWindowDetachedSourceReading {
         return None
     }
 
-    func matchesPresentationViewport(viewport: CjguiOwnedMultilineSourceViewport,
+    private func matchesPresentationViewport(viewport: CjguiOwnedMultilineSourceViewport,
         slice: CjguiRangeTextSlice, sourceByte: Int64): Bool {
         return !(viewport.sceneVersion != scenes.input.version || viewport.bindingEpoch != textBinding.nativeEpoch ||
             lifetime.liveWindowIdentity() != Some(viewport.windowIdentity) ||
@@ -481,7 +536,10 @@ class CjguiWindowDetachedSourceReading {
     }
 
     func presentDetachedSourceViewport(viewport: CjguiOwnedMultilineSourceViewport,
-        slice: CjguiRangeTextSlice, sourceByte: Int64): ?CjguiOwnedMultilineSourceViewport {
+        slice: CjguiRangeTextSlice, sourceByte: Int64,
+        textOwnerOperations: CjguiWindowTextOwnerOperations): ?CjguiOwnedMultilineSourceViewport {
+        if (!this.matchesPresentationViewport(viewport, slice, sourceByte) ||
+            textOwnerOperations.selectionInstallationPending()) { return None }
         let session = match (textBinding.session) { case Some(value) => value; case None => return None }
         let installed = match (this.installedCompletion()) {
             case Some(value) => value; case None => return None

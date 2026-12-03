@@ -9,6 +9,13 @@ private class InputEventRoutingController <: CjguiComposableUiController {
     var lastKind: Int64 = -1
     var lastStart: Int64 = -1
     var lastEnd: Int64 = -1
+    var navigationShouldClose = false
+    var rejected = 0
+    var rejectedKind: Int64 = -1
+    var rejectedNode: Int64 = -1
+    var lastNode: Int64 = -1
+    var lastInputSequence: UInt64 = 0u64
+    var lastText: String = ""
 
     public func uiSceneVersion(): Int64 { return 1 }
     public func buildUi(): CjguiComposableUiNode {
@@ -19,9 +26,15 @@ private class InputEventRoutingController <: CjguiComposableUiController {
         lastKind = event.eventKind
         lastStart = event.selectionStart
         lastEnd = event.selectionEnd
-        return CjguiComposableUiDispatchResult(true)
+        lastNode = event.node.nodeId
+        lastInputSequence = event.inputSequence
+        lastText = event.text
+        return CjguiComposableUiDispatchResult(true, shouldClose: event.eventKind == 35 && navigationShouldClose)
     }
     public func rejectUiEvent(eventKind: Int64, nodeId: Int64): CjguiComposableUiDispatchResult {
+        rejected += 1
+        rejectedKind = eventKind
+        rejectedNode = nodeId
         return CjguiComposableUiDispatchResult(false)
     }
     public func requestWindowClose(): CjguiComposableUiDispatchResult {
@@ -189,4 +202,34 @@ func acceptedInteractionRetainsNewDemandButRetiresTheEpochItsReceiptConsumedWith
     @Assert(window.testSelectionRefreshIdentity()[0], 3)
     @Assert(window.testSelectionRefreshIdentity()[3], 1)
     @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}
+
+@Test
+func unclaimedKeyRouteDeliversProductCaretAndRejectedKeysWithoutWindow(): Unit {
+    let controller = InputEventRoutingController()
+    let host = CjguiComposableUiWindow(controller)
+    let bounds = CjguiComposableUiRect(0, 0, 180, 28)
+    let text = cjguiComposableText(9921, "routing-presentation", "hello",
+        CjguiComposableUiStyle(fixedWidth: 180, fixedHeight: 28, pointerInteractive: true), resourceId: 9922)
+    let node = CjguiComposableUiLayoutNode(text, bounds, bounds)
+    let event = routingEvent(35u32, node, 17u64)
+    controller.navigationShouldClose = true
+    let applied = host.testRouteUnclaimedKeyWithoutWindow(routingScene(node), event, "left")
+    @Assert(applied[0], true)
+    @Assert(applied[1], true)
+    @Assert(controller.applied, 1)
+    @Assert(controller.rejected, 0)
+    @Assert(controller.lastKind, 35)
+    @Assert(controller.lastNode, node.nodeId)
+    @Assert(controller.lastInputSequence, event.inputSequence)
+    @Assert(controller.lastText, "left")
+
+    let rejected = host.testRouteUnclaimedKeyWithoutWindow(routingScene(node), event, "unrecognized")
+    @Assert(rejected[0], false)
+    @Assert(rejected[1], false)
+    @Assert(controller.applied, 1)
+    @Assert(controller.rejected, 1)
+    @Assert(controller.rejectedKind, 35)
+    @Assert(controller.rejectedNode, node.nodeId)
+    @Assert(host.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
 }

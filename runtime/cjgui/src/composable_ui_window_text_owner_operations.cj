@@ -26,6 +26,59 @@ class CjguiWindowTextOwnerOperations {
         this.initialTextFocus = initialTextFocus
     }
 
+    func selectionInstallationPending(): Bool {
+        return ownerHandoff.installationPending(initialTextFocus)
+    }
+
+    func preparePlainCaretMutation(nativeOutcome: CjguiWindowNativeOutcome): Bool {
+        let before = textBinding.session.getOrThrow().sourceSelectionSnapshot()
+        if (before.isNone() ||
+            !ownerHandoff.begin(before.getOrThrow(), 0u64, caretInput.prefix().getOrThrow().sequence,
+                CjguiOwnerHandoffPurpose.BodyMutation)) {
+            nativeOutcome.recordFailure("caret_mutation_actual_A_unavailable_before_write")
+            let _ = caretInput.finish(3u32, ownerHandoff)
+            return false
+        }
+        // Keep the physical selector's actual A on its original native prefix.
+        caretInput.associateHandoff(ownerHandoff.current().getOrThrow().identity)
+        return true
+    }
+
+    func applyPlainKeyIntent(session: CjguiTextSession, plain: CjguiTextPlainIntent, titleKeyboardText: String,
+        textSessionCounters: CjguiWindowTextSessionCounters, composition: CjguiWindowComposition,
+        focusPublication: CjguiWindowFocusPublication): (CjguiPlainIntentOutcome, Bool) {
+        let plainBinding = textBinding.nativeEpoch
+        let plainSelectionBefore = session.freezeSelectionTicket()
+        let plainSourceBefore = session.sourceSelectionSnapshot()
+        let outcome = session.handlePlainIntent(plain)
+        let plainSelectionChanged = outcome.handled && !outcome.wroteOwner &&
+            cjguiPlainSelectionChangedInBinding(session, plainBinding, plainSelectionBefore, plainSourceBefore,
+                textBinding.nativeEpoch, textBinding.surface.nodeId)
+        // 票据先于 owner/恢复副作用计数；三类结果随后各记一次。
+        textSessionCounters.recordDecisionTicket()
+        if (outcome.wroteOwner) {
+            // The old native proxy is retired through the same bounded
+            // restore slot whether or not a caret prefix is installed.
+            if (!caretInput.prefix().isSome() || caretInput.recordAppliedEdit(ownerHandoff, candidateObserver, textSessionCounters)) {
+                let _ = selectionRestoration.enqueueOwned(false)
+            } else {
+                let _ = caretInput.finish(3u32, ownerHandoff)
+            }
+            textSessionCounters.noteAcceptedOutcome()
+        } else if (outcome.handled) {
+            textSessionCounters.noteZeroWriteOutcome()
+        } else {
+            textSessionCounters.noteRefusedOutcome()
+        }
+        composition.noteReason("plain_intent")
+        cjguiPumpKeyTracePlainIntent(titleKeyboardText, outcome)
+        if (outcome.handled && !outcome.wroteOwner) {
+            // Push the accepted choice to the native proxy, then coalesce its projection.
+            selectionRestoration.pushOwnedPlainSelectionToProxy(session, focusPublication, projectionRefresh)
+        }
+        return (outcome, plainSelectionChanged)
+    }
+
     func performSourceSelectionMove(change: () -> Bool, clickSequence!: UInt64 = 0u64): Bool {
         if (!internalRendererOwnerHandoffSupported() || !nativeLifetime.isOpen ||
             textBinding.session.isNone() || nativeLifetime.closeStopsNewOwnerWork() ||

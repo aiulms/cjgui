@@ -2,17 +2,9 @@ package cjgui
 
 import std.env.*
 
-/// NAVIGATE (native `eventKind == 35`) key routing for the composable window
-/// pump, split out of `CjguiComposableUiWindow.pumpWithRefreshPolicy`.
-///
-/// Native recognizes only a navigation gesture and its target; Cangjie resolves
-/// the current stable-key range, classifies the key against the facts the window
-/// already accepted, and hands the decision back. The window stays the single
-/// writer of every private fact it declares: its source-click, owner-handoff,
-/// caret-receipt, plain-selection, tab-title and split-step entries are still
-/// called by the host at their original point in the sequence. Every declaration
-/// here is package-private and no helper takes a function value, so this file
-/// allocates no closure.
+/// Accepted-layout targets, intent classification and event construction for
+/// native NAVIGATE (event kind 35). The key owner uses these operations when
+/// routing source clicks, owned navigation and presentation keys.
 
 /// Which non-ordinary text route a NAVIGATE payload names before any editor
 /// session runs. `Plain` keeps the ordinary key path, including the owned-text

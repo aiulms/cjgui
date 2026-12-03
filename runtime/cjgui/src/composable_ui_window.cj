@@ -2,7 +2,6 @@ package cjgui
 
 import cjgui_shared_operation_core.*
 import std.collection.*
-import std.convert.*
 import std.env.*
 import std.overflow.*
 import std.sync.*
@@ -1685,15 +1684,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 let keyPrefix = keyInput.routePrefix(nativeEvent)
                 let nodeId = keyPrefix.nodeId
                 let resolved = keyPrefix.resolved
-                let resolvedNavigate = keyPrefix.resolvedNavigate
                 let titleKeyboardText = keyPrefix.text
                 match (keyPrefix.kind) {
                     case CjguiKeyPrefixKind.SourceMirrorClick =>
-                        let applied = resolved.nodeId == nodeId && this.applyInstalledSourceClick(resolved,
-                            keyPrefix.selectionStart, keyPrefix.selectionEnd)
+                        let applied = resolved.nodeId == nodeId && detachedSourceReading.applyInstalledSourceClick(resolved,
+                            keyPrefix.selectionStart, keyPrefix.selectionEnd, caretInput, textOwnerOperations)
                         return result(isWindowOpen, didApply || applied)
                     case CjguiKeyPrefixKind.SourceReadingClick =>
-                        let applied = resolved.nodeId == nodeId && this.applyDetachedSourceClick(titleKeyboardText)
+                        let applied = resolved.nodeId == nodeId && detachedSourceReading.applyDetachedSourceClick(titleKeyboardText,
+                            caretInput, textOwnerOperations)
                         return result(isWindowOpen, didApply || applied)
                     case CjguiKeyPrefixKind.SelectionInstallPending => continue
                     case CjguiKeyPrefixKind.ContinuePlainKey => ()
@@ -1735,49 +1734,16 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     }
                     if (caretInput.isDispatching() && caretInput.prefix().isSome() && (titleKeyboardText ==
                         "deleteBackward" || titleKeyboardText == "deleteForward")) {
-                        let before = textBinding.session.getOrThrow().sourceSelectionSnapshot()
-                        if (before.isNone() ||
-                            !this.beginOwnerSelectionHandoff(before.getOrThrow(), 0u64,
-                            caretInput.prefix().getOrThrow().sequence)) {
-                            lastNativeFailure = "caret_mutation_actual_A_unavailable_before_write"
-                            let _ = this.finishMacCaretInput(3u32)
+                        if (!textOwnerOperations.preparePlainCaretMutation(nativeOutcome)) {
                             requiresProjection = true
                             continue
                         }
-                        // The selector's original sequence stays on native's finite
-                        // prefix: keep its actual A before any session write.
-                        caretInput.associateHandoff(ownerHandoff.current().getOrThrow().identity)
                     }
                     if (sessionSurface && plainIntent.isSome()) {
-                        let plain = plainIntent.getOrThrow()
-                        let plainBinding = textBinding.nativeEpoch
-                        let plainSelectionBefore = session.freezeSelectionTicket()
-                        let plainSourceBefore = session.sourceSelectionSnapshot()
-                        let outcome = session.handlePlainIntent(plain)
-                        let plainSelectionChanged = outcome.handled && !outcome.wroteOwner &&
-                            this.plainSelectionChangedInBinding(session, plainBinding,
-                                plainSelectionBefore, plainSourceBefore)
-                        // 票据先于 owner/恢复副作用计数；三类结果随后各记一次。
-                        textSessionCounters.recordDecisionTicket()
-                        if (outcome.wroteOwner) {
-                            // The old native proxy is retired through the same bounded
-                            // restore slot whether or not a caret prefix is installed.
-                            if (!caretInput.prefix().isSome() || this.recordMacCaretOwnerEditIfApplied()) {
-                                let _ = this.requestOwnedSelectionRestore()
-                            } else {
-                                let _ = this.finishMacCaretInput(3u32)
-                            }
-                            textSessionCounters.noteAcceptedOutcome()
-                        } else if (outcome.handled) {
-                            textSessionCounters.noteZeroWriteOutcome()
-                        } else {
-                            textSessionCounters.noteRefusedOutcome()
-                        }
-                        composition.noteReason("plain_intent")
-                        cjguiPumpKeyTracePlainIntent(titleKeyboardText, outcome)
+                        let (outcome, plainSelectionChanged) = textOwnerOperations.applyPlainKeyIntent(
+                            session, plainIntent.getOrThrow(), titleKeyboardText,
+                            textSessionCounters, composition, focusPublication)
                         if (outcome.handled && !outcome.wroteOwner) {
-                            // Push the accepted choice to the native proxy, then coalesce its projection.
-                            selectionRestoration.pushOwnedPlainSelectionToProxy(session, focusPublication, projectionRefresh)
                             requiresProjection = requiresProjection || plainSelectionChanged
                         } else if (outcome.wroteOwner) {
                             requiresProjection = true
@@ -1792,46 +1758,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         }
                     }
                 }
-                // A tab TITLE, a state-bound divider and a visible scrollbar each
-                // consume the navigation keys they own.
-                let titleOwnsKeyboard = cjguiPumpKeyTabsTitleOwned(resolved, nodeId, titleKeyboardText)
-                let titleStepApplied = titleOwnsKeyboard && inputFeedback.applyTabsTitleNavigation(resolved, titleKeyboardText)
-                let splitKeyboardText = internalRendererFormEventText(sessionToken)
-                let splitOwnsKeyboard = resolved.nodeId == nodeId && inputFeedback.isSplitSizeNavigation(splitKeyboardText) &&
-                    cjguiWindowSplitStateForDivider(resolved).isSome()
-                let splitStepApplied = splitOwnsKeyboard && inputFeedback.applySplitStateKeyboardStep(resolved, splitKeyboardText)
-                let scrollbarStep = cjguiPumpKeyScrollbarStep(pointerInput, scrollState, resolved, nodeId,
-                    internalRendererFormEventText(sessionToken))
-                let caretIntentOwned = cjguiPumpKeyCaretIntentOwned(resolvedNavigate, nodeId, titleKeyboardText)
-                if (caretIntentOwned) {
-                    // The product resolves this intent against its own SourceMap;
-                    // the framework only reports which key was pressed.
-                    let caretDispatch = controller.applyUiEvent(
-                        cjguiPumpKeyNavigationEvent(resolvedNavigate, titleKeyboardText, nativeEvent))
-                    didApply = didApply || caretDispatch.didApply
-                    if (caretDispatch.shouldClose) { close(); return result(isWindowOpen, didApply) }
-                    requiresProjection = true
-                } else if (titleOwnsKeyboard) {
-                    didApply = didApply || titleStepApplied
-                    requiresProjection = true
-                } else if (splitOwnsKeyboard) {
-                    didApply = didApply || splitStepApplied
-                    requiresProjection = true
-                } else if (scrollbarStep.owns) {
-                    didApply = didApply || scrollbarStep.applied
-                    requiresProjection = true
-                } else if (cjguiPumpKeyPresentationOwned(resolved, nodeId, sessionToken)) {
-                    let dispatch = controller.applyUiEvent(cjguiPumpKeyNavigationEvent(resolved,
-                        internalRendererFormEventText(sessionToken), nativeEvent))
-                    didApply = didApply || dispatch.didApply
-                    if (dispatch.shouldClose) { close(); return result(isWindowOpen, didApply) }
-                    requiresProjection = true
-                } else {
-                    let rejection = controller.rejectUiEvent(35, nodeId)
-                    didApply = didApply || rejection.didApply
-                    if (rejection.shouldClose) { close(); return result(isWindowOpen, didApply) }
-                    requiresProjection = true
-                }
+                let (navigationApplied, navigationClose) = keyInput.dispatchUnclaimedNavigation(nativeEvent,
+                    keyPrefix, inputFeedback, pointerInput, scrollState, controller)
+                didApply = didApply || navigationApplied
+                if (navigationClose) { close(); return result(isWindowOpen, didApply) }
+                requiresProjection = true
             } else if (nativeEvent.eventKind == 52u32) {
                 // 平台组字相位属于声明过的会话节点：窗口就地判决（update/commit/cancel），
                 // owner 不参与，也不会出现同一次提交的第二写入者。
@@ -2737,65 +2668,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// ordered selection operation against this same owner.
     public func presentDetachedSourceViewport(viewport: CjguiOwnedMultilineSourceViewport,
         slice: CjguiRangeTextSlice, sourceByte: Int64): ?CjguiOwnedMultilineSourceViewport {
-        if (!detachedSourceReading.matchesPresentationViewport(viewport, slice, sourceByte) ||
-            this.textOwnerSelectionInstallationPending()) { return None }
-        return detachedSourceReading.presentDetachedSourceViewport(viewport, slice, sourceByte)
-    }
-
-    private func clearDetachedSourceReading(): Unit {
-        detachedSourceReading.clear()
-    }
-
-    // The native hit was captured against the still-installed choice. Bind the
-    // absolute owner choice and its new proxy through the same terminal as a
-    // click on a detached reading pane, before admitting its following keys.
-    private func applyInstalledSourceClick(node: CjguiComposableUiLayoutNode, start16: Int64, end16: Int64): Bool {
-        if (!caretInput.isDispatching() || start16 != end16 || start16 < 0) { return false }
-        let input = match (caretInput.prefix()) { case Some(value) => value; case None => return false }
-        let before = match (caretInput.sourceTicket()) { case Some(value) => value; case None => return false }
-        let session = match (textBinding.session) { case Some(value) => value; case None => return false }
-        let old = match (this.installedSelectionCompletion()) { case Some(value) => value; case None => return false }
-        let mirror = session.mirrorSnapshot()
-        if (old.targetNodeId != node.nodeId || old.targetResourceId != node.resourceId ||
-            old.targetNodeKind != node.nodeKind || node.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT ||
-            old.targetBindingEpoch != textBinding.nativeEpoch || old.targetBody != node.value ||
-            mirror.text != node.value || !mirror.prepared || mirror.contentVersion != mirror.sourceVersion ||
-            !session.selectionTicketMatches(before) || cjguiUtf16OffsetToUtf8(mirror.text, start16).isNone()) { return false }
-        let applied = textOwnerOperations.performSourceSelectionMove({ =>
-            session.setSelection16(start16, end16)
-            return true
-        }, clickSequence: input.sequence)
-        if (getVariable("CJGUI_SOURCE_VIEWPORT_TRACE").isSome()) {
-            println("CJGUI_SOURCE_MIRROR_CLICK sequence=${input.sequence} utf16=${start16} applied=${applied}")
-        }
-        return applied
-    }
-
-    private func applyDetachedSourceClick(intent: String): Bool {
-        let reading = match (detachedSourceReading.current()) { case Some(value) => value; case None => return false }
-        let fields = intent.split(":")
-        if (fields.size != 3 || UInt64.tryParse(fields[1]) != Some(reading.lease) ||
-            reading.binding != textBinding.nativeEpoch || this.liveWindowSessionIdentity() != Some(reading.window) ||
-            !caretInput.isDispatching() || caretInput.prefix().isNone() || caretInput.sourceTicket().isNone()) { return false }
-        let utf16 = match (Int64.tryParse(fields[2])) { case Some(value) => value; case None => return false }
-        let local = match (cjguiUtf16OffsetToUtf8(reading.slice.content, utf16)) {
-            case Some(value) => value; case None => return false
-        }
-        let sourceByte = reading.slice.actualStart + local
-        let session = textBinding.session.getOrThrow()
-        let selection = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return false }
-        let before = caretInput.sourceTicket().getOrThrow()
-        let installation = this.installedSelectionCompletion()
-        if (!cjguiSameSourceChoice(reading.selection, selection) || !session.selectionTicketMatches(before) ||
-            installation.isNone() || installation.getOrThrow().transferId != reading.transfer) { return false }
-        let applied = textOwnerOperations.performSourceSelectionMove({ =>
-            detachedSourceReading.applyClickChoice(session, selection.version, sourceByte)
-        }, clickSequence: caretInput.prefix().getOrThrow().sequence)
-        if (!applied) { this.clearDetachedSourceReading() }
-        if (getVariable("CJGUI_SOURCE_VIEWPORT_TRACE").isSome()) {
-            println("CJGUI_DETACHED_SOURCE_CLICK byte=${sourceByte} lease=${reading.lease} applied=${applied}")
-        }
-        return applied
+        return detachedSourceReading.presentDetachedSourceViewport(viewport, slice, sourceByte, textOwnerOperations)
     }
 
     /// Experimental on macOS. Reveal the start of the current installed owned
@@ -3089,6 +2962,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         participant: CjguiComposableUiSceneRefreshParticipant): Bool {
         if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
         return projectionFailure.noteEffectCandidateFailure(rejection, Some(participant))
+    }
+
+    func testRouteUnclaimedKeyWithoutWindow(scene: CjguiComposableUiScene,
+        event: InternalRendererPumpResult, text: String): (Bool, Bool) {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN ||
+            event.eventKind != 35u32) { return (false, false) }
+        scenes.setFixtureInput(scene)
+        let resolved = keyInput.routePrefix(event)
+        let prefix = CjguiKeyPrefix(resolved.kind, resolved.resolved, resolved.resolvedNavigate, text, resolved.nodeId,
+            resolved.selectionStart, resolved.selectionEnd)
+        return keyInput.dispatchUnclaimedNavigation(event, prefix, inputFeedback, pointerInput, scrollState, controller)
     }
 
     func testRouteSelectionInputWithoutWindow(scene: CjguiComposableUiScene,
@@ -5276,7 +5160,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func textOwnerSelectionInstallationPending(): Bool {
-        return ownerHandoff.installationPending(initialTextFocus)
+        return textOwnerOperations.selectionInstallationPending()
     }
 
     /// Experimental macOS pure-selection boundary. Capture actual A before
@@ -5788,18 +5672,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 "node=${textBinding.surface.nodeId} scene=${scenes.input.version}")
         }
         return outcome
-    }
-
-    /// 纯选区普通意图（移动/扩选）后的代理推送：场景与值未变，直接按同一
-    /// accepted 身份恢复代理选区；不满足恢复前提时交给既有 accepted 边界链。
-    // Only a newly accepted choice in this original binding invalidates the
-    // selection projection. Endpoint equality does not erase its new revision;
-    // rejected/no-change intents and a different owner/mirror do not create one.
-    private func plainSelectionChangedInBinding(session: CjguiTextSession,
-        binding: UInt64, before: CjguiTextSelectionTicket,
-        beforeSource: ?CjguiSourceSelectionSnapshot): Bool {
-        return cjguiPlainSelectionChangedInBinding(session, binding, before, beforeSource,
-            textBinding.nativeEpoch, textBinding.surface.nodeId)
     }
 
     /// 焦点是否已实际落在 owned 输入节点（产品在模式切换后等待它再重装选区——

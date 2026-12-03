@@ -7306,34 +7306,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// bookmark with a node that disappears together with the layer.
     private func returnTextBookmark(root: CjguiComposableUiNode, scene: CjguiComposableUiScene,
         layerId: String): ?CjguiComposableUiPageFocusBookmark {
-        var candidates = ArrayList<CjguiComposableUiPageFocusBookmark>()
-        if (let Some(bookmark) <- lastTextFocusBookmark) { candidates.add(bookmark) }
-        if (let Some(bookmark) <- layerFocus.displacedBookmark(layerId)) { candidates.add(bookmark) }
-        for (bookmark in candidates) {
-            if (!cjguiFocusTreeContainsNode(root, bookmark.nodeId)) { continue }
-            let node = scene.nodeForId(bookmark.nodeId)
-            if (this.modalBookmarkMatches(bookmark, node) && node.canReceiveFocus() &&
-                cjguiEditableTextFocusKind(node.nodeKind)) {
-                return Some(bookmark)
-            }
-        }
-        return None
+        return cjguiReturnTextBookmark(root, scene, layerId, lastTextFocusBookmark, layerFocus,
+            windowSessionIdentity)
     }
 
     private func liveTextBookmark(bookmark: CjguiComposableUiPageFocusBookmark, root: CjguiComposableUiNode): Bool {
-        if (!cjguiFocusTreeContainsNode(root, bookmark.nodeId)) { return false }
-        let node = nativeInputScene.nodeForId(bookmark.nodeId)
-        return this.modalBookmarkMatches(bookmark, node) && node.canReceiveFocus() &&
-            cjguiEditableTextFocusKind(node.nodeKind)
+        return cjguiLiveTextBookmark(bookmark, root, nativeInputScene, windowSessionIdentity)
     }
 
     private func modalBookmarkMatches(bookmark: CjguiComposableUiPageFocusBookmark,
         node: CjguiComposableUiLayoutNode): Bool {
-        return bookmark.windowSession == windowSessionIdentity && bookmark.nodeId == node.nodeId &&
-            bookmark.resourceId == node.resourceId && bookmark.nodeKind == node.nodeKind &&
-            bookmark.semanticId == node.semanticId && bookmark.semanticIncarnation == node.semanticIncarnation &&
-            bookmark.fieldId == node.fieldId && bookmark.operationResourceId == node.operationResourceId &&
-            bookmark.operationActionName == node.operationActionName
+        return cjguiModalBookmarkMatches(windowSessionIdentity, bookmark, node)
     }
 
     // One bounded diagnostic stream orders candidate facts, accepted focus,
@@ -7408,15 +7391,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// body that candidate publishes. No owner write happens here.
     private func coordinateOwnedModalReturnSelection(root: CjguiComposableUiNode,
         scene: CjguiComposableUiScene): Unit {
-        this.traceModalCandidate("coordinate_begin", root, scene)
-        if (layerFocus.modalLayerId().size == 0 || cjguiTopModalFocusLayer(root).isSome() || layerFocus.restoreNodeId() < 0) { return }
-        let session = match (ownedTextSession) { case Some(value) => value; case None => return }
-        if (!session.isBound() || session.hasComposition() || session.awaitingCalibration()) { return }
-        let target = scene.nodeForId(layerFocus.restoreNodeId())
-        if (target.nodeId != ownedTextSessionNodeId || target.resourceId != ownedTextSessionResourceId ||
-            target.nodeKind != ownedTextSessionNodeKind) { return }
-        let _ = session.refreshMirrorForAcceptedScene(target.value)
-        if (modalReturns.traceEnabled()) { this.traceModalReturn("coordinate_end", "target=${target.nodeId}") }
+        cjguiCoordinateOwnedModalReturnSelection(root, scene, this.candidateModalTraceBasis(), layerFocus,
+            ownedTextSession, ownedTextSessionNodeId, ownedTextSessionResourceId, ownedTextSessionNodeKind)
     }
 
     /// Consume the selection the owner/source adapter has already provided for
@@ -7521,62 +7497,38 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func updateModalFocus(root: CjguiComposableUiNode,
         modalReturn!: ?CjguiCandidateModalReturn = None, focusAlreadyChosen!: Bool = false): Unit {
-        let traceTransition = modalReturns.traceEnabled() &&
-            (layerFocus.modalLayerId().size > 0 || cjguiTopModalFocusLayer(root).isSome())
-        if (traceTransition) { this.traceModalCandidate("update_modal_before", root, nativeInputScene) }
         let visibleLayers = ArrayList<CjguiComposableUiNode>()
         cjguiCollectFocusLayers(root, visibleLayers)
-        let layersChanged = !layerFocus.matchesAcceptedLayers(visibleLayers)
-        var didSetFocus = focusAlreadyChosen
-        var attemptedReturn = false
+        let update = CjguiModalFocusUpdate(modalReturns, layerFocus, visibleLayers, root, nativeInputScene,
+            renderedScene, lastTextFocusBookmark, windowSessionIdentity, modalReturn, focusAlreadyChosen)
+        update.traceBefore(this.candidateModalTraceBasis())
         if (let Some(intent) <- modalReturn) {
-            attemptedReturn = true
-            let acceptedReturn = this.consumeCandidateModalReturn(intent)
-            didSetFocus = didSetFocus || acceptedReturn
+            update.recordCandidateReturn(this.consumeCandidateModalReturn(intent))
         }
-        match (layerFocus.updateModal(cjguiTopModalFocusLayer(root))) {
-            case CjguiWindowModalFocusChange.Enter(initialNodeId) =>
-                if (!didSetFocus && initialNodeId >= 0) {
-                    didSetFocus = this.focusLayerInitialNode(initialNodeId)
-                }
-            case CjguiWindowModalFocusChange.Leave(restoreNodeId) =>
-                if (restoreNodeId >= 0) {
-                    // A source editor must reinstall its prior owner choice
-                    // after the modal query proxy has displaced it.
-                    attemptedReturn = true
-                    if (!didSetFocus) {
-                        didSetFocus = if (let Some(intent) <- modalReturn) {
-                            this.consumeCandidateModalReturn(intent)
-                        } else { this.restoreModalReturnPosition(restoreNodeId) }
-                    }
-                }
-            case CjguiWindowModalFocusChange.Unchanged => ()
+        match (update.onModalChange(layerFocus.updateModal(cjguiTopModalFocusLayer(root)))) {
+            case CjguiModalFocusUpdateStep.FocusInitial(nodeId) =>
+                update.recordFocus(this.focusLayerInitialNode(nodeId))
+            case CjguiModalFocusUpdateStep.ConsumeReturn(intent) =>
+                update.recordFocus(this.consumeCandidateModalReturn(intent))
+            case CjguiModalFocusUpdateStep.RestorePosition(nodeId) =>
+                update.recordFocus(this.restoreModalReturnPosition(nodeId))
+            case CjguiModalFocusUpdateStep.NoAction => ()
         }
-        if (!didSetFocus && !attemptedReturn) {
+        if (update.needsCloseLookup()) {
             let (restoreNodeId, textBookmark) = layerFocus.focusAfterLayerClose(visibleLayers, root,
                 nativeInputScene, lastTextFocusBookmark, { bookmark => this.liveTextBookmark(bookmark, root) })
-            if (let Some(bookmark) <- textBookmark) { modalReturns.rememberTextBookmark(Some(bookmark)) }
-            if (restoreNodeId >= 0) { didSetFocus = this.restoreModalReturnPosition(restoreNodeId) }
+            update.adoptCloseBookmark(textBookmark)
+            if (restoreNodeId >= 0) { update.recordFocus(this.restoreModalReturnPosition(restoreNodeId)) }
         }
-        if (!didSetFocus) {
-            let nodeId = layerFocus.focusAfterLayerOpen(visibleLayers, renderedScene, lastTextFocusBookmark)
-            if (nodeId >= 0) { didSetFocus = this.focusLayerInitialNode(nodeId) }
+        if (update.needsOpenLookup()) {
+            let nodeId = update.acceptedOpenFocusNode()
+            if (nodeId >= 0) { update.recordFocus(this.focusLayerInitialNode(nodeId)) }
         }
-        if (layerFocus.modalLayerId() == "") {
-            modalReturns.clearSelectionCoordinates()
-            if (didSetFocus) { modalReturns.rememberTextBookmark(None) }
-        }
-        if (let Some(bookmark) <- modalReturns.textBookmark()) {
-            if (!this.modalBookmarkMatches(bookmark, nativeInputScene.nodeForId(bookmark.nodeId))) {
-                modalReturns.rememberTextBookmark(None)
-            }
-        }
-        layerFocus.acceptLayers(visibleLayers, renderedScene)
-        if (layersChanged) {
+        update.finish()
+        if (update.acceptedLayersChanged()) {
             interactionVersion += 1
         }
-        if (traceTransition) { this.traceModalReturn("update_modal_after",
-            "attempted=${attemptedReturn} did_focus=${didSetFocus} layers=${layerFocus.acceptedLayerCount()}") }
+        update.traceAfter(this.candidateModalTraceBasis())
     }
     /// Keep the framework's focus projection in step with a focus move that
     /// it requested while committing a new scene.  Native objects stay
@@ -7593,23 +7545,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// declaration uses; nothing native crosses this boundary.
     public func focusScopedNode(scope: CjguiComposableUiIdentityScope, localKey: String): Bool {
         focusRequests.clearSemanticTarget()
-        let reference = CjguiComposableUiNodeReference.scoped(scope, localKey)
-        let nodeId = identityRegistry.acceptedNodeIdForReference(reference)
+        let nodeId = cjguiScopedFocusNodeId(identityRegistry, scope, localKey)
         if (nodeId >= 0 && revealAcceptedNodeIfNeeded(nodeId)) {
-            // The target exists but is outside the visible part of its scroll
-            // viewport. Reveal it, remember the SAME request, and let the commit
-            // that makes it visible satisfy the focus: keyboard navigation must
-            // reach an editor below the fold instead of silently doing nothing.
-            focusRequests.rememberScopedFocus(scope, localKey)
-            requestRefresh()
+            // The reveal commit satisfies this SAME request; keyboard navigation
+            // must reach an editor below the fold instead of silently doing nothing.
+            cjguiRememberScopedFocus(this, focusRequests, scope, localKey, refresh: true)
             return false
         }
         if (nodeId < 0) {
             // The row may only exist once the scene that materializes it has
-            // been accepted (an off-screen tree target that was just revealed).
-            // Remember the request and retry right after the next commit
-            // instead of dropping it and leaving the keyboard without a target.
-            focusRequests.rememberScopedFocus(scope, localKey)
+            // been accepted, so retry right after the next commit.
+            cjguiRememberScopedFocus(this, focusRequests, scope, localKey)
             return false
         }
         focusRequests.clearScopedFocus()
@@ -7618,9 +7564,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// Satisfies a focus request whose row was not in the accepted scene yet.
     private func flushPendingScopedFocus(): Unit {
-        if (let Some((scope, key)) <- focusRequests.takeScopedFocus()) {
-            let _ = focusScopedNode(scope, key)
-        }
+        cjguiFlushPendingScopedFocus(this, focusRequests)
     }
 
     /// Focus a node named by the accepted scene's semantic identity. Generated
@@ -7639,19 +7583,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             lastNativeFailure = "focus_request_invalid"
             return false
         }
-        let node = nativeInputScene.nodeForId(nodeId)
-        if (node.nodeId != nodeId || !node.canReceiveFocus()) {
-            lastNativeFailure = "focus_target_missing"
+        let target = cjguiFocusTargetPlan(nativeInputScene, nodeId, missingFailure: "focus_target_missing")
+        if (target.failure.size > 0) {
+            lastNativeFailure = target.failure
             return false
         }
         cancelPreparedCandidate("accepted_focus")
-        if (revealAcceptedNodeIfNeeded(node.nodeId)) {
-            focusRequests.rememberSemanticFocus(node, currentAcceptedBindingEpoch(node))
-            focusRequests.clearScopedFocus()
-            requestRefresh()
+        if (revealAcceptedNodeIfNeeded(target.node.nodeId)) {
+            cjguiRememberDeferredFocus(this, focusRequests, target.node,
+                cjguiCurrentAcceptedBindingEpoch(acceptedSemanticBindings, target.node))
             return true
         }
-        return focusProjectedNode(node.nodeId)
+        return focusProjectedNode(target.node.nodeId)
         } finally {
             this.traceOwnerPhase("focus_accepted", phaseStarted)
         }
@@ -7663,25 +7606,24 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             lastNativeFailure = "focus_request_invalid"
             return false
         }
-        for (node in nativeInputScene.nodes()) {
-            if (node.semanticId != semanticId || !node.canReceiveFocus()) { continue }
-            focusRequests.clearScopedFocus()
-            if (revealAcceptedNodeIfNeeded(node.nodeId)) {
-                focusRequests.rememberSemanticFocus(node, currentAcceptedBindingEpoch(node))
-                requestRefresh()
-                return true
-            }
-            if (focusProjectedNode(node.nodeId)) {
-                return true
-            }
-            if (lastNativeFailure == "focus_native_unavailable" &&
-                focusRequests.semanticRetryAllowed()) {
-                focusRequests.rememberSemanticFocus(node, currentAcceptedBindingEpoch(node))
-                requestRefresh()
-            }
+        let found = cjguiSemanticFocusTarget(nativeInputScene, semanticId, acceptedSemanticBindings)
+        if (found.isNone()) {
+            lastNativeFailure = "focus_semantic_target_missing"
             return false
         }
-        lastNativeFailure = "focus_semantic_target_missing"
+        let target = found.getOrThrow()
+        focusRequests.clearScopedFocus()
+        if (revealAcceptedNodeIfNeeded(target.node.nodeId)) {
+            cjguiRememberDeferredFocus(this, focusRequests, target.node, target.bindingEpoch)
+            return true
+        }
+        if (focusProjectedNode(target.node.nodeId)) {
+            return true
+        }
+        if (lastNativeFailure == "focus_native_unavailable" &&
+            focusRequests.semanticRetryAllowed()) {
+            cjguiRememberDeferredFocus(this, focusRequests, target.node, target.bindingEpoch)
+        }
         return false
     }
 
@@ -7735,15 +7677,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// clipped node. Closing or replacing the layer drops the pending target
     /// because the flush below also compares the accepted layer identity.
     private func focusLayerInitialNode(nodeId: Int64): Bool {
-        let node = nativeInputScene.nodeForId(nodeId)
-        if (node.nodeId != nodeId || !node.canReceiveFocus()) {
-            lastNativeFailure = "focus_target_unavailable"
+        let target = cjguiFocusTargetPlan(nativeInputScene, nodeId, missingFailure: "focus_target_unavailable")
+        if (target.failure.size > 0) {
+            lastNativeFailure = target.failure
             return false
         }
         if (revealAcceptedNodeIfNeeded(nodeId)) {
-            focusRequests.rememberSemanticFocus(node, currentAcceptedBindingEpoch(node), fresh: true)
-            focusRequests.clearScopedFocus()
-            requestRefresh()
+            cjguiRememberDeferredFocus(this, focusRequests, target.node,
+                cjguiCurrentAcceptedBindingEpoch(acceptedSemanticBindings, target.node), fresh: true)
             return true
         }
         return focusProjectedNode(nodeId)
@@ -7889,53 +7830,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func focusProjectedNode(nodeId: Int64, rememberBookmark!: Bool = true): Bool {
-        let node = nativeInputScene.nodeForId(nodeId)
-        if (node.nodeId != nodeId || !node.canReceiveFocus()) {
-            lastNativeFailure = "focus_target_unavailable"
-            return false
-        }
-        // Focus must use the same accepted visual geometry as reveal, hit and
-        // AX. A child can move independently of the owner of each clip.
-        lastNativeFailure = "focus_target_geometry_unavailable"
-        let geometry = match (nativeInputScene.visualGeometryForId(nodeId)) {
-            case Some(value) => value
-            case None => return false
-        }
-        let constraints = node.clipConstraints()
-        if (constraints.size != geometry.clipCount()) {
-            lastNativeFailure = "focus_target_geometry_unavailable"
-            return false
-        }
-        let bounds = geometry.visualBounds(node.bounds)
-        var left = bounds.x
-        var top = bounds.y
-        var right = bounds.x + bounds.width
-        var bottom = bounds.y + bounds.height
-        var clipIndex: Int64 = 0
-        while (clipIndex < constraints.size) {
-            let clip = geometry.visualClipAt(constraints, clipIndex)
-            if (clip.x > left) { left = clip.x }
-            if (clip.y > top) { top = clip.y }
-            if (clip.x + clip.width < right) { right = clip.x + clip.width }
-            if (clip.y + clip.height < bottom) { bottom = clip.y + clip.height }
-            clipIndex += 1
-        }
-        if (right <= left || bottom <= top) {
-            lastNativeFailure = "focus_target_fully_clipped"
+        let plan = cjguiProjectedFocusPlan(nativeInputScene, nodeId)
+        if (plan.failure.size > 0) {
+            lastNativeFailure = plan.failure
             return false
         }
         let status = focusNativeStatus(nodeId)
         lastNativeStatus = status
         if (status != CJGUI_INTERNAL_RENDERER_OK) {
-            lastNativeFailure = if (cjguiFocusNativeFailureIsRetryable(status)) {
-                "focus_native_unavailable"
-            } else {
-                "focus_native_terminal"
-            }
+            lastNativeFailure = cjguiFocusNativeFailureName(status)
             return false
         }
         lastNativeFailure = "none"
-        recordProjectedFocus(node, rememberBookmark: rememberBookmark)
+        recordProjectedFocus(plan.node, rememberBookmark: rememberBookmark)
         return true
     }
     // A committed common installation owns its native adapter. Legacy chain

@@ -56,8 +56,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // proxy is focused. Keep a separate future source basis armed across that
     // gap; it is not active until an actual TextKit install receipt is read back.
     private let configuration: CjguiMacosApplicationWindowConfiguration
-    private var sessionToken: UInt64
-    private var isWindowOpen: Bool
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private prop sessionToken: UInt64 { get() { return nativeLifetime.sessionToken } }
+    private prop isWindowOpen: Bool { get() { return nativeLifetime.isOpen } }
     private let fileChoice = CjguiComposableUiFileChoice()
     /// The title the framework currently holds for this window: the startup
     /// configuration title, following any successful runtime update. It is
@@ -627,10 +628,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var hostDeferredCloseDecisionEnabled = false
     private var hostCloseDecisionRequested = false
     private var deferredSafeCloseDecision: ?(Int64, Int64) = None
-    // The native batch has closed this exact session, but its Cangjie-owned
-    // resources still need the ordinary post-destroy retirement.
-    private var committedExitRetirementToken: UInt64 = 0u64
-    private var applicationExitCommitted = false
     private var windowCloseLifecycleFailure = ""
     private let closeLifecycleTrace = CjguiCloseLifecycleTrace(
         enabled: getVariable("CJGUI_CLOSE_LIFECYCLE_TRACE") == Some("1"))
@@ -650,8 +647,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.controller = controller
         this.viewState = CjguiWindowViewState(instanceToken)
         this.configuration = configuration
-        this.sessionToken = CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN
-        this.isWindowOpen = false
+        this.nativeLifetime = CjguiWindowNativeLifetime()
         this.currentWindowTitle = configuration.title
         this.textRangeEditDeltaDeliveryEnabled = false
         this.lastNativeStatus = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
@@ -704,7 +700,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func startWithProjectionPolicy(deferInitialProjection: Bool): CjguiComposableUiWindowStartOutcome {
-        if (applicationExitCommitted || committedExitRetirementToken != 0u64) { return StartFailed }
+        if (!nativeLifetime.canStart()) { return StartFailed }
         if (isWindowOpen) {
             if (isStartingPending()) { return StartAcceptedPending }
             if (isStartingPreparing()) { return StartPreparing }
@@ -765,8 +761,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             return StartFailed
         }
-        sessionToken = created.token
-        isWindowOpen = true
+        nativeLifetime.publishCreated(created.token)
         textRangeEditDeltaDeliveryEnabled = false
         if (configuration.rangeTextEditDeltaDelivery) {
             let deltaStatus = internalRendererSetComposableRangeEditDelta(sessionToken, true)
@@ -3163,20 +3158,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // The native batch already destroyed this exact generation. Reuse only
     // the existing post-destroy Cangjie retirement; never call close again.
     func markCommittedApplicationExit(token: UInt64): Bool {
-        if (!isWindowOpen || token == 0u64 || token != sessionToken || committedExitRetirementToken != 0u64) {
-            return false
-        }
-        committedExitRetirementToken = token
-        applicationExitCommitted = true
-        sessionToken = CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN
-        isWindowOpen = false
-        return true
+        return nativeLifetime.markApplicationExit(token)
     }
 
     func finishCommittedApplicationExit(token: UInt64): Bool {
-        if (token == 0u64 || committedExitRetirementToken != token) { return false }
+        if (!nativeLifetime.matchesCommittedRetirement(token)) { return false }
         retireAfterNativeDestroy("application_exit_committed")
-        committedExitRetirementToken = 0u64
+        nativeLifetime.completeCommittedRetirement()
         return true
     }
 
@@ -13407,8 +13395,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (testCloseReason.size == 0) {
             testCloseReason = reason
         }
-        sessionToken = CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN
-        isWindowOpen = false
+        nativeLifetime.retireNativeIdentity()
         if (let Some(lifecycle) <- (controller as CjguiComposableUiWindowCloseLifecycle)) {
             try {
                 lifecycle.windowCloseDidCommit()

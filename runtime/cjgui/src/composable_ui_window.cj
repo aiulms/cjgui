@@ -388,7 +388,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var interactionVersion: Int64
     private let layerFocus = CjguiWindowLayerFocus()
     private let modalReturns = CjguiWindowModalReturn()
-    private var lastTextFocusBookmark: ?CjguiComposableUiPageFocusBookmark = None
     // Observe the existing restore transaction; this is not another restore queue.
     // One logical return owns its original bookmark across unsubmitted carrier
     // rebuilds. This is the latest carrier, not another restore queue/budget.
@@ -3383,7 +3382,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 identityRegistry.referenceForAcceptedNode(id)
             } else { None }
         }
-        if (let Some(bookmark) <- lastTextFocusBookmark) {
+        if (let Some(bookmark) <- pageFocus.lastTextBookmark()) {
             let field = scenes.input.nodeForId(bookmark.nodeId)
             if (modalBookmarkMatches(bookmark, field) && field.canReceiveFocus() &&
                 (field.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT ||
@@ -6828,7 +6827,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// bookmark with a node that disappears together with the layer.
     private func returnTextBookmark(root: CjguiComposableUiNode, scene: CjguiComposableUiScene,
         layerId: String): ?CjguiComposableUiPageFocusBookmark {
-        return cjguiReturnTextBookmark(root, scene, layerId, lastTextFocusBookmark, layerFocus,
+        return cjguiReturnTextBookmark(root, scene, layerId, pageFocus.lastTextBookmark(), layerFocus,
             windowSessionIdentity)
     }
 
@@ -6881,7 +6880,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func rememberModalReturnPosition(root: CjguiComposableUiNode): Unit {
-        modalReturns.rememberReturnPosition(root, installedSourceFacts(), layerFocus, lastTextFocusBookmark,
+        modalReturns.rememberReturnPosition(root, installedSourceFacts(), layerFocus, pageFocus.lastTextBookmark(),
             selectionCompletionPublication, { bookmark, target => this.modalBookmarkMatches(bookmark, target) },
             { intent, reason => this.terminateCandidateModalReturn(intent, reason) }, { stage, detail => this.traceModalReturn(stage, detail) })
     }
@@ -6970,7 +6969,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func prepareCandidateModalReturn(root: CjguiComposableUiNode,
         scene: CjguiComposableUiScene, preparation: UInt64): ?CjguiCandidateModalReturn {
         this.traceModalCandidate("prepare_return", root, scene)
-        return modalReturns.prepareCandidate(root, scene, preparation, installedSourceFacts(), layerFocus, selectionRestore, lastTextFocusBookmark,
+        return modalReturns.prepareCandidate(root, scene, preparation, installedSourceFacts(), layerFocus, selectionRestore, pageFocus.lastTextBookmark(),
             { layer => this.returnTextBookmark(root, scene, layer) },
             { bookmark, node => this.modalBookmarkMatches(bookmark, node) },
             { intent, reason => this.terminateCandidateModalReturn(intent, reason) }, { stage, detail => this.traceModalReturn(stage, detail) })
@@ -7057,12 +7056,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (!didSetFocus && !attemptedReturn) {
             let (restoreNodeId, textBookmark) = layerFocus.focusAfterLayerClose(visibleLayers, root,
-                scenes.input, lastTextFocusBookmark, { bookmark => this.liveTextBookmark(bookmark, root) })
+                scenes.input, pageFocus.lastTextBookmark(), { bookmark => this.liveTextBookmark(bookmark, root) })
             if (let Some(bookmark) <- textBookmark) { modalReturns.rememberTextBookmark(Some(bookmark)) }
             if (restoreNodeId >= 0) { didSetFocus = this.restoreModalReturnPosition(restoreNodeId) }
         }
         if (!didSetFocus) {
-            let nodeId = layerFocus.focusAfterLayerOpen(visibleLayers, scenes.rendered, lastTextFocusBookmark)
+            let nodeId = layerFocus.focusAfterLayerOpen(visibleLayers, scenes.rendered, pageFocus.lastTextBookmark())
             if (nodeId >= 0) { didSetFocus = this.focusLayerInitialNode(nodeId) }
         }
         if (layerFocus.modalLayerId() == "") {
@@ -7585,19 +7584,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT || node.nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT ||
             node.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT || node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
-            lastTextFocusBookmark = cjguiBuildTextFocusBookmark(node, projectedFocus.selectionStart, projectedFocus.selectionEnd,
+            pageFocus.rememberTextFocus(node, projectedFocus.selectionStart, projectedFocus.selectionEnd,
                 windowSessionIdentity)
         }
-        let context = cjguiPageContextForNode(scenes.input, scenes.root, node)
-        if (context.isNone()) {
-            return
-        }
-        let resolved = context.getOrThrow()
-        let groupIdentity = resolved[0]
-        let pageKey = resolved[1]
-        let bookmark = CjguiComposableUiPageFocusBookmark(groupIdentity, pageKey, node.nodeId, node.resourceId,
-            node.nodeKind, projectedFocus.selectionStart, projectedFocus.selectionEnd, cjguiSelectionUtf16Length(node.value))
-        pageFocus.rememberBookmark(bookmark)
+        pageFocus.rememberFocusedPage(node, scenes.input, scenes.root, projectedFocus)
     }
 
     /// Runs on every accepted scene. A tab container whose ACTIVE page changed in
@@ -13446,7 +13436,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         layerFocus.resetAcceptedLayers()
         // The window's accepted pages end here, so their focus/selection bookmarks
         // are released with the rest of its per-session view state.
-        pageFocus.clear()
+        pageFocus.clearPages()
         refreshState.pause("none")
         acceptedSceneVersion = 0
         submittedSceneVersion = -1

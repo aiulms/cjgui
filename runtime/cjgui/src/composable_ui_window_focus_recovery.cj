@@ -213,20 +213,6 @@ func cjguiPageContextForNode(nativeInputScene: CjguiComposableUiScene, renderedR
     return cjguiPageContextInAcceptedTree(renderedRoot, node.nodeId, None)
 }
 
-/// The bookmark for one text identity records WHERE the person was, never a
-/// business value: only a short ordinary editor keeps its body for a failed
-/// modal return.
-func cjguiBuildTextFocusBookmark(node: CjguiComposableUiLayoutNode, selectionStart: Int64, selectionEnd: Int64,
-    windowSessionIdentity: String): ?CjguiComposableUiPageFocusBookmark {
-    return Some(CjguiComposableUiPageFocusBookmark(0, "", node.nodeId, node.resourceId,
-        node.nodeKind, selectionStart, selectionEnd, cjguiSelectionUtf16Length(node.value),
-        windowSession: windowSessionIdentity, semanticId: node.semanticId,
-        semanticIncarnation: node.semanticIncarnation, fieldId: node.fieldId,
-        operationResourceId: node.operationResourceId, operationActionName: node.operationActionName,
-        modalBody: if (node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT ||
-            node.nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT) { node.value } else { "" }))
-}
-
 /// The position is bounded by the value the owner has NOW; the value itself is
 /// never replayed from the bookmark.
 func cjguiBoundedBookmarkSelection(bookmark: CjguiComposableUiPageFocusBookmark,

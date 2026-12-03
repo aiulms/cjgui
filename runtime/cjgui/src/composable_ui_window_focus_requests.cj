@@ -144,7 +144,32 @@ class CjguiWindowPageFocus {
     // and only such a switch may move focus back into a page.
     private var acceptedActivePageKeys: HashMap<Int64, String> = HashMap<Int64, String>()
 
-    func rememberBookmark(bookmark: CjguiComposableUiPageFocusBookmark): Unit {
+    // Modal/text return keeps its independently guarded window identity.
+    private var lastTextFocus: ?CjguiComposableUiPageFocusBookmark = None
+
+    func lastTextBookmark(): ?CjguiComposableUiPageFocusBookmark { return lastTextFocus }
+
+    func rememberTextFocus(node: CjguiComposableUiLayoutNode, selectionStart: Int64, selectionEnd: Int64,
+        windowSessionIdentity: String): Unit {
+        lastTextFocus = Some(CjguiComposableUiPageFocusBookmark(0, "", node.nodeId, node.resourceId,
+            node.nodeKind, selectionStart, selectionEnd, cjguiSelectionUtf16Length(node.value),
+            windowSession: windowSessionIdentity, semanticId: node.semanticId,
+            semanticIncarnation: node.semanticIncarnation, fieldId: node.fieldId,
+            operationResourceId: node.operationResourceId, operationActionName: node.operationActionName,
+            modalBody: if (node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT ||
+                node.nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT) { node.value } else { "" }))
+    }
+
+    func rememberFocusedPage(node: CjguiComposableUiLayoutNode, input: CjguiComposableUiScene,
+        root: CjguiComposableUiNode, focus: CjguiWindowFocusState): Unit {
+        let context = cjguiPageContextForNode(input, root, node)
+        if (context.isNone()) { return }
+        let (group, key) = context.getOrThrow()
+        rememberBookmark(CjguiComposableUiPageFocusBookmark(group, key, node.nodeId, node.resourceId,
+            node.nodeKind, focus.selectionStart, focus.selectionEnd, cjguiSelectionUtf16Length(node.value)))
+    }
+
+    private func rememberBookmark(bookmark: CjguiComposableUiPageFocusBookmark): Unit {
         var index = 0
         while (index < pageFocusBookmarks.size) {
             let existing = pageFocusBookmarks[index]
@@ -201,7 +226,7 @@ class CjguiWindowPageFocus {
     func bookmarkCount(): Int64 { return pageFocusBookmarks.size }
     func bookmarkAt(index: Int64): CjguiComposableUiPageFocusBookmark { return pageFocusBookmarks[index] }
 
-    func clear(): Unit {
+    func clearPages(): Unit {
         pageFocusBookmarks = ArrayList<CjguiComposableUiPageFocusBookmark>()
         acceptedActivePageKeys = HashMap<Int64, String>()
     }

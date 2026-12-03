@@ -10,6 +10,9 @@ private class InputEventRoutingController <: CjguiComposableUiController {
     var lastStart: Int64 = -1
     var lastEnd: Int64 = -1
     var navigationShouldClose = false
+    var windowCloseCalls = 0
+    var windowCloseApplied = false
+    var windowCloseDecision = false
     var rejected = 0
     var rejectedKind: Int64 = -1
     var rejectedNode: Int64 = -1
@@ -38,7 +41,8 @@ private class InputEventRoutingController <: CjguiComposableUiController {
         return CjguiComposableUiDispatchResult(false)
     }
     public func requestWindowClose(): CjguiComposableUiDispatchResult {
-        return CjguiComposableUiDispatchResult(false)
+        windowCloseCalls += 1
+        return CjguiComposableUiDispatchResult(windowCloseApplied, shouldClose: windowCloseDecision)
     }
 }
 
@@ -260,4 +264,41 @@ func unclaimedKeyRouteDeliversProductCaretAndRejectedKeysWithoutWindow(): Unit {
     @Assert(controller.rejectedKind, 35)
     @Assert(controller.rejectedNode, node.nodeId)
     @Assert(host.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}
+
+@Test
+func consumedControlSignalsKeepCloseQuitAndInvalidationDistinctWithoutWindow(): Unit {
+    let controller = InputEventRoutingController()
+    let window = CjguiComposableUiWindow(controller)
+    let node = routingTextNode()
+    let invalidation = window.testConsumedControlSignalWithoutWindow(routingEvent(32u32, node, 1u64)).getOrThrow()
+    @Assert(invalidation.requiresProjection, true)
+    @Assert(invalidation.didApply, false)
+    @Assert(invalidation.requiresPaint, false)
+    @Assert(invalidation.shouldClose, false)
+    let refused = window.testConsumedControlSignalWithoutWindow(routingEvent(11u32, node, 1u64)).getOrThrow()
+    @Assert(controller.rejected, 1)
+    @Assert(controller.rejectedKind, 11)
+    @Assert(controller.rejectedNode, 0)
+    @Assert(refused.didApply, false)
+    @Assert(refused.requiresProjection, true)
+    let quit = window.testConsumedControlSignalWithoutWindow(routingEvent(42u32, node, 1u64)).getOrThrow()
+    @Assert(quit.shouldClose, false)
+    @Assert(quit.requiresProjection, false)
+    @Assert(window.consumeApplicationExitRequest(), true)
+    @Assert(window.consumeApplicationExitRequest(), false)
+    @Assert(controller.windowCloseCalls, 0)
+    controller.windowCloseApplied = true
+    let retained = window.testConsumedControlSignalWithoutWindow(routingEvent(24u32, node, 1u64)).getOrThrow()
+    @Assert(retained.didApply, true)
+    @Assert(retained.requiresProjection, true)
+    @Assert(retained.shouldClose, false)
+    controller.windowCloseDecision = true
+    let closing = window.testConsumedControlSignalWithoutWindow(routingEvent(24u32, node, 1u64)).getOrThrow()
+    @Assert(controller.windowCloseCalls, 2)
+    @Assert(closing.didApply, true)
+    @Assert(closing.shouldClose, true)
+    @Assert(closing.requiresProjection, false)
+    @Assert(window.testConsumedControlSignalWithoutWindow(routingEvent(52u32, node, 1u64)).isNone(), true)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
 }

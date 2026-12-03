@@ -53,6 +53,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let selectionInput: CjguiWindowSelectionInput
     private let keyInput: CjguiWindowKeyInput
     private let nodeInput: CjguiWindowNodeInput
+    private let nativeEvents: CjguiWindowNativeEventDispatch
     /// The per-process identity of THIS window instance, used to detect a
     /// declaration that tries to share one mutable view object between windows.
     private let instanceToken: Int64 = CjguiComposableUiWindowInstanceAllocator.allocate()
@@ -601,6 +602,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             composition, textSessionCounters, proxyRecovery, modalReturns, layerFocus, commandState,
             activationPrefixGate, scrollState, inputLinkTrace, focusScrollTrace, refreshState, ownerTurns,
             animationDriver, selectionRestoration, localText)
+        this.nativeEvents = CjguiWindowNativeEventDispatch(closeRequests, inputFeedback, pointerInput, pointerAccess, inputLinkTrace,
+            ownerTurns, nativeLifetime, nativeOutcome, controller, dataTransferState,
+            transferLedger, commandState, contextMenu, focusPublication,
+            caretInput, compositionDelivery, textSelectionTransfer)
         this.layoutScenePreparation = CjguiWindowLayoutScenePreparation(viewState, passMetrics, diagnostics,
             interactionStage, interactionPaint, animationDriver, textMeasurerState, startup, projectionFailure,
             scenes, pressState, acceptedSemanticBindings)
@@ -1353,66 +1358,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 requiresProjection = true
                 continue
             }
-            if (nativeEvent.eventKind == 24u32 || nativeEvent.eventKind == 42u32) {
-                if (let Some(decision) <- closeRequests.routeConsumedCloseIntent(nativeEvent.eventKind)) {
-                    didApply = didApply || decision.didApply
-                    if (decision.shouldClose) { close(); return result(isWindowOpen, didApply) }
-                    requiresProjection = true
-                }
-            } else if (nativeEvent.eventKind == 11u32) {
-                let (rejection, needsPaint) = inputFeedback.rejectRefusedInput(caretInput)
-                requiresInteractionPaint = requiresInteractionPaint || needsPaint
-                didApply = didApply || rejection.didApply
-                if (rejection.shouldClose) { close(); return result(isWindowOpen, didApply) }
-                requiresProjection = true
-            } else if (nativeEvent.eventKind >= 37u32 && nativeEvent.eventKind <= 40u32) {
-                if (inputLinkTrace.isEnabled() && nativeEvent.nodeKind == UInt32(CJGUI_COMPOSABLE_UI_TEXT)) {
-                    inputLinkTrace.traceConsumedTextPointer(ownerTurns, nativeLifetime, inputLinkOrdinal,
-                        nativeEvent.eventKind, nativeEvent.nodeId, nativeEvent.projectionVersion)
-                }
-                let (dispatch, paintedOnAcceptedLayout) = pointerInput.dispatchPumpPointerEvent(pointerContext(), nativeEvent)
-                didApply = didApply || dispatch.didApply
-                if (dispatch.shouldClose) {
-                    close()
-                    return result(isWindowOpen, didApply)
-                }
-                // A verified text drag update can already be painted over
-                // the accepted layout. All other pointer work retains the
-                // ordinary projection path, including a refused paint batch.
-                requiresProjection = requiresProjection || !paintedOnAcceptedLayout
-            } else if (nativeEvent.eventKind >= 43u32 && nativeEvent.eventKind <= 47u32) {
-                let (needsPaint, needsHelpProjection) = inputFeedback.dispatchPumpedInteraction(nativeEvent)
-                requiresInteractionPaint = requiresInteractionPaint || needsPaint
-                requiresProjection = requiresProjection || needsHelpProjection
-            } else if ((nativeEvent.eventKind >= 48u32 && nativeEvent.eventKind <= 50u32) ||
-                nativeEvent.eventKind == 53u32 || nativeEvent.eventKind == 54u32) {
-                let transfer = dataTransferState.dispatchPumpEvent(nativeEvent, nativeLifetime,
-                    nativeOutcome, controller, transferLedger)
-                requiresProjection = requiresProjection || transfer.requiresProjection
-                if (let Some(dispatch) <- transfer.dispatch) {
-                    didApply = didApply || dispatch.didApply
-                    if (dispatch.shouldClose) {
-                        close()
-                        return result(isWindowOpen, didApply)
-                    }
-                }
-                if (transfer.continuePump) { continue }
-            } else if (nativeEvent.eventKind == 33u32) {
+            if (nativeEvent.eventKind == 33u32) {
                 let routed = selectionInput.route(nativeEvent)
                 didApply = didApply || routed.didApply
                 if (routed.shouldClose) { close(); return result(isWindowOpen, didApply) }
                 this.finishWindowsSelectionGestureDecision(nativeEvent, routed.acceptedOriginalSourceChoice)
-            } else if (nativeEvent.eventKind == 41u32 || nativeEvent.eventKind == 34u32) {
-                let routed = commandState.dispatchPumpCommand(internalRendererFormEventText(sessionToken), nativeEvent,
-                    deferOwnerDisplayRetirement, contextMenu, focusPublication, caretInput)
-                didApply = didApply || routed.didApply
-                requiresProjection = requiresProjection || routed.requiresProjection
-                if (let Some(dispatch) <- routed.dispatch) {
-                    if (dispatch.shouldClose) {
-                        close()
-                        return result(isWindowOpen, didApply)
-                    }
-                }
             } else if (nativeEvent.eventKind == 35u32) {
                 let keyPrefix = keyInput.routePrefix(nativeEvent)
                 let resolved = keyPrefix.resolved
@@ -1474,24 +1424,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 didApply = didApply || navigationApplied
                 if (navigationClose) { close(); return result(isWindowOpen, didApply) }
                 requiresProjection = true
-            } else if (nativeEvent.eventKind == 52u32) {
-                // 平台组字相位属于声明过的会话节点：窗口就地判决（update/commit/cancel），
-                // owner 不参与，也不会出现同一次提交的第二写入者。
-                let compositionCommitted = compositionDelivery.dispatch(nativeEvent)
-                didApply = didApply || compositionCommitted
-                requiresProjection = requiresProjection ||
-                    !this.isPaintedNativeSourcePreedit(nativeEvent, compositionCommitted)
-            } else if (nativeEvent.eventKind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_CONTEXT_MENU_REQUEST) {
-                if (contextMenu.routeContextMenuRequest(nativeEvent)) {
-                    requiresProjection = true
-                } else {
-                    let rejection = controller.rejectUiEvent(Int64(nativeEvent.eventKind), Int64(nativeEvent.nodeId))
-                    didApply = didApply || rejection.didApply
-                    if (rejection.shouldClose) {
-                        close()
-                        return result(isWindowOpen, didApply)
-                    }
-                }
             } else if (nativeEvent.eventKind == 36u32 && routeContextMenuDismiss(nativeEvent)) {
                 didApply = true
                 requiresProjection = true
@@ -1553,8 +1485,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 requiresInteractionPaint = requiresInteractionPaint || routed.requiresInteractionPaint
                 ownerTraceTargetApplied = ownerTraceTargetApplied || routed.ownerTraceTargetApplied
                 if (routed.shouldClose) { close(); return result(isWindowOpen, didApply) }
-            } else if (nativeEvent.eventKind == 32u32) {
-                requiresProjection = true
+            } else {
+                let effect = nativeEvents.dispatch(nativeEvent, inputLinkOrdinal, deferOwnerDisplayRetirement, requiresProjection)
+                didApply = didApply || effect.didApply
+                requiresProjection = requiresProjection || effect.requiresProjection
+                requiresInteractionPaint = requiresInteractionPaint || effect.requiresPaint
+                if (effect.shouldClose) {
+                    close()
+                    return result(isWindowOpen, didApply)
+                }
             }
             } catch (error: Exception) {
                 modalReturns.terminateExit("modal_exit_dispatch_exception", sessionToken)
@@ -2453,6 +2392,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return result
     }
 
+    func testConsumedControlSignalWithoutWindow(event: InternalRendererPumpResult): ?CjguiWindowNativeEventEffect {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return None }
+        if (event.eventKind != 11u32 && event.eventKind != 24u32 && event.eventKind != 32u32 &&
+            event.eventKind != 42u32) { return None }
+        return Some(nativeEvents.dispatch(event, 0u64, false, false))
+    }
+
 
 
 
@@ -3072,9 +3018,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return modalFocus.returnPositionState(identityRegistry.acceptedNodeIdForReference(target))
     }
 
-    private func terminatePendingModalExit(reason: String): Unit {
-        modalReturns.terminateExit(reason, sessionToken)
-    }
 
     /// Experimental. Called only by the focused inline control's dismissal.
     /// The next declaration must remove its real scope. The normal mapped
@@ -3648,23 +3591,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
 
 
-    @When[os == "macOS"]
-    private func isPaintedNativeSourcePreedit(nativeEvent: InternalRendererPumpResult, accepted: Bool): Bool {
-        // The active bounded source adapter has already changed its marked
-        // text. Keep owner decisions and wakeups, without rebuilding the scene
-        // for each letter. Commits, cancellation and recovery still refresh.
-        return accepted && nativeEvent.compositionPhase == 1u32 && nativeEvent.markedStart16 >= 0 &&
-            ownerTurnBudget.isSome() && textSelectionTransfer.active().isSome() &&
-            nativeEvent.bindingEpoch == textBinding.nativeEpoch &&
-            Int64(nativeEvent.nodeId) == textBinding.surface.nodeId &&
-            nativeEvent.resourceId == textBinding.surface.resourceId &&
-            Int64(nativeEvent.nodeKind) == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
-            projectedFocus.nodeId == textBinding.surface.nodeId && projectedFocus.resourceId == textBinding.surface.resourceId &&
-            projectedFocus.nodeKind == textBinding.surface.nodeKind && !composition.hasPendingDisruption()
-    }
-
-    @When[os != "macOS"]
-    private func isPaintedNativeSourcePreedit(_: InternalRendererPumpResult, _: Bool): Bool { false }
 
 
 
@@ -3994,6 +3920,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private let selectionGeometry = CjguiWindowSelectionGeometryState()
+
 
     @When[os == "Windows"]
     private func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,

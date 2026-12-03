@@ -143,6 +143,33 @@ class CjguiWindowCompositionDelivery {
         _: CjguiTextSessionEdit, _: Bool, _: Int64,
         _: ?(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionCompletion)): Unit {}
 
+    @When[os == "macOS"]
+    private func isPaintedNativeSourcePreedit(nativeEvent: InternalRendererPumpResult, accepted: Bool,
+        turns: CjguiWindowOwnerTurns, transfer: CjguiWindowSelectionTransfer): Bool {
+        // The active bounded source adapter has already changed its marked
+        // text. Keep owner decisions and wakeups, without rebuilding the scene
+        // for each letter. Commits, cancellation and recovery still refresh.
+        return accepted && nativeEvent.compositionPhase == 1u32 && nativeEvent.markedStart16 >= 0 &&
+            turns.budget.isSome() && transfer.active().isSome() &&
+            nativeEvent.bindingEpoch == textBinding.nativeEpoch &&
+            Int64(nativeEvent.nodeId) == textBinding.surface.nodeId &&
+            nativeEvent.resourceId == textBinding.surface.resourceId &&
+            Int64(nativeEvent.nodeKind) == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
+            projectedFocus.nodeId == textBinding.surface.nodeId && projectedFocus.resourceId == textBinding.surface.resourceId &&
+            projectedFocus.nodeKind == textBinding.surface.nodeKind && !composition.hasPendingDisruption()
+    }
+
+    @When[os != "macOS"]
+    private func isPaintedNativeSourcePreedit(_: InternalRendererPumpResult, _: Bool,
+        _: CjguiWindowOwnerTurns, _: CjguiWindowSelectionTransfer): Bool { false }
+
+    func dispatchInDrain(event: InternalRendererPumpResult, projectionRequested: Bool, turns: CjguiWindowOwnerTurns,
+        transfer: CjguiWindowSelectionTransfer): CjguiWindowNativeEventEffect {
+        let committed = this.dispatch(event)
+        let requiresProjection = projectionRequested || !this.isPaintedNativeSourcePreedit(event, committed, turns, transfer)
+        return CjguiWindowNativeEventEffect(applied: committed, projection: requiresProjection)
+    }
+
     func dispatch(nativeEvent: InternalRendererPumpResult): Bool {
         let origin = CjguiPointerPresentationCommitOrigin(nativeLifetime.sessionToken, UInt64(instanceToken),
             nativeEvent.compositionId, nativeEvent.bindingEpoch, nativeEvent.projectionVersion, nativeEvent.nodeId,

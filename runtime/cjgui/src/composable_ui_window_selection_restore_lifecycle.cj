@@ -377,6 +377,16 @@ class CjguiWindowSelectionRestoreLifecycle {
         }
     }
 
+    func stateForRequest(requestId: Int64): String {
+        return state.state(requestId)
+    }
+
+    func cancelForAuthorFocus(requestId: Int64): Bool {
+        if (requestId < 0 || this.pendingId() != requestId) { return false }
+        this.finish(requestId, "human_selection_superseded")
+        return this.pendingId() != requestId
+    }
+
     func requestMapped(ticket: CjguiAcceptedSelectionTicket,
         sourceAnchor16: Int64, sourceFocus16: Int64, proxyStart16: Int64, proxyEnd16: Int64,
         publish: () -> Unit, sourceCoordinatesAreBytes!: Bool = false, proxyOnlyPaint!: Bool = false,

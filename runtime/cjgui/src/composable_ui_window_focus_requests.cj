@@ -4,6 +4,7 @@ import std.collection.*
 
 /// Retains accepted focus requests across one or more scene commits.
 class CjguiWindowFocusRequests {
+    private var deferredPairRevealNode: Int64 = -1
     private var pendingScopedFocusScope: ?CjguiComposableUiIdentityScope = None
     private var pendingScopedFocusKey: String = ""
     private var pendingSemanticFocusNode: ?CjguiComposableUiLayoutNode = None
@@ -15,6 +16,10 @@ class CjguiWindowFocusRequests {
     private var focusNativeTestStatuses: ArrayList<Int32> = ArrayList<Int32>()
     private var focusNativeTestIndex: Int64 = 0
     private var focusNativeTestCalls: Int64 = 0
+
+    func pairedRevealNode(): Int64 { return deferredPairRevealNode }
+    func deferPairedReveal(nodeId: Int64): Unit { deferredPairRevealNode = nodeId }
+    func clearPairedReveal(): Unit { deferredPairRevealNode = -1 }
 
     func takeScopedFocus(): ?(CjguiComposableUiIdentityScope, String) {
         if (let Some(scope) <- pendingScopedFocusScope) {

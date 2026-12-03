@@ -86,6 +86,21 @@ class CjguiWindowSelectionSubmission {
             acceptedSemanticBindings, projectionRevisions, projectionRefresh)
     }
 
+    func reinstallOwnedSelectionToProxyNow(): Bool {
+        let requestId = match (restoration.enqueueOwnedProxyReinstall()) {
+            case Some(value) => value
+            case None => return false
+        }
+        this.pump()
+        return restoration.stateForRequest(requestId) == "installed"
+    }
+
+    func restoreOwnedTextSelectionNow(refreshState: CjguiWindowRefreshState): Bool {
+        let _ = restoration.admitOwnedRestoreAfterAcceptedScene(refreshState, projectionRefresh)
+        this.pump()
+        return restoration.ownedSelectionRestored()
+    }
+
     func submit(ticket: CjguiAcceptedSelectionTicket, sourceAnchor16: Int64, sourceFocus16: Int64,
         proxyStart16: Int64, proxyEnd16: Int64, publish: () -> Unit, proxyOnlyPaint!: Bool): CjguiSelectionSubmission {
         let id = restoration.requestMapped(ticket, sourceAnchor16, sourceFocus16,

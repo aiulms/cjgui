@@ -446,6 +446,12 @@ class CjguiWindowFocusRegistration {
         return true
     }
 
+    func releaseInstalledSourceBinding(): Unit {
+        this.clearPendingSourceHandoff()
+        internalRendererReleaseInstalledRange(nativeLifetime.sessionToken, UInt64(instanceToken), textBinding.nativeEpoch)
+        installedSource.resetBinding()
+    }
+
     func adoptSelectionBinding(bindingEpoch: UInt64, presentation: CjguiPresentationTextSurface,
         rendererGeneration: UInt64): Unit {
         textBinding.adoptSelectionReceipt(bindingEpoch, presentation)

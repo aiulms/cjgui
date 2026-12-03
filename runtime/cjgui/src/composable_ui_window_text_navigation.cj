@@ -1,6 +1,7 @@
 package cjgui
 
 import std.collection.*
+import std.env.*
 
 /// Accepted-layout text navigation and resident text-source proofs, extracted
 /// from `CjguiComposableUiWindow`.
@@ -476,5 +477,101 @@ class CjguiWindowTextPositions {
             node.bounds.width, node.bounds.y - innerTop, position.y - Float64(innerTop),
             position.y - Float64(node.bounds.y), node,
             acceptedOffset: viewport.acceptedOffset(), requestedOffset: viewport.offset()))
+    }
+}
+
+/// Completes a plain-text position intent after the window has refreshed the
+/// accepted layout. A refresh can replace either the scene or the binding.
+class CjguiWindowPlainNavigation {
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let textBinding: CjguiWindowTextBinding
+    private let textSelectionTransfer: CjguiWindowSelectionTransfer
+    private let textPositions: CjguiWindowTextPositions
+    private let selectionSubmission: CjguiWindowSelectionSubmission
+    private let textSessionCounters: CjguiWindowTextSessionCounters
+    private let composition: CjguiWindowComposition
+
+    init(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        textBinding: CjguiWindowTextBinding, textSelectionTransfer: CjguiWindowSelectionTransfer,
+        textPositions: CjguiWindowTextPositions, selectionSubmission: CjguiWindowSelectionSubmission,
+        textSessionCounters: CjguiWindowTextSessionCounters, composition: CjguiWindowComposition) {
+        this.nativeLifetime = nativeLifetime
+        this.scenes = scenes
+        this.textBinding = textBinding
+        this.textSelectionTransfer = textSelectionTransfer
+        this.textPositions = textPositions
+        this.selectionSubmission = selectionSubmission
+        this.textSessionCounters = textSessionCounters
+        this.composition = composition
+    }
+
+    func continueAfterRefresh(session: CjguiTextSession, semantic: CjguiTextSelectionTicket, binding: UInt64,
+        text: String, lo: Int64, hi: Int64, horizontal: Bool, forward: Bool, shift: Bool): CjguiPlainIntentDisposition {
+        if (let Some(disposition) <- cjguiPlainPositionTicketRefusal(binding, textBinding.nativeEpoch,
+            session, semantic)) { return disposition }
+        let ticket = match (textSelectionTransfer.freezeAcceptedSelection(textBinding, scenes, textBinding.surface.nodeId)) {
+            case Some(t) => t
+            case None => return CjguiPlainIntentDisposition.Refused("binding_stale")
+        }
+        let focus = cjguiPlainPositionFocus16(session, lo, shift)
+        let byte = match (cjguiUtf16OffsetToUtf8(text, focus)) {
+            case Some(b) => b
+            case None => return CjguiPlainIntentDisposition.Refused("focus_not_utf8_boundary")
+        }
+        var targetByte = byte
+        let (affinity, preferredX) = textPositions.plainNavigationInputs()
+        var targetAffinity = affinity
+        var preferred = preferredX
+        let collapse = cjguiPlainPlanCollapse(text, lo, hi, shift, forward)
+        if (collapse.applies && !collapse.valid) {
+            return CjguiPlainIntentDisposition.Refused("collapse_not_utf8_boundary")
+        }
+        if (collapse.applies) {
+            let point = textPositions.acceptedPosition(nativeLifetime, scenes,
+                textBinding.surface.nodeId, collapse.byte, CJGUI_TEXT_AFFINITY_AUTO)
+            if (point.status != CJGUI_INTERNAL_RENDERER_OK) { return CjguiPlainIntentDisposition.NeedPrepare("collapse_geometry") }
+            textPositions.recordPositionCandidate(textBinding, point)
+            targetByte = collapse.byte
+            targetAffinity = point.affinity
+        } else if (horizontal) {
+            match (textPositions.visualHorizontalNeighborOnAcceptedLayout(nativeLifetime, scenes, textBinding,
+                textBinding.surface.nodeId, byte, !forward,
+                expectedText: text, caretAffinity: affinity)) {
+                case Ready(b, a) => targetByte = b; targetAffinity = a
+                case AtBoundary => return CjguiPlainIntentDisposition.AtBoundary
+                case NeedPrepare(r) => return CjguiPlainIntentDisposition.NeedPrepare(r)
+                case Rejected(r) => return CjguiPlainIntentDisposition.Refused(r)
+            }
+        } else {
+            match (textPositions.verticalMoveOnAcceptedLayout(nativeLifetime, scenes, textBinding,
+                textBinding.surface.nodeId, byte, forward,
+                preferredX: preferred, expectedText: text, caretAffinity: affinity)) {
+                case Ready(b, p, a) => targetByte = b; preferred = p; targetAffinity = a
+                case AtLineBoundary => return CjguiPlainIntentDisposition.AtBoundary
+                case NeedPrepare(r) => return CjguiPlainIntentDisposition.NeedPrepare(r)
+                case Rejected(r) => return CjguiPlainIntentDisposition.Refused(r)
+            }
+        }
+        let range = cjguiPlanPlainSelectionRange(session, text, targetByte, shift, horizontal, forward)
+        if (let Some(disposition) <- range.disposition) { return disposition }
+        let acceptedPreferred = preferred
+        let acceptedAffinity = targetAffinity
+        let submission = selectionSubmission.submit(ticket, range.anchor, range.target16,
+            range.start, range.end, { =>
+            textPositions.adoptPlainNavigation(session, if (horizontal) { -1.0 } else { acceptedPreferred },
+                acceptedAffinity)
+            textPositions.stampPlainBinding(textBinding.nativeEpoch)
+            textSessionCounters.recordZeroWriteDecision()
+            composition.noteReason("plain_intent")
+        }, proxyOnlyPaint: false)
+        let disposition = match (submission) {
+            case CjguiSelectionSubmission.Committed => CjguiPlainIntentDisposition.Success
+            case CjguiSelectionSubmission.Retained(id) => CjguiPlainIntentDisposition.Retained(id)
+            case CjguiSelectionSubmission.NotAdmitted(reason) => CjguiPlainIntentDisposition.Refused(reason)
+        }
+        getStdOut().writeln("CJGUI_PLAIN_INTENT text=${range.name} wrote_owner=false sel=${session.selection16()[0]}:${session.selection16()[1]}")
+        getStdOut().flush()
+        return disposition
     }
 }

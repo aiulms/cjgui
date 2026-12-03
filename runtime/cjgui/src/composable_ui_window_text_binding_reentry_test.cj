@@ -308,3 +308,125 @@ func capturedRangeWithoutClaimRefusesOnlyCurrentBindingWithoutWindow(): Unit {
     @Assert(source.writeCalls, 0)
     @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
 }
+
+private class PlainNavigationReentryOwner <: CjguiRangeTextSource & CjguiRangeTextEditSink &
+    CjguiRangeTextSelectionOwner {
+    let body = FakeTextOwner("unchanged body")
+    var selectionWrites: Int64 = 0
+    var selectionReservations: Int64 = 0
+    var readsBeforeRebind: Int64 = 0
+    var rebind: ?(CjguiComposableUiWindow, PlainNavigationReentryOwner, Int64, CjguiComposableUiScene) = None
+    var entered = false
+
+    public func rangeTextVersion(): Int64 { return body.rangeTextVersion() }
+    public func rangeTextByteLength(): Int64 { return body.rangeTextByteLength() }
+
+    public func readRangeText(startByte: Int64, maxBytes: Int64): CjguiRangeTextSlice {
+        return body.readRangeText(startByte, maxBytes)
+    }
+
+    public func confirmRangeTextVersion(expectedVersion: Int64, action: () -> Bool): Bool {
+        return body.confirmRangeTextVersion(expectedVersion, action)
+    }
+
+    public func rebaseRangeTextSelection(fromVersion: Int64, startByte: Int64,
+        endByte: Int64): ?(Int64, Int64, Int64) {
+        return body.rebaseRangeTextSelection(fromVersion, startByte, endByte)
+    }
+
+    public func applyRangeTextEdit(baseVersion: Int64, startByte: Int64, endByte: Int64,
+        inserted: String): CjguiRangeTextEditOutcome {
+        return body.applyRangeTextEdit(baseVersion, startByte, endByte, inserted)
+    }
+
+    public func sourceSelectionSnapshot(): CjguiSourceSelectionSnapshot {
+        if (let Some((host, replacement, node, scene)) <- rebind) {
+            readsBeforeRebind -= 1
+            if (readsBeforeRebind == 0) {
+                // Clear first so callbacks while retiring this session cannot
+                // replay the replacement. This is the real owner read seam.
+                rebind = None
+                entered = true
+                let _ = host.bindRangeTextSession(node, "plain-new", replacement, replacement, 9890,
+                    CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+                let _ = host.testApplyHoverIntentWithoutWindow(scene, 43u32, node + 100)
+            }
+        }
+        return CjguiSourceSelectionSnapshot(body.ver, 1, 0, 0)
+    }
+
+    public func setSourceSelection(version: Int64, anchorByte: Int64, focusByte: Int64): Bool {
+        selectionWrites += 1
+        return false
+    }
+
+    public func reserveSourceSelection(version: Int64, expectedRevision: Int64,
+        anchorByte: Int64, focusByte: Int64, decision: CjguiSelectionDecision): Int64 {
+        selectionReservations += 1
+        return -1
+    }
+
+    public func settleSourceSelection(revision: Int64): Unit {}
+}
+
+private func plainNavigationReentryScene(node: Int64, version: Int64): CjguiComposableUiScene {
+    let bounds = CjguiComposableUiRect(0, 0, 240, 80)
+    let field = cjguiComposableTextInput(node, "plain-test", "Document", "unchanged body", 9890,
+        CjguiComposableUiStyle())
+    return CjguiComposableUiScene(version, bounds, ArrayList<CjguiComposableUiLayoutNode>([
+        CjguiComposableUiLayoutNode(field, bounds, bounds)]))
+}
+
+private func plainNavigationRefusal(outcome: CjguiPlainIntentDisposition): String {
+    return match (outcome) {
+        case Refused(reason) => reason
+        case NeedPrepare(reason) => "prepare:" + reason
+        case _ => "unexpected_outcome"
+    }
+}
+
+private func checkPlainNavigationReentry(ownerRead: Int64, replacementNode: Int64, outcome: String): Unit {
+    let host = CjguiComposableUiWindow(TextBindingReentryController())
+    let original = PlainNavigationReentryOwner()
+    let replacement = PlainNavigationReentryOwner()
+    let old = host.bindRangeTextSession(9720, "plain-old", original, original, 9890, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+    @Assert(host.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(host.testApplyHoverIntentWithoutWindow(plainNavigationReentryScene(9720, 1), 43u32, 9820), false)
+    // The target exists and matches the accepted mirror. With no active
+    // reentry the public path reaches native geometry and names its lack of
+    // a native session. No refresh or AppKit window is needed for this case.
+    @Assert(plainNavigationRefusal(host.handlePlainHorizontalIntent(false, false)), "unavailable")
+
+    original.readsBeforeRebind = ownerRead
+    original.rebind = Some((host, replacement, replacementNode, plainNavigationReentryScene(replacementNode, 2)))
+    @Assert(plainNavigationRefusal(host.handlePlainHorizontalIntent(false, false)), outcome)
+    @Assert(original.entered, true)
+    @Assert(old.isBound(), false)
+    @Assert(host.ownedTextSessionBoundNodeId(), replacementNode)
+    @Assert(host.textSessionMirrorText(), "unchanged body")
+    @Assert(host.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(host.textSessionRangeDecisionCount(), 0)
+    @Assert(original.body.writeCalls, 0)
+    @Assert(original.selectionWrites, 0)
+    @Assert(original.selectionReservations, 0)
+    @Assert(replacement.body.writeCalls, 0)
+    @Assert(replacement.selectionWrites, 0)
+    @Assert(replacement.selectionReservations, 0)
+}
+
+@When[os == "macOS"]
+@Test
+func plainNavigationRefusesSameNodeRebindDuringSemanticValidationWithoutWindow(): Unit {
+    // Reads 1/2 freeze the original ticket and range. Read 3 validates that
+    // frozen ticket and must reject after its owner synchronously rebinds.
+    checkPlainNavigationReentry(3, 9720, "selection_ticket_stale")
+}
+
+@When[os == "macOS"]
+@Test
+func plainNavigationReadsLiveNodeAfterAcceptedTicketCallbackWithoutWindow(): Unit {
+    // Read 4 belongs to freezeAcceptedSelection. Its callback leaves only
+    // the new node in the accepted scene, with the same mirror. Using the
+    // earlier node would reject text_binding_stale without querying native.
+    checkPlainNavigationReentry(4, 9721, "unavailable")
+}

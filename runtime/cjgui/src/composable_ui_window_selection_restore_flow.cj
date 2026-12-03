@@ -74,3 +74,49 @@ func cjguiTraceInstalledSelectionReceipt(completed: CjguiInstalledSelectionCompl
             "proxy_start16=${completed.targetSelectionStart16} proxy_end16=${completed.targetSelectionEnd16}")
     }
 }
+
+
+/// The one-time opening choice remains separate from the concrete restore
+/// request until the owner ticket and an eligible accepted scene agree.
+class CjguiWindowInitialTextFocus {
+    private var issued = false
+    private var ticket: ?CjguiTextSelectionTicket = None
+    private var requestId: Int64 = -1
+    private var fixtureWindowState: ?(Bool, Bool, Bool, Bool, Bool) = None
+
+    func hasIssued(): Bool { return issued }
+    func hasIntent(): Bool { return ticket.isSome() }
+    func canQueue(): Bool { return ticket.isSome() && requestId < 0 }
+
+    func retain(session: CjguiTextSession): CjguiTextSelectionTicket {
+        // Reading the source can reenter. Reserve the one-time intent first.
+        issued = true
+        let frozen = session.freezeSelectionTicket()
+        ticket = Some(frozen)
+        requestId = -1
+        return frozen
+    }
+
+    func sessionForIntent(owned: ?CjguiTextSession): ?CjguiTextSession {
+        return cjguiInitialTextFocusSession(ticket.getOrThrow(), owned)
+    }
+
+    func ownsRequest(id: Int64): Bool { return requestId == id }
+    func recordQueuedRequest(id: Int64): Unit { requestId = id }
+
+    func clear(): Unit {
+        ticket = None
+        requestId = -1
+    }
+
+    func fixtureEligibility(): ?Bool {
+        if (let Some(state) <- fixtureWindowState) {
+            return Some(state[0] && state[1] && state[2] && state[3] && !state[4])
+        }
+        return None
+    }
+
+    func setFixtureWindowState(state: (Bool, Bool, Bool, Bool, Bool)): Unit {
+        fixtureWindowState = Some(state)
+    }
+}

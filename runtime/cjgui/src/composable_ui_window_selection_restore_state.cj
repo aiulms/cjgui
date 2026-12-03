@@ -14,6 +14,21 @@ class CjguiWindowSelectionRestoreState {
     private var lastTerminalId: Int64 = -1
     private var lastTerminalReason = "none"
     private var viewportRetryId: Int64 = -1
+    private var automaticTicket: ?CjguiTextSelectionTicket = None
+    private var automaticBinding: UInt64 = 0u64
+
+    func matchesAutomaticRequest(session: CjguiTextSession, binding: UInt64): Bool {
+        if (automaticBinding != binding) { return false }
+        if (let Some(previous) <- automaticTicket) {
+            return session.selectionTicketMatches(previous)
+        }
+        return false
+    }
+
+    func rememberAutomaticRequest(ticket: CjguiTextSelectionTicket, binding: UInt64): Unit {
+        automaticTicket = Some(ticket)
+        automaticBinding = binding
+    }
 
     func pending(): ?CjguiPendingSelectionRestore { return request }
     func transferId(): UInt64 { return transfer }

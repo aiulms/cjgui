@@ -9449,7 +9449,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!this.prepareTextSessionUnbind()) { return }
         // A pre-scene focus ticket belongs to the retiring session. The new
         // owner can reuse the same local mirror and selection revisions.
-        this.clearInitialTextFocusIntent()
+        initialTextFocus.clear()
         selectionCompletionPublication.clear()
         ownerSelectionInstallationSeen = false
         selectionPaintPublication = None
@@ -10715,7 +10715,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func textOwnerSelectionInstallationPending(): Bool {
-        return textSelectionTransfer.installInProgress() || initialTextFocusIntentTicket.isSome() ||
+        return textSelectionTransfer.installInProgress() || initialTextFocus.hasIntent() ||
             selectionRestore.pending().isSome() || textSelectionTransfer.prepared().isSome() ||
             textSelectionTransfer.installedRangeSettlement().isSome() || caretInput.prefix().isSome() || ownerHandoff.current().isSome()
     }
@@ -10735,7 +10735,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!internalRendererOwnerHandoffSupported() || !isWindowOpen ||
             textBinding.session.isNone() || this.closeStopsNewOwnerWork() ||
             (if (clickSequence == 0u64) { this.textOwnerSelectionInstallationPending() }
-             else { textSelectionTransfer.installInProgress() || initialTextFocusIntentTicket.isSome() ||
+             else { textSelectionTransfer.installInProgress() || initialTextFocus.hasIntent() ||
                  selectionRestore.pending().isSome() || textSelectionTransfer.prepared().isSome() ||
                  textSelectionTransfer.installedRangeSettlement().isSome() || ownerHandoff.current().isSome() })) { return false }
         let session = textBinding.session.getOrThrow()
@@ -11412,7 +11412,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             (end && (!allowUnchangedEnd || anchor == focus || origin.nativeIdentity == 0u64)) || !pointerCapture.isActive() ||
             !isWindowOpen || this.closeStopsNewOwnerWork() || textSelectionTransfer.installInProgress() ||
             selectionRestore.pending().isSome() || textSelectionTransfer.prepared().isSome() ||
-            ownerHandoff.current().isSome() || caretInput.prefix().isSome() || initialTextFocusIntentTicket.isSome() ||
+            ownerHandoff.current().isSome() || caretInput.prefix().isSome() || initialTextFocus.hasIntent() ||
             ticket.nodeKind != CJGUI_COMPOSABLE_UI_TEXT || !this.acceptedSelectionTicketMatches(ticket)) { return None }
         let live = match (pointerInput.activeTextCapture()) { case Some(value) => value; case None => return None }
         let prior = match (pointerInput.textContinuation()) { case Some(value) => value; case None => return None }
@@ -11717,15 +11717,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var selectionPaintPublication: ?CjguiPreviewSelectionPaintPublication = None
     private var selectionPaintPublicationSequence: UInt64 = 0u64
     private var acceptedCandidateSelection: ?CjguiCandidateSelectionDeclaration = None
-    // A product's one-time opening intent is retained independently of a
-    // concrete scene restore until the exact owner target is installable.
-    private var initialTextFocusIntentIssued = false
-    private var initialTextFocusIntentTicket: ?CjguiTextSelectionTicket = None
-    private var initialTextFocusRestoreId: Int64 = -1
-    // Tests can vary native window facts without activating or showing a window.
-    private var testInitialTextFocusWindowState: ?(Bool, Bool, Bool, Bool, Bool) = None
-    private var automaticSelectionRestoreTicket: ?CjguiTextSelectionTicket = None
-    private var automaticSelectionRestoreBinding: UInt64 = 0
+    private let initialTextFocus = CjguiWindowInitialTextFocus()
 
     private func pendingCaretSourceChoiceMatches(ticket: CjguiAcceptedSelectionTicket,
         sourceAnchorByte: Int64, sourceFocusByte: Int64): Bool {
@@ -11748,8 +11740,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             this.finishSelectionRestore(request.id, "superseded", preserveOwnerHandoff: preserveOwnerHandoff,
                 preserveCaretInput: preserveCaretInput, preservePointerIdentity: preservePointerIdentity,
                 preservePresentationCommit: preservePresentationCommit)
-        } else if (!preserveInitialTextFocusIntent && initialTextFocusIntentTicket.isSome()) {
-            this.clearInitialTextFocusIntent()
+        } else if (!preserveInitialTextFocusIntent && initialTextFocus.hasIntent()) {
+            initialTextFocus.clear()
         }
         return selectionRestore.pending().isNone()
     }
@@ -11776,7 +11768,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 session.selectionTicketMatches(request.semantic), session.sourceSelectionSnapshot(),
                 nodeId, resourceId, nodeKind, value, start16, end16,
                 session.plainSelectionAnchorValue(), session.plainSelectionFocusValue(),
-                preserveInitialIntent == (initialTextFocusRestoreId == request.id))
+                preserveInitialIntent == (initialTextFocus.ownsRequest(request.id)))
             this.traceSelectionRestoreRequest("decision", reuseRefusal, nodeId, resourceId, nodeKind, start16, end16)
             if (reuseRefusal.size == 0) {
                 this.traceSelectionRestoreRequest("reuse", traceOrigin, nodeId, resourceId, nodeKind, start16, end16)
@@ -11954,13 +11946,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// waits for a matching accepted node and an already-active, visible window.
     /// It never activates the application or fabricates an installation receipt.
     public func requestInitialOwnedTextFocusRestore(): Bool {
-        if (initialTextFocusIntentIssued) { return initialTextFocusIntentTicket.isSome() }
+        if (initialTextFocus.hasIssued()) { return initialTextFocus.hasIntent() }
         let session = match (textBinding.session) { case Some(s) => s; case None => return false }
         if (!session.isBound()) { return false }
-        initialTextFocusIntentIssued = true
-        let ticket = session.freezeSelectionTicket()
-        initialTextFocusIntentTicket = Some(ticket)
-        initialTextFocusRestoreId = -1
+        let ticket = initialTextFocus.retain(session)
         getStdOut().writeln("CJGUI_FIRST_FOCUS_INTENT phase=retained before_scene=true")
         if (getVariable("CJGUI_RESTORE_REQUEST_TRACE").isSome()) {
             println("CJGUI_FIRST_FOCUS_TICKET phase=frozen context=${ticket.contextEpoch} mirror=${ticket.mirrorRevision} " +
@@ -11988,9 +11977,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func initialTextFocusWindowIsEligible(): Bool {
-        if (let Some(state) <- testInitialTextFocusWindowState) {
-            return state[0] && state[1] && state[2] && state[3] && !state[4]
-        }
+        if (let Some(eligible) <- initialTextFocus.fixtureEligibility()) { return eligible }
         let number = this.windowNumber()
         if (number <= 0 || !CjguiComposableUiPlatformFacts.windowVisible(number) ||
             CjguiComposableUiPlatformFacts.windowMinimized(number)) { return false }
@@ -11998,23 +11985,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return activation[0] && activation[1] && activation[2]
     }
 
-    private func clearInitialTextFocusIntent(): Unit {
-        initialTextFocusIntentTicket = None
-        initialTextFocusRestoreId = -1
-    }
-
     private func pumpInitialTextFocusIntent(): Unit {
-        if (initialTextFocusIntentTicket.isNone() || initialTextFocusRestoreId >= 0 ||
-            !isWindowOpen || this.closeStopsNewOwnerWork()) { return }
-        let session = match (cjguiInitialTextFocusSession(initialTextFocusIntentTicket.getOrThrow(), textBinding.session)) {
+        if (!initialTextFocus.canQueue() || !isWindowOpen || this.closeStopsNewOwnerWork()) { return }
+        let session = match (initialTextFocus.sessionForIntent(textBinding.session)) {
             case Some(bound) => bound
             case None =>
-                this.clearInitialTextFocusIntent()
+                initialTextFocus.clear()
                 return
         }
         if (projectedFocus.nodeId > 0 && (projectedFocus.nodeId != textBinding.surface.nodeId ||
             projectedFocus.resourceId != textBinding.surface.resourceId || projectedFocus.nodeKind != textBinding.surface.nodeKind)) {
-            this.clearInitialTextFocusIntent()
+            initialTextFocus.clear()
             return
         }
         if (scenes.input.version <= 0 || !this.initialTextFocusWindowIsEligible() ||
@@ -12022,7 +12003,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 textBinding.surface.resourceId, textBinding.surface.nodeKind)) { return }
         let requestId = this.enqueueOwnedSelectionRestore(true)
         if (requestId >= 0) {
-            initialTextFocusRestoreId = requestId
+            initialTextFocus.recordQueuedRequest(requestId)
             getStdOut().writeln("CJGUI_FIRST_FOCUS_INTENT phase=restore_queued id=${requestId} scene=${scenes.input.version}")
             getStdOut().flush()
         }
@@ -12030,11 +12011,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     func testSetInitialTextFocusWindowState(key: Bool, isMainWindow: Bool, appActive: Bool,
         visible: Bool, minimized: Bool): Unit {
-        testInitialTextFocusWindowState = Some((key, isMainWindow, appActive, visible, minimized))
+        initialTextFocus.setFixtureWindowState((key, isMainWindow, appActive, visible, minimized))
     }
 
     func testInitialTextFocusIntentPending(): Bool {
-        return initialTextFocusIntentTicket.isSome()
+        return initialTextFocus.hasIntent()
     }
 
     /// The id of the restore request the window currently holds, or -1 when none is pending.
@@ -12248,7 +12229,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         selectionRestore.recordTerminal(id, reason)
         if (!preservePresentationCommit) { composition.finishPointerPresentationRestore(id) }
         modalReturns.selectionRestoreSettled(id, reason, sessionToken, selectionRestore)
-        if (initialTextFocusRestoreId == id) { this.clearInitialTextFocusIntent() }
+        if (initialTextFocus.ownsRequest(id)) { initialTextFocus.clear() }
         let originalSequence = match (caretInput.prefix()) { case Some(v) => v.sequence; case None => 0u64 }
         // The publication may have retained this exact B's confirmation. Leave
         // that ACK and FIFO retirement together in the existing retry entry.
@@ -12342,7 +12323,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             this.finishSelectionRestore(request.id, "identity_superseded")
             return
         }
-        let isInitialTextFocus = initialTextFocusRestoreId == request.id
+        let isInitialTextFocus = initialTextFocus.ownsRequest(request.id)
         if (isInitialTextFocus) {
             if (projectedFocus.nodeId > 0 && (projectedFocus.nodeId != textBinding.surface.nodeId ||
                 projectedFocus.resourceId != textBinding.surface.resourceId || projectedFocus.nodeKind != textBinding.surface.nodeKind)) {
@@ -12713,15 +12694,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // Do not replace an in-flight mapped request or re-sign a failed
         // request each turn: its identity and attempt budget must survive.
         if (selectionRestore.pending().isNone()) {
-            if (automaticSelectionRestoreBinding == textBinding.nativeEpoch) {
-                if (let Some(previous) <- automaticSelectionRestoreTicket) {
-                    if (session.selectionTicketMatches(previous)) { return }
-                }
-            }
+            if (selectionRestore.matchesAutomaticRequest(session, textBinding.nativeEpoch)) { return }
             let frozen = session.freezeSelectionTicket()
             if (this.requestOwnedSelectionRestore()) {
-                automaticSelectionRestoreTicket = Some(frozen)
-                automaticSelectionRestoreBinding = textBinding.nativeEpoch
+                selectionRestore.rememberAutomaticRequest(frozen, textBinding.nativeEpoch)
                 getStdOut().writeln("CJGUI_SEL_RESTORE_AUTO id=${selectionRestore.latestRequestId()} binding=${textBinding.nativeEpoch} content_version=${frozen.contentVersion} selection_revision=${frozen.selectionRevision}")
                 getStdOut().flush()
             }

@@ -223,7 +223,9 @@ class CjguiWindowSceneNodeWriter {
         hasBusinessOwnerRevisionProvider: Bool, facts: CjguiWindowNodeFacts,
         preserveLocalText: (CjguiComposableUiLayoutNode, Bool, Bool) -> Bool,
         bindingEpoch: (CjguiComposableUiLayoutNode, Int64) -> UInt64,
-        prepareReplacement: (CjguiComposableUiLayoutNode) -> Unit, reportStatus: (Int32) -> Unit): Int32 {
+        composition: CjguiWindowComposition, lifetime: CjguiWindowNativeLifetime,
+        scenes: CjguiWindowScenePublication, textBinding: CjguiWindowTextBinding,
+        reportStatus: (Int32) -> Unit): Int32 {
         let style = node.style
         let preservesRecentLocalText = node.nodeId == facts.pendingText.nodeId && node.resourceId ==
             facts.pendingText.resourceId && node.nodeKind == facts.pendingText.nodeKind && cjguiEditableTextFocusKind(
@@ -236,7 +238,7 @@ class CjguiWindowSceneNodeWriter {
         let preservesActiveLocalText = preserveLocalText(node,
             preservesRecentLocalText, preservesOwnerStableText)
         if (!preservesActiveLocalText) {
-            prepareReplacement(node)
+            composition.prepareReplacement(node, lifetime, scenes, textBinding)
         }
         if (node.textStyleRuns.size > 0) {
             var encoded = ""

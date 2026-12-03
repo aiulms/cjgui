@@ -681,12 +681,12 @@ class CjguiWindowComposition {
         return (false, acknowledged)
     }
 
-    func armReanchor(sessionToken: UInt64, node: CjguiComposableUiLayoutNode, accepted: CjguiComposableUiScene,
-        surfaceChanged: () -> Bool): Unit {
+    private func armReanchor(sessionToken: UInt64, node: CjguiComposableUiLayoutNode, accepted: CjguiComposableUiScene,
+        binding: CjguiWindowTextBinding): Unit {
         if (reanchorExperimentMode == 0) {
             return
         }
-        if (!surfaceChanged()) {
+        if (!surfaceChanged(sessionToken, node, accepted, binding)) {
             return
         }
         let previous = accepted.nodeForId(node.nodeId)
@@ -703,14 +703,36 @@ class CjguiWindowComposition {
             "previous_bytes=${previous.value.toArray().size}")
     }
 
-    func noteExternalDisruption(surfaceChanged: () -> Bool): Unit {
+    private func noteExternalDisruption(lifetime: CjguiWindowNativeLifetime, node: CjguiComposableUiLayoutNode,
+        accepted: CjguiComposableUiScene, binding: CjguiWindowTextBinding): Unit {
         if (reanchorExperimentMode != 0) {
             return
         }
         // 只在看到变化时置位：后续帧的重复暂存（值已相同）不得抹掉尚未被
         // 取消相位消费的事实。
-        if (surfaceChanged()) {
+        if (surfaceChanged(lifetime.sessionToken, node, accepted, binding)) {
             pendingExternalCompositionDisruption = true
         }
+    }
+
+    private func surfaceChanged(sessionToken: UInt64, node: CjguiComposableUiLayoutNode,
+        accepted: CjguiComposableUiScene, binding: CjguiWindowTextBinding): Bool {
+        if (sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
+        let session = match (binding.session) { case Some(value) => value; case None => return false }
+        if (!session.hasComposition() || !session.compositionArbitrationDeclared() ||
+            session.compositionClaimTokenValue() < 0) { return false }
+        let sourceSurface = binding.surface.matches(node)
+        let presentationSurface = node.nodeId == binding.presentation.nodeId &&
+            node.resourceId == binding.presentation.resourceId && node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT
+        if (!sourceSurface && !presentationSurface) { return false }
+        if (!cjguiEditableTextFocusKind(node.nodeKind) || node.isReadOnly || !node.isEnabled) { return false }
+        let previous = accepted.nodeForId(node.nodeId)
+        return previous.nodeId == node.nodeId && previous.value != node.value
+    }
+
+    func prepareReplacement(node: CjguiComposableUiLayoutNode, lifetime: CjguiWindowNativeLifetime,
+        scenes: CjguiWindowScenePublication, binding: CjguiWindowTextBinding): Unit {
+        noteExternalDisruption(lifetime, node, scenes.input, binding)
+        armReanchor(lifetime.sessionToken, node, scenes.input, binding)
     }
 }

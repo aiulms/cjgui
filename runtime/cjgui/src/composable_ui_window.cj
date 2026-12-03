@@ -6268,8 +6268,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             hasBusinessOwnerRevisionProvider, projectionRevisions.acceptedOwnerRevision, localText.pending(),
             projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind, this.candidateOwnedTextBasis())
         if (!preserves) {
-            this.noteOwnedCompositionExternalDisruption(node, scenes.input)
-            this.armOwnedCompositionReanchor(node, scenes.input)
+            composition.prepareReplacement(node, nativeLifetime, scenes, textBinding)
         }
         return preserves
     }
@@ -6366,8 +6365,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 for (index in 0..candidate.packet.preparedNodeCount()) {
                     let packetNode = candidate.packet.preparedNode(index)
                     if (packetNode.shouldPrepare && packetNode.hasDisruptionIntent) {
-                        this.noteOwnedCompositionExternalDisruption(packetNode.node, scenes.input)
-                        this.armOwnedCompositionReanchor(packetNode.node, scenes.input)
+                        composition.prepareReplacement(packetNode.node, nativeLifetime, scenes, textBinding)
                     }
                 }
             } else {
@@ -7731,10 +7729,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return sceneNodeWriter.stageNode(node, projectionVersion, index, nativeInputScope, candidateBusinessOwnerRevision,
             preservesOwnerStableText, batch, geometry, (controller as CjguiComposableUiBusinessOwnerRevisionProvider).isSome(),
             nodeStagingFacts(), { target, recent, stable => this.mayPreserveActiveLocalText(target, recent, stable) },
-            { target, version => this.candidateBindingEpoch(target, version) }, { target =>
-                this.noteOwnedCompositionExternalDisruption(target, scenes.input)
-                this.armOwnedCompositionReanchor(target, scenes.input)
-            }, { status => lastNativeStatus = status })
+            { target, version => this.candidateBindingEpoch(target, version) },
+            composition, nativeLifetime, scenes, textBinding, { status => lastNativeStatus = status })
     }
 
     /// Stage every resolved node's exact visual geometry even when its integer
@@ -8942,58 +8938,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             status = cjgui_internal_renderer_cancel_composition(sessionToken, inout hadMarked, inout returned)
         }
         return status
-    }
-
-    /// 组合重锚意图：owner 投影在本窗口**已声明仲裁**的组合期间前进时，在场景发布前
-    /// 给 native 记下一次请求——若这次变化本会取消活动组合，先在新区间上尝试保留
-    /// 同一转换会话。真正的安装、读回与"保留还是取消"的判定都在 native 的接受点完成；
-    /// 这里只判定资格并携带新代理基文，不改变任何代理或 owner 状态。
-    ///
-    /// **默认关闭。** 真实系统 IME(Apple 拼音, macOS)判别实验的结论是：存储改写一旦
-    /// 让客户端 marked 状态消失，输入源自身的转换会话同时结束——重锚装不出"续接"，
-    /// 只会把用户已打的词变成垃圾终态。因此正常路径继续走既有的取消 + 校准恢复；
-    /// 本入口只作显式实验开关（`setCompositionReanchorExperiment`），其证据见
-    /// `Pharos Mark/artifacts/e2-interleave-20260928/`。
-    /// 场景刷新是否在**活动仲裁 claim 之上**改变了组合面的正文：外部写与本窗口组字
-    /// 相交的唯一形态，也是「重锚实验」与「重锚不可用具名」两条路径的共同判据。
-    private func ownedCompositionSurfaceChanged(node: CjguiComposableUiLayoutNode,
-        accepted: CjguiComposableUiScene): Bool {
-        if (sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
-            return false
-        }
-        let session = match (textBinding.session) {
-            case Some(owned) => owned
-            case None => return false
-        }
-        if (!session.hasComposition() || !session.compositionArbitrationDeclared() ||
-            session.compositionClaimTokenValue() < 0) {
-            return false
-        }
-        let sourceSurface = textBinding.surface.matches(node)
-        let presentationSurface = node.nodeId == textBinding.presentation.nodeId &&
-            node.resourceId == textBinding.presentation.resourceId && node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT
-        if (!sourceSurface && !presentationSurface) {
-            return false
-        }
-        if (!cjguiEditableTextFocusKind(node.nodeKind) || node.isReadOnly || !node.isEnabled) {
-            return false
-        }
-        let previous = accepted.nodeForId(node.nodeId)
-        return previous.nodeId == node.nodeId && previous.value != node.value
-    }
-
-    private func armOwnedCompositionReanchor(node: CjguiComposableUiLayoutNode, accepted: CjguiComposableUiScene): Unit {
-        composition.armReanchor(sessionToken, node, accepted, { => ownedCompositionSurfaceChanged(node, accepted) })
-    }
-
-    /// 生产路径下同一判据的记账：真实 IME 判别实验已证存储级改写会终止输入源自身的
-    /// 转换会话（两种安装机制都无法续接，见 artifacts/e2-interleave-20260928），
-    /// 所以这里不再尝试安装，只把事实留给组字取消相位具名为
-    /// `composition_reanchor_unavailable`（cause=native_context_lost），恢复仍是结束
-    /// 组字 + 校准，正文与历史零变化。
-    private func noteOwnedCompositionExternalDisruption(node: CjguiComposableUiLayoutNode,
-        accepted: CjguiComposableUiScene): Unit {
-        composition.noteExternalDisruption({ => ownedCompositionSurfaceChanged(node, accepted) })
     }
 
     /// 组合重锚的**显式实验开关**（默认 0=关闭）。`-1` 安装后重装客户端 marked 状态，

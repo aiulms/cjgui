@@ -228,6 +228,57 @@ class CjguiWindowComposition {
         return if (commit.matchesRestore(ticket, choice, anchor, focus)) { Some(commit) } else { None }
     }
 
+    private func tracePointerPresentation(tracer: CjguiWindowInputLinkTracer, lifetime: CjguiWindowNativeLifetime,
+        stage: String, details: String): Unit {
+        tracer.trace(stage, details, lifetime.sessionToken)
+    }
+
+    func stagePointerPresentationProjection(candidate: CjguiComposableUiPreparedCandidate,
+        lifetime: CjguiWindowNativeLifetime, instanceToken: Int64, textBinding: CjguiWindowTextBinding,
+        scenes: CjguiWindowScenePublication, projectedFocus: CjguiWindowFocusState,
+        inputLinkTrace: CjguiWindowInputLinkTracer): Unit {
+        let commit = match (this.pendingPointerPresentationCommit()) {
+            case Some(value) => value
+            case None => return
+        }
+        if (!candidate.nativeStaged || candidate.selectionTransfer.isSome() || candidate.modalReturn.isSome() ||
+            candidate.session != lifetime.sessionToken || candidate.bindingEpoch != textBinding.nativeEpoch ||
+            candidate.previousScene.version != scenes.input.version ||
+            candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) ||
+            commit.origin.session != candidate.session || commit.origin.window != UInt64(instanceToken)) { return }
+        let proposed: ?CjguiComposableUiCandidateSelectionProjection = if (let Some(declaration) <- candidate.candidateSelection) {
+            declaration.projection
+        } else { None }
+        let projection = match (proposed) {
+            case Some(value) => value
+            case None =>
+                if (inputLinkTrace.isEnabled()) {
+                    tracePointerPresentation(inputLinkTrace, lifetime, "pointer_presentation_projection", "reason=no_projection " +
+                        "ticket=${commit.decision.ticket} preparation=${candidate.preparationId} scene=${candidate.paintScene.version}")
+                }
+                return
+        }
+        if (!commit.matchesProjection(projection, candidate.bindingEpoch) ||
+            !cjguiCandidateSelectionIsCurrent(projection, textBinding.session)) {
+            if (inputLinkTrace.isEnabled()) {
+                tracePointerPresentation(inputLinkTrace, lifetime, "pointer_presentation_projection", "reason=selection_mismatch " +
+                    "ticket=${commit.decision.ticket} preparation=${candidate.preparationId} scene=${candidate.paintScene.version} " +
+                    "choice=${projection.selection.version}:${projection.selection.revision}:" +
+                    "${projection.selection.anchorByte}:${projection.selection.focusByte} target=${projection.targetNodeId}")
+            }
+            return
+        }
+        let target = candidate.paintScene.nodeForId(projection.targetNodeId)
+        if (target.nodeId != projection.targetNodeId || target.resourceId != projection.targetResourceId ||
+            target.nodeKind != projection.targetNodeKind || target.value != projection.targetBody) { return }
+        let status = internalRendererStagePointerPresentationProjection(commit, candidate.preparationId,
+            UInt64(candidate.previousScene.version), UInt64(candidate.paintScene.version))
+        if (inputLinkTrace.isEnabled()) {
+            tracePointerPresentation(inputLinkTrace, lifetime, "pointer_presentation_projection", "status=${status} ticket=${commit.decision.ticket} " +
+                "terminal_scene=${commit.origin.scene} preparation=${candidate.preparationId} " +
+                "base_scene=${candidate.previousScene.version} scene=${candidate.paintScene.version} target=${target.nodeId}")
+        }
+    }
     func pendingPointerPresentationCommit(): ?CjguiPointerPresentationCommit { return pointerPresentationCommit }
 
     func bindPointerPresentationRestore(expected: CjguiPointerPresentationCommit,

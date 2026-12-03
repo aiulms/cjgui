@@ -1,6 +1,7 @@
 package cjgui
 
 import std.time.*
+import std.env.*
 import std.collection.*
 
 /// Stages one candidate's native scene batch and its declarations before selection preparation.
@@ -77,4 +78,73 @@ class CjguiWindowSceneBatchPreparation {
         }
         return true
     }
+    /// Finishes the selection-bound command menu before reserving the drawable.
+    /// Reads the budget again at the same boundaries as the window path.
+    func prepareMenuAndDrawable(candidate: CjguiComposableUiPreparedCandidate,
+        turns: CjguiWindowOwnerTurns, preparation: CjguiWindowPreparationState,
+        refresh: CjguiWindowRefreshState, observer: CjguiWindowCandidateObserver,
+        nativePreparation: CjguiWindowNativePreparationFlow, commands: CjguiWindowCommandState,
+        configuration: CjguiWindowCandidateConfiguration, cancellation: CjguiWindowCandidateCancellation,
+        failure: CjguiWindowProjectionFailure): Bool {
+        let useOwnedPreparation = if (let Some(budget) <- turns.budget) {
+            internalRendererUsesOwnedPreparationOperations() && budget.isActive()
+        } else { false }
+        if (candidate.selectionTransfer.isSome()) {
+            if (useOwnedPreparation) {
+                if (let Some(budget) <- turns.budget) {
+                    let progress = nativePreparation.advanceCommandMenu(candidate, budget,
+                        selectionBinding: Some(candidate.bindingEpoch + 1u64))
+                    if (progress == 0) {
+                        preparation.retainNativeCandidate(candidate)
+                        let _ = budget.retainPreparedOwner(lifetime.sessionToken)
+                        refresh.retainFor("refresh_preparing_command_binding")
+                        observer.recordCandidateLifecycle("retain", "candidate_command_binding_preparation")
+                        return false
+                    }
+                    if (progress != 1) {
+                        let _ = failure.rejectParticipantCandidate(candidate.participant, outcome.status,
+                            selectionTransfer: candidate.selectionTransfer, reason: "candidate_command_binding_prepare")
+                        return false
+                    }
+                    candidate.packet.stagePendingMenuBindings(commands)
+                    outcome.recordStatus(CJGUI_INTERNAL_RENDERER_OK)
+                }
+            } else {
+                outcome.recordStatus(commands.stageNativeCommandMenu(candidate.commands, UInt64(candidate.paintScene.version),
+                    candidate.packet.inputScopes, candidate.paintScene, true, candidate.businessOwnerRevision,
+                    selectionBinding: Some(candidate.bindingEpoch + 1u64)))
+            }
+            if (outcome.status != CJGUI_INTERNAL_RENDERER_OK) {
+                let _ = failure.rejectParticipantCandidate(candidate.participant, outcome.status,
+                    selectionTransfer: candidate.selectionTransfer, reason: "candidate_command_binding_stage")
+                return false
+            }
+        }
+        let (status, ready) = configuration.reserveDrawable(candidate, useOwnedPreparation)
+        outcome.recordStatus(status)
+        if (status == CJGUI_INTERNAL_RENDERER_SCENE_STALE) {
+            if (let Some(cancelStatus) <- cancellation.cancelSubmitted(candidate, "drawable_basis_superseded")) {
+                let _ = failure.rejectParticipantCandidate(candidate.participant, cancelStatus,
+                    reason: "native_preparation_cancel_failed", selectionTransfer: candidate.selectionTransfer)
+            }
+            return false
+        }
+        if (status != CJGUI_INTERNAL_RENDERER_OK) {
+            if (getVariable("CJGUI_PREPARE_FAILURE_TRACE").isSome()) {
+                println("CJGUI_DRAWABLE_PREPARATION_FAILURE status=${status} " +
+                    "preparation=${candidate.preparationId} " +
+                    "scene=${candidate.paintScene.version} sync_fallback=${candidate.packet.syncFallback}")
+            }
+            let _ = failure.rejectParticipantCandidate(candidate.participant, status,
+                selectionTransfer: candidate.selectionTransfer, reason: "drawable_preparation_failed")
+            return false
+        }
+        if (!ready) {
+            preparation.retainPending(candidate, turns, lifetime, refresh, observer,
+                "refresh_preparing_drawable", "drawable_resource_preparation")
+            return false
+        }
+        return true
+    }
+
 }

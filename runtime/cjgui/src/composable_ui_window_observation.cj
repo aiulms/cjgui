@@ -123,4 +123,88 @@ class CjguiWindowPreparationCorrelation {
     }
 }
 
+struct CjguiLayoutSliceEnd {
+    let wall: UInt64
+    let thread: UInt64
+    let cpuText: String
+    let cpuValid: Bool
+
+    init(wall: UInt64, thread: UInt64, cpuText: String, cpuValid: Bool) {
+        this.wall = wall
+        this.thread = thread
+        this.cpuText = cpuText
+        this.cpuValid = cpuValid
+    }
+}
+
+/// Records the timing intervals the window brackets with owner trace phase 63.
+class CjguiWindowLayoutSliceTrace {
+    private static let capacity: Int64 = 1024
+    private let enabled: Bool
+    private var count: Int64 = 0
+    private var beginWall: UInt64 = 0u64
+    private var beginCpu: UInt64 = UInt64.Max
+    private var beginThread: UInt64 = UInt64.Max
+
+    init(enabled: Bool) { this.enabled = enabled }
+
+    func mayBegin(): Bool { return enabled && count < capacity }
+
+    func begin(thread: UInt64, cpu: UInt64, wall: UInt64): Unit {
+        beginThread = thread
+        beginCpu = cpu
+        beginWall = wall
+    }
+
+    func mayEnd(): Bool { return this.mayBegin() && beginWall != 0u64 }
+
+    @When[os == "macOS"]
+    func beginSampling(): Unit {
+        if (!this.mayBegin()) { return }
+        let thread = unsafe { cjgui_internal_renderer_owner_thread_id() }
+        let cpu = unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
+        let wall = unsafe { cjgui_internal_renderer_owner_clock_ns() }
+        this.begin(thread, cpu, wall)
+    }
+    @When[os != "macOS"]
+    func beginSampling(): Unit {}
+
+    @When[os == "macOS"]
+    func sampleEnd(): ?CjguiLayoutSliceEnd {
+        if (!this.mayEnd()) { return None }
+        let wall = unsafe { cjgui_internal_renderer_owner_clock_ns() }
+        let cpu = unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
+        let thread = unsafe { cjgui_internal_renderer_owner_thread_id() }
+        return Some(this.measure(wall, cpu, thread))
+    }
+
+    func measure(wall: UInt64, cpu: UInt64, thread: UInt64): CjguiLayoutSliceEnd {
+        let validCpu = thread == beginThread && thread != UInt64.Max &&
+            cpu != UInt64.Max && beginCpu != UInt64.Max && cpu >= beginCpu
+        let cpuText = if (validCpu) { "${cpu - beginCpu}" } else { "unknown" }
+        return CjguiLayoutSliceEnd(wall, thread, cpuText, validCpu)
+    }
+
+    /// The window has read the live preparation request before advancing this index.
+    func nextRecordIndex(): Int64 {
+        count += 1
+        return count
+    }
+
+    func timingDetails(sample: CjguiLayoutSliceEnd): String {
+        return "begin_ns=${beginWall} end_ns=${sample.wall} wall_ns=${sample.wall - beginWall} " +
+            "cpu_ns=${sample.cpuText} cpu_valid=${sample.cpuValid} begin_tid=${beginThread} end_tid=${sample.thread}"
+    }
+
+    func finishRow(details: String): Unit {
+        getStdOut().writeln("CJGUI_LAYOUT_SLICE ${details}")
+        getStdOut().flush()
+        beginWall = 0u64
+        if (count == capacity) {
+            getStdOut().writeln("CJGUI_LAYOUT_SLICE limit_exceeded=1 capacity=1024")
+            getStdOut().flush()
+        }
+    }
+}
+
 public var CJGUI_WINDOW_GATE_ROLLBACK_THROW = false

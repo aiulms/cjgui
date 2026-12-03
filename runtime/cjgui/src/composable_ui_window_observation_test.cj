@@ -51,3 +51,51 @@ func preparationCorrelationMatchesOnlyAnArmedOrNamedNonemptyBody(): Unit {
     @Assert(selection.matchesAcceptedBody(empty), false)
     @Assert(selection.matchesAcceptedBody(body), true)
 }
+
+@Test
+func layoutSliceObservationRequiresBeginAndKeepsInvalidCpuUnknown(): Unit {
+    let trace = CjguiWindowLayoutSliceTrace(true)
+    @Assert(trace.mayBegin(), true)
+    @Assert(trace.mayEnd(), false)
+
+    trace.begin(7u64, 100u64, 1000u64)
+    @Assert(trace.mayEnd(), true)
+    let valid = trace.measure(2000u64, 150u64, 7u64)
+    @Assert(valid.cpuValid, true)
+    @Assert(valid.cpuText, "50")
+    @Assert(trace.timingDetails(valid),
+        "begin_ns=1000 end_ns=2000 wall_ns=1000 cpu_ns=50 cpu_valid=true begin_tid=7 end_tid=7")
+    @Assert(trace.nextRecordIndex(), 1)
+    trace.finishRow("layout_slice_probe=valid")
+    @Assert(trace.mayEnd(), false)
+
+    trace.begin(7u64, 150u64, 3000u64)
+    let changedThread = trace.measure(5000u64, 200u64, 8u64)
+    @Assert(changedThread.cpuValid, false)
+    @Assert(changedThread.cpuText, "unknown")
+    trace.begin(7u64, UInt64.Max, 6000u64)
+    let missingCpu = trace.measure(7000u64, UInt64.Max, 7u64)
+    @Assert(missingCpu.cpuValid, false)
+    @Assert(missingCpu.cpuText, "unknown")
+}
+
+@Test
+func layoutSliceObservationStopsSamplingAt1024Records(): Unit {
+    let trace = CjguiWindowLayoutSliceTrace(true)
+    var index: Int64 = 0
+    while (index < 1024) {
+        @Assert(trace.mayBegin(), true)
+        trace.begin(3u64, UInt64(index + 1), UInt64(index + 10))
+        @Assert(trace.mayEnd(), true)
+        let measurement = trace.measure(UInt64(index + 20), UInt64(index + 2), 3u64)
+        @Assert(measurement.cpuValid, true)
+        @Assert(trace.nextRecordIndex(), index + 1)
+        index += 1
+    }
+    trace.finishRow("layout_slice_probe=full")
+    @Assert(trace.mayBegin(), false)
+    @Assert(trace.mayEnd(), false)
+    let disabled = CjguiWindowLayoutSliceTrace(false)
+    @Assert(disabled.mayBegin(), false)
+    @Assert(disabled.mayEnd(), false)
+}

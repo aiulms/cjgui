@@ -111,11 +111,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         enabled: getVariable("CJGUI_CANDIDATE_FIRST_FAILURE").isSome())
     private let sourceStaleTraceEnabled: Bool = getVariable("CJGUI_SOURCE_SCENE_STALE_TRACE").isSome()
     private var tracedSourceStaleRequest: Int64 = -1
-    private let layoutSliceTraceEnabled = getVariable("CJGUI_LAYOUT_SLICE_TRACE") == Some("1")
-    private var layoutSliceTraceCount: Int64 = 0
-    private var layoutSliceTraceWall: UInt64 = 0u64
-    private var layoutSliceTraceCpu: UInt64 = UInt64.Max
-    private var layoutSliceTraceThread: UInt64 = UInt64.Max
+    private let layoutSliceTrace = CjguiWindowLayoutSliceTrace(
+        getVariable("CJGUI_LAYOUT_SLICE_TRACE") == Some("1"))
     private let preparationCorrelation = CjguiWindowPreparationCorrelation(
         enabled: getVariable("CJGUI_PREPARATION_CORRELATION").isSome(),
         endSemantic: getVariable("CJGUI_PREPARATION_CORRELATION_END_SEMANTIC_PREFIX") ?? "",
@@ -3750,7 +3747,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     public func beginOwnerTracePhase(phase: UInt32, request!: UInt64 = 0u64): UInt64 {
-        if (phase == 63u32) { this.beginLayoutSliceObservation() }
+        if (phase == 63u32) { layoutSliceTrace.beginSampling() }
         return cjguiOwnerTraceRecord(3u32, sessionToken, ownerTraceTurnIdentity(), request,
             0u64, UInt64.Max, phase, 0u64)
     }
@@ -3762,36 +3759,16 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     @When[os == "macOS"]
-    private func beginLayoutSliceObservation(): Unit {
-        if (!layoutSliceTraceEnabled || layoutSliceTraceCount >= 1024) { return }
-        layoutSliceTraceThread = unsafe { cjgui_internal_renderer_owner_thread_id() }
-        layoutSliceTraceCpu = unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
-        layoutSliceTraceWall = unsafe { cjgui_internal_renderer_owner_clock_ns() }
-    }
-    @When[os != "macOS"]
-    private func beginLayoutSliceObservation(): Unit {}
-    @When[os == "macOS"]
     private func endLayoutSliceObservation(): Unit {
-        if (!layoutSliceTraceEnabled || layoutSliceTraceWall == 0u64 || layoutSliceTraceCount >= 1024) { return }
-        let wall = unsafe { cjgui_internal_renderer_owner_clock_ns() }
-        let cpu = unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
-        let thread = unsafe { cjgui_internal_renderer_owner_thread_id() }
-        let validCpu = thread == layoutSliceTraceThread && thread != UInt64.Max &&
-            cpu != UInt64.Max && layoutSliceTraceCpu != UInt64.Max && cpu >= layoutSliceTraceCpu
-        let cpuValue = if (validCpu) { "${cpu - layoutSliceTraceCpu}" } else { "unknown" }
-        let request = if (let Some(candidate) <- layoutPreparation.staticLayout()) { candidate.attemptId } else { 0u64 }
-        layoutSliceTraceCount += 1
-        getStdOut().writeln("CJGUI_LAYOUT_SLICE session=${sessionToken} turn=${ownerTraceTurnIdentity()} " +
-            "request=${request} index=${layoutSliceTraceCount} begin_ns=${layoutSliceTraceWall} end_ns=${wall} " +
-            "wall_ns=${wall - layoutSliceTraceWall} cpu_ns=${cpuValue} cpu_valid=${validCpu} " +
-            "begin_tid=${layoutSliceTraceThread} end_tid=${thread} prepared=${layoutPreparation.staticLayout().isSome()} " +
-            "movement_idle=${staticLayoutMovementIdle()}")
-        getStdOut().flush()
-        layoutSliceTraceWall = 0u64
-        if (layoutSliceTraceCount == 1024) {
-            getStdOut().writeln("CJGUI_LAYOUT_SLICE limit_exceeded=1 capacity=1024")
-            getStdOut().flush()
+        let sample = match (layoutSliceTrace.sampleEnd()) {
+            case Some(value) => value
+            case None => return
         }
+        let request = if (let Some(candidate) <- layoutPreparation.staticLayout()) { candidate.attemptId } else { 0u64 }
+        let index = layoutSliceTrace.nextRecordIndex()
+        layoutSliceTrace.finishRow("session=${sessionToken} turn=${ownerTraceTurnIdentity()} " +
+            "request=${request} index=${index} " + layoutSliceTrace.timingDetails(sample) +
+            " prepared=${layoutPreparation.staticLayout().isSome()} movement_idle=${staticLayoutMovementIdle()}")
     }
     @When[os != "macOS"]
     private func endLayoutSliceObservation(): Unit {}

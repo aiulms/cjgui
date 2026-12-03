@@ -1,5 +1,7 @@
 package cjgui
 
+import std.env.*
+
 /// Records the refusal at its terminal boundary, after a participant has had
 /// the opportunity to reenter during rollback.
 class CjguiWindowProjectionFailure {

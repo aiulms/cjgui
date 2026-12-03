@@ -8,6 +8,7 @@ private class TextBindingReentryController <: CjguiComposableUiController & Cjgu
     var window: ?CjguiComposableUiWindow = None
     var priorRequest: Int64 = -1
     var captureReads: Int64 = 0
+    var publications: Int64 = 0
     var pendingDuringCapture: Int64 = -2
     var priorDuringCapture = "unread"
 
@@ -144,21 +145,20 @@ func mappedSelectionRestoreCapturesAfterRetiringPredecessorWithoutWindow(): Unit
     @Assert(window.selectionRestoreState(first), "pending")
     controller.window = Some(window)
     controller.priorRequest = first
-    var publications: Int64 = 0
     try {
         let refused = window.requestAcceptedSelectionRestore(ticket, 3, 4, -1, 4,
-            { => publications += 1 })
+            { => controller.publications += 1 })
         @Assert(refused, -1)
         @Assert(controller.captureReads, 0)
         @Assert(window.pendingSelectionRestoreId(), first)
         let current = window.requestAcceptedSelectionRestore(ticket, 3, 4, 3, 4,
-            { => publications += 1 })
+            { => controller.publications += 1 })
         @Assert(current > first, true)
         @Assert(controller.captureReads, 1)
         @Assert(controller.pendingDuringCapture, -1)
         @Assert(controller.priorDuringCapture, "superseded")
         @Assert(window.pendingSelectionRestoreId(), current)
-        @Assert(publications, 0)
+        @Assert(controller.publications, 0)
         @Assert(source.writeCalls, 0)
         @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
     } finally {

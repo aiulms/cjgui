@@ -1,0 +1,527 @@
+package cjgui
+
+import cjgui_shared_operation_core.*
+import std.collection.*
+
+/// Result of one native transfer delivery. `finishStatus` carries the terminal
+/// PNG staging status so the window keeps the single `lastNativeStatus` write
+/// instead of this owner reaching into window state from a hot path.
+struct CjguiWindowDataTransferApplyOutcome {
+    let dispatch: CjguiComposableUiDispatchResult
+    let finishStatus: Int32
+
+    init(dispatch: CjguiComposableUiDispatchResult, finishStatus: Int32) {
+        this.dispatch = dispatch
+        this.finishStatus = finishStatus
+    }
+}
+
+// Accepted transfer declarations follow the same scene lifecycle as
+// input/command bindings. They are replaceable values, never an owner
+// cache or a retained native pasteboard/drag object.
+class CjguiWindowDataTransferState {
+    private var dataTransferBindings: ArrayList<CjguiComposableUiDataTransferBinding>
+    private var transferBindingHistory: ArrayList<CjguiComposableUiDataTransferBinding>
+    private var lastTransferOfferDigest: String
+    private var lastTransferRejectionReason: String
+    private var nextDataTransferBindingEpoch: UInt64 = 0u64
+
+    init() {
+        this.dataTransferBindings = ArrayList<CjguiComposableUiDataTransferBinding>()
+        this.transferBindingHistory = ArrayList<CjguiComposableUiDataTransferBinding>()
+        this.lastTransferOfferDigest = ""
+        this.lastTransferRejectionReason = ""
+    }
+
+    // Read points borrow the accepted arrays; they are the same values native
+    // staging and equality checks already consumed every accepted frame.
+    func acceptedBindings(): ArrayList<CjguiComposableUiDataTransferBinding> {
+        return dataTransferBindings
+    }
+    func bindingHistory(): ArrayList<CjguiComposableUiDataTransferBinding> {
+        return transferBindingHistory
+    }
+    func lastOfferDigest(): String {
+        return lastTransferOfferDigest
+    }
+    func lastRejectionReason(): String {
+        return lastTransferRejectionReason
+    }
+    func matchesAcceptedBindings(candidate: ArrayList<CjguiComposableUiDataTransferBinding>): Bool {
+        return sameDataTransferBindings(candidate, dataTransferBindings)
+    }
+    private func dataTransferProvider(controller: CjguiComposableUiController): ?CjguiComposableUiDataTransferProvider {
+        return controller as CjguiComposableUiDataTransferProvider
+    }
+    private func nativeDataTransferFormat(format: CjguiSharedOperationTransferFormat): String {
+        return if (format.kind == "UTF8_TEXT") {
+            "text/plain"
+        } else {
+            format.identifier
+        }
+    }
+    private func dataTransferEpochFor(declaration: CjguiComposableUiDataTransferDeclaration,
+        node: CjguiComposableUiLayoutNode, nativeFormat: String): UInt64 {
+        for (accepted in dataTransferBindings) {
+            if (accepted.declaration.semanticId == declaration.semanticId &&
+                accepted.declaration.role == declaration.role &&
+                accepted.declaration.receiverIncarnation == declaration.receiverIncarnation &&
+                accepted.nativeFormat == nativeFormat && accepted.node.nodeId == node.nodeId &&
+                accepted.node.resourceId == node.resourceId && accepted.node.nodeKind == node.nodeKind &&
+                (nativeFormat != CJGUI_LOCAL_IMAGE_BATCH_FORMAT || accepted.node.value == node.value)) {
+                return accepted.bindingEpoch
+            }
+        }
+        if (nextDataTransferBindingEpoch >= 0xFFFFFFFFFFFFFFFEu64) { return 0u64 }
+        nextDataTransferBindingEpoch += 1u64
+        return nextDataTransferBindingEpoch
+    }
+    private func canReceiveDataTransfer(node: CjguiComposableUiLayoutNode,
+        declaration: CjguiComposableUiDataTransferDeclaration): Bool {
+        return node.canReceiveInput() || (declaration.format.identifier == CJGUI_LOCAL_IMAGE_BATCH_FORMAT &&
+            node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT && node.isEnabled && !node.isReadOnly &&
+            node.style.pointerInteractive)
+    }
+    func bindingsFor(scene: CjguiComposableUiScene,
+        controller: CjguiComposableUiController): ?ArrayList<CjguiComposableUiDataTransferBinding> {
+        if (let Some(provider) <- dataTransferProvider(controller)) {
+            let declarations = provider.dataTransferDeclarations()
+            if (declarations.size > 128) {
+                return None
+            }
+            let bindings = ArrayList<CjguiComposableUiDataTransferBinding>()
+            if (declarations.isEmpty()) {
+                return Some(bindings)
+            }
+            // nodes() is a detached scene snapshot. Keep one for this pure
+            // binding scan; taking it for each loop bound and indexed read
+            // would copy the whole scene twice for every visited node.
+            let nodes = scene.nodes()
+            var declarationIndex: Int64 = 0
+            while (declarationIndex < declarations.size) {
+                let declaration = declarations[declarationIndex]
+                if (!declaration.isValid()) {
+                    return None
+                }
+                let nativeFormat = nativeDataTransferFormat(declaration.format)
+                if (declaration.matchesAllNodes) {
+                    for (node in nodes) {
+                        if (node.semanticId != declaration.semanticId ||
+                            !canReceiveDataTransfer(node, declaration) || bindings.size >= 128) { continue }
+                        let version = provider.dataTransferOwnerVersion(node)
+                        let epoch = dataTransferEpochFor(declaration, node, nativeFormat)
+                        if (version >= 0 && epoch != 0u64) {
+                            bindings.add(CjguiComposableUiDataTransferBinding(declaration, node, nativeFormat,
+                                epoch, version))
+                        }
+                    }
+                    declarationIndex += 1
+                    continue
+                }
+                if (nativeFormat != "text/plain" && nativeFormat != "image/png" &&
+                    !nativeFormat.startsWith("application/") &&
+                    !nativeFormat.startsWith("cjgui.")) {
+                    return None
+                }
+                var matching = CjguiComposableUiLayoutNode.missing()
+                var nodeIndex: Int64 = 0
+                while (nodeIndex < nodes.size) {
+                    let candidate = nodes[nodeIndex]
+                    if (candidate.semanticId == declaration.semanticId) {
+                        if (matching.nodeId >= 0) {
+                            return None
+                        }
+                        matching = candidate
+                    }
+                    nodeIndex += 1
+                }
+                // A declaration stays part of its controller's stable offer
+                // even while a control is disabled. That is an ordinary
+                // unavailable endpoint, not a malformed candidate scene:
+                // omit it from this native generation so neither paste nor
+                // drop can reach its owner, while unrelated controls keep
+                // their accepted projection.
+                if (matching.nodeId < 0) {
+                    return None
+                }
+                if (!matching.isEnabled) {
+                    declarationIndex += 1
+                    continue
+                }
+                if (!canReceiveDataTransfer(matching, declaration)) {
+                    return None
+                }
+                var prior: Int64 = 0
+                while (prior < bindings.size) {
+                    let existing = bindings[prior]
+                    if (existing.node.nodeId == matching.nodeId && existing.node.resourceId == matching.resourceId &&
+                        existing.declaration.role == declaration.role && existing.nativeFormat == nativeFormat) {
+                        return None
+                    }
+                    prior += 1
+                }
+                let epoch = dataTransferEpochFor(declaration, matching, nativeFormat)
+                if (epoch == 0u64) { return None }
+                let ownerVersion = if (declaration.role == "TARGET") {
+                    provider.dataTransferOwnerVersion(matching)
+                } else { -1 }
+                if ((declaration.localPngFileAllowed || nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT) &&
+                    ownerVersion < 0) { return None }
+                bindings.add(CjguiComposableUiDataTransferBinding(declaration, matching, nativeFormat, epoch,
+                    ownerVersion))
+                declarationIndex += 1
+            }
+            return Some(bindings)
+        }
+        return Some(ArrayList<CjguiComposableUiDataTransferBinding>())
+    }
+    /// Interaction-only presentation changes may advance the native scene
+    /// version without asking the application to build a new offer. Rebind the
+    /// last accepted declarations to their new layout nodes so native never
+    /// retains a pre-paint node identity or payload by accident.
+    func bindingsForAcceptedScene(scene: CjguiComposableUiScene): ?ArrayList<CjguiComposableUiDataTransferBinding> {
+        let bindings = ArrayList<CjguiComposableUiDataTransferBinding>()
+        let nodes = scene.nodes()
+        for (accepted in dataTransferBindings) {
+            var matching = CjguiComposableUiLayoutNode.missing()
+            for (candidate in nodes) {
+                if (candidate.semanticId == accepted.declaration.semanticId &&
+                    (!accepted.declaration.matchesAllNodes || candidate.nodeId == accepted.node.nodeId)) {
+                    if (matching.nodeId >= 0) {
+                        return None
+                    }
+                    matching = candidate
+                }
+            }
+            // Interaction-only repaint may disable a previously staged
+            // endpoint. Rebind the surviving declarations only; keeping the
+            // old native item would turn a disabled target into a stale
+            // receiver, while rejecting the entire repaint would make normal
+            // availability state a window failure.
+            if (matching.nodeId < 0 && accepted.declaration.matchesAllNodes) { continue }
+            if (matching.nodeId < 0) { return None }
+            if (!matching.isEnabled) {
+                continue
+            }
+            if (!canReceiveDataTransfer(matching, accepted.declaration)) {
+                return None
+            }
+            let epoch = if (matching.nodeId == accepted.node.nodeId &&
+                matching.resourceId == accepted.node.resourceId && matching.nodeKind == accepted.node.nodeKind) {
+                accepted.bindingEpoch
+            } else {
+                dataTransferEpochFor(accepted.declaration, matching, accepted.nativeFormat)
+            }
+            if (epoch == 0u64) { return None }
+            bindings.add(CjguiComposableUiDataTransferBinding(accepted.declaration, matching,
+                accepted.nativeFormat, epoch, accepted.expectedOwnerVersion))
+        }
+        return Some(bindings)
+    }
+    func sameDataTransferBindings(
+        left: ArrayList<CjguiComposableUiDataTransferBinding>,
+        right: ArrayList<CjguiComposableUiDataTransferBinding>
+    ): Bool {
+        if (left.size != right.size) {
+            return false
+        }
+        var index: Int64 = 0
+        while (index < left.size) {
+            let lhs = left[index]
+            let rhs = right[index]
+            if (lhs.node.nodeId != rhs.node.nodeId || lhs.node.resourceId != rhs.node.resourceId || lhs.node.nodeKind != rhs
+                .node
+                .nodeKind || lhs.declaration.semanticId != rhs.declaration.semanticId || lhs.declaration.role != rhs
+                .declaration
+                .role || lhs.nativeFormat != rhs.nativeFormat || lhs.declaration.format.kind != rhs
+                .declaration
+                .format
+                .kind || lhs.declaration.format.identifier != rhs.declaration.format.identifier ||
+                lhs.declaration.format.version != rhs.declaration.format.version ||
+                lhs.declaration.format.maximumBytes != rhs.declaration.format.maximumBytes ||
+                lhs.declaration.receiverIncarnation != rhs.declaration.receiverIncarnation ||
+                lhs.bindingEpoch != rhs.bindingEpoch ||
+                lhs.expectedOwnerVersion != rhs.expectedOwnerVersion ||
+                lhs.declaration.localPngFileAllowed != rhs.declaration.localPngFileAllowed) {
+                return false
+            }
+            let leftPayload = if (let Some(offer) <- lhs.declaration.offer) {
+                if (offer.format.kind == "BINARY") { "${offer.offerIdentity}" } else { offer.payload }
+            } else {
+                ""
+            }
+            let rightPayload = if (let Some(offer) <- rhs.declaration.offer) {
+                if (offer.format.kind == "BINARY") { "${offer.offerIdentity}" } else { offer.payload }
+            } else {
+                ""
+            }
+            if (leftPayload != rightPayload) {
+                return false
+            }
+            index += 1
+        }
+        return true
+    }
+    func replaceBindings(bindings: ArrayList<CjguiComposableUiDataTransferBinding>): Unit {
+        dataTransferBindings.clear()
+        for (binding in bindings) {
+            dataTransferBindings.add(binding)
+            var recorded = false
+            for (prior in transferBindingHistory) {
+                if (prior.bindingEpoch == binding.bindingEpoch) { recorded = true; break }
+            }
+            if (!recorded) {
+                transferBindingHistory.add(binding)
+                if (transferBindingHistory.size > 256) {
+                    let _ = transferBindingHistory.remove(at: 0)
+                }
+            }
+        }
+    }
+    func stageNative(sessionToken: UInt64,
+        bindings: ArrayList<CjguiComposableUiDataTransferBinding>,
+        projectionVersion: Int64
+    ): Int32 {
+        var status = internalRendererConfigureComposableDataTransfer(sessionToken, UInt64(projectionVersion),
+            UInt32(bindings.size))
+        if (status != CJGUI_INTERNAL_RENDERER_OK) {
+            return status
+        }
+        var index: Int64 = 0
+        while (index < bindings.size) {
+            let binding = bindings[index]
+            let declaration = binding.declaration
+            let node = binding.node
+            let role: UInt32 = if (declaration.role == "SOURCE") {
+                1u32
+            } else {
+                2u32
+            }
+            let payload = if (let Some(offer) <- declaration.offer) {
+                offer.payload
+            } else {
+                ""
+            }
+            let sourceKind = if (let Some(offer) <- declaration.offer) {
+                offer.sourceKind
+            } else {
+                ""
+            }
+            let sourceIdentity = if (let Some(offer) <- declaration.offer) {
+                offer.sourceIdentity
+            } else {
+                ""
+            }
+            let sourceId = if (let Some(offer) <- declaration.offer) {
+                offer.sourceId
+            } else {
+                -1
+            }
+            status = internalRendererSetComposableDataTransferItem(
+                sessionToken,
+                UInt32(index),
+                CjguiInternalRendererComposableDataTransferItem(
+                    nodeId: UInt64(node.nodeId),
+                    projectionVersion: UInt64(projectionVersion),
+                    resourceId: node.resourceId,
+                    nodeKind: UInt32(node.nodeKind),
+                    role: role,
+                    maximumPayloadBytes: UInt32(declaration.format.maximumBytes),
+                    sourceId: sourceId,
+                    bindingEpoch: binding.bindingEpoch,
+                    expectedOwnerVersion: binding.expectedOwnerVersion,
+                    localPngFileAllowed: if (declaration.localPngFileAllowed) { 1u32 } else { 0u32 }
+                ),
+                binding.nativeFormat,
+                payload,
+                sourceKind,
+                sourceIdentity
+            )
+            if (status != CJGUI_INTERNAL_RENDERER_OK) {
+                return status
+            }
+            if (declaration.role == "SOURCE" && declaration.format.kind == "BINARY") {
+                if (let Some(offer) <- declaration.offer) {
+                    status = internalRendererSetComposableDataTransferItemBytes(
+                        sessionToken, UInt32(index), offer.binaryBytes())
+                    if (status != CJGUI_INTERNAL_RENDERER_OK) { return status }
+                } else {
+                    return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED
+                }
+            }
+            index += 1
+        }
+        return CJGUI_INTERNAL_RENDERER_OK
+    }
+    private func dataTransferBindingFor(
+        node: CjguiComposableUiLayoutNode,
+        eventKind: Int64,
+        nativeFormat: String,
+        bindingEpoch: UInt64
+    ): ?CjguiComposableUiDataTransferBinding {
+        let role = if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY) {
+            "SOURCE"
+        } else {
+            "TARGET"
+        }
+        for (binding in dataTransferBindings) {
+            if (binding.bindingEpoch == bindingEpoch && binding.declaration.role == role &&
+                binding.nativeFormat == nativeFormat && binding.node.nodeId == node
+                .nodeId && binding.node.resourceId == node.resourceId && binding.node.nodeKind == node.nodeKind) {
+                return Some(binding)
+            }
+        }
+        return None
+    }
+    func apply(controller: CjguiComposableUiController, sessionToken: UInt64, isWindowOpen: Bool,
+        node: CjguiComposableUiLayoutNode,
+        eventKind: Int64,
+        payload: String,
+        binaryBytes: ?Array<Byte>,
+        nativeFormat: String,
+        sourceKind: String,
+        sourceIdentity: String,
+        sourceId: Int64,
+        projectionVersion: Int64,
+        bindingEpoch: UInt64,
+        capturedOwnerVersion: Int64,
+        eventId: UInt64,
+        dropTextOffset16: Int64
+    ): CjguiWindowDataTransferApplyOutcome {
+        lastTransferOfferDigest = ""
+        lastTransferRejectionReason = ""
+        if (let Some(provider) <- dataTransferProvider(controller)) {
+            if (let Some(binding) <- dataTransferBindingFor(node, eventKind, nativeFormat, bindingEpoch)) {
+                if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY) {
+                    if (let Some(acceptedOffer) <- binding.declaration.offer) {
+                        let offer = if (internalRendererTextCopyUsesProvider() && nativeFormat == "text/plain") {
+                            provider.textTransferOffer(node, acceptedOffer)
+                        } else { Some(acceptedOffer) }
+                        if (let Some(value) <- offer) {
+                            if (!value.fitsFormat(binding.declaration.format)) {
+                                return CjguiWindowDataTransferApplyOutcome(
+                                    rejectTransfer(provider, node.nodeId, eventKind, "source_offer_invalid"),
+                                    CJGUI_INTERNAL_RENDERER_OK)
+                            }
+                            if (internalRendererTextCopyUsesProvider() && nativeFormat == "text/plain" &&
+                                !internalRendererPublishTextCopy(sessionToken, eventId, value.payload)) {
+                                return CjguiWindowDataTransferApplyOutcome(
+                                    rejectTransfer(provider, node.nodeId, eventKind, "clipboard_publish_failed"),
+                                    CJGUI_INTERNAL_RENDERER_OK)
+                            }
+                            return CjguiWindowDataTransferApplyOutcome(provider.applyDataTransfer(
+                                CjguiComposableUiDataTransferEvent(node, eventKind, value, binding.declaration.format,
+                                    projectionVersion, bindingEpoch: bindingEpoch, nativeEventId: eventId)),
+                                CJGUI_INTERNAL_RENDERER_OK)
+                        }
+                    }
+                } else if (binding.declaration.format.kind == "BINARY") {
+                    if (let Some(bytes) <- binaryBytes) {
+                        if (let Some(value) <- CjguiSharedOperationTransferOffer.createBinary("COPY",
+                            if (sourceKind.size > 0) { sourceKind } else { "external_pasteboard" },
+                            if (sourceIdentity.size > 0) { sourceIdentity } else { "macos" },
+                            if (sourceId >= 0) { sourceId } else { 0 }, binding.declaration.format, bytes)) {
+                            lastTransferOfferDigest = value.contentDigest
+                            if (binding.declaration.format.identifier == CJGUI_LOCAL_IMAGE_BATCH_FORMAT) {
+                                if (capturedOwnerVersion < 0 || provider.dataTransferOwnerVersion(node) != capturedOwnerVersion) {
+                                    return CjguiWindowDataTransferApplyOutcome(
+                                        rejectTransfer(provider, node.nodeId, eventKind, "owner_version_changed"),
+                                        CJGUI_INTERNAL_RENDERER_OK)
+                                }
+                                return CjguiWindowDataTransferApplyOutcome(
+                                    provider.applyDataTransfer(CjguiComposableUiDataTransferEvent(
+                                    node, eventKind, value, binding.declaration.format, projectionVersion,
+                                    bindingEpoch: bindingEpoch, expectedOwnerVersion: capturedOwnerVersion,
+                                    nativeEventId: eventId, dropTextOffset16: dropTextOffset16)),
+                                    CJGUI_INTERNAL_RENDERER_OK)
+                            }
+                            if (binding.declaration.format.identifier != "image/png") {
+                                return CjguiWindowDataTransferApplyOutcome(
+                                    rejectTransfer(provider, node.nodeId, eventKind, "binary_format_unsupported"),
+                                    CJGUI_INTERNAL_RENDERER_OK)
+                            }
+                            let expectedOwnerVersion = if (capturedOwnerVersion >= 0) {
+                                capturedOwnerVersion
+                            } else { provider.dataTransferOwnerVersion(node) }
+                            if (expectedOwnerVersion < 0) {
+                                return CjguiWindowDataTransferApplyOutcome(
+                                    rejectTransfer(provider, node.nodeId, eventKind,
+                                        "owner_version_unavailable"),
+                                    CJGUI_INTERNAL_RENDERER_OK)
+                            }
+                            let prepared = internalRendererPreparePngTransfer(sessionToken, value)
+                            if (prepared.status != CJGUI_INTERNAL_RENDERER_OK) {
+                                let reason = if (prepared.status == CJGUI_INTERNAL_RENDERER_PNG_DIMENSION_EXCEEDED) {
+                                    "png_dimension_exceeded"
+                                } else if (prepared.status == CJGUI_INTERNAL_RENDERER_PNG_UNSUPPORTED) {
+                                    "png_unsupported"
+                                } else if (prepared.status == CJGUI_INTERNAL_RENDERER_PNG_DECODE_FAILED) {
+                                    "png_decode_failed"
+                                } else if (prepared.status == CJGUI_INTERNAL_RENDERER_PNG_RESOURCE_BUDGET_EXCEEDED) {
+                                    "png_resource_budget_exceeded"
+                                } else { "png_invalid" }
+                                return CjguiWindowDataTransferApplyOutcome(
+                                    rejectTransfer(provider, node.nodeId, eventKind, reason),
+                                    CJGUI_INTERNAL_RENDERER_OK)
+                            }
+                            if (!isWindowOpen || dataTransferBindingFor(node, eventKind, nativeFormat,
+                                bindingEpoch).isNone()) {
+                                let _ = internalRendererFinishPngTransfer(sessionToken, value, false)
+                                return CjguiWindowDataTransferApplyOutcome(
+                                    rejectTransfer(provider, node.nodeId, eventKind, "stale_target"),
+                                    CJGUI_INTERNAL_RENDERER_OK)
+                            }
+                            let dispatched = provider.applyDataTransfer(CjguiComposableUiDataTransferEvent(
+                                node, eventKind, value, binding.declaration.format, projectionVersion,
+                                imageWidth: Int64(prepared.width), imageHeight: Int64(prepared.height),
+                                decodeMicros: Int64(prepared.decodeMicros), bindingEpoch: bindingEpoch,
+                                expectedOwnerVersion: expectedOwnerVersion, nativeEventId: eventId))
+                            let finishStatus = internalRendererFinishPngTransfer(sessionToken, value,
+                                dispatched.didApply)
+                            return CjguiWindowDataTransferApplyOutcome(dispatched, finishStatus)
+                        }
+                    }
+                    return CjguiWindowDataTransferApplyOutcome(
+                        rejectTransfer(provider, node.nodeId, eventKind, "binary_payload_unavailable"),
+                        CJGUI_INTERNAL_RENDERER_OK)
+                } else if (let Some(value) <- CjguiSharedOperationTransferOffer.create("COPY",
+                    if (sourceKind.size > 0) {
+                        sourceKind
+                    } else {
+                        "external_pasteboard"
+                    }, if (sourceIdentity.size > 0) {
+                        sourceIdentity
+                    } else {
+                        "macos"
+                    }, if (sourceId >= 0) {
+                        sourceId
+                    } else {
+                        0
+                    }, binding.declaration.format, payload)) {
+                    let currentOwnerVersion = provider.dataTransferOwnerVersion(node)
+                    if (capturedOwnerVersion >= 0 && currentOwnerVersion != capturedOwnerVersion) {
+                        return CjguiWindowDataTransferApplyOutcome(
+                            rejectTransfer(provider, node.nodeId, eventKind, "owner_version_changed"),
+                            CJGUI_INTERNAL_RENDERER_OK)
+                    }
+                    lastTransferOfferDigest = value.contentDigest
+                    return CjguiWindowDataTransferApplyOutcome(provider.applyDataTransfer(
+                        CjguiComposableUiDataTransferEvent(node, eventKind, value, binding.declaration.format,
+                            projectionVersion, bindingEpoch: bindingEpoch,
+                            expectedOwnerVersion: if (capturedOwnerVersion >= 0) {
+                                capturedOwnerVersion
+                            } else { currentOwnerVersion },
+                            nativeEventId: eventId)),
+                        CJGUI_INTERNAL_RENDERER_OK)
+                }
+            }
+        }
+        return CjguiWindowDataTransferApplyOutcome(controller.rejectUiEvent(eventKind, node.nodeId),
+            CJGUI_INTERNAL_RENDERER_OK)
+    }
+    private func rejectTransfer(provider: CjguiComposableUiDataTransferProvider, nodeId: Int64,
+        eventKind: Int64, reason: String): CjguiComposableUiDispatchResult {
+        lastTransferRejectionReason = reason
+        return provider.rejectDataTransfer(nodeId, eventKind, reason)
+    }
+}

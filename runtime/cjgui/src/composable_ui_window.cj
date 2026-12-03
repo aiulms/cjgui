@@ -2703,7 +2703,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     }
                 }
                 this.finishWindowsSelectionGestureDecision(nativeEvent, acceptedOriginalSourceChoice)
-            } else if (nativeEvent.eventKind == 41u32) {
+            } else if (nativeEvent.eventKind == 41u32 || nativeEvent.eventKind == 34u32) {
+                // Menu commands match a declaration ID. Window shortcuts match the key binding.
+                let isShortcut = nativeEvent.eventKind == 34u32
                 let command = internalRendererFormEventText(sessionToken)
                 let menuIntent = this.contextMenuOpenIntent(command)
                 if (menuIntent.declared) {
@@ -2712,52 +2714,22 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         requiresProjection = true
                     }
                 }
+                // The menu callback can publish a new accepted scene.
                 let sameAcceptedScene = nativeEvent.projectionVersion == UInt64(nativeInputScene.version)
-                let originDispatch: ?CjguiResolvedNativeCommandDispatch = if (sameAcceptedScene) { None } else {
-                    nativeBoundCommandDispatch(command, true, nativeEvent)
+                let ownerPolicy = isShortcut && deferOwnerDisplayRetirement
+                let useAcceptedBinding = sameAcceptedScene && !ownerPolicy
+                let originDispatch: ?CjguiResolvedNativeCommandDispatch = if (useAcceptedBinding) { None } else {
+                    nativeBoundCommandDispatch(command, !isShortcut, nativeEvent)
                 }
-                let target = if (sameAcceptedScene) {
-                    boundCommandTarget(command, true, Int64(nativeEvent.projectionVersion))
+                let target = if (useAcceptedBinding) {
+                    boundCommandTarget(command, !isShortcut, Int64(nativeEvent.projectionVersion),
+                        currentOwnerAvailability: isShortcut)
                 } else if (let Some(value) <- originDispatch) {
                     value.target
                 } else {
                     CjguiComposableUiLayoutNode.missing()
                 }
-                if (!menuIntent.declared && target.nodeId >= 0) {
-                    let proof: ?CjguiComposableUiCommandDispatchProof = if (let Some(value) <- originDispatch) {
-                        Some(value.proof)
-                    } else { None }
-                    let dispatch = applyBoundCommand(target, Int64(nativeEvent.projectionVersion),
-                        commandId: command, commandProof: proof)
-                    didApply = didApply || dispatch.didApply
-                    if (dispatch.shouldClose) {
-                        close()
-                        return result(isWindowOpen, didApply)
-                    }
-                    requiresProjection = true
-                }
-            } else if (nativeEvent.eventKind == 34u32) {
-                let command = internalRendererFormEventText(sessionToken)
-                let menuIntent = this.contextMenuOpenIntent(command)
-                if (menuIntent.declared) {
-                    if (menuIntent.target.nodeId >= 0 && this.requestContextMenuForFocusedNode()) {
-                        didApply = true
-                        requiresProjection = true
-                    }
-                }
-                let sameAcceptedScene = nativeEvent.projectionVersion == UInt64(nativeInputScene.version)
-                let ownerPolicy = deferOwnerDisplayRetirement
-                let originDispatch: ?CjguiResolvedNativeCommandDispatch = if (sameAcceptedScene && !ownerPolicy) { None } else {
-                    nativeBoundCommandDispatch(command, false, nativeEvent)
-                }
-                let target = if (sameAcceptedScene && !ownerPolicy) {
-                    boundCommandTarget(command, false, Int64(nativeEvent.projectionVersion), currentOwnerAvailability: true)
-                } else if (let Some(value) <- originDispatch) {
-                    value.target
-                } else {
-                    CjguiComposableUiLayoutNode.missing()
-                }
-                if (getVariable("CJGUI_CARET_FINISH_TRACE").isSome()) {
+                if (isShortcut && getVariable("CJGUI_CARET_FINISH_TRACE").isSome()) {
                     let focused = nativeInputScene.nodeForId(focusedNodeId)
                     println("CJGUI_CARET_COMMAND seq=${nativeEvent.inputSequence} " +
                         "command=[${command}] captured_scene=${nativeEvent.projectionVersion} " +
@@ -2798,7 +2770,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         commandId: command, commandProof: proof)
                     didApply = didApply || dispatch.didApply
                     if (dispatch.shouldClose) {
-                        close();
+                        close()
                         return result(isWindowOpen, didApply)
                     }
                     requiresProjection = true

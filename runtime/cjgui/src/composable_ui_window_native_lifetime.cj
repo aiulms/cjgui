@@ -1,8 +1,22 @@
 package cjgui
 
+import std.sync.*
+
 /// The live renderer identity and the exact identity awaiting managed cleanup
 /// after a successful atomic application exit.
 class CjguiWindowNativeLifetime {
+    // Mutable view state is owned by exactly one window instance in this process.
+    private static let instanceAllocationLock = Mutex()
+    private static var nextInstanceToken: Int64 = 1
+
+    static func allocateInstance(): Int64 {
+        return synchronized(CjguiWindowNativeLifetime.instanceAllocationLock) {
+            let token = CjguiWindowNativeLifetime.nextInstanceToken
+            CjguiWindowNativeLifetime.nextInstanceToken += 1
+            return token
+        }
+    }
+
     private var nativeToken: UInt64 = CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN
     private var open = false
     private var publishedIdentity = ""

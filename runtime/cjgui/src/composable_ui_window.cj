@@ -4,7 +4,6 @@ import cjgui_shared_operation_core.*
 import std.collection.*
 import std.env.*
 import std.overflow.*
-import std.sync.*
 import std.time.*
 
 @When[os == "Windows"]
@@ -16,23 +15,6 @@ func cjguiFinishWindowSelectionGesture(input: CjguiWindowSelectionInput, event: 
 @When[os != "Windows"]
 func cjguiFinishWindowSelectionGesture(_: CjguiWindowSelectionInput, event: InternalRendererPumpResult,
     acceptedSourceChoice: Bool): Unit {}
-
-/// Allocates the per-PROCESS identity of one window INSTANCE. Shared mutable view
-/// state (scroll viewport, split size, active tab page) belongs to exactly one
-/// window, so the framework needs a cheap way to name that window without
-/// building a second global registry.
-private class CjguiComposableUiWindowInstanceAllocator {
-    private static let allocationLock = Mutex()
-    private static var nextInstanceToken: Int64 = 1
-
-    public static func allocate(): Int64 {
-        return synchronized(CjguiComposableUiWindowInstanceAllocator.allocationLock) {
-            let token = CjguiComposableUiWindowInstanceAllocator.nextInstanceToken
-            CjguiComposableUiWindowInstanceAllocator.nextInstanceToken += 1
-            return token
-        }
-    }
-}
 
 public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProvider &
     CjguiSharedOperationWindowProgressProvider & CjguiSharedOperationTransferReceiptProvider &
@@ -46,7 +28,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let candidateConfiguration: CjguiWindowCandidateConfiguration
     private let semanticEligibility: CjguiWindowSemanticEligibility
     private let projectionFailure: CjguiWindowProjectionFailure
-    private let candidateRollback: CjguiWindowCandidateRollback
     private let candidateCancellation: CjguiWindowCandidateCancellation
     private let projectionRefresh: CjguiWindowProjectionRefresh
     private let wheelPreparation: CjguiWindowWheelPreparation
@@ -69,12 +50,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let nodeInput: CjguiWindowNodeInput
     private let inputDrain: CjguiWindowInputDrain
     private let nativeEvents: CjguiWindowNativeEventDispatch
-    /// The per-process identity of THIS window instance, used to detect a
-    /// declaration that tries to share one mutable view object between windows.
-    private let instanceToken: Int64 = CjguiComposableUiWindowInstanceAllocator.allocate()
-    // Presentation selection changes the native declaration before the source
-    // proxy is focused. Keep a separate future source basis armed across that
-    // gap; it is not active until an actual TextKit install receipt is read back.
+    // A mutable viewport, split or tab page belongs to one window instance.
+    private let instanceToken: Int64 = CjguiWindowNativeLifetime.allocateInstance()
     private let layoutScenePreparation: CjguiWindowLayoutScenePreparation
     private let layoutCandidateInputs: CjguiWindowLayoutCandidateInputs
     private let sceneBatchPreparation: CjguiWindowSceneBatchPreparation
@@ -95,19 +72,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private prop sessionToken: UInt64 { get() { return nativeLifetime.sessionToken } }
     private prop isWindowOpen: Bool { get() { return nativeLifetime.isOpen } }
     private let fileChoice = CjguiComposableUiFileChoice()
-    /// True when this window asked the native renderer to deliver explicit
-    /// edit deltas for text nodes (see `rangeTextEditDeltaDeliveryEnabled`).
+    // Native accepted explicit edit-delta delivery for this window.
     private prop textRangeEditDeltaDeliveryEnabled: Bool {
         get() { return textBinding.rangeDeltaDeliveryEnabled }
     }
-    /// A range edit the application refused. The hidden proxy still holds the
-    /// refused local text, so the next drain must roll it back to the value the
-    /// owner actually accepted before any further delta is judged.
+    // A refused local edit needs proxy recovery after the FIFO drain.
     private let proxyRecovery = CjguiWindowProxyRecovery()
     private let proxyRestoration: CjguiWindowProxyRestoration
     private let textBinding = CjguiWindowTextBinding()
     private let activationPrefixGate = CjguiMacActivationPrefixGate()
-    private func activationPrefixPending(): Bool { activationPrefixGate.pending() }
     private let detachedSourceReading: CjguiWindowDetachedSourceReading
     private let composition = CjguiWindowComposition()
     private let presentationSurface: CjguiWindowPresentationSurface
@@ -118,8 +91,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let exitReadiness: CjguiWindowExitReadiness
     private prop ownerTurnBudget: ?CjguiOwnerTurnBudget { get() { return ownerTurns.budget } }
     private let preparation = CjguiWindowPreparationState()
-    // Diagnostic-only bounded history. The first rejection freezes this ring
-    // before the ordinary owner trace can overwrite the causal transition.
+    // The first rejection freezes the bounded diagnostic history.
     private let candidateFailureTrace = CjguiWindowCandidateFailureTrace(
         enabled: getVariable("CJGUI_CANDIDATE_FIRST_FAILURE").isSome())
     private let selectionRestoreTrace = CjguiWindowSelectionRestoreTrace(
@@ -130,92 +102,28 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         enabled: getVariable("CJGUI_PREPARATION_CORRELATION").isSome(),
         endSemantic: getVariable("CJGUI_PREPARATION_CORRELATION_END_SEMANTIC_PREFIX") ?? "",
         selection: getVariable("CJGUI_PREPARATION_CORRELATION_FIRST_DRAG_SELECTION") == Some("1"))
-
-
-
-
-
-
-
-
-
-    /// Share one allowance across the consumer's complete serialized loop.
-    /// Attaching does not begin/reset it, including inside callbacks.
-    public func useOwnerTurnBudget(budget: CjguiOwnerTurnBudget): Unit {
-        ownerTurns.useExplicitBudget(budget, candidateCancellation)
-    }
-
-    func attachedOwnerTurnBudget(): ?CjguiOwnerTurnBudget { return ownerTurnBudget }
-    func hasExplicitOwnerTurnBudget(): Bool { return ownerTurns.hasExplicitBudget }
-
-    // Ordinary hosts share one stable budget object. Explicit attachments
-    // remain caller-owned; adopting a different shared default cancels only
-    // that obsolete preparation, through the established change seam.
-    func installDefaultOwnerTurnBudget(budget: CjguiOwnerTurnBudget): Unit {
-        ownerTurns.installDefaultBudget(budget, candidateCancellation)
-    }
-
-    // Attached consumers finish one shared wait only after all sibling hosts
-    // and document jobs. This pump still services its accepted FIFO once.
-    @When[os == "macOS"]
-    func hasActiveOwnerSchedulingRound(): Bool {
-        return eventSchedule.hasActiveOwnerSchedulingRound()
-    }
-
-    @When[os != "macOS"]
-    func hasActiveOwnerSchedulingRound(): Bool {
-        return eventSchedule.hasActiveOwnerSchedulingRound()
-    }
-
-    // Only unresolved work or an actual animation/activity needs a short
-    // continuation. Quiet windows wait for a native/resource/external signal.
-    func ownerIdleWaitAllowance(requestedMs: UInt32, frameworkOwnsTurn!: Bool = false): UInt32 {
-        return eventSchedule.ownerIdleWaitAllowance(requestedMs, frameworkOwnsTurn: frameworkOwnsTurn)
-    }
-
-    /// 换绑/销毁代次：native 在组合开始时快照声明里的这个值，旧队列事件带着它回来。
-    /// 窗口拒绝代次不符的事件（具名，不落回 owner dispatcher），即使 node/resource
-    /// 原地复用也一样。
-    /// 文本会话判决/恢复计数：唯一写者与对外读窗口都收在包内对象，宿主只持有它。
     private let textSessionCounters = CjguiWindowTextSessionCounters()
-    /// kind 52 组字相位的判决计数与最近原因（更新/提交/取消各计一次）。
-    /// 组合重锚实验开关（0=关闭，-1=安装后重装 marked，-2=安装后保持未标记）。
     private let nativeOutcome = CjguiWindowNativeOutcome()
     private mut prop lastNativeStatus: Int32 {
         get() { return nativeOutcome.status }
         set(value) { nativeOutcome.recordStatus(value) }
     }
-    // Standard AppKit Quit is admitted as one process-level native intent.
-    // It never becomes a controller action: the enclosing
-    // `CjguiMacosApplication` consumes it and asks its established exit
-    // decision provider during the ordinary application turn.
     private let scenes: CjguiWindowScenePublication
     private let acceptedSemanticBindings = CjguiWindowSemanticBindings()
-    // 窗口背景/材质事实归 CjguiWindowBackgroundState：accepted token 与外观属于
-    // 已接受 scene（而非 present 票据未决时的最新 offer），环境修订与恢复请求
-    // 随窗口会话重置。
+    // The last accepted background and the current candidate have separate lifetimes.
     private let windowBackground = CjguiWindowBackgroundState()
     private let projectionRevisions = CjguiWindowProjectionRevisions()
     private let refreshState = CjguiWindowRefreshState()
-    // A1 票据事务（Astra pending-transaction/answer.md 第 1/2 点）。native 拥有
-    // 提交任务与原生资源；这里保存“结算这一次提交”所需的原事实快照，使
-    // “提交新候选”和“查询原提交”拆开之后仍能只用原事实完成收尾，不读最新 owner。
-    // 每窗口最多一个在途事务；attemptId 是它的护栏。
+    // At most one native ticket owns a pending candidate and its consumed refresh epoch.
     private let presentSettlement: CjguiWindowPresentSettlement
-    // A1：close 在票据未决时的持久意图；结算完成后由刷新门自动完成关闭。
+    // A pending native ticket defers the requested close.
     private prop closeIntentPending: Bool { get() { return nativeLifetime.hasCloseIntent } }
-    // A1：首帧以 PENDING 受理后的启动状态。native 已收下首帧票据（终态未定），
-    // 会话与原事务保留，宿主继续泵送至 Ready/失败；真实 Ready 时清零。
     private let startup = CjguiWindowStartupProgress()
-    // A1：destroy 被拒绝（未确认票据在结算槽）时保留会话，待结算后重试 discard。
     private prop discardRetryReason: String { get() { return nativeLifetime.discardReason } }
     private mut prop lastNativeFailure: String {
         get() { return nativeOutcome.failure }
         set(value) { nativeOutcome.recordFailure(value) }
     }
-    // The initial scene may fail before a progress snapshot exists. Keep the
-    // first rejecting stage through teardown; a later destroy status must not
-    // replace the cause that made start() return false.
     private mut prop startupPhase: String {
         get() { return startup.phase }
         set(value) { startup.recordPhase(value) }
@@ -223,230 +131,49 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private prop windowSessionIdentity: String { get() { return nativeLifetime.windowIdentity } }
     private let displayEffects = CjguiWindowDisplayProgressState()
     private let diagnostics = CjguiWindowDiagnostics()
-    // Test-only: the FIRST reason this window stopped being open, so a bounded
-    // scheduler probe can report why an instance retired instead of only that it
-    // did. It records no business state and changes no close path.
-    /// 通过计数、投影耗时与布局复用事实归 CjguiWindowPassMetrics。它们只是真
-    /// 实正常窗口路径的诊断观察，不描述领域延迟或像素可见性。
     private let passMetrics = CjguiWindowPassMetrics()
     private let projectedFocus: CjguiWindowFocusState
     private let readingLayoutFocus = CjguiWindowReadingLayoutFocus()
-    // A local edit that the domain owner accepted can retain the already-live
-    // NSTextStorage for one projection. This hint is cleared only after that
-    // projection commits, so an external replacement cannot be masked.
-    // One immediately preceding text generation can arrive while its
-    // successor scene is being assembled.  Retain only the owner-accepted
-    // value/identity needed to distinguish that local continuation from an
-    // external replacement of the same field.
-    // The continuation is an owner-approved handoff, not merely a matching
-    // native scene.  A separately arriving external write can preserve the
-    // same node/value while advancing the controller's durable revision, so
-    // retain that revision as part of the one-event capability.
-    // Pointer capture is deliberately limited to one stable node identity in
-    // this window session.  It carries no application value: the controller
-    // remains the owner of pane size/slider value and decides each phase.
+    // A capture identifies one original target in the current native session.
     private let pointerCapture = CjguiWindowPointerCapture()
     private let pointerInput: CjguiWindowPointerInput
     private let focusRequests = CjguiWindowFocusRequests()
     private let pageFocus = CjguiWindowPageFocus()
-    // mac TEXT owns one original target certificate. It never changes the
-    // native event's scene, binding epoch, or coordinates.
-    // Explicit package-test injection. Production only reads the consumed
-    // ticket sideband copied from the actual native FIFO item.
-
-    // The framework owns these ephemeral visual identities. They are always
-    // checked against the accepted native input scene before use; an owner
-    // never writes hover/pressed/focus directly.
     private let hoverState: CjguiWindowHoverState
     private let pressState = CjguiWindowPressState()
     private let layerFocus = CjguiWindowLayerFocus()
     private let modalReturns = CjguiWindowModalReturn()
-    // Observe the existing restore transaction; this is not another restore queue.
-    // One logical return owns its original bookmark across unsubmitted carrier
-    // rebuilds. This is the latest carrier, not another restore queue/budget.
     private let inputLinkTrace = CjguiWindowInputLinkTracer()
-    // Bounded focus/scroll and viewport-commit trace rows: owner turn, refresh
-    // epoch, session, last wheel raw id and the accepted input scene.
+    // Bounded diagnostics for accepted focus, scroll and viewport transitions.
     private let focusScrollTrace = CjguiWindowFocusScrollTracer()
-    // One context request owns a frozen target/selection while its declarative
-    // layer is being installed and while a command is dispatched.
+    // An open menu retains the original request’s target and selection.
     private let contextMenu: CjguiWindowContextMenu
     private let commandState: CjguiWindowCommandState
     private let transferLedger = CjguiComposableUiTransferLedger()
     private let dataTransferState = CjguiWindowDataTransferState()
-    // One renderer-bound measurer per open native session. Recreating this on
-    // every refresh turns external read-only observation into repeated AppKit
-    // shaping work and defeats the cache's safety bound.
+    // Reuse the renderer measurer for the lifetime of its native session.
     private let textMeasurerState: CjguiWindowTextMeasurerState
     private prop textMeasurer: CjguiInternalRendererTextMeasurer { get() { return textMeasurerState.current } }
     private let layoutSliceWork: CjguiWindowLayoutSliceWork
     private let staticLayoutAdvance: CjguiWindowStaticLayoutAdvance
     private let staticCandidateBuilder: CjguiWindowStaticCandidateBuilder
     private let nativePreparation: CjguiWindowNativePreparationFlow
-
-    /// Experimental geometry query. A captured point outside a viewport uses
-    /// the nearest visible intersection in this accepted scene. The consumer
-    /// supplies its semantic candidate IDs; this grants no selection authority.
-
-    public func nearestVisibleTextNodeAtAcceptedPoint(candidates: Array<Int64>,
-        x: Float64, y: Float64): ?Int64 {
-        return pointerInput.nearestTextNode(scenes.input, candidates, x, y)
-    }
-
-    /// The renderer's latest confirmed scene, frame and presentation time.
-    /// This only reads a display receipt and does not accept a new scene.
-    public func currentConfirmedPresentation(): ?(Int64, Int64, UInt64) {
-        return if (isWindowOpen) { cjguiCurrentConfirmedPresentation(sessionToken) } else { None }
-    }
-
-    /// The accepted rect of a scene node as (x, y, width, height).
-    public func nodeRect(nodeId: Int64): ?(Int64, Int64, Int64, Int64) {
-        return cjguiWindowNodeRect(sessionToken, nodeId)
-    }
-
-    /// (isKey, isMain, isAppActive) for this window.
-    public func windowActivationState(): ?(Bool, Bool, Bool) {
-        return cjguiWindowActivationState(sessionToken)
-    }
-
-    /// Bring this window to the front and make it key.
-    public func activateWindow(): Bool {
-        return cjguiWindowActivate(sessionToken)
-    }
-
-    /// Experimental (additive_only). Run the system directory chooser on the
-    /// owner thread. Returns the selected absolute path or an empty string.
-    public func chooseDirectory(): String {
-        return match (chooseDirectoryResult()) {
-            case CjguiDirectoryChoice.Selected(path) => path
-            case _ => ""
-        }
-    }
-
-    /// Experimental (additive_only). Keep a cancelled choice distinct from a
-    /// platform failure so the caller can offer another way to enter a path.
-    public func chooseDirectoryResult(): CjguiDirectoryChoice {
-        return fileChoice.chooseDirectory(nativeLifetime)
-    }
-
-    /// Experimental (additive_only), macOS. Admit one sheet for an existing
-    /// file. Call on the window owner. Pending holds this request until one
-    /// completion is delivered during a normal owner pump, or the window
-    /// retires. File contents and access policy remain the consumer's work.
-    public func beginFileChoice(onCompleted: (CjguiFileChoiceResult) -> Unit): CjguiFileChoiceStart {
-        return fileChoice.begin(nativeLifetime, closeRequests, None, "", onCompleted)
-    }
-
-    /// Experimental (additive_only), macOS. Select a path for a new file.
-    /// Shares the window's Open request slot and completion lifecycle. The
-    /// owner must perform the write and enforce its new-target policy.
-    public func beginSaveFileChoice(suggestedName: String,
-        onCompleted: (CjguiFileChoiceResult) -> Unit): CjguiFileChoiceStart {
-        return fileChoice.begin(nativeLifetime, closeRequests, Some(suggestedName), "", onCompleted)
-    }
-
-    /// An absolute initial directory sets the starting location only.
-    public func beginSaveFileChoice(suggestedName: String,
-        onCompleted: (CjguiFileChoiceResult) -> Unit, initialDirectory!: String): CjguiFileChoiceStart {
-        return fileChoice.begin(nativeLifetime, closeRequests, Some(suggestedName), initialDirectory, onCompleted)
-    }
-
-    /// Experimental (additive_only): write one UTF-8 string to the system
-    /// pasteboard (clear-then-set, never reads). Convenience for handing a
-    /// generated document path to another application.
-    public func copyToPasteboard(text: String): Bool {
-        return internalRendererCopyToPasteboard(text)
-    }
-
-    /// Current drawable content allocation in logical points, excluding native
-    /// window chrome. Useful only when a public consumer needs a width before
-    /// building content (for example a width-aware editor surface). Ordinary
-    /// layouts should use grow/constraints. A read never accepts a scene or
-    /// requests a frame; None means closed or the viewport is unavailable.
-    public func contentBounds(): ?CjguiComposableUiRect {
-        return nativeSurface.contentBounds()
-    }
-
-    /// The window's on-screen frame as (x, y, width, height) with a top-left
-    /// origin, so a caller can place a synthetic pointer at a scene point.
-    public func windowScreenFrame(): ?(Int64, Int64, Int64, Int64) {
-        return cjguiWindowScreenFrame(sessionToken)
-    }
-
-    /// Read-only hit test: a scene point becomes a UTF-8 display byte offset plus
-    /// a caret affinity. Geometry comes from the same attributed text the raster
-    /// path draws, so a hit and a painted glyph cannot disagree.
-    /// The raw status of a hit-test attempt, so a caller can distinguish "the
-    /// node is not in the accepted scene yet" from a programming error.
-    public func hitTestComposableTextStatus(nodeId: Int64, x: Float64, y: Float64): Int64 {
-        return geometryQueries.hitTestComposableTextStatus(nodeId, x, y)
-    }
-
-    public func hitTestComposableText(nodeId: Int64, x: Float64, y: Float64): ?(Int64, Int64) {
-        return cjguiHitTestComposableText(sessionToken, scenes.input.version, nodeId, x, y)
-    }
-
-    /// 一次 native 调用同时返回 (status, displayByte, affinity)：垂直导航核心用它
-    /// 在同一张 scene 票据下区分「命中成功 / 场景过期 / 节点缺失 / 无持留排版」，
-    /// 不再把失败折叠成 None（M1，2026-09-30）。`sceneTicket` 为 0 时取当前场景。
-    /// Experimental captured-point option clamps to this same accepted node/clip.
-    /// Default positioning keeps its existing off-viewport navigation semantics.
-    public func hitTestComposableTextDetailed(nodeId: Int64, x: Float64, y: Float64,
-        sceneTicket!: UInt64 = 0, clampToVisible!: Bool = false): (Int32, Int64, Int64) {
-        return geometryQueries.hitTestComposableTextDetailed(nodeId, x, y, sceneTicket: sceneTicket,
-            clampToVisible: clampToVisible)
-    }
-
-    /// True during dispatch when this text point can be mapped from an older
-    /// physically presented frame to the current binding.
-    public func hasEarlierPresentedTextHit(nodeId: Int64, x: Float64, y: Float64): Bool {
-        if (let Some(presentation) <- pointerInput.presentedTextAt(x, y, scenes.input.version)) {
-            return pointerInput.mapPresentedTextPoint(pointerContext(), presentation, nodeId, true).isSome()
-        }
-        return false
-    }
-
-    /// Scalar text measurement from the SAME session-backed measurer the layout
-    /// uses. A presentation baseline needs the production metrics; the public
-    /// fallback measurer is a non-AppKit estimate and must not stand in for it.
-    public func measureComposableText(value: String, style: CjguiComposableUiStyle, maximumWidth: Int64): CjguiComposableUiTextMeasurement {
-        return this.textMeasurer.measure(value, style, maximumWidth)
-    }
-
-    /// The font-environment key behind the numbers above, so a caller can bind a
-    /// cached measurement set to the environment that produced it.
-    public func textMeasurementEnvironmentKey(): String {
-        return this.textMeasurer.layoutMeasurementEnvironmentKey()
-    }
     private let layoutPreparation = CjguiWindowLayoutPreparation()
     private let viewState: CjguiWindowViewState
     private let scrollOrigin: CjguiWindowScrollOriginRebase
     private let scrollState = CjguiWindowScrollState()
-    // Scoped component IDs belong to this window's candidate transaction.
-    // They are neither application data nor native handles, and are cleared
-    // whenever this window session ends.
+    // Scoped IDs follow the candidate commit and rollback boundary.
     private let identityRegistry: CjguiComposableUiIdentityRegistry
-    // P2 动效：本窗口实例的活动颜色/透明度过渡。它只保存动画目标与当前视觉
-    // 值；accepted 样式目标仍在 scenes.input，业务目标仍属于业务 owner。
-    // 绑定随窗口实例创建/销毁，天然隔离不同窗口。
     private let animationDriver: CjguiComposableUiAnimationDriver
-    // 应用层持续动效（粒子/辉光等）：窗口仍有活动动画通道时逐帧回调一次，
-    // 应用在其中回收/重启补间或更新已声明视觉属性。关闭、暂停或
-    // reduce-motion 收敛时不再回调，不建立脱离窗口生命周期的计时器。
     private let interactionPaint = CjguiWindowInteractionPaint()
-    // 动效协调器负责绑定与动画数据。窗口负责位移请求的校验、提交与读回。
     private let motionClock: CjguiWindowAnimationClock
     private let motionCoordinator: CjguiWindowMotionCoordinator
     private let closeLifecycleTrace = CjguiCloseLifecycleTrace(
         enabled: getVariable("CJGUI_CLOSE_LIFECYCLE_TRACE") == Some("1"))
-    // Package-only test seam for the post-stage/pre-present rollback path.
     private let interactionStage: CjguiWindowInteractionStage
     private let platformAppearance = CjguiWindowPlatformAppearance()
-    // 显式动效时间的零点。公共 API 接收 MonoTime，窗口把差值转成毫秒标量，
-    // 让推进既可用真实单调时钟，也可在测试中被确定的显式序列替代。
-    // A focus request whose target row only appears in the next accepted scene
-    // (an off-screen tree row that was just revealed). It is retried once right
-    // after that commit instead of being silently dropped.
+
+    /// Connect the controller, renderer session and per-window owners in dependency order.
     public init(
         controller: CjguiComposableUiController,
         configuration!: CjguiMacosApplicationWindowConfiguration = CjguiMacosApplicationWindowConfiguration.standard()
@@ -531,7 +258,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             nativeLifetime, ownerTurns, nativeOutcome, textBinding, textSelectionTransfer, caretInput, ownerHandoff,
             controller, composition, initialTextFocus, modalReturns, layerFocus, scenes, projectedFocus, instanceToken,
             pointerInput, candidateObserver, textSessionCounters, focusRegistration, selectionCompletionPublication)
-        this.candidateRollback = CjguiWindowCandidateRollback(layoutPreparation, interactionPaint, viewState,
+        let candidateRollback = CjguiWindowCandidateRollback(layoutPreparation, interactionPaint, viewState,
             identityRegistry, diagnostics, nativeLifetime, ownerTurns, scenes, passMetrics, refreshState,
             selectionRestoration)
         this.candidateCancellation = CjguiWindowCandidateCancellation(nativeLifetime, nativeOutcome, startup,
@@ -659,11 +386,66 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             eventSchedule, ownerTurns, nativeLifetime, wheelPreparation, candidateCancellation, diagnostics,
             contextMenu, focusRequests, scrollState, selectionSubmission, sessionRetirement)
     }
+    /// Content version of the accepted full projection used to validate text-geometry queries.
+    public var geometryContentVersion: Int64 = 1
+    /// Layout version used by accepted geometry requests.
+    public var geometryLayoutVersion: Int64 = 1
+    /// Transform revision used to detect geometry changes during a query.
+    public var geometryTransformVersion: Int64 = 1
+    private let sceneNodeWriter: CjguiWindowSceneNodeWriter
+    private let preparationHandoffTraceEnabled: Bool = getVariable("CJGUI_PREPARATION_SOURCE_FIRST_REFUSAL") == Some("1")
+    private let ownerHandoff: CjguiWindowOwnerHandoff
+    private let installedSource = CjguiWindowInstalledSource()
+    private let localText = CjguiWindowLocalTextState()
+    private let caretInput: CjguiWindowCaretInput
+    private let selectionRestoration: CjguiWindowSelectionRestoreLifecycle
+    private let textSelectionTransfer = CjguiWindowSelectionTransfer()
+    private let textPositions = CjguiWindowTextPositions()
+    private let selectionGeometry = CjguiWindowSelectionGeometryState()
+    private let selectionRestore = CjguiWindowSelectionRestoreState()
+    private let selectionCompletionPublication = CjguiSelectionCompletionPublication()
+    private let selectionPaintState = CjguiWindowSelectionPaintState()
+    private let candidateSelectionState = CjguiWindowCandidateSelectionState()
+    private let initialTextFocus = CjguiWindowInitialTextFocus()
 
-    /// A1：启动受理与 Ready 结果分别可观察。首帧 PENDING 不是失败：
-    /// native 已受理票据、会话与候选持有保留，宿主把窗口留在泵送集合里，
-    /// 由后续 turn 的前置结算门推进到 Ready/失败；失败/单次 close/Starting
-    /// 时 stop 都留在同一实例状态机内直到真实收敛。
+    // Opening, closing and owner turns
+
+    /// Share one allowance across the consumer's complete serialized loop.
+    /// Attaching does not begin/reset it, including inside callbacks.
+    public func useOwnerTurnBudget(budget: CjguiOwnerTurnBudget): Unit {
+        ownerTurns.useExplicitBudget(budget, candidateCancellation)
+    }
+
+    func attachedOwnerTurnBudget(): ?CjguiOwnerTurnBudget { return ownerTurnBudget }
+    func hasExplicitOwnerTurnBudget(): Bool { return ownerTurns.hasExplicitBudget }
+
+    // Ordinary hosts share one stable budget object. Explicit attachments
+    // remain caller-owned; adopting a different shared default cancels only
+    // that obsolete preparation, through the established change seam.
+    func installDefaultOwnerTurnBudget(budget: CjguiOwnerTurnBudget): Unit {
+        ownerTurns.installDefaultBudget(budget, candidateCancellation)
+    }
+
+    // Attached consumers finish one shared wait only after all sibling hosts
+    // and document jobs. This pump still services its accepted FIFO once.
+    @When[os == "macOS"]
+    func hasActiveOwnerSchedulingRound(): Bool { return eventSchedule.hasActiveOwnerSchedulingRound() }
+
+    @When[os != "macOS"]
+    func hasActiveOwnerSchedulingRound(): Bool { return eventSchedule.hasActiveOwnerSchedulingRound() }
+
+    // Only unresolved work or an actual animation/activity needs a short
+    // continuation. Quiet windows wait for a native/resource/external signal.
+    func ownerIdleWaitAllowance(requestedMs: UInt32, frameworkOwnsTurn!: Bool = false): UInt32 {
+        return eventSchedule.ownerIdleWaitAllowance(requestedMs, frameworkOwnsTurn: frameworkOwnsTurn)
+    }
+
+    /// (isKey, isMain, isAppActive) for this window.
+    public func windowActivationState(): ?(Bool, Bool, Bool) { return cjguiWindowActivationState(sessionToken) }
+    /// Bring this window to the front and make it key.
+    public func activateWindow(): Bool { return cjguiWindowActivate(sessionToken) }
+
+    /// Report first-frame admission. A pending ticket keeps the session and candidate until a later pump settles startup.
     public func startWithOutcome(): CjguiComposableUiWindowStartOutcome {
         return startWithProjectionPolicy(false)
     }
@@ -704,584 +486,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     /// A1：首帧受理状态。native 已收下首帧票据但终态未定；真实 Ready 清零。
-    public func isStartingPending(): Bool {
-        return startupSequence.isStartingPending()
-    }
-
+    public func isStartingPending(): Bool { return startupSequence.isStartingPending() }
     /// The empty renderer has not received an accepted first scene yet, but a
     /// budgeted startup projection is retained for later owner turns.
-    public func isStartingPreparing(): Bool {
-        return startupSequence.isStartingPreparing()
-    }
-
+    public func isStartingPreparing(): Bool { return startupSequence.isStartingPreparing() }
     /// A1：最近一次「核心收尾未完整」的命名原因（终止收敛可观察出口）；
     /// 空串 = 无未收敛故障。
-    public func settlementFault(): String {
-        return presentSettlement.lastFault
-    }
-
-    /// Compatibility entry point: request one explicit conservative rebuild.
-    /// A caller that merely observes state should instead use
-    /// `refreshIfNeeded`, which performs no build/layout/native submission
-    /// while the Cangjie UI revision and native viewport are unchanged.
-    public func refresh(): Bool {
-        requestRefresh()
-        return refreshIfNeeded()
-    }
-
-    /// Mark a real external domain/style change for one coalesced refresh.
-    /// Repeated marks before `refreshIfNeeded` intentionally stay one pass.
-    public func requestRefresh() {
-        projectionRefresh.request(reason: "request_changed")
-    }
-
-    /// Bounded explicit recovery for a retained, temporarily unavailable
-    /// renderer. It never loops or schedules background retries.
-    public func retryPendingRefresh(): Bool {
-        requestRefresh()
-        return refreshIfNeeded()
-    }
-
-
-    /// Explicitly starts a bounded preparation before a component references
-    /// it. This does not schedule a timer or create a second state machine;
-    /// the next ordinary host turn notices a completed resource version.
-    public func prepareImageResource(resourcePath: String, resourceId: String, resourceVersion: Int64): CjguiComposableUiImageResourceStatus {
-        return nativeSurface.prepareImageResource(resourcePath, resourceId, resourceVersion)
-    }
-
-    /// Reads existing preparation state only. It does not start I/O, redraw,
-    /// or mutate Cangjie application state.
-    public func imageResourceStatus(resourcePath: String, resourceId: String, resourceVersion: Int64): CjguiComposableUiImageResourceStatus {
-        return nativeSurface.imageResourceStatus(resourcePath, resourceId, resourceVersion)
-    }
-
-    /// Cheap invalidation check used from ordinary application loops. It reads
-    /// only the controller's declared UI revision and native viewport until a
-    /// real change, resize, or explicit request requires one full projection.
-    public func refreshIfNeeded(): Bool {
-        let phaseStarted = ownerTurns.ownerPhaseStarted()
-        try {
-        if (!isWindowOpen) {
-            projectionRefresh.traceGate("closed")
-            return false
-        }
-        // A1 前置结算门：必须先结算原票据，再决定本轮是否提交新候选。它早于
-        // viewport 失败判断，因此 PENDING 期间的 viewport 波动不会被误当成新失败。
-        let settlementSpan = this.beginOwnerTracePhase(1u32)
-        let settledPending = settlePendingPresent()
-        this.endOwnerTracePhase(1u32, settlementSpan)
-        if (settledPending) {
-            projectionRefresh.traceGate("pending_present")
-            return false
-        }
-        if (!sessionRetirement.canProjectAfterSettlement()) { return false }
-        if (!eventSchedule.admitProjectionDemand(windowBackground, inputLinkTrace, projectionRefresh)) { return false }
-        let nativeStateSpan = this.beginOwnerTracePhase(2u32)
-        platformAppearance.observeBeforeProjection(presentSettlement, controller, windowBackground, projectionRefresh,
-            nativeLifetime)
-        this.endOwnerTracePhase(2u32, nativeStateSpan)
-        let viewport = match (nativeSurface.projectionViewport(ownerTurns, candidateCancellation, projectionFailure)) {
-            case Some(value) => value
-            case None => return false
-        }
-        let declaredVersion = controller.uiSceneVersion()
-        if (!projectionRefresh.retainedWorkAdmitted(ownerTurns)) { return false }
-        if (let Some(candidate) <- layoutPreparation.staticLayout()) {
-            if (!preparedScheduling.admitsStaticCandidate(candidate, viewport, declaredVersion)) {
-                return syncProjection(viewport, controller.uiSceneVersion())
-            }
-            return advanceStaticLayoutPreparation(candidate)
-        }
-        if (let Some(candidate) <- preparation.nativeCandidate()) {
-            let action = match (preparedScheduling.next(candidate, viewport, declaredVersion)) {
-                case CjguiWindowPreparedStep.Resolve(resolved) => resolved
-                case CjguiWindowPreparedStep.Advance(budget) =>
-                    let progress = advancePreparedCandidate(candidate, budget)
-                    preparedScheduling.afterAdvance(candidate, budget, progress)
-            }
-            match (action) {
-                case CjguiWindowPreparedAction.Wait => return false
-                case CjguiWindowPreparedAction.Rebuild => return syncProjection(viewport, controller.uiSceneVersion())
-                case CjguiWindowPreparedAction.Submit => return submitPreparedCandidate(candidate)
-            }
-        }
-        if (let Some(settled) <- projectionRefresh.admitFreshProjection(viewport, declaredVersion,
-            windowBackground, ownerTurns, nativeLifetime, startup)) { return settled }
-        let synced = syncProjection(viewport, declaredVersion)
-        projectionRefresh.traceGate(if (synced) { "sync_accepted" } else { "sync_pending_or_refused" })
-        return synced
-        } finally {
-            ownerTurns.traceOwnerPhase("refresh", phaseStarted)
-        }
-    }
-
-    public func pump(timeoutMs: UInt32): CjguiComposableUiWindowPumpResult {
-        return pumpWithRefreshPolicy(timeoutMs, true)
-    }
-
-    // Application turns drain every window's accepted FIFO before beginning
-    // any potentially expensive scene preparation. Public pump keeps its
-    // synchronous refresh semantics for direct callers.
-    func pumpEventsWithoutRefresh(timeoutMs: UInt32): CjguiComposableUiWindowPumpResult {
-        return pumpWithRefreshPolicy(timeoutMs, false)
-    }
-
-    // A resource completion may wake an owner without any human event.
-    // The retained candidate/present already owns the continuation; readiness
-    // is rechecked by the same refresh/FIFO/acceptance gates when serviced.
-    func hasRetainedSceneContinuation(): Bool {
-        return eventSchedule.hasRetainedSceneContinuation()
-    }
-
-    func schedulingObservation(): String {
-        return eventSchedule.schedulingObservation()
-    }
-
-
-
-    func hasDeferredEventWork(): Bool {
-        return eventSchedule.hasDeferredEventWork()
-    }
-
-    func refreshAfterDeferredPump(afterSharedWait!: Bool = false): Bool {
-        let previous = eventSchedule.enterWaitTail(afterSharedWait)
-        try {
-            let refreshed = refreshIfNeeded()
-            if (eventSchedule.hasPaint && isWindowOpen) {
-                if (refreshInteractionPaintIfNeeded()) { eventSchedule.completePaint() }
-            }
-            eventSchedule.finishWaitTail(refreshed)
-            return refreshed
-        } finally { eventSchedule.leaveWaitTail(previous) }
-    }
-
-    // ===================== P2 动效公共入口 =====================
-
-    /// pending 候选场景的 paint 画面；协调器只用它做位移几何校验。
-
-    /// 对 accepted 节点设置 paint 透明度目标。只改变节点 paint 的 alpha：
-    /// 不触发布局、文本测量、图片解码或控制器重建。首次绑定从当前呈现值
-    /// 1.0 起步；再次调用是改目标，从中途的当前视觉值继续（补间重新起步、
-    /// 弹簧保留速度）。
-    ///
-    /// `identityKey` 与手写/生成/注册组合消费者使用的同一稳定身份（语义 id
-    /// 或 scoped canonical key）。`atTime` 是显式单调时间，供确定性测试复用
-    /// 同一推进序列。
-    ///
-    /// `acceptedToken` 供异步调用方携带发起时的槽位身份：若 accepted 已换绑，
-    /// 携带旧 token 的调用会因与当前槽位不一致而被拒绝，不会落到新实例。
-    public func animateNodeOpacity(identityKey: String, targetOpacity: Float64,
-        spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime,
-        acceptedToken!: ?CjguiComposableUiAnimationBinding = None): Bool {
-        return applyMotion(motionCoordinator.animateNodeOpacity(identityKey, targetOpacity, spec, atTime, acceptedToken)).applied
-    }
-
-    /// 以窗口已接受的节点引用（手工 node id 或 scoped 身份）绑定同一动效。
-    public func animateNodeOpacity(reference: CjguiComposableUiNodeReference, targetOpacity: Float64,
-        spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime): Bool {
-        return applyMotion(motionCoordinator.animateNodeOpacity(reference, targetOpacity, spec, atTime)).applied
-    }
-
-    /// Animate only the accepted isolated effect group's opacity. This channel
-    /// is independent from node paint opacity and is applied once to the
-    /// group's flattened subtree by the renderer.
-    public func animateEffectGroupOpacity(identityKey: String, targetOpacity: Float64,
-        spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime,
-        acceptedToken!: ?CjguiComposableUiAnimationBinding = None): Bool {
-        return applyMotion(motionCoordinator.animateEffectGroupOpacity(identityKey, targetOpacity, spec, atTime, acceptedToken)).applied
-    }
-
-    /// Animate an accepted node's local post-layout translation in logical
-    /// points. The value replaces that node's declared translateX/Y for the
-    /// current picture; its ancestor motion is accumulated once by the scene.
-    /// `acceptedToken` rejects an async request after rebinding. Experimental.
-    public func animateNodeTranslation(identityKey: String, targetX: Float64, targetY: Float64,
-        spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime,
-        acceptedToken!: ?CjguiComposableUiAnimationBinding = None): Bool {
-        return applyMotion(motionCoordinator.animateNodeTranslation(identityKey, targetX, targetY, spec, atTime, acceptedToken)).applied
-    }
-
-    /// Animate several accepted nodes in one frame. Validation builds the
-    /// target picture once instead of once per node; a rejected batch keeps
-    /// every node at its previous value. Experimental.
-    public func animateNodeTranslations(requests: Array<CjguiComposableUiTranslationRequest>,
-        spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(),
-        atTime!: MonoTime): Int64 {
-        return applyMotion(motionCoordinator.animateNodeTranslations(requests, spec, atTime)).count
-    }
-
-    public func animateNodeTranslation(reference: CjguiComposableUiNodeReference, targetX: Float64,
-        targetY: Float64, spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(),
-        atTime!: MonoTime): Bool {
-        return applyMotion(motionCoordinator.animateNodeTranslation(reference, targetX, targetY, spec, atTime)).applied
-    }
-
-    /// Stop at the last accepted location. Clearing instead restores the
-    /// accepted declaration's translation on the next picture.
-    public func stopNodeTranslationAnimation(identityKey: String, atTime!: MonoTime): Bool {
-        return applyMotion(motionCoordinator.stopNodeTranslation(identityKey, atTime)).applied
-    }
-
-    public func cancelNodeTranslationAnimation(identityKey: String): Bool {
-        return applyMotion(motionCoordinator.cancelNodeTranslation(identityKey)).applied
-    }
-
-    /// Restore declared opacity and translation for a set of accepted nodes.
-    /// Returns the number of distinct identities with a channel removed.
-    /// Unbound identities are ignored. Geometry and pending origin rebases
-    /// are checked before any channel is changed. Experimental.
-    public func cancelNodeMotion(identities: Array<String>): Int64 {
-        return applyMotion(motionCoordinator.cancelNodeMotion(identities)).count
-    }
-
-    public func animatedNodeTranslation(identityKey: String): ?CjguiComposableUiPositionStatus {
-        return motionCoordinator.animatedNodeTranslation(identityKey)
-    }
-
-    /// Attach a coordinate compensation to the full candidate being built.
-    /// "staged" is admission, not acceptance; rejection discards the attachment.
-    /// The window issues the opaque ticket from animatedNodeTranslation.
-    /// Stability: experimental.
-    public func stageNodeTranslationOriginRebase(ticket: CjguiComposableUiPositionOriginTicket,
-        compensationX: Float64, compensationY: Float64): String {
-        return motionCoordinator.stageNodeTranslationOriginRebase(ticket, compensationX, compensationY)
-    }
-
-    /// An application opts in exact accepted identities before giving an
-    /// external client the position-motion capability. No arbitrary node in a
-    /// window becomes externally movable merely because it is discoverable.
-    public func exposeAcceptedPositionMotionTarget(identityKey: String): Bool {
-        return motionCoordinator.exposeAcceptedPositionMotionTarget(identityKey)
-    }
-
-    public func positionMotionTargets(): ArrayList<Int64> {
-        return motionCoordinator.positionMotionTargets()
-    }
-
-    public func positionMotionRead(nodeId: Int64): ?CjguiSharedOperationPositionMotionFact {
-        return motionCoordinator.positionMotionRead(nodeId)
-    }
-
-    public func positionMotionSet(nodeId: Int64, casToken: String, x: Float64, y: Float64,
-        motionReference: String): CjguiSharedOperationPositionMotionDecision {
-        return finishPositionMotion(nodeId, motionCoordinator.preparePositionSet(nodeId, casToken, x, y, motionReference))
-    }
-
-    public func positionMotionClear(nodeId: Int64, casToken: String): CjguiSharedOperationPositionMotionDecision {
-        return finishPositionMotion(nodeId, motionCoordinator.preparePositionClear(nodeId, casToken))
-    }
-
-
-
-
-    /// 取消一个身份上的动效，恢复该节点为它的 accepted 样式 paint。返回真表示
-    /// 确有绑定被取消。
-    public func cancelNodeOpacityAnimation(identityKey: String): Bool {
-        if (!animationDriver.cancel(identityKey)) {
-            return false
-        }
-        let _ = presentAnimationValueOrKeepPending()
-        return true
-    }
-
-    /// Cancel the accepted effect group channel and restore its accepted opacity.
-    public func cancelEffectGroupOpacityAnimation(identityKey: String): Bool {
-        if (!animationDriver.cancelEffectGroupOpacity(identityKey)) { return false }
-        let _ = refreshInteractionPaintIfNeeded()
-        return true
-    }
-
-    /// 推进本窗所有活动动效。返回推进后是否仍需要为本窗申请下一次动画机会
-    /// （有活动通道，或有尚未成功提交的终值）。有可见变化时走一次 paint-only
-    /// 提交，不触发布局/测量/解码。
-    ///
-    /// 暂停时不推进、不提交、也不重建身份表，并直接报告“不需要下一次机会”，
-    /// 宿主因此不再按动画帧预算唤醒本窗。
-    public func advanceAnimations(atTime!: MonoTime): Bool {
-        return advanceAnimationsAtMs(motionClock.animationNowMs(atTime))
-    }
-
-    /// 以显式毫秒时间推进所有通道。生产入口用单调时钟换算的毫秒；确定性测试
-    /// 直接用固定毫秒序列驱动同一条路径，不依赖真实时钟。
-    private func advanceAnimationsAtMs(nowMs: Float64): Bool {
-        match (motionClock.advance(nowMs)) {
-            case CjguiWindowAnimationAdvance.Stopped(needsTick) => return needsTick
-            case CjguiWindowAnimationAdvance.Advanced(sample) =>
-                if (sample.needsPresent) { let _ = presentAnimationValueOrKeepPending() }
-                return motionClock.finishTick(nowMs, sample)
-        }
-    }
-
-    /// 调度是否需要为本窗申请下一次动画机会：有活动通道，或有未提交的终值。
-    /// 暂停或窗口关闭时为假，宿主不再按动画帧预算唤醒本窗。
-    public func needsAnimationTick(): Bool {
-        return isWindowOpen && !this.closeStopsNewOwnerWork() && animationDriver.needsTick()
-    }
-
-    /// 提交一次动效视觉投影。成功清除驱动的未提交标记；失败则保留，使后续帧
-    /// （needsAnimationTick 仍为真）可靠重试，并保持上次有效画面。
-    private func presentAnimationValueOrKeepPending(): Bool {
-        return motionCoordinator.canPresent() && refreshInteractionPaintIfNeeded()
-    }
-
-    private func applyMotion(outcome: CjguiWindowMotionOutcome): CjguiWindowMotionOutcome {
-        if (outcome.needsPresent) { let _ = presentAnimationValueOrKeepPending() }
-        return outcome
-    }
-
-    private func finishPositionMotion(nodeId: Int64, mutation: CjguiWindowPositionMutation): CjguiSharedOperationPositionMotionDecision {
-        match (mutation) {
-            case CjguiWindowPositionMutation.Refused(reason) => return reason
-            case CjguiWindowPositionMutation.Set(change, previous) =>
-                if (!applyMotion(change).applied) { return CjguiSharedOperationPositionMotionDecision(false, "invalid_target_geometry", previous) }
-                return CjguiSharedOperationPositionMotionDecision(true, "none", motionCoordinator.positionMotionRead(nodeId))
-            case CjguiWindowPositionMutation.Clear(change, previous) =>
-                return motionCoordinator.clearedPosition(nodeId, applyMotion(change), previous)
-        }
-    }
-
-    /// accepted 场景成功切换后立即清理退役绑定：动画已停止（没有活动帧）时被
-    /// 移除的节点也必须在这一刻释放，否则绑定会长期残留并占用绑定上限。只有
-    /// 确有条目时才构造身份表，静止且无绑定时零成本。
-    ///
-    /// 该 accepted scene（paintScene）本身已按当前乘子投影并由 native 受理，因此
-    /// 无论是否仍有绑定，此前的"未提交终值"都已经被这个 scene 表达：在这里确认
-    /// pending，避免"暂停中接受换绑/终值已随普通 scene 提交"之后恢复出无意义的
-    /// 动画 tick。候选被拒不会走到本函数，pending 因而在拒绝路径上被保留。
-
-    public func hasActiveAnimations(): Bool {
-        return animationDriver.hasActive()
-    }
-
-    public func activeAnimationCount(): Int64 {
-        return animationDriver.activeCount()
-    }
-
-    public func animationBindingCount(): Int64 {
-        return animationDriver.boundCount()
-    }
-
-    /// 当前呈现的 paint alpha 乘子（已夹在 [0,1]）；未绑定时为 None。
-    public func animatedNodeOpacity(identityKey: String): ?Float64 {
-        return animationDriver.presentedFor(identityKey)
-    }
-
-    /// 动画目标 alpha；未绑定时为 None。它与 accepted 样式目标、业务目标分开
-    /// 归属，外部只读这一事实，不需要每帧广播。
-    public func animatedNodeOpacityTarget(identityKey: String): ?Float64 {
-        return animationDriver.targetFor(identityKey)
-    }
-
-    public func animatedEffectGroupOpacity(identityKey: String): ?Float64 {
-        return animationDriver.effectGroupOpacityPresented(identityKey)
-    }
-
-    public func animatedEffectGroupOpacityTarget(identityKey: String): ?Float64 {
-        return animationDriver.effectGroupOpacityTarget(identityKey)
-    }
-
-    /// Read the accepted interaction-color channel through this window's
-    /// binding generation. A retired or candidate-only identity has no value.
-    public func interactionPaintPresented(identityKey: String): ?CjguiComposableUiPaintColorSet {
-        return motionCoordinator.interactionPaintPresented(identityKey)
-    }
-
-    public func interactionPaintTarget(identityKey: String): ?CjguiComposableUiPaintColorSet {
-        return motionCoordinator.interactionPaintTarget(identityKey)
-    }
-
-    public func interactionPaintActive(identityKey: String): Bool {
-        return motionCoordinator.interactionPaintActive(identityKey)
-    }
-
-    /// 暂停/恢复本窗动效。暂停不推进也不申请帧；恢复用显式时间继续。
-    public func setAnimationsPaused(paused: Bool): Unit {
-        animationDriver.setPaused(paused)
-    }
-
-    public func animationsPaused(): Bool {
-        return animationDriver.isPaused()
-    }
-
-    /// 接入 macOS“减少动态效果”偏好。开启时已有活动动画立即确定收敛；返回
-    /// 真表示偏好状态发生变化。
-    public func setReduceMotionEnabled(enabled: Bool): Bool {
-        return animationDriver.setReduceMotion(enabled)
-    }
-
-    public func reduceMotionEnabled(): Bool {
-        return animationDriver.reduceMotion()
-    }
-
-    func authoritativeReduceMotion(): Bool {
-        var seq: UInt64 = 0
-        var value: Int32 = 0
-        let _ = unsafe { cjgui_internal_renderer_observed_reduce_motion(inout seq, inout value) }
-        if (let Some(reduce) <- platformAppearance.observeReduceMotion(seq, value)) { return reduce }
-        return CjguiComposableUiPlatformFacts.reduceMotionEnabled()
-    }
-
-    /// 注册应用层动效帧回调。回调只在窗口打开、未暂停且仍有活动动画通道
-    /// （或本帧刚收敛）时调用；关闭窗口会清除回调。回调内可安全地发起新的
-    /// 透明度/位移动画以形成有界循环，回调本身不做呈现或业务写入。
-    public func setMotionTickHandler(handler: ?(Float64) -> Unit): Unit {
-        motionClock.setMotionTickHandler(handler)
-    }
-
-    /// The host offers a value-only platform fact. A pending native candidate
-    /// keeps its original controller projection; the new palette is delivered
-    /// to the controller only after that ticket settles.
-    public func offerPlatformColorScheme(scheme: CjguiComposableUiColorScheme): Bool {
-        if (!platformAppearance.offerColorScheme(scheme)) { return false }
-        return platformAppearance.deliverPendingColorScheme(presentSettlement, controller, windowBackground, projectionRefresh)
-    }
-
-
-    /// The host samples the system on its AppKit turn. The tracker retains the
-    /// last successful sRGB8 value if conversion fails; a failed read never
-    /// pushes an invented color into application paint.
-    public func observeSystemAccent(): Bool {
-        let action = platformAppearance.observeSystemAccent(presentSettlement.hasPending(), controller)
-        if (action.needsRefresh) { requestRefresh() }
-        return action.changed
-    }
-
-    /// Deterministic platform-source seam for controlled tests and alternate
-    /// hosts. Native reports -1 for unavailable and 0x1000000|RRGGBB otherwise.
-    public func observeAccentPacked(packed: Int64): Bool {
-        let action = platformAppearance.observeAccentPacked(packed, presentSettlement.hasPending(), controller)
-        if (action.needsRefresh) { requestRefresh() }
-        return action.changed
-    }
-
-    public func selectAccentPreference(token: String): Bool {
-        let action = platformAppearance.selectAccentPreference(token, presentSettlement.hasPending(), controller)
-        if (action.needsRefresh) { requestRefresh() }
-        return action.changed
-    }
-
-
-    public func platformAccentStatus(): CjguiComposableUiPlatformAccentStatus {
-        return platformAppearance.accentStatus()
-    }
-
-
-    /// Window-issued token for an accepted binding. Callers retaining an async
-    /// request must carry this token; reconstructing seven fields from a node
-    /// cannot prove the generation after A→B→A or across windows.
-    public func acceptedAnimationBindingToken(identityKey: String): ?CjguiComposableUiAnimationBinding {
-        return interactionPaint.acceptedBinding(identityKey)
-    }
-
-
-    private func pumpWithRefreshPolicy(timeoutMs: UInt32, refreshNow: Bool): CjguiComposableUiWindowPumpResult {
-        if (!isWindowOpen) {
-            return result(false, false)
-        }
-        let blockedInput = inputReceipts.blockedBeforeDrain()
-        if (blockedInput.size > 0) {
-            if (closeLifecycleTrace.isEnabled() && closeRequests.deferred) {
-                closeRequests.trace("stage=pump_blocked reason=${blockedInput}")
-            }
-            return result(isWindowOpen, false)
-        }
-        if (closeIntentPending || discardRetryReason.size > 0) {
-            let _ = refreshIfNeeded()
-            return result(isWindowOpen, false)
-        }
-        // Native may already have accepted the frozen candidate whose input
-        // snapshot Cangjie has yet to publish. Settle it before dequeueing any
-        // dependent input; an unresolved ticket keeps the original FIFO intact.
-        if (presentSettlement.hasPending()) {
-            let _ = settlePendingPresent()
-            if (!isWindowOpen || presentSettlement.hasPending()) {
-                if (closeLifecycleTrace.isEnabled() && closeRequests.deferred) { closeRequests.trace("stage=pump_blocked reason=pending_present") }
-                return result(isWindowOpen, false)
-            }
-        }
-        let drained = match (inputDrain.consume(timeoutMs, this)) {
-            case Returned(result) => return result
-            case Drained(value) => value
-        }
-        var didApply = drained.didApply
-        var requiresProjection = drained.requiresProjection
-        let requiresInteractionPaint = drained.requiresInteractionPaint
-        let wheelBatch = drained.wheel
-        let inputLinkBatch = drained.trace
-        let ownerTraceTargetApplied = drained.targetApplied
-        requiresProjection = focusNavigation.finishInputFocus(requiresProjection, activationPrefixGate, contextMenu)
-        if (!activationPrefixPending() && fileChoice.deliver(nativeLifetime, closeRequests)) {
-            if (!isWindowOpen) { return result(false, didApply) }
-            didApply = true
-            requiresProjection = true
-            wheelBatch.includeOtherWork()
-        }
-        if (requiresProjection) {
-            wheelPreparation.requestAfterDrain(wheelBatch, requiresInteractionPaint, textBinding)
-            inputLinkTrace.bindAccepted(ownerTraceTargetApplied, inputLinkBatch.eventCount(), refreshState.epoch,
-                inputLinkBatch.requestEpochAtStart(), sessionToken)
-            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, nativeLifetime, wheelBatch,
-                projectionRequired: true, interactionPaint: requiresInteractionPaint, refreshNow: refreshNow)
-            if (!refreshNow) {
-                eventSchedule.deferEvents()
-            }
-            if (refreshNow) {
-                let refreshed = refreshIfNeeded()
-                if (!refreshed && !isWindowOpen) {
-                    return result(isWindowOpen, didApply)
-                }
-                if (refreshed) { reconcileContextMenuAfterAcceptedScene() }
-            }
-        } else if (requiresInteractionPaint) {
-            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, nativeLifetime, wheelBatch,
-                projectionRequired: false, interactionPaint: true, refreshNow: refreshNow)
-            if (refreshNow) {
-                let _ = refreshInteractionPaintIfNeeded()
-            } else {
-                eventSchedule.deferPaint()
-                eventSchedule.deferEvents()
-            }
-        } else {
-            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, nativeLifetime, wheelBatch,
-                projectionRequired: false, interactionPaint: false, refreshNow: refreshNow)
-        }
-        // The FIFO is drained for this turn. Only now is it safe to roll a
-        // refused range edit's proxy back: every queued delta has been judged
-        // against the accepted value, and no later event is pending.
-        let recoveryStarted = ownerTurns.ownerPhaseStarted()
-        cjguiOwnerTraceBoundary(sessionToken, 0u64, 309u32, 0u32, 0u32, 0u64, UInt64.Max)
-        proxyRestoration.recover(this)
-        cjguiOwnerTraceBoundary(sessionToken, 0u64, 310u32, 0u32, 0u32, 0u64, UInt64.Max)
-        ownerTurns.traceOwnerPhase("pump_refused_proxy_recovery", recoveryStarted)
-        if (closeRequests.deferred && isWindowOpen) {
-            if (closeRequests.recheckDeferredDecision()) { requestRefresh() }
-            if (closeRequests.deferred) { close() }
-        }
-        // A rejected key still makes this a mixed batch. Leave further work to
-        // normal FIFO scheduling when the drain stopped before its boundary.
-        if (wheelBatch.mayResumeWheelEnd(requiresProjection, requiresInteractionPaint)) {
-            resumeWheelEndRefresh(wheelBatch)
-        }
-        return result(isWindowOpen, didApply)
-    }
-
-
-
-    private func resumeWheelEndRefresh(requests: CjguiWindowWheelBatch): Unit {
-        if (!isWindowOpen || !refreshState.requested || activationPrefixPending() || closeStopsNewOwnerWork() ||
-            closeRequests.deferred || closeRequests.hostDecisionPending || hasRetainedSceneContinuation() ||
-            textSelectionTransfer.installedRangeSettlement().isSome() || eventSchedule.hasPaint) { return }
-        scrollState.resumeWheelEndRefresh(requests, refreshState.epoch,
-            controller, textBinding.nativeEpoch,
-            instanceToken, sessionToken, scenes.input.version, ownerTurnBudget,
-            inputLinkTrace, nativeLifetime)
-    }
-
-    private func closeStopsNewOwnerWork(): Bool {
-        return nativeLifetime.closeStopsNewOwnerWork()
-    }
-
+    public func settlementFault(): String { return presentSettlement.lastFault }
+    private func closeStopsNewOwnerWork(): Bool { return nativeLifetime.closeStopsNewOwnerWork() }
 
     // Application-wide exit never invokes the mutating unbind/close path as
     // preflight. Normal owner turns remain free to settle these dependencies.
@@ -1295,10 +507,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     // The native batch already destroyed this exact generation. Reuse only
     // the existing post-destroy Cangjie retirement; never call close again.
-    func markCommittedApplicationExit(token: UInt64): Bool {
-        return nativeLifetime.markApplicationExit(token)
-    }
-
+    func markCommittedApplicationExit(token: UInt64): Bool { return nativeLifetime.markApplicationExit(token) }
 
     func finishCommittedApplicationExit(token: UInt64): Bool {
         return sessionRetirement.finishCommittedApplicationExit(token)
@@ -1308,42 +517,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return markCommittedApplicationExit(token) && finishCommittedApplicationExit(token)
     }
 
-    public func close() {
-        sessionRetirement.close()
-    }
+    public func close() { sessionRetirement.close() }
     // The opt-in single Host keeps native-close and public local-close
     // requests until the original input/selection/present work settles.
-    func enableDeferredHostCloseDecision(): Unit {
-        return closeRequests.enableDeferredHostCloseDecision()
-    }
+    func enableDeferredHostCloseDecision(): Unit { return closeRequests.enableDeferredHostCloseDecision() }
 
     func serviceDeferredHostCloseDecision(): Bool {
         return sessionRetirement.serviceDeferredHostCloseDecision()
     }
 
-    /// Ask the controller through the same close decision used by a native
-    /// window-close event. A rejection leaves the Cangjie projection open;
-    /// acceptance closes its session without exposing a platform object.
-    public func requestCloseFromApplication(): Bool {
-        return sessionRetirement.requestCloseFromApplication()
-    }
-    public func cancelComposition(): String {
-        return presentationSurface.cancelComposition()
-    }
-
-    /// Reanchor the live platform composition onto a new proxy base instead of
-    /// cancelling it. `newBaseText` is the new owner projection the platform
-    /// should hold once the preedit is removed; the preedit itself is installed
-    /// at `[replacementStart16, +replacementLength16)` of that base. The window
-    /// supplies the native identity from its accepted binding (the presentation
-    /// surface when one is adopted, else the owned text surface). Native
-    /// validates the exact node/resource/kind/scene and the live marked run and
-    /// reads back the installed text, marked range, attributes and selection
-    /// before signing; a refused receipt changed nothing.
-    public func reanchorActiveComposition(newBaseText: String, replacementStart16: Int64,
-        replacementLength16: Int64): CjguiCompositionReanchorReceipt {
-        return presentationSurface.reanchor(newBaseText, replacementStart16, replacementLength16)
-    }
+    /// Request the same controller decision as a native close. A refusal keeps the session open.
+    public func requestCloseFromApplication(): Bool { return sessionRetirement.requestCloseFromApplication() }
 
     /// The native window number of this window, so a capture can name the window it wants.
     /// Relying on "the frontmost window" silently produced all-black screenshots.
@@ -1351,349 +535,106 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return nativeSurface.macosSystemWindowState()
     }
 
-    func requestMacosFullScreen(enabled: Bool): Bool {
-        return nativeSurface.requestMacosFullScreen(enabled)
-    }
-
-    public func windowNumber(): Int64 {
-        return nativeLifetime.windowNumber()
-    }
-
-    public func probeImageTexture(nodeId: Int64): String {
-        return nativeSurface.probeImageTexture(nodeId)
-    }
-    public func isOpen(): Bool {
-        return isWindowOpen
-    }
-
-    /// Runtime window title update reusing the startup title bridge. The window,
-    /// target and session identity are unchanged; the title is presentation
-    /// metadata, never an authorization or addressing identity. Returns false
-    /// (named failure) when the window is closed, the title is empty, or the
-    /// native session rejects it; the previously held title is kept on failure.
-    public func setWindowTitle(title: String): Bool {
-        return nativeSurface.setWindowTitle(title)
-    }
-
+    func requestMacosFullScreen(enabled: Bool): Bool { return nativeSurface.requestMacosFullScreen(enabled) }
+    public func windowNumber(): Int64 { return nativeLifetime.windowNumber() }
+    public func isOpen(): Bool { return isWindowOpen }
+    /// Update the live title. A closed session, empty title or renderer refusal leaves the previous title in place.
+    public func setWindowTitle(title: String): Bool { return nativeSurface.setWindowTitle(title) }
     /// The title the framework currently holds for this window (the startup
     /// title until a runtime update succeeds).
-    public func windowTitle(): String {
-        return nativeSurface.windowTitle()
+    public func windowTitle(): String { return nativeSurface.windowTitle() }
+    /// Experimental. Read the current native window generation, including initial Preparing and Pending.
+    public func liveWindowSessionIdentity(): ?String { return nativeLifetime.liveWindowIdentity() }
+    func retainApplicationExitRequest(): Unit { return closeRequests.retainApplicationExitRequest() }
+    /// Consume a coalesced standard Quit and clear its native acknowledgement before asking for an application decision.
+    public func consumeApplicationExitRequest(): Bool { return closeRequests.consumeApplicationExitRequest() }
+
+    // Projection and presentation
+
+    /// Request a conservative rebuild. Use refreshIfNeeded to reuse an unchanged accepted scene.
+    public func refresh(): Bool {
+        requestRefresh()
+        return refreshIfNeeded()
     }
 
-    /// Experimental value-only bookmark for a modal's existing restore anchor.
-    /// The accepted layer mechanism retains selection and restores this target.
-    public func focusedNodeReference(): ?CjguiComposableUiNodeReference {
-        return focusPublication.focusedNodeReference()
+    /// Mark a real external domain/style change for one coalesced refresh.
+    /// Repeated marks before `refreshIfNeeded` intentionally stay one pass.
+    public func requestRefresh() { projectionRefresh.request(reason: "request_changed") }
+
+    /// Bounded explicit recovery for a retained, temporarily unavailable
+    /// renderer. It never loops or schedules background retries.
+    public func retryPendingRefresh(): Bool {
+        requestRefresh()
+        return refreshIfNeeded()
     }
 
-    /// Experimental existing text return target. Owned editors include their
-    /// presentation surface; ordinary fields reuse the last real focus bookmark.
-    /// This reference is a return address, never proof of restored selection.
-    public func editingFocusReference(): ?CjguiComposableUiNodeReference {
-        return focusPublication.editingFocusReference()
+    /// Start bounded preparation. The ordinary owner loop observes the completed resource version.
+    public func prepareImageResource(resourcePath: String, resourceId: String, resourceVersion: Int64): CjguiComposableUiImageResourceStatus {
+        return nativeSurface.prepareImageResource(resourcePath, resourceId, resourceVersion)
     }
 
-    func hasAcceptedLayer(layerId: String): Bool {
-        return layerFocus.hasAcceptedLayer(layerId)
+    /// Reads existing preparation state only. It does not start I/O, redraw,
+    /// or mutate Cangjie application state.
+    public func imageResourceStatus(resourcePath: String, resourceId: String, resourceVersion: Int64): CjguiComposableUiImageResourceStatus {
+        return nativeSurface.imageResourceStatus(resourcePath, resourceId, resourceVersion)
     }
 
-    /// Existing live native window generation, including initial Preparing/Pending.
-    /// This read does not advance a frame or prove focus, installation, or admission.
-    /// Stability: experimental. No native handle is exposed.
-    public func liveWindowSessionIdentity(): ?String {
-        return nativeLifetime.liveWindowIdentity()
-    }
-
-    func retainApplicationExitRequest(): Unit {
-        return closeRequests.retainApplicationExitRequest()
-    }
-
-    /// Returns exactly one pending standard-Quit intent for this window.
-    /// Acknowledgement clears native coalescing before the application asks
-    /// its decision provider, so a rejected request leaves a later human Quit
-    /// available while repeated clicks before that turn remain idempotent.
-    public func consumeApplicationExitRequest(): Bool {
-        return closeRequests.consumeApplicationExitRequest()
-    }
-    /// True when this window opted in to explicit text edit deltas and the
-    /// native renderer accepted the request. Readiness only; it says nothing
-    /// about whether any edit has happened yet.
-    public func isTextRangeEditDeltaDeliveryEnabled(): Bool {
-        return textRangeEditDeltaDeliveryEnabled
-    }
-
-    public func nativeStatus(): Int32 {
-        return lastNativeStatus
-    }
-    public func displayedSceneVersion(): Int64 {
-        return scenes.rendered.version
-    }
-
-    /// Read-only view of the window's OWN accepted scene: the displayed text of
-    /// the accepted node carrying this semantic id, or None when the accepted
-    /// scene has no such node.
-    ///
-    /// It reports what the window actually committed, not the controller's
-    /// latest build output, so a caller can verify that a content change really
-    /// reached the accepted projection in the same step instead of inferring it
-    /// from controller state or from a later full rebuild. A text node carries
-    /// its string in `value` and a button in `label`, so the displayed text is
-    /// whichever the node kind really uses.
-    public func acceptedNodeText(semanticId: String): ?String {
-        return cjguiAcceptedNodeText(isWindowOpen, scenes.rendered, semanticId)
-    }
-
-    /// Read-only dump of the window's accepted scene, one line per node:
-    /// node_id|kind|semantic_id|label|value|field_id|action|operation|
-    /// operation_target|resource|role|gap|padding|x,y,w,h.
-    ///
-    /// A generation node's semantic id is its declared structural key, so a caller
-    /// can address the node the window really accepted (content, binding, layout
-    /// and style) instead of guessing a registry allocation. It reports the
-    /// committed scene, never the controller's latest build.
-    public func acceptedSceneDump(): String {
-        return cjguiAcceptedSceneDump(isWindowOpen, scenes.rendered)
-    }
-
-    /// The historical debug representation for direct legacy callers.
-    public func uiStructureDump(): String {
-        return acceptedSceneDump()
-    }
-
-    /// Capture typed facts from the adopted scene on the owning thread.
-    public func uiStructureSnapshot(maxNodes: Int64): ?CjguiSharedOperationUiStructureSnapshot {
-        return cjguiUiStructureSnapshot(isWindowOpen, scenes.rendered, maxNodes)
-    }
-
-    /// Accepted VALUE of the node carrying this semantic id, or None when the
-    /// accepted scene has no such node. `acceptedNodeText` reports the accessible
-    /// caption (a button's label, a text node's value); an editable control's
-    /// displayed content is its value, and this is the precise probe for it.
-    public func acceptedNodeValue(semanticId: String): ?String {
-        return cjguiAcceptedNodeValue(isWindowOpen, scenes.rendered, semanticId)
-    }
-
-    /// Accepted geometry of the node carrying this semantic id, or None when the
-    /// accepted scene has no such node. Companion to `acceptedNodeText`: it lets a
-    /// caller verify that a layout change really reached the accepted scene
-    /// instead of inferring it from a controller counter.
-    public func acceptedNodeBounds(semanticId: String): ?CjguiComposableUiRect {
-        return cjguiAcceptedNodeBounds(isWindowOpen, scenes.rendered, semanticId)
-    }
-    /// Exact logical-point presentation bounds of an accepted semantic node.
-    /// `acceptedNodeBounds` remains the integer layout rectangle.
-    public func acceptedNodeVisualBounds(semanticId: String): ?CjguiComposableUiVisualRect {
-        return cjguiAcceptedNodeVisualBounds(isWindowOpen, scenes.rendered, semanticId)
-    }
-
-    /// Number of nodes in the window's accepted scene (0 when nothing is
-    /// accepted). Read-only: it reports what the window committed, so a caller
-    /// can record the real expansion size of the scene it timed.
-    public func acceptedNodeCount(): Int64 {
-        return cjguiAcceptedNodeCount(isWindowOpen, scenes.rendered)
-    }
-
-    private func syncDiagnosticOverlayAfterAcceptance() {
-        diagnostics.syncOverlayAfterAcceptance(sessionToken, isWindowOpen, windowSessionIdentity, scenes.rendered)
-    }
-
-    /// Toggle an independent developer paint layer. It never changes a scene,
-    /// owner, hit target, focus target or AX tree and never requests Metal work.
-    public func setDiagnosticOverlay(options: CjguiComposableUiDiagnosticOverlayOptions): Bool {
-        return diagnostics.setOverlay(sessionToken, isWindowOpen, windowSessionIdentity, scenes.rendered, options)
-    }
-
-    /// Clear only this developer tool's layer. No business or focus mutation.
-    public func clearDiagnosticOverlay(ownerKey: String): Bool {
-        return diagnostics.clearOverlay(sessionToken, isWindowOpen, windowSessionIdentity, scenes.rendered, ownerKey)
-    }
-
-    /// Configured collection gates, not the availability of any last sample.
-    /// First: workload. Second: timing. Pure read, including when disabled.
-    public func diagnosticCollectionSettings(): (Bool, Bool) {
-        return diagnostics.settings()
-    }
-
-    /// Explicitly enables publication of the bounded workload scalars in
-    /// `diagnosticSnapshot`. Native counts the work points in normal builds and
-    /// this call changes no scene, submission or refresh behavior: disabled
-    /// reads publish -1 with status "disabled", enabled reads report the last
-    /// completed refresh attempt and the session totals. Reads themselves never
-    /// trigger a refresh, a clone or a submission.
-    public func setWorkloadDiagnostics(enabled: Bool): Bool {
-        return diagnostics.configureWorkload(nativeLifetime, ownerTurns, enabled)
-    }
-
-    /// Experimental: enables normal-build monotonic timing for the current native window.
-    /// This only toggles fixed scalar diagnostics and never requests a refresh
-    /// or frame. Disabled snapshots publish -1/unavailable for all timings.
-    public func setTimingDiagnostics(enabled: Bool): Bool {
-        return diagnostics.configureTiming(nativeLifetime, ownerTurns, enabled)
-    }
-
-    private func diagnosticTimerStart(): ?MonoTime {
-        if (!diagnostics.timingEnabled()) { return None }
-        return Some(MonoTime.now())
-    }
-
-
-
-    /// Diagnostic hooks used by the product's opt-in owner trace. Native
-    /// session tokens stay owned by this window.
-    public func beginOwnerTraceTurn(turn: Int64): UInt64 {
-        return ownerTurns.beginOwnerTraceTurn(turn)
-    }
-
-    public func endOwnerTraceTurn(turn: Int64, span: UInt64): Unit {
-        return ownerTurns.endOwnerTraceTurn(turn, span)
-    }
-
-    /// Experimental diagnostic boundary. Fixed native storage only; this
-    /// does not change the budget or ask for a managed thread identity.
-    public func recordOwnerTraceBoundary(turn: Int64, phase: UInt32): Unit {
-        return ownerTurns.recordOwnerTraceBoundary(turn, phase)
-    }
-
-    public func exportOwnerTrace(): Unit {
-        cjguiOwnerTraceExport()
-    }
-
-    /// Experimental, read-only diagnostic for the current pointer callback.
-    /// Reuses the native FIFO's identity; empty means unknown. This key is not
-    /// selection authority and must not be retained as an input capability.
-    public func consumedPointerTraceIdentity(expectedEventKind: Int64): String {
-        return ownerTurns.consumedPointerTraceIdentity(expectedEventKind)
-    }
-
-    public func recordOwnerTraceLegacyPhase(phase: UInt32, startedNs: UInt64): Unit {
-        return ownerTurns.recordOwnerTraceLegacyPhase(phase, startedNs)
-    }
-
-    public func beginOwnerTracePhase(phase: UInt32, request!: UInt64 = 0u64): UInt64 {
-        return ownerTurns.beginOwnerTracePhase(phase, request: request)
-    }
-
-    public func endOwnerTracePhase(phase: UInt32, span: UInt64, request!: UInt64 = 0u64): Unit {
-        return ownerTurns.endOwnerTracePhase(phase, span, request: request)
-    }
-
-
-    // Nested intervals are intentionally retained; consumers take interval
-    // unions rather than adding a refresh to its contained native work.
-
-
-    /// Captures the session totals at the start of one refresh attempt so its
-    /// own cost can be attributed at the accept/reject terminal.
-
-    /// Stores the attempt's deltas at its accept or reject terminal. It is a
-    /// no-op when observation is disabled or the attempt never captured a base.
-    private func finalizeWorkloadAttempt(result: String, acceptedScene!: Int64 = -1,
-        acceptedFrame!: Int64 = -1): Unit {
-        diagnostics.finalizeWorkloadAttempt(sessionToken, result, acceptedScene, acceptedFrame,
-            ownerTurns, scenes, passMetrics)
-    }
-
-    /// Bounded, read-only location detail of the last REJECTED candidate
-    /// layout. Returns "" when the last candidate was accepted. This is an
-    /// additive observation path: it never refreshes, retries or changes the
-    /// accepted scene, and `layoutError`/rollback reasons keep their tokens.
-    public func lastCandidateLayoutDiagnostic(): String {
-        return diagnostics.candidateLayoutIssue()
-    }
-
-    /// Bounded immutable values from the currently accepted scene. Pagination
-    /// requires the same window session and accepted version on every page.
-    /// A read never invokes controller/build/layout/present or waits for GPU.
-    public func diagnosticSnapshot(startIndex!: Int64 = 0, maximumNodes!: Int64 = 128,
-        expectedSessionIdentity!: String = "", expectedAcceptedSceneVersion!: Int64 = -1,
-        includeNonVisible!: Bool = false): CjguiComposableUiDiagnosticSnapshot {
-        return diagnosticSnapshotImpl(startIndex, maximumNodes, expectedSessionIdentity, expectedAcceptedSceneVersion,
-            false, includeNonVisible: includeNonVisible)
-    }
-
-    /// Experimental macOS read of one limited, ellipsizing TEXT node. Use
-    /// the session and accepted scene from diagnosticSnapshot, whose bounds
-    /// and clip remain separate. No layout, input or frame request is made.
-    public func diagnosticTextLayout(node: CjguiComposableUiDiagnosticNode, expectedSessionIdentity: String,
-        expectedAcceptedSceneVersion: Int64): CjguiComposableUiDiagnosticTextLayout {
-        return diagnostics.diagnosticTextLayout(sessionToken, isWindowOpen, windowSessionIdentity,
-            scenes.rendered.version, scenes.input.version, node, expectedSessionIdentity, expectedAcceptedSceneVersion)
-    }
-
-    /// Bounded read-only view of the accepted command declarations and their
-    /// targets. Building it only resolves each reference against the accepted
-    /// scene; it never invokes a command, executes a handler, or copies business
-    /// values. A closed window returns `closed` instead of the last bindings, so
-    /// a later window cannot be mistaken for the inspected one. Missing
-    /// declarations, unresolved targets and rejected identities keep their own
-    /// reason instead of being reported as executable.
-    /// Paging walks the accepted set in declaration order: `startIndex` skips a
-    /// bounded prefix and `nextIndex` names the next page. A reader that needs
-    /// freshness passes `expectedPublicationRevision`; a replace/revoke that
-    /// kept the same scene version still mismatches and answers
-    /// `stale_publication` instead of posing as current.
-    public func diagnosticCommandSnapshot(maximumCommands!: Int64 = 64, startIndex!: Int64 = 0,
-        expectedPublicationRevision!: Int64 = -1): CjguiComposableUiCommandDiagnosticSnapshot {
-        return diagnostics.commandSnapshot(nativeLifetime, scenes, commandState,
-            maximumCommands, startIndex, expectedPublicationRevision)
-    }
-
-    /// Experimental macOS observation of the last published scalar facts.
-    /// This does not refresh ACK/accepted/settlement state or query AppKit.
-    /// Session/accepted-version mismatches fail closed; a missing publication
-    /// is pending. Nodes, effect resources and traversed resource-byte totals
-    /// are unavailable. Accepted, submitted and completed facts stay distinct.
-    public func diagnosticScalarSnapshot(expectedSessionIdentity!: String = "",
-        expectedAcceptedSceneVersion!: Int64 = -1): CjguiComposableUiDiagnosticSnapshot {
-        return diagnosticSnapshotImpl(0, 1, expectedSessionIdentity, expectedAcceptedSceneVersion, true)
-    }
-
-    private func diagnosticSnapshotImpl(startIndex: Int64, maximumNodes: Int64, expectedSessionIdentity: String,
-        expectedAcceptedSceneVersion: Int64, scalarOnly: Bool,
-        includeNonVisible!: Bool = false): CjguiComposableUiDiagnosticSnapshot {
-        return diagnostics.snapshotWindow(nativeLifetime, ownerTurns, scenes, frameObservation, displayEffects,
-            passMetrics, inputFeedback, startIndex, maximumNodes, expectedSessionIdentity, expectedAcceptedSceneVersion,
-            scalarOnly, includeNonVisible)
-    }
-
-    /// Test-only: enable/disable the bounded per-write trace above.
-    public func testSetSceneWriteTrace(enabled: Bool): Unit {
-        diagnostics.setSceneWriteTrace(enabled)
-        scrollState.resetWheelTrace()
-    }
-
-    /// Test-only: why this window first stopped being open ("" while it is open),
-    /// with the native event kind/status that triggered it when there was one.
-    public func testCloseTrace(): String {
-        return closeRequests.testCloseTrace()
-    }
-
-    /// Test-only: the most recent successful native submission (monotonic time,
-    /// accepted/submitted scene version and submission count). A bounded latency
-    /// probe uses it to attribute the submission that carried a value; it is not
-    /// a presentation claim and changes no normal path.
-    public func testLastNativeSubmissionSnapshot(): ?CjguiComposableUiNativeSubmissionSnapshot {
-        return displayEffects.lastFullSubmission
-    }
-
-    /// The window's accepted scene nodes, so a caller can read the REAL accepted
-    /// geometry/identity of each node instead of parsing the debug text dump.
-    /// Read-only snapshot: it reports what the window committed, never a pending
-    /// candidate, and exposes no native handle.
-    /// The value the accepted INPUT scene currently holds for one TEXT node.
-    /// A frame-loop proxy-selection sync must align against this scene, not the
-    /// last rendered one (a render can lag one frame behind the input scene).
-    public func inputSceneNodeValue(nodeId: Int64, resourceId: Int64): ?String {
-        if (!isWindowOpen) { return None }
-        return scenes.inputSceneNodeValue(nodeId, resourceId)
-    }
-
-    /// The version of the accepted input scene the text surfaces align against
-    /// (`usePresentationTextSessionSurface` rejects any other value). Consumers
-    /// that sync a proxy selection outside an event read it here.
-    public func inputSceneVersion(): Int64 {
-        return scenes.input.version
+    /// Build a projection when the UI revision, viewport or explicit refresh demand requires it.
+    public func refreshIfNeeded(): Bool {
+        let phaseStarted = ownerTurns.ownerPhaseStarted()
+        try {
+            if (!isWindowOpen) {
+                projectionRefresh.traceGate("closed")
+                return false
+            }
+            // A1 前置结算门：必须先结算原票据，再决定本轮是否提交新候选。它早于
+            // viewport 失败判断，因此 PENDING 期间的 viewport 波动不会被误当成新失败。
+            let settlementSpan = this.beginOwnerTracePhase(1u32)
+            let settledPending = settlePendingPresent()
+            this.endOwnerTracePhase(1u32, settlementSpan)
+            if (settledPending) {
+                projectionRefresh.traceGate("pending_present")
+                return false
+            }
+            if (!sessionRetirement.canProjectAfterSettlement()) { return false }
+            if (!eventSchedule.admitProjectionDemand(windowBackground, inputLinkTrace, projectionRefresh)) { return false }
+            let nativeStateSpan = this.beginOwnerTracePhase(2u32)
+            platformAppearance.observeBeforeProjection(presentSettlement, controller, windowBackground, projectionRefresh,
+                nativeLifetime)
+            this.endOwnerTracePhase(2u32, nativeStateSpan)
+            let viewport = match (nativeSurface.projectionViewport(ownerTurns, candidateCancellation, projectionFailure)) {
+                case Some(value) => value
+                case None => return false
+            }
+            let declaredVersion = controller.uiSceneVersion()
+            if (!projectionRefresh.retainedWorkAdmitted(ownerTurns)) { return false }
+            if (let Some(candidate) <- layoutPreparation.staticLayout()) {
+                if (!preparedScheduling.admitsStaticCandidate(candidate, viewport, declaredVersion)) {
+                    return syncProjection(viewport, controller.uiSceneVersion())
+                }
+                return advanceStaticLayoutPreparation(candidate)
+            }
+            if (let Some(candidate) <- preparation.nativeCandidate()) {
+                let action = match (preparedScheduling.next(candidate, viewport, declaredVersion)) {
+                    case CjguiWindowPreparedStep.Resolve(resolved) => resolved
+                    case CjguiWindowPreparedStep.Advance(budget) =>
+                        let progress = advancePreparedCandidate(candidate, budget)
+                        preparedScheduling.afterAdvance(candidate, budget, progress)
+                }
+                match (action) {
+                    case CjguiWindowPreparedAction.Wait => return false
+                    case CjguiWindowPreparedAction.Rebuild => return syncProjection(viewport, controller.uiSceneVersion())
+                    case CjguiWindowPreparedAction.Submit => return submitPreparedCandidate(candidate)
+                }
+            }
+            if (let Some(settled) <- projectionRefresh.admitFreshProjection(viewport, declaredVersion,
+                windowBackground, ownerTurns, nativeLifetime, startup)) { return settled }
+            let synced = syncProjection(viewport, declaredVersion)
+            projectionRefresh.traceGate(if (synced) { "sync_accepted" } else { "sync_pending_or_refused" })
+            return synced
+        } finally {
+            ownerTurns.traceOwnerPhase("refresh", phaseStarted)
+        }
     }
 
     /// Whether the window still owes a requested projection or is settling
@@ -1702,408 +643,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return isWindowOpen && (refreshState.requested || hasRetainedSceneContinuation())
     }
 
-    /// Exact logical-point metrics from the accepted active owned multiline
-    /// control. An unavailable platform, view or edition returns None.
-    /// Stability: experimental.
-    public func ownedMultilineViewport(nodeId: Int64): ?CjguiOwnedMultilineViewport {
-        return detachedSourceReading.ownedMultilineViewport(nodeId)
-    }
-
-    /// Scrolls the same accepted multiline control without placing a caret,
-    /// moving its selection or writing to the text owner.
-    /// Stability: experimental.
-    public func scrollOwnedMultilineViewport(viewport: CjguiOwnedMultilineViewport, offset: Float64): Bool {
-        return detachedSourceReading.scrollOwnedMultilineViewport(viewport, offset)
-    }
-
-    /// Read the source byte span of the actual accepted multiline text layout.
-    /// The result is limited to the current mirror. It never installs a choice.
-    /// Stability: experimental, macOS only.
-    public func ownedMultilineSourceViewport(nodeId: Int64): ?CjguiOwnedMultilineSourceViewport {
-        return detachedSourceReading.ownedMultilineSourceViewport(nodeId)
-    }
-
-    /// Scroll to an exact source byte in the same accepted mirror. A reading
-    /// return can prefer the still-installed input mirror when it covers
-    /// the destination. Stale layout and changed ownership are refused.
-    /// Stability: experimental, macOS only.
-    public func scrollOwnedMultilineToSourceByte(viewport: CjguiOwnedMultilineSourceViewport,
-        sourceByte: Int64, preferInstalled!: Bool = false): ?CjguiOwnedMultilineSourceViewport {
-        return detachedSourceReading.scrollOwnedMultilineToSourceByte(viewport, sourceByte,
-            preferInstalled: preferInstalled)
-    }
-
-    /// macOS experimental. Show an immutable, bounded source slice without
-    /// moving the installed input mirror or changing the directed owner choice.
-    /// This is a reading presentation. An actual pointer click is a separate,
-    /// ordered selection operation against this same owner.
-    public func presentDetachedSourceViewport(viewport: CjguiOwnedMultilineSourceViewport,
-        slice: CjguiRangeTextSlice, sourceByte: Int64): ?CjguiOwnedMultilineSourceViewport {
-        return detachedSourceReading.presentDetachedSourceViewport(viewport, slice, sourceByte, textOwnerOperations)
-    }
-
-    /// Experimental on macOS. Reveal the start of the current installed owned
-    /// multiline selection without changing focus, selection or text. A stale
-    /// completion or an unavailable backend returns false.
-    public func revealInstalledOwnedMultilineSelection(completion: CjguiInstalledSelectionCompletion): Bool {
-        return detachedSourceReading.revealInstalledOwnedMultilineSelection(completion)
-    }
-
-    public func acceptedSceneNodes(): ArrayList<CjguiComposableUiLayoutNode> {
-        return cjguiAcceptedSceneNodes(isWindowOpen, scenes.rendered)
-    }
-
-    @When[os == "Windows"]
-    private func restageAcceptedPreviewSelectionDecoration(): Unit {
-        let publication = match (selectionPaintState.current()) { case Some(value) => value; case None => return }
-        match (publication) {
-            case CjguiPreviewSelectionPaintPublication.Restore(basis, clearPending) =>
-                this.restageOrdinaryRestoreSelectionPaint(basis, clearPending)
-            case _ => selectionPaintState.restageTransferredPreviewPaint(nativeLifetime, scenes, textBinding,
-                controller, displayEffects, publication)
-        }
-    }
-
-    @When[os != "Windows"]
-    private func restageAcceptedPreviewSelectionDecoration(): Unit {}
-
-    // A temporary mapping/prepare refusal retains this logical publication.
-    // Only an identity change retires it; a normal scene is not an ACK.
-    private func restageOrdinaryRestoreSelectionPaint(basis: CjguiAcceptedSelectionPaintBasis,
-        clearPending: Bool): Unit {
-        selectionPaintState.restageOrdinaryRestore(nativeLifetime, scenes, textBinding, textSelectionTransfer,
-            controller, displayEffects, nativeOutcome, basis, clearPending)
-    }
-
-    /// R3补轮（2026-10-02）：当前 owned 范围文本会话绑定的节点号；-1 = 无会话。
-    /// 生成字段的范围会话绑定用它判幂等——region 的记忆只描述"上次绑的身份"，
-    /// 窗口的实际会话才代表绑定仍然活着（其他消费方 bind 会释放旧会话，关闭/
-    /// 重开清空）；每次 bindRangeTextSession/release 都由窗口自己维护此值。
-    public func ownedTextSessionBoundNodeId(): Int64 {
-        return textBinding.surface.nodeId
-    }
-
-    /// Incremental compatibility declaration. Duplicate IDs and a matching
-    /// shortcut *in the same focus scope* fail closed; mutually exclusive
-    /// scopes may deliberately reuse one chord.
-    // --- B2 text geometry seam (identity + named failures) -------------------------------------
-    //
-    // Astra's ruling for B2: build an accepted-layout geometry snapshot that carries IDENTITY and
-    // VERSIONS, and refuse by NAME when it cannot answer. This first step deliberately answers
-    // `pending`: the identity and the refusal vocabulary are established before any geometry is
-    // computed, so consumers cannot silently invent a caret rect. Query contract (to be honoured when
-    // the geometry lands): read only already-accepted/prepared layout and transform indices -- no
-    // disk, no parsing, no shaping, no whole-document layout; coordinates in window content points.
-    /// B2 geometry versions. Content/layout/transform are owned separately (Astra): a stale value must
-    /// be REFUSABLE, so each gets its own counter instead of one "scene version" used as a hint.
-    public var geometryContentVersion: Int64 = 1
-    public var geometryLayoutVersion: Int64 = 1
-    public var geometryTransformVersion: Int64 = 1
-
-    public func textGeometryPendingReason(): String {
-        return "pending"
-    }
-
-    public func textGeometryIdentity(nodeId: Int64): CjguiComposableTextGeometryIdentity {
-        return CjguiComposableTextGeometryIdentity(nodeId, this.contentVersionForGeometry(),
-            this.layoutVersionForGeometry(), this.transformVersionForGeometry())
-    }
-
-    public func contentVersionForGeometry(): Int64 {
-        return this.geometryContentVersion
-    }
-
-    public func layoutVersionForGeometry(): Int64 {
-        return this.geometryLayoutVersion
-    }
-
-    public func transformVersionForGeometry(): Int64 {
-        return this.geometryTransformVersion
-    }
-
-    /// Atomic interaction declaration: one call binds the selection overlay, the caret and the IME
-    /// insertion point to the SAME identity, which is what the ruling requires (the old
-    /// pixel-carrying `declareInputCaret` could not do that).
-    public func declareTextInteraction(nodeId: Int64, anchorDisplayByte: Int64, focusDisplayByte: Int64,
-        contentVersion: Int64, layoutVersion: Int64, caretWidthPt: Float64,
-        affinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiComposableTextGeometry {
-        return this.declareTextInteractionTicketed(nodeId, anchorDisplayByte, focusDisplayByte,
-            contentVersion, layoutVersion, caretWidthPt, UInt64(scenes.input.version), affinity)
-    }
-
-    /// M1（2026-09-30）：带显式场景票的声明入口——垂直导航核心在意图开始冻结一次
-    /// 场景版本，caret 矩形与命中都验**同一张票**；中途换景由 native 具名
-    /// SCENE_STALE 拒绝，不混用两帧事实。M2：affinity 决定软折行边界的渲染侧
-    /// （0=上一视觉行末 / 1=下一视觉行首 / 2=既有自动）。
-    private func declareTextInteractionTicketed(nodeId: Int64, anchorDisplayByte: Int64, focusDisplayByte: Int64,
-        contentVersion: Int64, layoutVersion: Int64, caretWidthPt: Float64,
-        sceneTicket: UInt64, affinity: UInt32): CjguiComposableTextGeometry {
-        let request = CjguiTextInteractionRequest(nodeId, anchorDisplayByte, focusDisplayByte, contentVersion,
-            layoutVersion, sceneTicket, scenes.input.version, geometryContentVersion,
-            geometryLayoutVersion, geometryTransformVersion)
-        return geometryQueries.textInteraction(request, affinity, caretWidthPt)
-    }
-
-    /// Experimental observation of the caret actually published by the common
-    /// accepted candidate. A changed owner/choice/binding is pending until its
-    /// own completion; observation never dispatches to AppKit or sets pixels.
-    public func acceptedInputCaret(nodeId: Int64, displayByte: Int64, contentVersion: Int64,
-        layoutVersion: Int64, affinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiComposableTextGeometry {
-        let identity = CjguiComposableTextGeometryIdentity(nodeId, contentVersion, layoutVersion,
-            geometryTransformVersion)
-        if (!isWindowOpen || contentVersion != geometryContentVersion || layoutVersion != geometryLayoutVersion) {
-            return CjguiComposableTextGeometry.pending(identity, "stale_layout")
-        }
-        return geometryQueries.acceptedCaret(identity, displayByte, affinity)
-    }
-
-    public func textCaretRect(nodeId: Int64, displayByteOffset: Int64, contentVersion: Int64, layoutVersion: Int64): CjguiComposableTextGeometry {
-        return this.declareTextInteraction(nodeId, displayByteOffset, displayByteOffset, contentVersion, layoutVersion,
-            1.0)
-    }
-
-    /// B4(2026-09-26): the product re-declares its drawn caret EVERY turn with the
-    /// accepted-layout rect; the renderer paints a real 1.5pt bar for it (the
-    /// char-tint run cannot express a position caret). `nodeId < 0` withdraws the
-    /// declaration (document switch / no caret), hiding the bar.
-    public func declareInputCaretBar(nodeId: Int64, x: Float64, y: Float64, w: Float64, h: Float64): Int32 {
-        return unsafe { cjgui_internal_renderer_declare_input_caret(this.sessionToken, nodeId, x, y, w, h) }
-    }
-
-    public func declareInputCaretBarAbsent(): Int32 {
-        return unsafe { cjgui_internal_renderer_declare_input_caret(this.sessionToken, -1, 0.0, 0.0, 0.0, 0.0) }
-    }
-
-    /// B2:同一 session 下的状态查询(供 rangeRects 映射具名原因)。
-    private func cjguiTextGeometryCaretStatus(nodeId: Int64, displayByte: Int64): Int32 {
-        return cjguiTextGeometryCaretStatus(this.sessionToken, nodeId, displayByte, 1.0,
-            UInt64(scenes.input.version))
-    }
-
-    public func textRangeRects(nodeId: Int64, startDisplayByte: Int64, endDisplayByte: Int64, maxRects: Int64): Array<CjguiComposableTextGeometry> {
-        return cjguiTextRangeRects(CjguiTextRangeRectsFacts(sessionToken, scenes.input.version,
-            geometryContentVersion, geometryLayoutVersion, geometryTransformVersion),
-            nodeId, startDisplayByte, endDisplayByte, maxRects)
-    }
-
-    public func declareCommand(command: CjguiComposableUiCommand): Bool {
-        return commandState.declareCommand(command)
-    }
-    /// Atomically replace bindings after a component composition changed. A
-    /// failed candidate leaves the last accepted set intact. Callers use the
-    /// scene already accepted by `refresh`; this prevents a new declaration
-    /// from targeting a node that native has not accepted.
-    public func replaceCommands(commands: ArrayList<CjguiComposableUiCommand>): Bool {
-        return commandState.replaceCommands(commands)
-    }
-    /// Removing a component's declaration is explicit and bounded; a later
-    /// mount can use the same business vocabulary only by declaring again.
-    public func revokeCommand(commandId: String): Bool {
-        return commandState.revokeCommand(commandId)
-    }
-    /// Legacy convenience for the original document commands. It remains a
-    /// declaration layer, not a native save/undo/redo callback contract.
-    public func bindCommand(command: String, nodeId: Int64): Bool {
-        return commandState.bindCommand(command, nodeId)
-    }
-    /// A composable menu or another Cangjie-owned semantic surface may use
-    /// the same command declaration. It has the exact same target, scope and
-    /// controller event as a keyboard chord; it never calls an application
-    /// operation directly.
-    public func invokeCommand(commandId: String): Bool {
-        if (!isWindowOpen) { return false }
-        return finishCommandDispatch(commandState.applyAcceptedCommand(commandId, true, candidateCancellation,
-            focusPublication), false)
-    }
-    /// Invoke the accepted declaration for an encoded shortcut through the
-    /// SAME target/text route a native key event uses. It resolves nothing on
-    /// its own: the focused-scope declaration, live target and component-owned
-    /// intent stay the only authority.
-    public func invokeShortcut(shortcut: String): Bool {
-        if (!isWindowOpen) { return false }
-        return finishCommandDispatch(commandState.applyAcceptedCommand(shortcut, false, candidateCancellation,
-            focusPublication), false)
-    }
-    /// Declare a command only while the accepted context request still names
-    /// its original target, selection and binding. A newly focused node can
-    /// never inherit an older menu's command. `WindowCommand` keeps the live
-    /// revocation/disable/re-target checks; the default `RequestLocal` keeps
-    /// the original contract for commands that exist only for this request and
-    /// were never ordinary window bindings.
-    public func declareContextMenuCommand(requestId: Int64, command: CjguiComposableUiCommand,
-        source!: CjguiContextMenuCommandSource = CjguiContextMenuCommandSource.RequestLocal): Bool {
-        return contextMenu.declareContextMenuCommand(requestId, command, source: source)
-    }
-
-    public func invokeContextMenuCommand(requestId: Int64, commandId: String): Bool {
-        return finishCommandDispatch(contextMenu.dispatchInvocation(requestId, commandId, selectionRestoration,
-            focusPublication), true)
-    }
-
-    private func finishCommandDispatch(answer: ?CjguiComposableUiDispatchResult, reconcileMenu: Bool): Bool {
-        let dispatch = match (answer) { case Some(value) => value; case None => return false }
-        if (dispatch.shouldClose) {
-            close()
-        } else {
-            requestRefresh()
-            if (refreshIfNeeded() && reconcileMenu) { reconcileContextMenuAfterAcceptedScene() }
-        }
-        return dispatch.didApply
-    }
-
-    func testRouteKeyPrefixWithoutWindow(scene: CjguiComposableUiScene, event: InternalRendererPumpResult): ?CjguiKeyPrefix {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN || event.eventKind != 35u32) {
-            return None
-        }
-        scenes.setFixtureInput(scene)
-        return Some(keyInput.routePrefix(event))
-    }
-
-    func testDispatchPlainEvent35WithoutWindow(scene: CjguiComposableUiScene,
-        event: InternalRendererPumpResult): CjguiKeyPumpOutcome {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN || event.eventKind != 35u32) {
-            return CjguiKeyPumpOutcome(CjguiKeyPumpAction.StopPump)
-        }
-        scenes.setFixtureInput(scene)
-        return keyInput.dispatchPlainEvent35(event, this)
-    }
-
-    func testRouteUnclaimedKeyWithoutWindow(scene: CjguiComposableUiScene,
-        event: InternalRendererPumpResult, text: String): (Bool, Bool) {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN ||
-            event.eventKind != 35u32) { return (false, false) }
-        scenes.setFixtureInput(scene)
-        let resolved = keyInput.routePrefix(event)
-        let prefix = CjguiKeyPrefix(resolved.kind, resolved.resolved, resolved.resolvedNavigate, text, resolved.nodeId,
-            resolved.selectionStart, resolved.selectionEnd)
-        return keyInput.dispatchUnclaimedNavigation(event, prefix)
-    }
-
-    func testSessionToken(): UInt64 {
-        return sessionToken
-    }
-
-    func commandProbe(): CjguiWindowCommandProbe {
-        return CjguiWindowCommandProbe(nativeLifetime, scenes, controller, commandState,
-            candidateCancellation, focusPublication, caretInput, textBinding,
-            contextMenu)
-    }
-
-    func nodeInputProbe(): CjguiWindowNodeInputProbe {
-        return CjguiWindowNodeInputProbe(nativeLifetime, scenes, acceptedSemanticBindings, layerFocus,
-            nodeInput, scrollState)
-    }
-
-    func compositionProbe(): CjguiWindowCompositionProbe {
-        return CjguiWindowCompositionProbe(scenes, textBinding, composition, compositionDelivery)
-    }
-
-    func interactionProbe(): CjguiWindowInteractionProbe {
-        return CjguiWindowInteractionProbe(scenes, nativeLifetime, inputFeedback, interactionPaint,
-            animationDriver, hoverState, pressState, acceptedSemanticBindings, interactionStage, controller)
-    }
-
-    func projectionProbe(): CjguiWindowProjectionProbe {
-        return CjguiWindowProjectionProbe(nativeLifetime, layoutPreparation, preparation, presentSettlement,
-            refreshState, diagnostics, passMetrics)
-    }
-
-    func pointerProbe(): CjguiWindowPointerProbe {
-        return CjguiWindowPointerProbe(pointerInput, pointerAccess, pointerCapture, capturedRangeInput,
-            acceptedSemanticBindings, scrollState, scenes, nativeLifetime)
-    }
-
-    func closedProjectionProbe(): CjguiWindowClosedProjectionProbe {
-        return CjguiWindowClosedProjectionProbe(nativeLifetime, projectionDeclaration, layoutPreparation,
-            interactionPaint, projectionFailure, platformAppearance, projectionRevisions, identityRegistry,
-            semanticPublication)
-    }
-
-    func testRefusedNativeDrainWithoutWindow(): ?(CjguiComposableUiWindowPumpResult, Bool, String) {
-        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
-            return None
-        }
-        match (inputDrain.consume(0u32, this)) {
-            case Returned(value) => return Some((value, eventSchedule.isDraining, nativeOutcome.failure))
-            case Drained(_) => return None
-        }
-    }
-
-    func nativeControlProbe(): CjguiWindowNativeControlProbe {
-        return CjguiWindowNativeControlProbe(nativeLifetime, sessionRetirement, nativeEvents)
-    }
-
-    func selectionInputProbe(): CjguiWindowSelectionInputProbe {
-        return CjguiWindowSelectionInputProbe(nativeLifetime, scenes, selectionInput)
-    }
-
-    func focusProbe(): CjguiWindowFocusProbe {
-        return CjguiWindowFocusProbe(projectedFocus, pageFocus, focusPublication, scenes,
-            focusRequests, initialTextFocus, selectionRestore)
-    }
-
-    func modalFocusFixtureForTest(): CjguiWindowModalFocusFixture {
-        return CjguiWindowModalFocusFixture(nativeLifetime, scenes, projectedFocus, focusPublication, identityRegistry,
-            layerFocus, modalReturns, modalFocus, selectionRestoration, selectionRestore, textBinding, focusRequests,
-            preparation, candidateCancellation)
-    }
-
-    /// Package-only probe：触发一次与事件循环尾部相同的交互绘制投影（含颜色过渡
-    /// 目标同步），使被注入的交互状态真正进入投影。
-    func testFinishInteractionAfterNewRefreshWithoutWindow(scene: CjguiComposableUiScene,
-        consumedEpoch: ?Int64): Bool {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
-        refreshState.requestRefresh()
-        return finishAcceptedInteractionPaint(paintScene: scene, issuedVersion: scene.version,
-            dataTransferBindings: ArrayList<CjguiComposableUiDataTransferBinding>(), nativeFrame: UInt64(scene.version),
-            readbackCompleted: 0u8, consumedRequestEpoch: consumedEpoch)
-    }
-
-
-    func testRefreshInteractionPaint(): Bool {
-        return refreshInteractionPaintIfNeeded()
-    }
-    /// Package-only normal-window probe: re-present the accepted scene under
-    /// a changed root clear. It changes no declaration or owner state and uses
-    /// the actual native effect encoder and public progress readback.
-    public func testPresentEffectClear(alpha: Float64): Bool {
-        if (!isWindowOpen || alpha < 0.0 || alpha > 1.0) {
-            return false
-        }
-        let result = internalRendererPresentClear(sessionToken,
-            CjguiInternalRendererClearColor(red: 0.08, green: 0.16, blue: 0.20, alpha: alpha))
-        return result.status == CJGUI_INTERNAL_RENDERER_OK
-    }
-    /// Package-only probe：以显式毫秒推进本窗动画/颜色过渡，确定性测试用它驱动
-    /// 同一 `advanceAnimations` 路径，而不依赖真实时钟。
-    func testAdvanceAnimationsAtMs(ms: Float64): Bool {
-        return advanceAnimationsAtMs(ms)
-    }
-    public func windowProjection(): CjguiSharedOperationWindowProjection {
-        return frameObservation.windowProjection()
-    }
-
-    /// Compact observation path: it observes only already-published native
-    /// completion and interaction scalars and emits no scene tree, field
-    /// values, resource IDs, collection metadata, or text. Reading it cannot
-    /// request a refresh.
-    public func windowProgress(): CjguiSharedOperationWindowProgress {
-        return frameObservation.windowProgress()
-    }
-
-
-
-
-
-
-
-
-
-    // A conservative lower bound on actual emitted nodes. Ordinary containers
-    // emit every child; scroll emits only its first content child. Dynamic rows,
-    // tabs, splits and layer hosts retain their canonical final capacity gate.
-    // This probe never materializes rows or performs a text measurement.
-
+    // Advance the retained layout candidate under the current owner budget.
     private func advanceStaticLayoutPreparation(candidate: CjguiComposableUiStaticLayoutPreparation): Bool {
         candidateObserver.recordCandidateLifecycle("retain", "layout_preparation")
         let budget = match (ownerTurnBudget) { case Some(value) => value; case None => return false }
@@ -2130,8 +670,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 0u64, UInt64.Max, 94u32, trace)
         }
     }
-
-
 
     @When[os == "Windows"]
     private func freezeCandidateSelectionObservation(root: CjguiComposableUiNode): ?CjguiSelectionGeometryRequest {
@@ -2354,24 +892,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
     }
 
-
-
-    // The packet has already left preparation.nativeCandidate() when native promotion
-    // checks its actual source for the final time. A changed selection/body is
-    // a supersession: keep the prior accepted scene and the new input, retire
-    // only this packet, then build again from the current owner state.
-
-
-
-    // The native reuse ABI omits string pointers only after this exact
-    // accepted-scene comparison. sameLayoutNode is a structural prefilter;
-    // these are the actual eight UTF-8 values carried by the old packet.
-
-    private let sceneNodeWriter: CjguiWindowSceneNodeWriter
-
-
-
-
     // 0 = pending, 1 = ready/fallback, 3 = terminal failure.
 
 
@@ -2483,175 +1003,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
     }
 
-
-
-
-    // One bounded diagnostic stream orders candidate facts, accepted focus,
-    // owner calibration and native receipts. It never advances a session.
-
-    private let preparationHandoffTraceEnabled: Bool = getVariable("CJGUI_PREPARATION_SOURCE_FIRST_REFUSAL") == Some("1")
-
-
-
-
-    private func traceModalReturn(stage: String, details: String): Unit {
-        selectionRestoration.traceModalReturn(stage, details)
-    }
-
-    /// Observation only. A focused responder is not an installed selection.
-    /// Terminal failures cancel a panel confirmation; callers may reopen it.
-    /// Stability: experimental.
-    public func modalReturnPositionState(target: CjguiComposableUiNodeReference): String {
-        return modalFocus.returnPositionState(identityRegistry.acceptedNodeIdForReference(target))
-    }
-
-
-    /// Experimental. Called only by the focused inline control's dismissal.
-    /// The next declaration must remove its real scope. The normal mapped
-    /// restore subsequently supplies the target; this does not request focus.
-    public func retainInlineDismissalUntilOwnedRestore(): Bool {
-        return modalReturns.retainInlineDismissal(focusRegistration.installedSourceFacts(), layerFocus, scenes.root,
-            projectedFocus.nodeId, selectionRestoration)
-    }
-
-
-   /// Keep the framework's focus projection in step with a focus move that
-    /// it requested while committing a new scene.  Native objects stay
-    /// private; Cangjie records only the same stable layout identity used for
-    /// every FIFO event.
-    /// Focus the layout node declared with this scoped identity, when the
-    /// accepted scene still contains it. A controller whose own model moved its
-    /// focus (for example tree keyboard navigation) calls this so the native
-    /// focus, the component's logical focus and the materialized row stay one
-    /// thing: a later key event is routed by the native focus, and a row removed
-    /// in between would otherwise leave the keyboard with no target.
-    ///
-    /// Experimental: the identity vocabulary is the same one the component
-    /// declaration uses; nothing native crosses this boundary.
-    public func focusScopedNode(scope: CjguiComposableUiIdentityScope, localKey: String): Bool {
-        return focusNavigation.focusScopedNode(scope, localKey, projectionRefresh)
-    }
-
-    /// Satisfies a focus request whose row was not in the accepted scene yet.
-    /// Focus a node named by the accepted scene's semantic identity. Generated
-    /// controls expose that identity through accepted instances, and do not
-    /// require a caller to know native ids or invent a scoped declaration.
-    /// A reveal can need one more accepted scene; the saved request is valid
-    /// only while the same owner binding and incarnation survive that commit.
-    /// Focus one accepted node by id (E/macOS 连续写作)：产品按钮处理器（撤销/
-    /// 重做等）把框架焦点移到按钮后，用它把 IME 焦点还给 caret 所在的文字节点
-    /// ——走同一正式 focus 路径（安装代理文本与 responder），不是私自改状态。
-    public func focusAcceptedNodeById(nodeId: Int64): Bool {
-        return focusNavigation.focusAcceptedNodeById(nodeId, ownerTurns, candidateCancellation, projectionRefresh)
-    }
-
-    public func focusAcceptedSemanticNode(semanticId: String): Bool {
-        return focusNavigation.focusAcceptedSemanticNode(semanticId, projectionRefresh)
-    }
-
-    /// Experimental. Focus and reveal a UTF-8 byte range of one accepted
-    /// ordinary multiline editor. The owner validates its content version
-    /// before calling and records the selection after "installed". The window
-    /// checks the accepted scene, node, resource and exact body. No document
-    /// edit is dispatched here. Window interaction readback uses UTF-16.
-    /// This is an owner-turn operation; an outstanding scene or input refuses
-    /// immediately. A caller must revalidate the original target to try later.
-    public func locateAcceptedMultilineRange(nodeId: Int64, resourceId: Int64, sceneVersion: Int64,
-        value: String, startByte: Int64, endByte: Int64): String {
-        return focusNavigation.installAcceptedMultilineSelection(eventSchedule, selectionRestore, textSelectionTransfer,
-            textBinding, layerFocus, nodeId, resourceId, sceneVersion, value,
-            startByte, endByte, preserveViewport: false)
-    }
-
-    /// Experimental macOS page return. After an explicit document-open intent,
-    /// focus the accepted ordinary multiline editor and restore its saved
-    /// UTF-16 half-open selection while retaining its reading viewport.
-    /// Call on the owner turn, after validating document identity and version.
-    /// Keep an already restored page bookmark. Another accepted text focus or
-    /// an outstanding scene/input is grounds to refuse the restore.
-    public func restoreAcceptedMultilineSelection(nodeId: Int64, resourceId: Int64, sceneVersion: Int64,
-        value: String, start16: Int64, end16: Int64): String {
-        return focusNavigation.installAcceptedMultilineSelection(eventSchedule, selectionRestore, textSelectionTransfer,
-            textBinding, layerFocus, nodeId, resourceId, sceneVersion, value,
-            start16, end16, preserveViewport: true)
-    }
-
-    /// A new layer may name an initial row that the accepted scene already
-    /// contains but a constrained viewport clips completely. Reveal it through
-    /// the ordinary scroll planner and remember the SAME accepted node for the
-    /// commit that makes it visible; a direct focus would refuse a fully
-    /// clipped node. Closing or replacing the layer drops the pending target
-    /// because the flush below also compares the accepted layer identity.
-
-
-
     // Internal native focus metadata is a projection of the same tabs state
     // that owns page selection. The native side chooses one Tab stop per group
     // and falls back to its first enabled title if the selected key vanished.
-
-
-
     private func stageNativeSemanticMetadata(index: Int64, node: CjguiComposableUiLayoutNode): Int32 {
         return cjguiStageNativeSemanticMetadata(sceneNodeWriter, sessionToken, index, node)
     }
-
-
-    /// Experimental stable-key reveal for an accepted virtual list. Uses its
-    /// existing measured/sparse index and viewport; it never builds every row.
-    /// True means the view request was accepted, not that a frame has presented.
-    /// The declared viewport must match, so another collection cannot receive it.
-    public func revealVirtualListItem(semanticId: String, itemKey: String,
-        viewport: CjguiComposableUiScrollViewport): Bool {
-        return focusNavigation.revealVirtualListItem(semanticId, itemKey, viewport, candidateCancellation, projectionRefresh)
-    }
-
-    /// Reveals an accepted node that is outside the visible part of its scroll
-    /// viewport. Returns true when a new offset was requested; the caller then
-    /// re-focuses after the commit instead of focusing an unreachable node.
-
-
-
-
-
-
-
-
-    // Bounded, opt-in scalar observation only. A virtual list exposes its
-    // current mutable offset, not a separate accepted-offset receipt.
-    private func traceFocusScrollLine(stage: String, details: String): Unit {
-        focusScrollTrace.traceFocusScrollLine(stage, details, windowSessionIdentity, sessionToken,
-            cjguiFocusScrollTurnIdentity(ownerTurnBudget), refreshState.epoch)
-    }
-    private func traceViewportCommit(phase: String, scene: CjguiComposableUiScene, basis: Int64, frame!: Int64 = -1): Unit {
-        focusScrollTrace.traceViewportCommit(phase, scene, basis, frame, windowSessionIdentity, sessionToken,
-            geometryLayoutVersion, projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
-    }
-    private func traceFocusScrollScene(stage: String, scene: CjguiComposableUiScene,
-        root: CjguiComposableUiNode): Unit {
-        focusScrollTrace.traceFocusScrollScene(stage, scene, root, windowSessionIdentity, sessionToken,
-            cjguiFocusScrollTurnIdentity(ownerTurnBudget), refreshState.epoch, projectedFocus.nodeId, projectedFocus.resourceId,
-            projectedFocus.nodeKind)
-    }
-    // Freeze A's offsets before this same acceptance promotes B's staged
-    // viewport facts. They are temporary projection evidence, never another
-    // scroll position or a long-lived focus/scroll state machine.
-
-    /// An acknowledged reading layout may move the viewport while the same
-    /// document selection continues to receive input. Freeze that separation
-    /// for its next accepted layout, including a font-only reflow.
-    public func preserveFocusDuringReadingLayout(viewport: CjguiComposableUiScrollViewport): Unit {
-        readingLayoutFocus.preserve(viewport, instanceToken, scenes.input,
-            (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind), textBinding.session, textBinding.nativeEpoch,
-            isWindowOpen, closeIntentPending, layerFocus, focusRequests, controller)
-    }
-
-
-    private func traceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene): Unit {
-        if (!diagnostics.sceneWriteTraceEnabled()) { return }
-        diagnostics.traceTabsCandidateScene(phase, scene, scenes.input, pressState, acceptedSemanticBindings)
-    }
-
-
 
     /// Stage every resolved node's exact visual geometry even when its integer
     /// POD was COW-reused. The native candidate owns this snapshot until
@@ -2660,14 +1017,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return sceneNodeWriter.stageVisualGeometry(sessionToken, scene)
     }
 
-    /// Repaint interaction state from the accepted layout snapshot. This is
-    /// intentionally independent of `refreshIfNeeded`: a hover/press/focus
-    /// change cannot call buildUi, layout or text measurement and does not
-    /// advance the controller's UI revision.
-
-
-
-
+    // Submit a paint-only frame when the current owner, scene and drawable permit it.
     private func refreshInteractionPaintIfNeeded(): Bool {
         if (let Some(finished) <- eventSchedule.gateInteractionPaint()) { return finished }
         // A1 前置结算门：有未决票据时不提交交互投影，否则会与在途候选争用
@@ -2702,8 +1052,638 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             readbackCompleted: frame.readbackCompleted, consumedRequestEpoch: None, selectionObservation: selectionObservation)
     }
 
+    private func stageResidentSourceForCandidate(candidate: CjguiComposableUiPreparedCandidate): Int32 {
+        candidate.residentSource = caretInput.residentSourceForCandidate(candidate, ownerHandoff, scrollState)
+        let resident = match (candidate.residentSource) { case Some(value) => value; case None => return CJGUI_INTERNAL_RENDERER_OK }
+        candidate.residentSourceGeneration = resident.viewport.requestGeneration()
+        return internalRendererStageResidentTextSource(candidate.session, candidate.preparationId,
+            resident.completed, resident.container.nodeId, resident.container.resourceId)
+    }
+
+    private func finishAcceptedScene(root!: CjguiComposableUiNode, paintScene!: CjguiComposableUiScene,
+        previouslySubmittedScene!: CjguiComposableUiScene, participant!: ?CjguiComposableUiSceneRefreshParticipant,
+        candidateCommands!: ArrayList<CjguiComposableUiCommand>,
+        candidateDataTransferBindings!: ArrayList<CjguiComposableUiDataTransferBinding>, declaredVersion!: Int64,
+        candidateBusinessOwnerRevision!: Int64,
+        viewportResizeVersion!: UInt64, viewportResourceCompletionVersion!: UInt64, frameIndex!: Int64,
+        readbackCompleted!: UInt8, windowBackgroundToken!: String,
+        windowBackgroundColorScheme!: UInt32,
+        consumedRequestEpoch!: Int64,
+        selectionTransfer!: ?CjguiCandidateSelectionTransfer = None,
+        candidateSelection!: ?CjguiCandidateSelectionDeclaration = None,
+        selectionObservation!: ?CjguiSelectionGeometryRequest = None,
+        residentSource!: ?CjguiResidentInstalledSelectionSource = None,
+        modalReturn!: ?CjguiCandidateModalReturn = None): Bool {
+        candidateObserver.traceFallbackAccepted(paintScene.version, previouslySubmittedScene.version, consumedRequestEpoch, selectionTransfer)
+        let traceModalAcceptance = modalReturns.traceEnabled() &&
+            (layerFocus.modalLayerId().size > 0 || cjguiTopModalFocusLayer(root).isSome())
+        if (traceModalAcceptance) { selectionRestoration.traceModalCandidate("accept_before", root, paintScene) }
+        let phaseStarted = this.beginOwnerTracePhase(106u32)
+        try {
+            if (focusScrollTrace.isFocusScrollActive()) {
+                this.traceFocusScrollLine("accept", "base_scene=${previouslySubmittedScene.version} scene=${paintScene.version} " +
+                    "frame=${frameIndex} consumed_epoch=${consumedRequestEpoch}")
+                this.traceFocusScrollScene("accepted_before", previouslySubmittedScene, scenes.root)
+            }
+            let focusScrollOffsets = scrollState.freezeFocusedScrollOffsets(previouslySubmittedScene, paintScene,
+                projectedFocus.nodeId, instanceToken)
+            this.traceViewportCommit("before", paintScene, previouslySubmittedScene.version)
+            finalizeWorkloadAttempt("accepted", acceptedScene: paintScene.version, acceptedFrame: frameIndex)
+            acceptedInput.acceptRendered(root, paintScene, ownerTurns)
+            let (successor, authorFocusSuperseded) = selectionReceipts.acceptSceneChoice(residentSource,
+                selectionTransfer, candidateSelection, focusRegistration, modalReturns)
+            acceptedInput.certifySliderBeforeParticipantCommit()
+            // Publish these three versions at the same accepted native boundary as
+            // the visual sidecar. Interaction-paint-only frames leave them alone;
+            // rejected candidates cannot advance any of them.
+            geometryContentVersion = declaredVersion
+            geometryLayoutVersion = paintScene.version
+            geometryTransformVersion = geometryTransformVersion + 1
+            var partStarted = ownerTurns.ownerPhaseStarted()
+            presentationSurface.reconcile()
+            ownerTurns.traceOwnerPhase("accepted_text_surface", partStarted)
+            let viewSpan = this.beginOwnerTracePhase(107u32)
+            try {
+                semanticPresentation.prepareAcceptedLayout(root)
+                reconcileScrollActivitiesAfterAcceptance()
+                this.traceViewportCommit("accepted", paintScene, previouslySubmittedScene.version, frame: frameIndex)
+                if (let Some(session) <- textBinding.session) {
+                    this.recordInstalledScrollOriginSource(session, projectedFocus.nodeId)
+                }
+                // B2: a tab switch is presented by THIS scene, so the page the person
+                // switched to restores its own valid focus/selection now. It runs only
+                // here, where `scenes.input` is the scene just accepted.
+                focusNavigation.restorePageFocusAfterAcceptedScene(allowRestore: !authorFocusSuperseded)
+                framePublication.publishFullFrame(paintScene, frameIndex, readbackCompleted,
+                    windowBackgroundToken, windowBackgroundColorScheme)
+                framePublication.commitFullProjection(declaredVersion, candidateBusinessOwnerRevision, paintScene,
+                    frameIndex, viewportResizeVersion, viewportResourceCompletionVersion, consumedRequestEpoch)
+            } finally {
+                this.endOwnerTracePhase(107u32, viewSpan)
+            }
+            partStarted = this.beginOwnerTracePhase(103u32)
+            focusNavigation.finishCandidateFocus(authorFocusSuperseded, projectionRefresh)
+            this.endOwnerTracePhase(103u32, partStarted)
+            // A participant's commit is only the Cangjie-side candidate swap;
+            // it runs after, never instead of, native acceptance. Implementors
+            // must keep it total. If an application callback nevertheless throws
+            // here (or during focus restoration), the window is terminally
+            // closed below rather than falsely rolling the accepted scene back.
+            partStarted = this.beginOwnerTracePhase(104u32)
+            if (let Some(value) <- participant) {
+                value.commitSceneRefresh()
+            }
+            acceptedInput.certifySliderAfterParticipantCommit()
+            promoteAcceptedSelectionGeometry(selectionObservation)
+            selectionReceipts.publishAfterParticipant(candidateCommands, selectionTransfer, successor, selectionSubmission)
+            candidateObserver.finishPreparationCorrelation(paintScene, frameIndex)
+            this.endOwnerTracePhase(104u32, partStarted)
+            acceptedInput.publishFullFrameTransfers(candidateDataTransferBindings, paintScene, frameIndex)
+            // Native staging/present accepted this exact scene. Failed native
+            // candidates return through `rejectParticipantCandidate`, which
+            // discards the pending derived entries instead of caching failure.
+            layoutPreparation.commitPass()
+            modalFocus.updateAcceptedLayers(root, modalReturn: modalReturn, focusAlreadyChosen: authorFocusSuperseded)
+            if (traceModalAcceptance) { this.traceModalReturn("accept_modal_updated",
+                "candidate=${paintScene.version} atomic=${modalReturn.isSome()}") }
+            // A1：关闭意图挂起时不再恢复焦点（关闭态不得绑定交互状态）。
+            acceptedFocusRestoration.restore(root, paintScene, previouslySubmittedScene, focusScrollOffsets,
+                declaredVersion, modalReturn, authorFocusSuperseded, traceModalAcceptance, this, readingLayoutFocus,
+                focusRequests, projectionRefresh, selectionSubmission)
+            acceptedInput.reconcilePointerFrame()
+            syncDiagnosticOverlayAfterAcceptance()
+            traceTabsCandidateScene("native_accepted", scenes.input)
+            // Both complete scene swaps and interaction-only paints advance the
+            // native input lease. Menu guards follow that accepted boundary even
+            // when the application host deferred this window's publication.
+            reconcileContextMenuAfterAcceptedScene()
+            return projectionFailure.completeAcceptedScene(modalReturn, localText)
+        } finally {
+            this.endOwnerTracePhase(106u32, phaseStarted)
+        }
+    }
+
+    /// A1：交互投影的接受收尾。交互投影没有 participant/identity/layout 候选，
+    /// 因此不得调用完整刷新的回滚链，只晋升自己的场景与绑定（Astra 第 1 点）。
+    private func finishAcceptedInteractionPaint(paintScene!: CjguiComposableUiScene, issuedVersion!: Int64,
+        dataTransferBindings!: ArrayList<CjguiComposableUiDataTransferBinding>, nativeFrame!: UInt64,
+        readbackCompleted!: UInt8, consumedRequestEpoch!: ?Int64,
+        selectionObservation!: ?CjguiSelectionGeometryRequest = None): Bool {
+        let frame = Int64(nativeFrame)
+        interactionStage.beginAcceptedPaint(paintScene, issuedVersion, frame)
+        acceptedInput.acceptPaint(paintScene)
+        promoteAcceptedSelectionGeometry(selectionObservation)
+        acceptedInput.publishInteraction(paintScene, dataTransferBindings, frame, consumedRequestEpoch.isSome())
+        displayEffects.publishInteractionScene(paintScene.version)
+        if (consumedRequestEpoch.isSome()) { this.restageAcceptedPreviewSelectionDecoration() }
+        interactionPaint.commitStagedAnimationPaint(animationDriver)
+        displayEffects.recordSubmittedFrame(frame)
+        this.traceViewportCommit("accepted", paintScene, scenes.previousInput.version,
+            frame: if (consumedRequestEpoch.isSome()) { frame } else { displayEffects.submittedFrameIndex })
+        framePublication.recordInteractionReceipt(paintScene, nativeFrame, readbackCompleted, consumedRequestEpoch)
+        if (let Some(epoch) <- consumedRequestEpoch) {
+            refreshState.settleAccepted(epoch)
+            syncDiagnosticOverlayAfterAcceptance()
+        } else {
+            refreshState.settleSynchronousInteractionPaint()
+        }
+        reconcileContextMenuAfterAcceptedScene()
+        return true
+    }
+
+    // Advance the retained native ticket. Return true to defer this turn’s next submission.
+    func settlePendingPresent(): Bool {
+        let tx = match (presentSettlement.pending()) {
+            case Some(value) => value
+            case None => return false
+        }
+        let result = tx.advance(sessionToken, { frameIndex =>
+            lastNativeStatus = CJGUI_INTERNAL_RENDERER_OK
+            applyPendingAcceptance(tx, frameIndex)
+        }, { receipt =>
+            let _ = projectionFailure.rollbackPendingTransaction(tx, receipt)
+        })
+        if (let Some(blockNewSubmission) <- presentSettlement.recordAdvance(result)) {
+            sessionRetirement.resumeDiscardAfterPresent()
+            return blockNewSubmission
+        }
+        return true
+    }
+
+    /// A1：按原提交类型执行原接受链一次。
+    private func applyPendingAcceptance(tx: CjguiComposableUiPendingPresentTransaction, settledFrameIndex: UInt64): Bool {
+        if (CJGUI_WINDOW_GATE_ACCEPTANCE_THROW) {
+            CJGUI_WINDOW_GATE_ACCEPTANCE_THROW = false
+            throw Exception("gate_injected_acceptance_exception")
+        }
+        if (tx.kind == 1) {
+            match (tx.interactionDataTransferBindings) {
+                case Some(bindings) => return finishAcceptedInteractionPaint(paintScene: tx.paintScene,
+                    issuedVersion: tx.paintScene.version, dataTransferBindings: bindings, nativeFrame: settledFrameIndex,
+                    readbackCompleted: 0u8, consumedRequestEpoch: Some(tx.consumedRequestEpoch), selectionObservation: tx.selectionObservation)
+                case None => return false
+            }
+        }
+        let (rootValue, commands, bindings, previous) = match (tx.fullSceneInputs()) {
+            case Some(value) => value
+            case None => return false
+        }
+        return finishAcceptedScene(root: rootValue, paintScene: tx.paintScene, previouslySubmittedScene: previous,
+            participant: tx.participant, candidateCommands: commands, candidateDataTransferBindings: bindings,
+            declaredVersion: tx.declaredVersion, candidateBusinessOwnerRevision: tx.candidateBusinessOwnerRevision,
+            viewportResizeVersion: tx.viewportResizeVersion,
+            viewportResourceCompletionVersion: tx.viewportResourceCompletionVersion,
+            frameIndex: Int64(settledFrameIndex), readbackCompleted: 0u8,
+            windowBackgroundToken: tx.windowBackgroundToken,
+            windowBackgroundColorScheme: tx.windowBackgroundColorScheme,
+            consumedRequestEpoch: tx.consumedRequestEpoch,
+            selectionTransfer: tx.selectionTransfer, candidateSelection: tx.candidateSelection, selectionObservation: tx.selectionObservation, residentSource: tx.residentSource, modalReturn: tx.modalReturn)
+    }
+
+    // Input dispatch
+
+    private func activationPrefixPending(): Bool { activationPrefixGate.pending() }
+
+    public func pump(timeoutMs: UInt32): CjguiComposableUiWindowPumpResult {
+        return pumpWithRefreshPolicy(timeoutMs, true)
+    }
+
+    // Application turns drain every window's accepted FIFO before beginning
+    // any potentially expensive scene preparation. Public pump keeps its
+    // synchronous refresh semantics for direct callers.
+    func pumpEventsWithoutRefresh(timeoutMs: UInt32): CjguiComposableUiWindowPumpResult {
+        return pumpWithRefreshPolicy(timeoutMs, false)
+    }
+
+    // A resource completion may wake an owner without any human event.
+    // The retained candidate/present already owns the continuation; readiness
+    // is rechecked by the same refresh/FIFO/acceptance gates when serviced.
+    func hasRetainedSceneContinuation(): Bool { return eventSchedule.hasRetainedSceneContinuation() }
+    func schedulingObservation(): String { return eventSchedule.schedulingObservation() }
+    func hasDeferredEventWork(): Bool { return eventSchedule.hasDeferredEventWork() }
+
+    func refreshAfterDeferredPump(afterSharedWait!: Bool = false): Bool {
+        let previous = eventSchedule.enterWaitTail(afterSharedWait)
+        try {
+            let refreshed = refreshIfNeeded()
+            if (eventSchedule.hasPaint && isWindowOpen) {
+                if (refreshInteractionPaintIfNeeded()) { eventSchedule.completePaint() }
+            }
+            eventSchedule.finishWaitTail(refreshed)
+            return refreshed
+        } finally { eventSchedule.leaveWaitTail(previous) }
+    }
+
+    private func pumpWithRefreshPolicy(timeoutMs: UInt32, refreshNow: Bool): CjguiComposableUiWindowPumpResult {
+        if (!isWindowOpen) {
+            return result(false, false)
+        }
+        let blockedInput = inputReceipts.blockedBeforeDrain()
+        if (blockedInput.size > 0) {
+            if (closeLifecycleTrace.isEnabled() && closeRequests.deferred) {
+                closeRequests.trace("stage=pump_blocked reason=${blockedInput}")
+            }
+            return result(isWindowOpen, false)
+        }
+        if (closeIntentPending || discardRetryReason.size > 0) {
+            let _ = refreshIfNeeded()
+            return result(isWindowOpen, false)
+        }
+        // Native may already have accepted the frozen candidate whose input
+        // snapshot Cangjie has yet to publish. Settle it before dequeueing any
+        // dependent input; an unresolved ticket keeps the original FIFO intact.
+        if (presentSettlement.hasPending()) {
+            let _ = settlePendingPresent()
+            if (!isWindowOpen || presentSettlement.hasPending()) {
+                if (closeLifecycleTrace.isEnabled() && closeRequests.deferred) { closeRequests.trace("stage=pump_blocked reason=pending_present") }
+                return result(isWindowOpen, false)
+            }
+        }
+        let drained = match (inputDrain.consume(timeoutMs, this)) {
+            case Returned(result) => return result
+            case Drained(value) => value
+        }
+        var didApply = drained.didApply
+        var requiresProjection = drained.requiresProjection
+        let requiresInteractionPaint = drained.requiresInteractionPaint
+        let wheelBatch = drained.wheel
+        let inputLinkBatch = drained.trace
+        let ownerTraceTargetApplied = drained.targetApplied
+        requiresProjection = focusNavigation.finishInputFocus(requiresProjection, activationPrefixGate, contextMenu)
+        if (!activationPrefixPending() && fileChoice.deliver(nativeLifetime, closeRequests)) {
+            if (!isWindowOpen) { return result(false, didApply) }
+            didApply = true
+            requiresProjection = true
+            wheelBatch.includeOtherWork()
+        }
+        if (requiresProjection) {
+            wheelPreparation.requestAfterDrain(wheelBatch, requiresInteractionPaint, textBinding)
+            inputLinkTrace.bindAccepted(ownerTraceTargetApplied, inputLinkBatch.eventCount(), refreshState.epoch,
+                inputLinkBatch.requestEpochAtStart(), sessionToken)
+            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, nativeLifetime, wheelBatch,
+                projectionRequired: true, interactionPaint: requiresInteractionPaint, refreshNow: refreshNow)
+            if (!refreshNow) {
+                eventSchedule.deferEvents()
+            }
+            if (refreshNow) {
+                let refreshed = refreshIfNeeded()
+                if (!refreshed && !isWindowOpen) {
+                    return result(isWindowOpen, didApply)
+                }
+                if (refreshed) { reconcileContextMenuAfterAcceptedScene() }
+            }
+        } else if (requiresInteractionPaint) {
+            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, nativeLifetime, wheelBatch,
+                projectionRequired: false, interactionPaint: true, refreshNow: refreshNow)
+            if (refreshNow) {
+                let _ = refreshInteractionPaintIfNeeded()
+            } else {
+                eventSchedule.deferPaint()
+                eventSchedule.deferEvents()
+            }
+        } else {
+            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, nativeLifetime, wheelBatch,
+                projectionRequired: false, interactionPaint: false, refreshNow: refreshNow)
+        }
+        // The FIFO is drained for this turn. Only now is it safe to roll a
+        // refused range edit's proxy back: every queued delta has been judged
+        // against the accepted value, and no later event is pending.
+        let recoveryStarted = ownerTurns.ownerPhaseStarted()
+        cjguiOwnerTraceBoundary(sessionToken, 0u64, 309u32, 0u32, 0u32, 0u64, UInt64.Max)
+        proxyRestoration.recover(this)
+        cjguiOwnerTraceBoundary(sessionToken, 0u64, 310u32, 0u32, 0u32, 0u64, UInt64.Max)
+        ownerTurns.traceOwnerPhase("pump_refused_proxy_recovery", recoveryStarted)
+        if (closeRequests.deferred && isWindowOpen) {
+            if (closeRequests.recheckDeferredDecision()) { requestRefresh() }
+            if (closeRequests.deferred) { close() }
+        }
+        // A rejected key still makes this a mixed batch. Leave further work to
+        // normal FIFO scheduling when the drain stopped before its boundary.
+        if (wheelBatch.mayResumeWheelEnd(requiresProjection, requiresInteractionPaint)) {
+            resumeWheelEndRefresh(wheelBatch)
+        }
+        return result(isWindowOpen, didApply)
+    }
+
+    private func resumeWheelEndRefresh(requests: CjguiWindowWheelBatch): Unit {
+        if (!isWindowOpen || !refreshState.requested || activationPrefixPending() || closeStopsNewOwnerWork() ||
+            closeRequests.deferred || closeRequests.hostDecisionPending || hasRetainedSceneContinuation() ||
+            textSelectionTransfer.installedRangeSettlement().isSome() || eventSchedule.hasPaint) { return }
+        scrollState.resumeWheelEndRefresh(requests, refreshState.epoch,
+            controller, textBinding.nativeEpoch,
+            instanceToken, sessionToken, scenes.input.version, ownerTurnBudget,
+            inputLinkTrace, nativeLifetime)
+    }
+
     private func result(open: Bool, didApply: Bool): CjguiComposableUiWindowPumpResult {
         return eventSchedule.completeInput(open, didApply, selectionSubmission)
+    }
+
+    private func pointerContext(): CjguiWindowPointerContext { return pointerAccess }
+
+    // Accepted scene and diagnostics
+
+    /// The renderer's latest confirmed scene, frame and presentation time.
+    /// This only reads a display receipt and does not accept a new scene.
+    public func currentConfirmedPresentation(): ?(Int64, Int64, UInt64) {
+        return if (isWindowOpen) { cjguiCurrentConfirmedPresentation(sessionToken) } else { None }
+    }
+
+    public func probeImageTexture(nodeId: Int64): String { return nativeSurface.probeImageTexture(nodeId) }
+    public func nativeStatus(): Int32 { return lastNativeStatus }
+    public func displayedSceneVersion(): Int64 { return scenes.rendered.version }
+
+    /// Read the accepted display text for a semantic ID, including button labels. A missing node returns None.
+    public func acceptedNodeText(semanticId: String): ?String {
+        return cjguiAcceptedNodeText(isWindowOpen, scenes.rendered, semanticId)
+    }
+
+    /// Dump the window’s committed nodes with semantic identity, operation, resource, role and layout geometry.
+    public func acceptedSceneDump(): String { return cjguiAcceptedSceneDump(isWindowOpen, scenes.rendered) }
+    /// The historical debug representation for direct legacy callers.
+    public func uiStructureDump(): String { return acceptedSceneDump() }
+
+    /// Capture typed facts from the adopted scene on the owning thread.
+    public func uiStructureSnapshot(maxNodes: Int64): ?CjguiSharedOperationUiStructureSnapshot {
+        return cjguiUiStructureSnapshot(isWindowOpen, scenes.rendered, maxNodes)
+    }
+
+    /// Read the committed value for this semantic ID, including the displayed content of an editable control.
+    public func acceptedNodeValue(semanticId: String): ?String {
+        return cjguiAcceptedNodeValue(isWindowOpen, scenes.rendered, semanticId)
+    }
+
+    /// Read the committed layout bounds for this semantic ID. A missing node returns None.
+    public func acceptedNodeBounds(semanticId: String): ?CjguiComposableUiRect {
+        return cjguiAcceptedNodeBounds(isWindowOpen, scenes.rendered, semanticId)
+    }
+
+    /// Exact logical-point presentation bounds of an accepted semantic node.
+    /// `acceptedNodeBounds` remains the integer layout rectangle.
+    public func acceptedNodeVisualBounds(semanticId: String): ?CjguiComposableUiVisualRect {
+        return cjguiAcceptedNodeVisualBounds(isWindowOpen, scenes.rendered, semanticId)
+    }
+
+    /// Number of nodes in the accepted scene, or zero before the first acceptance.
+    public func acceptedNodeCount(): Int64 { return cjguiAcceptedNodeCount(isWindowOpen, scenes.rendered) }
+
+    private func syncDiagnosticOverlayAfterAcceptance() {
+        diagnostics.syncOverlayAfterAcceptance(sessionToken, isWindowOpen, windowSessionIdentity, scenes.rendered)
+    }
+
+    /// Toggle an independent developer paint layer. It never changes a scene,
+    /// owner, hit target, focus target or AX tree and never requests Metal work.
+    public func setDiagnosticOverlay(options: CjguiComposableUiDiagnosticOverlayOptions): Bool {
+        return diagnostics.setOverlay(sessionToken, isWindowOpen, windowSessionIdentity, scenes.rendered, options)
+    }
+
+    /// Clear only this developer tool's layer. No business or focus mutation.
+    public func clearDiagnosticOverlay(ownerKey: String): Bool {
+        return diagnostics.clearOverlay(sessionToken, isWindowOpen, windowSessionIdentity, scenes.rendered, ownerKey)
+    }
+
+    /// Configured collection gates, not the availability of any last sample.
+    /// First: workload. Second: timing. Pure read, including when disabled.
+    public func diagnosticCollectionSettings(): (Bool, Bool) { return diagnostics.settings() }
+
+    /// Publish bounded refresh and session work counters. Disabled reads report −1 and status “disabled”.
+    public func setWorkloadDiagnostics(enabled: Bool): Bool {
+        return diagnostics.configureWorkload(nativeLifetime, ownerTurns, enabled)
+    }
+
+    /// Experimental. Enable monotonic timings for this native window. Disabled timings report −1 or unavailable.
+    public func setTimingDiagnostics(enabled: Bool): Bool {
+        return diagnostics.configureTiming(nativeLifetime, ownerTurns, enabled)
+    }
+
+    private func diagnosticTimerStart(): ?MonoTime {
+        if (!diagnostics.timingEnabled()) { return None }
+        return Some(MonoTime.now())
+    }
+
+    /// Diagnostic hooks used by the product's opt-in owner trace. Native
+    /// session tokens stay owned by this window.
+    public func beginOwnerTraceTurn(turn: Int64): UInt64 { return ownerTurns.beginOwnerTraceTurn(turn) }
+
+    public func endOwnerTraceTurn(turn: Int64, span: UInt64): Unit {
+        return ownerTurns.endOwnerTraceTurn(turn, span)
+    }
+
+    /// Experimental diagnostic boundary. Fixed native storage only; this
+    /// does not change the budget or ask for a managed thread identity.
+    public func recordOwnerTraceBoundary(turn: Int64, phase: UInt32): Unit {
+        return ownerTurns.recordOwnerTraceBoundary(turn, phase)
+    }
+
+    public func exportOwnerTrace(): Unit { cjguiOwnerTraceExport() }
+
+    /// Experimental diagnostic identity of the current pointer callback. An empty value means unknown.
+    public func consumedPointerTraceIdentity(expectedEventKind: Int64): String {
+        return ownerTurns.consumedPointerTraceIdentity(expectedEventKind)
+    }
+
+    public func recordOwnerTraceLegacyPhase(phase: UInt32, startedNs: UInt64): Unit {
+        return ownerTurns.recordOwnerTraceLegacyPhase(phase, startedNs)
+    }
+
+    public func beginOwnerTracePhase(phase: UInt32, request!: UInt64 = 0u64): UInt64 {
+        return ownerTurns.beginOwnerTracePhase(phase, request: request)
+    }
+
+    public func endOwnerTracePhase(phase: UInt32, span: UInt64, request!: UInt64 = 0u64): Unit {
+        return ownerTurns.endOwnerTracePhase(phase, span, request: request)
+    }
+
+    /// Stores the attempt's deltas at its accept or reject terminal. It is a
+    /// no-op when observation is disabled or the attempt never captured a base.
+    private func finalizeWorkloadAttempt(result: String, acceptedScene!: Int64 = -1,
+        acceptedFrame!: Int64 = -1): Unit {
+        diagnostics.finalizeWorkloadAttempt(sessionToken, result, acceptedScene, acceptedFrame,
+            ownerTurns, scenes, passMetrics)
+    }
+
+    /// Bounded location detail for the last rejected candidate layout. Acceptance clears it.
+    public func lastCandidateLayoutDiagnostic(): String { return diagnostics.candidateLayoutIssue() }
+
+    /// Read a bounded page of the accepted scene. Keep the window identity and accepted version fixed across pages.
+    public func diagnosticSnapshot(startIndex!: Int64 = 0, maximumNodes!: Int64 = 128,
+        expectedSessionIdentity!: String = "", expectedAcceptedSceneVersion!: Int64 = -1,
+        includeNonVisible!: Bool = false): CjguiComposableUiDiagnosticSnapshot {
+        return diagnosticSnapshotImpl(startIndex, maximumNodes, expectedSessionIdentity, expectedAcceptedSceneVersion,
+            false, includeNonVisible: includeNonVisible)
+    }
+
+    /// Experimental macOS text-layout read for a limited, ellipsizing TEXT node. Supply the snapshot’s session and scene.
+    public func diagnosticTextLayout(node: CjguiComposableUiDiagnosticNode, expectedSessionIdentity: String,
+        expectedAcceptedSceneVersion: Int64): CjguiComposableUiDiagnosticTextLayout {
+        return diagnostics.diagnosticTextLayout(sessionToken, isWindowOpen, windowSessionIdentity,
+            scenes.rendered.version, scenes.input.version, node, expectedSessionIdentity, expectedAcceptedSceneVersion)
+    }
+
+    /// Page accepted command declarations and targets. Scene, session and publication checks detect stale reads.
+    /// Closed windows report closed. Reading a declaration never executes it.
+    public func diagnosticCommandSnapshot(maximumCommands!: Int64 = 64, startIndex!: Int64 = 0,
+        expectedPublicationRevision!: Int64 = -1): CjguiComposableUiCommandDiagnosticSnapshot {
+        return diagnostics.commandSnapshot(nativeLifetime, scenes, commandState,
+            maximumCommands, startIndex, expectedPublicationRevision)
+    }
+
+    /// Experimental. Read previously published macOS scalars. An absent publication is pending. Identity mismatch fails closed.
+    /// The accepted, submitted and completed frame observations are independent.
+    public func diagnosticScalarSnapshot(expectedSessionIdentity!: String = "",
+        expectedAcceptedSceneVersion!: Int64 = -1): CjguiComposableUiDiagnosticSnapshot {
+        return diagnosticSnapshotImpl(0, 1, expectedSessionIdentity, expectedAcceptedSceneVersion, true)
+    }
+
+    private func diagnosticSnapshotImpl(startIndex: Int64, maximumNodes: Int64, expectedSessionIdentity: String,
+        expectedAcceptedSceneVersion: Int64, scalarOnly: Bool,
+        includeNonVisible!: Bool = false): CjguiComposableUiDiagnosticSnapshot {
+        return diagnostics.snapshotWindow(nativeLifetime, ownerTurns, scenes, frameObservation, displayEffects,
+            passMetrics, inputFeedback, startIndex, maximumNodes, expectedSessionIdentity, expectedAcceptedSceneVersion,
+            scalarOnly, includeNonVisible)
+    }
+
+    /// Read a TEXT value in the accepted input scene for this node and resource.
+    public func inputSceneNodeValue(nodeId: Int64, resourceId: Int64): ?String {
+        if (!isWindowOpen) { return None }
+        return scenes.inputSceneNodeValue(nodeId, resourceId)
+    }
+
+    /// Accepted input scene version used to validate text presentation and proxy selection.
+    public func inputSceneVersion(): Int64 { return scenes.input.version }
+
+    public func acceptedSceneNodes(): ArrayList<CjguiComposableUiLayoutNode> {
+        return cjguiAcceptedSceneNodes(isWindowOpen, scenes.rendered)
+    }
+
+    public func windowProjection(): CjguiSharedOperationWindowProjection {
+        return frameObservation.windowProjection()
+    }
+
+    /// Read published completion and interaction scalars without traversing scenes or requesting a frame.
+    public func windowProgress(): CjguiSharedOperationWindowProgress {
+        return frameObservation.windowProgress()
+    }
+
+
+    // Bounded, opt-in scalar observation only. A virtual list exposes its
+    // current mutable offset, not a separate accepted-offset receipt.
+    private func traceFocusScrollLine(stage: String, details: String): Unit {
+        focusScrollTrace.traceFocusScrollLine(stage, details, windowSessionIdentity, sessionToken,
+            cjguiFocusScrollTurnIdentity(ownerTurnBudget), refreshState.epoch)
+    }
+
+    private func traceViewportCommit(phase: String, scene: CjguiComposableUiScene, basis: Int64, frame!: Int64 = -1): Unit {
+        focusScrollTrace.traceViewportCommit(phase, scene, basis, frame, windowSessionIdentity, sessionToken,
+            geometryLayoutVersion, projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
+    }
+
+    private func traceFocusScrollScene(stage: String, scene: CjguiComposableUiScene,
+        root: CjguiComposableUiNode): Unit {
+        focusScrollTrace.traceFocusScrollScene(stage, scene, root, windowSessionIdentity, sessionToken,
+            cjguiFocusScrollTurnIdentity(ownerTurnBudget), refreshState.epoch, projectedFocus.nodeId, projectedFocus.resourceId,
+            projectedFocus.nodeKind)
+    }
+
+    private func traceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene): Unit {
+        if (!diagnostics.sceneWriteTraceEnabled()) { return }
+        diagnostics.traceTabsCandidateScene(phase, scene, scenes.input, pressState, acceptedSemanticBindings)
+    }
+
+    /// 最近一次因非法效果被拒的声明路径（`/shadow` 或 `/gradient`）；空串 = 无。
+    public func lastRefusedEffectPath(): String { return projectionFailure.refusedEffectPath }
+
+    // Commands and file transfer
+
+    /// Experimental (additive_only). Run the system directory chooser on the
+    /// owner thread. Returns the selected absolute path or an empty string.
+    public func chooseDirectory(): String {
+        return match (chooseDirectoryResult()) {
+            case CjguiDirectoryChoice.Selected(path) => path
+            case _ => ""
+        }
+    }
+
+    /// Experimental (additive_only). Keep a cancelled choice distinct from a
+    /// platform failure so the caller can offer another way to enter a path.
+    public func chooseDirectoryResult(): CjguiDirectoryChoice {
+        return fileChoice.chooseDirectory(nativeLifetime)
+    }
+
+    /// Experimental macOS owner-thread Open sheet. A pending request completes once during an owner pump or window retirement.
+    public func beginFileChoice(onCompleted: (CjguiFileChoiceResult) -> Unit): CjguiFileChoiceStart {
+        return fileChoice.begin(nativeLifetime, closeRequests, None, "", onCompleted)
+    }
+
+    /// Experimental macOS Save sheet. It shares the Open slot. The consumer owns writing and destination policy.
+    public func beginSaveFileChoice(suggestedName: String,
+        onCompleted: (CjguiFileChoiceResult) -> Unit): CjguiFileChoiceStart {
+        return fileChoice.begin(nativeLifetime, closeRequests, Some(suggestedName), "", onCompleted)
+    }
+
+    /// An absolute initial directory sets the starting location only.
+    public func beginSaveFileChoice(suggestedName: String,
+        onCompleted: (CjguiFileChoiceResult) -> Unit, initialDirectory!: String): CjguiFileChoiceStart {
+        return fileChoice.begin(nativeLifetime, closeRequests, Some(suggestedName), initialDirectory, onCompleted)
+    }
+
+    /// Experimental. Clear the system pasteboard and write one UTF-8 string.
+    public func copyToPasteboard(text: String): Bool { return internalRendererCopyToPasteboard(text) }
+
+    public func declareCommand(command: CjguiComposableUiCommand): Bool {
+        return commandState.declareCommand(command)
+    }
+
+    /// Replace declarations atomically against the accepted scene. Rejection retains the previous bindings.
+    public func replaceCommands(commands: ArrayList<CjguiComposableUiCommand>): Bool {
+        return commandState.replaceCommands(commands)
+    }
+
+    /// Removing a component's declaration is explicit and bounded; a later
+    /// mount can use the same business vocabulary only by declaring again.
+    public func revokeCommand(commandId: String): Bool { return commandState.revokeCommand(commandId) }
+
+    /// Legacy convenience for the original document commands. It remains a
+    /// declaration layer, not a native save/undo/redo callback contract.
+    public func bindCommand(command: String, nodeId: Int64): Bool {
+        return commandState.bindCommand(command, nodeId)
+    }
+
+    /// Invoke an accepted command through its bound scope, target and controller.
+    public func invokeCommand(commandId: String): Bool {
+        if (!isWindowOpen) { return false }
+        return finishCommandDispatch(commandState.applyAcceptedCommand(commandId, true, candidateCancellation,
+            focusPublication), false)
+    }
+
+    /// Dispatch an encoded shortcut using the accepted focus scope, text intent and target used by native key input.
+    public func invokeShortcut(shortcut: String): Bool {
+        if (!isWindowOpen) { return false }
+        return finishCommandDispatch(commandState.applyAcceptedCommand(shortcut, false, candidateCancellation,
+            focusPublication), false)
+    }
+
+    /// Declare against this accepted request, selection and target. WindowCommand rechecks the live window binding.
+    /// RequestLocal uses the command declared for this menu request.
+    public func declareContextMenuCommand(requestId: Int64, command: CjguiComposableUiCommand,
+        source!: CjguiContextMenuCommandSource = CjguiContextMenuCommandSource.RequestLocal): Bool {
+        return contextMenu.declareContextMenuCommand(requestId, command, source: source)
+    }
+
+    public func invokeContextMenuCommand(requestId: Int64, commandId: String): Bool {
+        return finishCommandDispatch(contextMenu.dispatchInvocation(requestId, commandId, selectionRestoration,
+            focusPublication), true)
+    }
+
+    private func finishCommandDispatch(answer: ?CjguiComposableUiDispatchResult, reconcileMenu: Bool): Bool {
+        let dispatch = match (answer) { case Some(value) => value; case None => return false }
+        if (dispatch.shouldClose) {
+            close()
+        } else {
+            requestRefresh()
+            if (refreshIfNeeded() && reconcileMenu) { reconcileContextMenuAfterAcceptedScene() }
+        }
+        return dispatch.didApply
     }
 
     /// Stage only scalar menu projection data. Native copies every string,
@@ -2752,88 +1732,486 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         transferLedger.settleTransferSceneReceipts(windowSessionIdentity, bindings, sceneVersion, frameIndex)
     }
 
-    /// Accepted command publication revision. Diagnostic readers compare this
-    /// against a snapshot's recorded value; window identity and scene version
-    /// alone cannot see a replace/revoke that kept the same scene.
-    public func commandPublicationRevision(): Int64 {
-        return commandState.publicationRevision()
-    }
-    // ---- context-menu request lifecycle ----
+    /// Accepted command publication revision. It advances even when bindings change within the same scene.
+    public func commandPublicationRevision(): Int64 { return commandState.publicationRevision() }
 
-    /// Keyboard entry: open the ordinary context-menu request for the current
-    /// accepted focus. The anchor is the control's accepted bounds (placement
-    /// only); request id, selection ticket, guard, accepted target and command
-    /// dispatch remain the same ones a secondary click produces. A disabled or
-    /// non-input focus target, stale focus identity or missing handler refuses
-    /// instead of synthesizing a request.
+    /// Open the ordinary context-menu request for the accepted focused node using its current selection and scope.
     public func requestContextMenuForFocusedNode(): Bool {
         return contextMenu.requestContextMenuForFocusedNode()
     }
 
+    private func reconcileContextMenuAfterAcceptedScene(): Unit { contextMenu.reconcile(selectionRestoration) }
 
+    // Animation and platform appearance
 
-    private func reconcileContextMenuAfterAcceptedScene(): Unit {
-        contextMenu.reconcile(selectionRestoration)
+    /// Animate accepted paint opacity at the supplied monotonic time. Retarget from the current visual value.
+    /// An optional accepted token guards asynchronous requests against rebinding.
+    public func animateNodeOpacity(identityKey: String, targetOpacity: Float64,
+        spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime,
+        acceptedToken!: ?CjguiComposableUiAnimationBinding = None): Bool {
+        return applyMotion(motionCoordinator.animateNodeOpacity(identityKey, targetOpacity, spec, atTime, acceptedToken)).applied
     }
 
-    private func pointerContext(): CjguiWindowPointerContext {
-        return pointerAccess
+    /// 以窗口已接受的节点引用（手工 node id 或 scoped 身份）绑定同一动效。
+    public func animateNodeOpacity(reference: CjguiComposableUiNodeReference, targetOpacity: Float64,
+        spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime): Bool {
+        return applyMotion(motionCoordinator.animateNodeOpacity(reference, targetOpacity, spec, atTime)).applied
     }
 
-
-
-    /// Whether an accepted selection is guaranteed to reach the screen on this
-    /// platform, so a consumer may publish decoration only and skip its own scene
-    /// publication. True where the native renderer paints the accepted selection on
-    /// the text proxy (Darwin), and true where this framework stages the accepted
-    /// range against the accepted layout on the platform's behalf (Windows). Those
-    /// stay two separate internal facts: the native-proxy predicate decides whether
-    /// the framework has to compensate at all, this one only answers the consumer.
-    public func supportsProxySelectionPaint(): Bool {
-        return internalRendererSupportsProxySelectionPaint() ||
-            internalRendererSupportsStagedPreviewSelectionPaint()
-    }
-    /// Whether the renderer can stage one bounded selection batch over its
-    /// accepted text layout. Consumers may use this for cross-node ranges; a
-    /// refusal still falls back to a normal scene projection.
-    public func supportsStagedPreviewSelectionPaint(): Bool {
-        return internalRendererSupportsStagedPreviewSelectionPaint()
+    /// Animate the accepted isolated group’s opacity once over its flattened subtree.
+    public func animateEffectGroupOpacity(identityKey: String, targetOpacity: Float64,
+        spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime,
+        acceptedToken!: ?CjguiComposableUiAnimationBinding = None): Bool {
+        return applyMotion(motionCoordinator.animateEffectGroupOpacity(identityKey, targetOpacity, spec, atTime, acceptedToken)).applied
     }
 
+    /// Experimental. Replace local post-layout translation in logical points. An accepted token guards against rebinding.
+    public func animateNodeTranslation(identityKey: String, targetX: Float64, targetY: Float64,
+        spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime,
+        acceptedToken!: ?CjguiComposableUiAnimationBinding = None): Bool {
+        return applyMotion(motionCoordinator.animateNodeTranslation(identityKey, targetX, targetY, spec, atTime, acceptedToken)).applied
+    }
+
+    /// Experimental. Validate all accepted targets, then apply the translations together in one frame.
+    public func animateNodeTranslations(requests: Array<CjguiComposableUiTranslationRequest>,
+        spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(),
+        atTime!: MonoTime): Int64 {
+        return applyMotion(motionCoordinator.animateNodeTranslations(requests, spec, atTime)).count
+    }
+
+    public func animateNodeTranslation(reference: CjguiComposableUiNodeReference, targetX: Float64,
+        targetY: Float64, spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(),
+        atTime!: MonoTime): Bool {
+        return applyMotion(motionCoordinator.animateNodeTranslation(reference, targetX, targetY, spec, atTime)).applied
+    }
+
+    /// Stop at the last accepted location. Clearing instead restores the
+    /// accepted declaration's translation on the next picture.
+    public func stopNodeTranslationAnimation(identityKey: String, atTime!: MonoTime): Bool {
+        return applyMotion(motionCoordinator.stopNodeTranslation(identityKey, atTime)).applied
+    }
+
+    public func cancelNodeTranslationAnimation(identityKey: String): Bool {
+        return applyMotion(motionCoordinator.cancelNodeTranslation(identityKey)).applied
+    }
+
+    /// Experimental. Restore declared opacity and translation. Return the number of distinct bound targets changed.
+    public func cancelNodeMotion(identities: Array<String>): Int64 {
+        return applyMotion(motionCoordinator.cancelNodeMotion(identities)).count
+    }
+
+    public func animatedNodeTranslation(identityKey: String): ?CjguiComposableUiPositionStatus {
+        return motionCoordinator.animatedNodeTranslation(identityKey)
+    }
+
+    /// Experimental. Stage the translation compensation ticket on the current full candidate. Rejection discards it.
+    public func stageNodeTranslationOriginRebase(ticket: CjguiComposableUiPositionOriginTicket,
+        compensationX: Float64, compensationY: Float64): String {
+        return motionCoordinator.stageNodeTranslationOriginRebase(ticket, compensationX, compensationY)
+    }
+
+    /// Expose a position-motion capability for this expressly selected accepted identity.
+    public func exposeAcceptedPositionMotionTarget(identityKey: String): Bool {
+        return motionCoordinator.exposeAcceptedPositionMotionTarget(identityKey)
+    }
+
+    public func positionMotionTargets(): ArrayList<Int64> { return motionCoordinator.positionMotionTargets() }
+
+    public func positionMotionRead(nodeId: Int64): ?CjguiSharedOperationPositionMotionFact {
+        return motionCoordinator.positionMotionRead(nodeId)
+    }
+
+    public func positionMotionSet(nodeId: Int64, casToken: String, x: Float64, y: Float64,
+        motionReference: String): CjguiSharedOperationPositionMotionDecision {
+        return finishPositionMotion(nodeId, motionCoordinator.preparePositionSet(nodeId, casToken, x, y, motionReference))
+    }
+
+    public func positionMotionClear(nodeId: Int64, casToken: String): CjguiSharedOperationPositionMotionDecision {
+        return finishPositionMotion(nodeId, motionCoordinator.preparePositionClear(nodeId, casToken))
+    }
+
+    /// 取消一个身份上的动效，恢复该节点为它的 accepted 样式 paint。返回真表示
+    /// 确有绑定被取消。
+    public func cancelNodeOpacityAnimation(identityKey: String): Bool {
+        if (!animationDriver.cancel(identityKey)) {
+            return false
+        }
+        let _ = presentAnimationValueOrKeepPending()
+        return true
+    }
+
+    /// Cancel the accepted effect group channel and restore its accepted opacity.
+    public func cancelEffectGroupOpacityAnimation(identityKey: String): Bool {
+        if (!animationDriver.cancelEffectGroupOpacity(identityKey)) { return false }
+        let _ = refreshInteractionPaintIfNeeded()
+        return true
+    }
+
+    /// Advance visible paint at the given time. Return whether active motion or an unsubmitted final value needs another tick.
+    public func advanceAnimations(atTime!: MonoTime): Bool {
+        return advanceAnimationsAtMs(motionClock.animationNowMs(atTime))
+    }
+
+    /// 以显式毫秒时间推进所有通道。生产入口用单调时钟换算的毫秒；确定性测试
+    /// 直接用固定毫秒序列驱动同一条路径，不依赖真实时钟。
+    private func advanceAnimationsAtMs(nowMs: Float64): Bool {
+        match (motionClock.advance(nowMs)) {
+            case CjguiWindowAnimationAdvance.Stopped(needsTick) => return needsTick
+            case CjguiWindowAnimationAdvance.Advanced(sample) =>
+                if (sample.needsPresent) { let _ = presentAnimationValueOrKeepPending() }
+                return motionClock.finishTick(nowMs, sample)
+        }
+    }
+
+    /// 调度是否需要为本窗申请下一次动画机会：有活动通道，或有未提交的终值。
+    /// 暂停或窗口关闭时为假，宿主不再按动画帧预算唤醒本窗。
+    public func needsAnimationTick(): Bool {
+        return isWindowOpen && !this.closeStopsNewOwnerWork() && animationDriver.needsTick()
+    }
+
+    /// 提交一次动效视觉投影。成功清除驱动的未提交标记；失败则保留，使后续帧
+    /// （needsAnimationTick 仍为真）可靠重试，并保持上次有效画面。
+    private func presentAnimationValueOrKeepPending(): Bool {
+        return motionCoordinator.canPresent() && refreshInteractionPaintIfNeeded()
+    }
+
+    private func applyMotion(outcome: CjguiWindowMotionOutcome): CjguiWindowMotionOutcome {
+        if (outcome.needsPresent) { let _ = presentAnimationValueOrKeepPending() }
+        return outcome
+    }
+
+    private func finishPositionMotion(nodeId: Int64, mutation: CjguiWindowPositionMutation): CjguiSharedOperationPositionMotionDecision {
+        match (mutation) {
+            case CjguiWindowPositionMutation.Refused(reason) => return reason
+            case CjguiWindowPositionMutation.Set(change, previous) =>
+                if (!applyMotion(change).applied) { return CjguiSharedOperationPositionMotionDecision(false, "invalid_target_geometry", previous) }
+                return CjguiSharedOperationPositionMotionDecision(true, "none", motionCoordinator.positionMotionRead(nodeId))
+            case CjguiWindowPositionMutation.Clear(change, previous) =>
+                return motionCoordinator.clearedPosition(nodeId, applyMotion(change), previous)
+        }
+    }
+
+    /// accepted 场景成功切换后立即清理退役绑定：动画已停止（没有活动帧）时被
+    /// 移除的节点也必须在这一刻释放，否则绑定会长期残留并占用绑定上限。只有
+    /// 确有条目时才构造身份表，静止且无绑定时零成本。
+    ///
+    /// 该 accepted scene（paintScene）本身已按当前乘子投影并由 native 受理，因此
+    /// 无论是否仍有绑定，此前的"未提交终值"都已经被这个 scene 表达：在这里确认
+    /// pending，避免"暂停中接受换绑/终值已随普通 scene 提交"之后恢复出无意义的
+    /// 动画 tick。候选被拒不会走到本函数，pending 因而在拒绝路径上被保留。
+
+    public func hasActiveAnimations(): Bool { return animationDriver.hasActive() }
+    public func activeAnimationCount(): Int64 { return animationDriver.activeCount() }
+    public func animationBindingCount(): Int64 { return animationDriver.boundCount() }
+
+    /// 当前呈现的 paint alpha 乘子（已夹在 [0,1]）；未绑定时为 None。
+    public func animatedNodeOpacity(identityKey: String): ?Float64 {
+        return animationDriver.presentedFor(identityKey)
+    }
+
+    /// 动画目标 alpha；未绑定时为 None。它与 accepted 样式目标、业务目标分开
+    /// 归属，外部只读这一事实，不需要每帧广播。
+    public func animatedNodeOpacityTarget(identityKey: String): ?Float64 {
+        return animationDriver.targetFor(identityKey)
+    }
+
+    public func animatedEffectGroupOpacity(identityKey: String): ?Float64 {
+        return animationDriver.effectGroupOpacityPresented(identityKey)
+    }
+
+    public func animatedEffectGroupOpacityTarget(identityKey: String): ?Float64 {
+        return animationDriver.effectGroupOpacityTarget(identityKey)
+    }
+
+    /// Read the accepted interaction-color channel through this window's
+    /// binding generation. A retired or candidate-only identity has no value.
+    public func interactionPaintPresented(identityKey: String): ?CjguiComposableUiPaintColorSet {
+        return motionCoordinator.interactionPaintPresented(identityKey)
+    }
+
+    public func interactionPaintTarget(identityKey: String): ?CjguiComposableUiPaintColorSet {
+        return motionCoordinator.interactionPaintTarget(identityKey)
+    }
+
+    public func interactionPaintActive(identityKey: String): Bool {
+        return motionCoordinator.interactionPaintActive(identityKey)
+    }
+
+    /// 暂停/恢复本窗动效。暂停不推进也不申请帧；恢复用显式时间继续。
+    public func setAnimationsPaused(paused: Bool): Unit { animationDriver.setPaused(paused) }
+    public func animationsPaused(): Bool { return animationDriver.isPaused() }
+    /// 接入 macOS“减少动态效果”偏好。开启时已有活动动画立即确定收敛；返回
+    /// 真表示偏好状态发生变化。
+    public func setReduceMotionEnabled(enabled: Bool): Bool { return animationDriver.setReduceMotion(enabled) }
+    public func reduceMotionEnabled(): Bool { return animationDriver.reduceMotion() }
+
+    func authoritativeReduceMotion(): Bool {
+        var seq: UInt64 = 0
+        var value: Int32 = 0
+        let _ = unsafe { cjgui_internal_renderer_observed_reduce_motion(inout seq, inout value) }
+        if (let Some(reduce) <- platformAppearance.observeReduceMotion(seq, value)) { return reduce }
+        return CjguiComposableUiPlatformFacts.reduceMotionEnabled()
+    }
+
+    /// Deliver active and terminal animation ticks while this window is open and running. Closing it clears the handler.
+    public func setMotionTickHandler(handler: ?(Float64) -> Unit): Unit {
+        motionClock.setMotionTickHandler(handler)
+    }
+
+    /// Offer a platform palette. Its controller notification waits for any earlier native presentation ticket.
+    public func offerPlatformColorScheme(scheme: CjguiComposableUiColorScheme): Bool {
+        if (!platformAppearance.offerColorScheme(scheme)) { return false }
+        return platformAppearance.deliverPendingColorScheme(presentSettlement, controller, windowBackground, projectionRefresh)
+    }
+
+    /// Sample the system accent on the AppKit turn. Conversion failure preserves the last good sRGB8 value.
+    public func observeSystemAccent(): Bool {
+        let action = platformAppearance.observeSystemAccent(presentSettlement.hasPending(), controller)
+        if (action.needsRefresh) { requestRefresh() }
+        return action.changed
+    }
+
+    /// Deterministic platform-source seam for controlled tests and alternate
+    /// hosts. Native reports -1 for unavailable and 0x1000000|RRGGBB otherwise.
+    public func observeAccentPacked(packed: Int64): Bool {
+        let action = platformAppearance.observeAccentPacked(packed, presentSettlement.hasPending(), controller)
+        if (action.needsRefresh) { requestRefresh() }
+        return action.changed
+    }
+
+    public func selectAccentPreference(token: String): Bool {
+        let action = platformAppearance.selectAccentPreference(token, presentSettlement.hasPending(), controller)
+        if (action.needsRefresh) { requestRefresh() }
+        return action.changed
+    }
+
+    public func platformAccentStatus(): CjguiComposableUiPlatformAccentStatus {
+        return platformAppearance.accentStatus()
+    }
+
+    /// Read the window-issued binding token for an async animation request. Rebinding invalidates the old token.
+    public func acceptedAnimationBindingToken(identityKey: String): ?CjguiComposableUiAnimationBinding {
+        return interactionPaint.acceptedBinding(identityKey)
+    }
+
+    // Focus, scroll and layout
+
+    /// The accepted rect of a scene node as (x, y, width, height).
+    public func nodeRect(nodeId: Int64): ?(Int64, Int64, Int64, Int64) {
+        return cjguiWindowNodeRect(sessionToken, nodeId)
+    }
+
+    /// Drawable content bounds in logical points, excluding window chrome. A closed or unavailable viewport returns None.
+    public func contentBounds(): ?CjguiComposableUiRect { return nativeSurface.contentBounds() }
+
+    /// The window's on-screen frame as (x, y, width, height) with a top-left
+    /// origin, so a caller can place a synthetic pointer at a scene point.
+    public func windowScreenFrame(): ?(Int64, Int64, Int64, Int64) {
+        return cjguiWindowScreenFrame(sessionToken)
+    }
+
+    /// Experimental value-only bookmark for a modal's existing restore anchor.
+    /// The accepted layer mechanism retains selection and restores this target.
+    public func focusedNodeReference(): ?CjguiComposableUiNodeReference {
+        return focusPublication.focusedNodeReference()
+    }
+
+    /// Experimental return target for the current text editor, including an adopted presentation surface.
+    public func editingFocusReference(): ?CjguiComposableUiNodeReference {
+        return focusPublication.editingFocusReference()
+    }
+
+    func hasAcceptedLayer(layerId: String): Bool { return layerFocus.hasAcceptedLayer(layerId) }
+
+    /// Experimental. Read the accepted owned editor’s viewport in logical points. An unavailable view returns None.
+    public func ownedMultilineViewport(nodeId: Int64): ?CjguiOwnedMultilineViewport {
+        return detachedSourceReading.ownedMultilineViewport(nodeId)
+    }
+
+    /// Experimental. Scroll the same accepted multiline control while preserving its model and selection.
+    public func scrollOwnedMultilineViewport(viewport: CjguiOwnedMultilineViewport, offset: Float64): Bool {
+        return detachedSourceReading.scrollOwnedMultilineViewport(viewport, offset)
+    }
+
+    /// Experimental macOS. Read the source byte span covered by the current accepted multiline mirror.
+    public func ownedMultilineSourceViewport(nodeId: Int64): ?CjguiOwnedMultilineSourceViewport {
+        return detachedSourceReading.ownedMultilineSourceViewport(nodeId)
+    }
+
+    /// Experimental macOS. Scroll to a byte in the accepted mirror. A stale layout or changed owner is refused.
+    public func scrollOwnedMultilineToSourceByte(viewport: CjguiOwnedMultilineSourceViewport,
+        sourceByte: Int64, preferInstalled!: Bool = false): ?CjguiOwnedMultilineSourceViewport {
+        return detachedSourceReading.scrollOwnedMultilineToSourceByte(viewport, sourceByte,
+            preferInstalled: preferInstalled)
+    }
+
+    /// Experimental macOS. Show a bounded reading slice while preserving the installed input mirror and directed selection.
+    public func presentDetachedSourceViewport(viewport: CjguiOwnedMultilineSourceViewport,
+        slice: CjguiRangeTextSlice, sourceByte: Int64): ?CjguiOwnedMultilineSourceViewport {
+        return detachedSourceReading.presentDetachedSourceViewport(viewport, slice, sourceByte, textOwnerOperations)
+    }
+
+    /// Experimental macOS. Reveal the current installed selection start. A stale completion or unavailable backend returns false.
+    public func revealInstalledOwnedMultilineSelection(completion: CjguiInstalledSelectionCompletion): Bool {
+        return detachedSourceReading.revealInstalledOwnedMultilineSelection(completion)
+    }
+
+    private func traceModalReturn(stage: String, details: String): Unit {
+        selectionRestoration.traceModalReturn(stage, details)
+    }
+
+    /// Experimental. Read modal-return installation state. A terminal failure ends this confirmation.
+    public func modalReturnPositionState(target: CjguiComposableUiNodeReference): String {
+        return modalFocus.returnPositionState(identityRegistry.acceptedNodeIdForReference(target))
+    }
+
+    /// Experimental. Hold a focused inline dismissal until its scope disappears and the ordinary mapped restore supplies a target.
+    public func retainInlineDismissalUntilOwnedRestore(): Bool {
+        return modalReturns.retainInlineDismissal(focusRegistration.installedSourceFacts(), layerFocus, scenes.root,
+            projectedFocus.nodeId, selectionRestoration)
+    }
+
+    /// Request focus for the accepted node with this scoped identity.
+    public func focusScopedNode(scope: CjguiComposableUiIdentityScope, localKey: String): Bool {
+        return focusNavigation.focusScopedNode(scope, localKey, projectionRefresh)
+    }
+
+    /// Request focus for this accepted node ID. A reveal may require another accepted layout.
+    public func focusAcceptedNodeById(nodeId: Int64): Bool {
+        return focusNavigation.focusAcceptedNodeById(nodeId, ownerTurns, candidateCancellation, projectionRefresh)
+    }
+
+    public func focusAcceptedSemanticNode(semanticId: String): Bool {
+        return focusNavigation.focusAcceptedSemanticNode(semanticId, projectionRefresh)
+    }
+
+    /// Experimental. Focus and reveal an ordinary multiline UTF-8 range. Node, resource, accepted scene and body must match.
+    /// The caller validates the document version and records its selection after installation.
+    public func locateAcceptedMultilineRange(nodeId: Int64, resourceId: Int64, sceneVersion: Int64,
+        value: String, startByte: Int64, endByte: Int64): String {
+        return focusNavigation.installAcceptedMultilineSelection(eventSchedule, selectionRestore, textSelectionTransfer,
+            textBinding, layerFocus, nodeId, resourceId, sceneVersion, value,
+            startByte, endByte, preserveViewport: false)
+    }
+
+    /// Experimental macOS. Restore a half-open UTF-16 range in the accepted multiline editor, preserving the reading viewport.
+    /// Call on the owner turn after checking the document identity and version.
+    public func restoreAcceptedMultilineSelection(nodeId: Int64, resourceId: Int64, sceneVersion: Int64,
+        value: String, start16: Int64, end16: Int64): String {
+        return focusNavigation.installAcceptedMultilineSelection(eventSchedule, selectionRestore, textSelectionTransfer,
+            textBinding, layerFocus, nodeId, resourceId, sceneVersion, value,
+            start16, end16, preserveViewport: true)
+    }
+
+    /// Experimental. Request a stable item through its accepted virtual-list index and viewport. Presentation may follow later.
+    public func revealVirtualListItem(semanticId: String, itemKey: String,
+        viewport: CjguiComposableUiScrollViewport): Bool {
+        return focusNavigation.revealVirtualListItem(semanticId, itemKey, viewport, candidateCancellation, projectionRefresh)
+    }
+
+    /// Preserve the installed document focus across the next accepted reading layout, including font reflow.
+    public func preserveFocusDuringReadingLayout(viewport: CjguiComposableUiScrollViewport): Unit {
+        readingLayoutFocus.preserve(viewport, instanceToken, scenes.input,
+            (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind), textBinding.session, textBinding.nativeEpoch,
+            isWindowOpen, closeIntentPending, layerFocus, focusRequests, controller)
+    }
+
+    /// Freeze the accepted scroll-origin anchor for this viewport, node and source ticket.
+    public func freezeScrollOriginAnchor(viewport: CjguiComposableUiScrollViewport, nodeId: Int64,
+        localByte: Int64, sourceAnchor: String,
+        binding: CjguiComposableUiScrollOriginBinding): ?CjguiComposableUiScrollOriginAnchor {
+        return textPositions.freezeScrollOriginAnchor(nativeLifetime, scenes, presentSettlement, instanceToken,
+            viewport, nodeId, localByte, sourceAnchor, binding)
+    }
+
+    /// Rebase a reading glyph through the actual bound range owner. Old
+    /// geometry and new source coordinates remain separate immutable facts.
+    public func rebaseScrollOriginAnchor(viewport: CjguiComposableUiScrollViewport,
+        anchor: CjguiComposableUiScrollOriginAnchor, sourceByte: Int64,
+        target: CjguiComposableUiScrollOriginBinding): ?CjguiComposableUiScrollOriginOwnerRebase {
+        return scrollOrigin.rebaseScrollOriginAnchor(viewport, anchor, sourceByte, target)
+    }
+
+    /// Freeze the product's candidate SourceMap resolution before canonical
+    /// solve; the proof cannot later be attached to a different target/map.
+    public func stageRebasedScrollOrigin(viewport: CjguiComposableUiScrollViewport,
+        proof: CjguiComposableUiScrollOriginOwnerRebase, targetNodeId: Int64, targetLocalByte: Int64): String {
+        return scrollOrigin.stageRebasedScrollOrigin(viewport, proof, targetNodeId, targetLocalByte)
+    }
+
+    private func recordInstalledScrollOriginSource(session: CjguiTextSession, targetNodeId: Int64): Unit {
+        cjguiRecordInstalledScrollOriginSource(scenes.input, scrollState, session, targetNodeId,
+            textBinding.sourceEpoch)
+    }
+
+    /// 为本窗口设置滚动物理策略。None 恢复平台默认并终结当前活动。无效策略保留原配置与活动。
+    public func configureScrollPhysics(policy: ?CjguiComposableUiScrollPhysicsPolicy): Bool {
+        return projectionFailure.recordScrollPolicyResult(scrollState.configureScrollPhysics(policy))
+    }
+
+    /// 可发现/可校验的策略 token 入口：手写与公开生成走**同一个** token、
+    /// 同一套校验与公布。未知 token 具名拒绝，原配置保持不变。
+    public func configureScrollPhysicsToken(token: String): Bool {
+        return projectionFailure.recordScrollPolicyResult(scrollState.configureScrollPhysicsToken(token))
+    }
+
+    /// 已声明/实际生效/支持状态/规范（单位与参数）。不把“声明过”当“已生效”。
+    public func scrollPhysicsInfo(): CjguiComposableUiScrollPhysicsInfo {
+        return scrollState.scrollPhysicsInfo()
+    }
+
+    /// 绑定代次更换（换绑/ABA）也必须让活动失效：同一对象留在树里不代表
+    /// 它仍然是同一个滚动绑定。
+    public func acceptedScrollBindingCount(): Int64 { return scrollState.acceptedScrollBindingCount() }
+    public func hasActiveWindowActivities(): Bool { return scrollState.hasActiveWindowActivities() }
+
+    /// 推进本窗口已接受的滚动活动。changed 表示请求位置已变，active 表示还需一次唤醒。
+    public func stepWindowActivities(now: MonoTime): CjguiComposableUiActivityStep {
+        return scrollState.stepWindowActivities(now)
+    }
+
+    /// 立即终结本窗口的全部滚动活动（close/停机/策略清除）。所有权与
+    /// native 销毁仍按既有规则释放，不在这里发明新的生命周期。
+    public func stopWindowActivities(): Unit { scrollState.stopWindowActivities() }
+
+    /// 显式定位/显式 reveal 的接管入口：活动在**接受后**由新请求接管，
+    /// 旧推进票据立即失效；这里只终结活动，不替调用方写位置。
+    public func takeOverScrollActivity(viewport: CjguiComposableUiScrollViewport): Unit {
+        scrollState.takeOverScrollActivity(viewport)
+    }
+
+    private func reconcileScrollActivitiesAfterAcceptance(): Unit {
+        scrollState.reconcileScrollActivitiesAfterAcceptance(scenes.input, instanceToken,
+            acceptedSemanticBindings, projectionFailure)
+    }
+
+    // Text input and recovery
+
+    public func cancelComposition(): String { return presentationSurface.cancelComposition() }
+
+    /// Reanchor the live marked run onto the new proxy base at the specified UTF-16 replacement range.
+    /// Native checks the accepted binding and marked text. The return value reports the platform outcome.
+    public func reanchorActiveComposition(newBaseText: String, replacementStart16: Int64,
+        replacementLength16: Int64): CjguiCompositionReanchorReceipt {
+        return presentationSurface.reanchor(newBaseText, replacementStart16, replacementLength16)
+    }
+
+    /// Read whether the renderer accepted the window’s request for explicit edit deltas.
+    public func isTextRangeEditDeltaDeliveryEnabled(): Bool { return textRangeEditDeltaDeliveryEnabled }
+    /// 当前范围会话实际绑定的节点号。无绑定时返回 −1。
+    public func ownedTextSessionBoundNodeId(): Int64 { return textBinding.surface.nodeId }
     /// Roll back the speculative proxy to the committed node value and adopt
     /// the exact selection native confirms for that scene.
 
     /// Number of successful proxy rollbacks after refused range edits.
-    public func refusedRangeTextRecoveryCount(): Int64 {
-        return proxyRecovery.recoveryCount()
-    }
-
-    /// Number of refused range edits whose bounded rollback retries were spent
-    /// without restoring the proxy. A non-zero value means the platform adapter
-    /// stayed dirty, which must be reported rather than called recovered.
-    public func refusedRangeTextFailureCount(): Int64 {
-        return proxyRecovery.failureCount()
-    }
-
+    public func refusedRangeTextRecoveryCount(): Int64 { return proxyRecovery.recoveryCount() }
+    /// Number of refused-edit proxy recoveries that failed.
+    public func refusedRangeTextFailureCount(): Int64 { return proxyRecovery.failureCount() }
     /// True while a refused range edit still needs its proxy rolled back.
-    public func isRefusedRangeTextRecoveryPending(): Bool {
-        return proxyRecovery.isPending()
-    }
+    public func isRefusedRangeTextRecoveryPending(): Bool { return proxyRecovery.isPending() }
 
-    // ---- 1b：窗口拥有的正文会话 ----
-
-    /// 让窗口拥有 `nodeId` 这个正文表面的会话：框架自己建立有界镜像并 `bind()`，
-    /// 消费方只交出 owner 的读/写接缝。`nodeKind` 是该节点声明的种类（组字相位
-    /// 的事件身份要与 native 场景里的活动节点同源）。返回会话仅供消费方查询选区
-    /// 与组合状态。
-    ///
-    /// `compositionArbitration=true` 时该绑定声明使用 owner 组合仲裁：sink 必须同时实现
-    /// `CjguiRangeTextCompositionSink`，会话在组合开始时登记 owner claim、终态出示凭据；
-    /// 声明了却没有该能力时组合在 begin 具名拒绝，绝不静默退回普通写入。默认 false 保持
-    /// 普通消费者的既有行为。
-    ///
-    /// 换绑清理在这一处发生：上一个会话先 `invalidate()`，代次推进后它迟到的回执、
-    /// 组合草稿与坐标全部具名拒绝，即使新绑定复用了同一个 nodeId。
+    /// Bind the owner’s bounded text mirror to this node and resource. Rebinding invalidates the prior session and its receipts.
+    /// With composition arbitration enabled, the sink must implement CjguiRangeTextCompositionSink. A missing claim refuses begin.
     public func bindRangeTextSession(nodeId: Int64, semanticId: String, source: CjguiRangeTextSource,
         sink: CjguiRangeTextEditSink, resourceId: Int64, nodeKind: Int64,
         materializeLimit!: Int64 = 65536, compositionArbitration!: Bool = false,
@@ -2842,35 +2220,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             materializeLimit: materializeLimit, compositionArbitration: compositionArbitration, materializeUtf16Limit: materializeUtf16Limit)
     }
 
-    /// Adopt one focused presentation TEXT node as an input surface of the
-    /// existing source session. A visible selection is installed only against
-    /// this exact accepted node/value and read back before ownership changes.
+    /// Adopt the focused accepted TEXT node for the bound source after native confirms its exact value and installed selection.
     public func usePresentationTextSessionSurface(nodeId: Int64, resourceId: Int64,
         sceneVersion: Int64, value: String, start16: Int64, end16: Int64): Bool {
         return presentationSurface.adopt(nodeId, resourceId, sceneVersion, value, start16, end16)
     }
 
-    public func releasePresentationTextSessionSurface(): Unit {
-        presentationSurface.release()
-    }
-
-
+    public func releasePresentationTextSessionSurface(): Unit { presentationSurface.release() }
     /// 交回会话所有权：解绑并清空身份，之后该节点的范围意图重新由 owner 判决。
-    public func releaseTextSession(): Unit {
-        textSessionLifecycle.releaseTextSession()
-    }
-
-    /// 显式结束平台侧进行中的组合（换绑/释放前调用）。返回 native 状态；
-    /// 未开启窗口或无组合时是安全的 no-op。
-    /// 组合重锚的**显式实验开关**（默认 0=关闭）。`-1` 安装后重装客户端 marked 状态，
-    /// `-2` 安装后保持未标记。仅用于复现真实 IME 判别实验；正常输入路径不得打开。
-    public func setCompositionReanchorExperiment(mode: Int64): Unit {
-        composition.setReanchorMode(mode)
-    }
-
-    public func textSession(): Option<CjguiTextSession> {
-        return textBinding.session
-    }
+    public func releaseTextSession(): Unit { textSessionLifecycle.releaseTextSession() }
+    /// 实验重锚模式。默认 0 关闭，−1 在安装后重装 marked 状态，−2 保持未标记。
+    public func setCompositionReanchorExperiment(mode: Int64): Unit { composition.setReanchorMode(mode) }
+    public func textSession(): Option<CjguiTextSession> { return textBinding.session }
 
     /// 绑定节点的镜像正文。消费方在 `buildUi` 里原样发布它，投影与判决才同源：
     /// native 代理不会再拿到会话没见过的长度。未绑定会话时为空串。
@@ -2881,12 +2242,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
     }
 
-    /// 窗口自己判决过的范围意图数（一意图一票据一判决）。守恒等式为
-    /// decisions == accepted + refused + zeroWriteSelections：普通文字意图的
-    /// 成功移动/扩选是**零写入**第三类（无正文事务），不计入 accepted/refused。
-    public func textSessionRangeDecisionCount(): Int64 {
-        return textSessionCounters.rangeDecisionCount()
-    }
+    /// 范围意图判决总数，等于接受写入、拒绝和零写入选区判决之和。
+    public func textSessionRangeDecisionCount(): Int64 { return textSessionCounters.rangeDecisionCount() }
 
     /// 成功的零写入选区意图（移动/扩选）数。
     public func textSessionZeroWriteSelectionCount(): Int64 {
@@ -2899,18 +2256,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return textSessionCounters.terminalCounters()
     }
 
-    /// 范围意图中被 owner 接受、真正写过正文的次数。只数 kind 51 意图，
-    /// 所以恒有 `textSessionRangeDecisionCount == textSessionAcceptedCount + textSessionRefusedCount`；
-    /// 组字相位另有 `textSessionCompositionDecisionCount`/`textSessionCompositionRefusalCount` 记账。
-    public func textSessionAcceptedCount(): Int64 {
-        return textSessionCounters.acceptedCount()
-    }
-
+    /// 范围意图中由正文所有者接受的实际写入次数。组字判决另行计数。
+    public func textSessionAcceptedCount(): Int64 { return textSessionCounters.acceptedCount() }
     /// 范围意图中被具名拒绝的次数：owner 冲突、校准锁、越界或组字占位。组字相位的
     /// 拒绝不计入这里，见 `textSessionCompositionRefusalCount`。
-    public func textSessionRefusedCount(): Int64 {
-        return textSessionCounters.refusedCount()
-    }
+    public func textSessionRefusedCount(): Int64 { return textSessionCounters.refusedCount() }
 
     /// 最近一次判决的完整身份（seq/ticket/accepted/reason/镜像修订/上下文代次），
     /// 供消费方在界面上报告"这笔输入为什么没进正文"。
@@ -2919,50 +2269,25 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     /// 窗口把恢复回执交回会话并成功解锁的次数。
-    public func textSessionRestoreCount(): Int64 {
-        return textSessionCounters.restoreCount()
-    }
-
+    public func textSessionRestoreCount(): Int64 { return textSessionCounters.restoreCount() }
     /// 代理已回滚但会话仍锁着的次数：回执身份不符、镜像未准备或重试耗尽。
     /// 非零必须报告，不能当作已恢复。
-    public func textSessionRestoreFailureCount(): Int64 {
-        return textSessionCounters.restoreFailureCount()
-    }
-
+    public func textSessionRestoreFailureCount(): Int64 { return textSessionCounters.restoreFailureCount() }
     /// 窗口判决过的组字相位数（update/commit/cancel 各计一次）。
-    public func textSessionCompositionDecisionCount(): Int64 {
-        return composition.decisions()
-    }
-
+    public func textSessionCompositionDecisionCount(): Int64 { return composition.decisions() }
     /// 组字相位里被会话具名拒绝的次数（基版本失效/换段/内部选区越界/组合未激活）。
-    public func textSessionCompositionRefusalCount(): Int64 {
-        return composition.refusals()
-    }
-
+    public func textSessionCompositionRefusalCount(): Int64 { return composition.refusals() }
     /// 代次或身份不符而被窗口消费掉的旧组字事件数。它们从不进入会话或 owner：
     /// 非零是换绑/销毁清理真实发生过的证据，不是待处理队列。
-    public func textSessionCompositionStaleRefusalCount(): Int64 {
-        return composition.staleRefusals()
-    }
-
-    public func textSessionStaleSelectionEventCount(): Int64 {
-        return selectionInput.staleCount()
-    }
-
+    public func textSessionCompositionStaleRefusalCount(): Int64 { return composition.staleRefusals() }
+    public func textSessionStaleSelectionEventCount(): Int64 { return selectionInput.staleCount() }
     /// 最近一次组字相位的具名原因（`accepted` 或拒绝原因）。
-    public func textSessionLastCompositionReason(): String {
-        return composition.reason()
-    }
-
+    public func textSessionLastCompositionReason(): String { return composition.reason() }
     /// 最近一次组字判决失败的底层原因（当前仅 `composition_reanchor_unavailable`
     /// 路径填充 `native_context_lost`）；与 reason 一起构成消费方可判别的失败分类。
-    public func textSessionLastCompositionCause(): String {
-        return composition.cause()
-    }
+    public func textSessionLastCompositionCause(): String { return composition.cause() }
 
-    /// 当前会话持有的**独立恢复草稿**（外部扰乱取消后保留的 preedit 证据+可取回
-    /// 内容）。消费方据此在反馈区告知组字中断并保留可取回草稿;取回走会话的
-    /// `consumeRecoveryDraft(draftId)`(明确用户动作),放弃走 `discardRecoveryDraft(draftId)`。
+    /// Read the bound session’s recovery draft after interrupted composition. Consume or discard it by its original draft ID.
     public func textSessionRecoveryDraft(): ?CjguiTextSessionRecoveryDraft {
         return textBinding.textSessionRecoveryDraft()
     }
@@ -2987,9 +2312,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return caretInput.deferredTextInput(identity, detach: detach)
     }
 
-    /// Submit once through the ordinary native edit boundary of the same receiver.
-    /// After verifying recovered content, pass the actual selection transfer
-    /// of the same handoff associated by performTextOwnerSelectionChange.
+    /// Submit once through the original receiver’s edit path. A recovered handoff requires its actual successor transfer.
     public func submitDeferredTextInput(identity: UInt64, successorTransfer!: UInt64 = 0u64): Bool {
         return caretInput.submitDeferredTextInput(identity, successorTransfer, ownerHandoff, initialTextFocus)
     }
@@ -2998,81 +2321,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return caretInput.clearDetachedTextInput(identity)
     }
 
-
-
-
-
-
-    /// Forget the "the hidden proxy already holds this value" handoff. It must
-    /// be dropped whenever the owner refuses a text edit: the proxy still holds
-    /// the refused local text, so the next projection has to re-assert the
-    /// accepted value (and caret) through a real Cangjie-to-NSString round trip.
-    /// Rejects the candidate and keeps the accepted scene live. A concrete
-    /// rejection reason (for example `duplicate_node_id` from an invalid
-    /// candidate scene) is published through window progress instead of
-    /// collapsing into the generic renderer status text: an external operator
-    /// driving this window must be able to tell *why* the visible scene did not
-    /// follow its change, without a diagnostic build.
-    /// A1：完整刷新的接受链收尾。同步成功与「票据结算为 Accepted」共用同一段
-    /// 代码，避免两条路径分叉。所有事实来自本次提交的原事务，不读最新 owner。
-    ///
-    /// Astra：收到 native Accepted 后，必须在任何焦点恢复或 participant 调用
-    /// 之前进入不可回滚状态——因此调用方负责在进入本函数前设置 acceptedCandidate。
-    /// External owner edits rebase the session's absolute source selection
-    /// before projection. Native text services must receive that same caret
-    /// only after this exact scene has been accepted and focus is reconciled.
-    /// 共同垂直导航核心（Astra Q3，M1 具名化 2026-09-30）：在同一 **accepted 持留
-    /// 排版**上按首选列位把一个显示字节 caret 移到相邻视觉行，命中按平台字素对齐
-    /// 到簇起点。整个意图消费**同一张 scene 票据**：caret 矩形与命中两次 native
-    /// 查询都带同一 `scenes.input.version`，中途换景由 native 具名拒绝，不混用
-    /// 两帧事实。`expectedText` 是调用方解析 caretByte 的那份文字（会话表面=镜像，
-    /// presentation TEXT=片段显示文字）；命中节点值与之不符 ⇒ `text_binding_stale`
-    /// 具名拒绝，不得拿旧偏移套新文字。字素服务失败同样具名拒绝——**不再放行**。
-    /// 会话拥有表面与 presentation TEXT 共用本核心，坐标域（镜像/片段显示）由
-    /// 调用方解释。返回命名结果：`Ready`（新本地字节+首选列位）/ `AtLineBoundary`
-    /// （已证实的本排版内无相邻落点）/ `NeedPrepare`（排版未就绪，caret 保持）/
-    /// `Rejected`（具名拒绝，caret 保持）。
-    public func verticalMoveOnAcceptedLayout(nodeId: Int64, caretDisplayByte: Int64, down: Bool,
-        preferredX!: Float64 = -1.0, expectedText!: String = "",
-        caretAffinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiVerticalMoveResult {
-        return textPositions.verticalMoveOnAcceptedLayout(nativeLifetime, scenes, textBinding, nodeId, caretDisplayByte, down,
-            preferredX: preferredX, expectedText: expectedText, caretAffinity: caretAffinity)
-    }
-
-    /// Hit the first or last visual row of an accepted TEXT node at a retained
-    /// preferred X. Cross-node movement cannot use `verticalMoveOnAcceptedLayout`
-    /// because that operation correctly stops at this node's own row boundary.
-    /// Resolve the node edge first, use its row center for op=1, then re-resolve
-    /// the hit under the same accepted scene, layout lease, and concrete stop.
-    /// op=1 does not consume its lease/stop arguments in native code, so the
-    /// lineId and second op=0 validation below are required before returning a
-    /// candidate. A mismatch is rejected instead of guessing a nearby row.
-    public func landingOnAcceptedNodeEdge(nodeId: Int64, lastVisualLine: Bool,
-        preferredX: Float64, expectedText: String): CjguiNodeEdgeLandingResult {
-        return textPositions.landingOnAcceptedNodeEdge(nativeLifetime, scenes, textBinding, nodeId,
-            lastVisualLine, preferredX, expectedText)
-    }
-
-    private let ownerHandoff: CjguiWindowOwnerHandoff
-    private let installedSource = CjguiWindowInstalledSource()
-    private let localText = CjguiWindowLocalTextState()
-    private let caretInput: CjguiWindowCaretInput
-    private let selectionRestoration: CjguiWindowSelectionRestoreLifecycle
-    private let textSelectionTransfer = CjguiWindowSelectionTransfer()
-
-    private func stageResidentSourceForCandidate(candidate: CjguiComposableUiPreparedCandidate): Int32 {
-        candidate.residentSource = caretInput.residentSourceForCandidate(candidate, ownerHandoff, scrollState)
-        let resident = match (candidate.residentSource) { case Some(value) => value; case None => return CJGUI_INTERNAL_RENDERER_OK }
-        candidate.residentSourceGeneration = resident.viewport.requestGeneration()
-        return internalRendererStageResidentTextSource(candidate.session, candidate.preparationId,
-            resident.completed, resident.container.nodeId, resident.container.resourceId)
-    }
-
     /// Freeze the original input prefix and retain its complete refused drafts
     /// before a consumer changes document ownership. No old coordinate is replayed.
-    public func prepareTextSessionUnbind(): Bool {
-        return textSessionLifecycle.prepareTextSessionUnbind()
-    }
+    public func prepareTextSessionUnbind(): Bool { return textSessionLifecycle.prepareTextSessionUnbind() }
 
     /// A consumer has copied this complete input draft into a holder under its
     /// original document identity. Release native's reservation without writing.
@@ -3086,10 +2337,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return caretInput.retiredRecoveryDrafts()
     }
 
-
-    private func finishMacCaretInput(outcome: UInt32): Bool {
-        return caretInput.finish(outcome, ownerHandoff)
-    }
+    private func finishMacCaretInput(outcome: UInt32): Bool { return caretInput.finish(outcome, ownerHandoff) }
 
     /// Retain this exact current source proof in the existing visual-input FIFO.
     /// The historical installed source never becomes an accepted paint ticket.
@@ -3099,17 +2347,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return caretInput.retainInstalledIntent(proof, preferredX)
     }
 
-    /// Execute the original retained delete through the existing owner receipt
-    /// seam. Only an actual new edit receipt can release the retained record;
-    /// native installation/ACK still owns completion and successor admission.
+    /// Run the original retained delete. A new owner edit receipt permits release. Native installation confirms its successor.
     public func performRetainedTextMutation(sequence: UInt64, mutation: () -> Unit): Bool {
         return caretInput.performRetainedMutation(sequence, mutation, ownerHandoff, candidateObserver,
             textSessionCounters, projectionRefresh)
     }
 
-    /// Retain one actual native arrow event before the product starts a
-    /// deferred cross-node move. Consecutive items must preserve the native
-    /// predecessor chain. The fixed bound matches the native interaction FIFO.
+    /// Retain an actual native arrow for a deferred cross-node move. Each item must match its predecessor in the bounded FIFO.
     public func retainVisualInputIntent(inputSequence: UInt64, previousInputSequence: UInt64,
         rendererSessionGeneration: UInt64, sourceTicket: CjguiAcceptedSelectionTicket,
         direction: String, shift: Bool, preferredX: Float64, transferId: UInt64): Bool {
@@ -3119,17 +2363,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// Read the oldest retained intent. The caller must revalidate its source
     /// ticket and owner descriptor before performing the requested movement.
-    public func pendingVisualInputIntent(): ?CjguiVisualInputIntent {
-        return caretInput.pendingVisualIntent()
-    }
-
-    /// Validate the retained FIFO head immediately before the product applies
-    /// another movement. A click, agent edit, accepted-scene change, or renderer
-    /// replacement makes the captured source ticket stale; in that case close
-    /// the whole suffix so no later key can move from an obsolete selection.
-    public func visualInputIntentHeadIsCurrent(): Bool {
-        return caretInput.visualHeadIsCurrent(ownerHandoff)
-    }
+    public func pendingVisualInputIntent(): ?CjguiVisualInputIntent { return caretInput.pendingVisualIntent() }
+    /// Revalidate the retained input before moving. A stale source retires the remaining FIFO suffix.
+    public func visualInputIntentHeadIsCurrent(): Bool { return caretInput.visualHeadIsCurrent(ownerHandoff) }
 
     /// Experimental: false settlement can mean this same installed B only owes
     /// its native confirmation. It must not be submitted or aborted again.
@@ -3137,16 +2373,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return caretInput.visualConfirmationPending(sequence)
     }
 
-    /// Attach the transfer cell that the product created for the current FIFO
-    /// head. Each retained key gets its own transfer identity; a predecessor's
-    /// committed cell is never reused for its successor.
+    /// Bind the transfer cell created for this retained FIFO head.
     public func bindVisualInputTransfer(sequence: UInt64, transferId: UInt64): Bool {
         return caretInput.bindVisualTransfer(sequence, transferId)
     }
 
-    /// Settle only the FIFO head. A committed predecessor can rebase its
-    /// immediate successor to the newly accepted selection ticket; a boundary
-    /// preserves the source ticket; abort closes the retained suffix.
+    /// Settle the FIFO head. Commit may rebase the immediate successor, a boundary preserves its ticket, and abort closes the suffix.
     public func settleVisualInputIntent(sequence: UInt64, outcome: CjguiVisualInputIntentOutcome,
         acceptedSource!: ?CjguiAcceptedSelectionTicket = None,
         acceptedPreferredX!: Float64 = -1.0): Bool {
@@ -3156,7 +2388,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func handlePlainVerticalIntent(down: Bool, shift: Bool): CjguiPlainIntentDisposition {
         return plainNavigation.handlePositionIntent(false, down, shift, this)
     }
-
 
     /// Astra 冻结身份（2026-09-30）：接管时冻结 (会话对象, 绑定代次)；此后任一
     /// 时点窗口当前拥有的会话不再是同一对象、或绑定代次已推进（同 node/同文字
@@ -3175,45 +2406,24 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     /// 重置垂直意图的首选列位（水平意图/点击/编辑后由产品或窗口调用）。
-    public func resetPlainVerticalPreferredX(): Unit {
-        textPositions.resetPreferredX()
-    }
-
+    public func resetPlainVerticalPreferredX(): Unit { textPositions.resetPreferredX() }
     /// Astra：点击/外部选区安装/换绑等使旧位置分支明确失效——下次普通意图从
     /// 当前选择经停靠点解析器重解析（产品在 INPUT 点击与模式切换处调用）。
-    public func invalidatePlainPositionBranch(): Unit {
-        textPositions.invalidatePlainAffinity()
-    }
-
-    private let textPositions = CjguiWindowTextPositions()
-
-
-
-
+    public func invalidatePlainPositionBranch(): Unit { textPositions.invalidatePlainAffinity() }
 
     private func traceOwnerBoundaryDecision(stage: String, changeCalled: Bool): Unit {
         ownerHandoff.traceBoundary(stage, changeCalled)
     }
 
-    private func retireOwnerSelectionHandoff(reason: String): Unit {
-        ownerHandoff.retire(reason)
-    }
+    private func retireOwnerSelectionHandoff(reason: String): Unit { ownerHandoff.retire(reason) }
 
-    /// Experimental owner transaction boundary for an existing bound text
-    /// consumer. Invoke its real owner operation once, returning the actual
-    /// (applied, versionBefore, versionAfter) receipt. The framework protects
-    /// prospective relative input until the same choice installs and publishes.
-    /// The callback must not pump events or replace this window's text session.
-    /// Experimental pre-claim admission. This observes the real predecessor;
-    /// it never retires it, changes selection, or claims an external request.
+    /// Ask whether the live handoff permits a new owner write before starting that operation.
     public func admitTextOwnerWrite(previous: ?CjguiSharedOperationOwnerWriteAdmission):
         CjguiSharedOperationOwnerWriteAdmission {
         return ownerHandoff.admitOwnerWrite(previous, initialTextFocus)
     }
 
-    /// Experimental macOS pure-selection boundary. Capture actual A before
-    /// moving its bounded source mirror/choice. Registration is not B install.
-    /// The callback runs once, without pumping events or replacing the session.
+    /// Run one selection-only owner operation against its bound source and seal the resulting choice.
     public func performTextOwnerSelectionMove(change: () -> Bool): Bool {
         return textOwnerOperations.performSourceSelectionMove(change)
     }
@@ -3288,24 +2498,181 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return internalRendererOwnerCommandReceiptSupported()
     }
 
+    /// 用已接受的视觉落点移动或扩展当前会话选区。普通移动先折叠已有选区。
+    /// 镜像边缘和文档边缘有各自的结果。准备不足或拒绝时保持选区。
+    public func handlePlainHorizontalIntent(left: Bool, shift: Bool): CjguiPlainIntentDisposition {
+        return plainNavigation.horizontal(left, shift, this)
+    }
 
+    // Selection and geometry
 
-    /// Freeze the current actual installed source A and bind the accepted target
-    /// B's local TextKit intersection before selection installation. The returned
-    /// id is the native decision-cell identity; no proxy or body equality can
-    /// substitute for the active installed receipt.
+    /// Experimental. Return the closest visible intersection among the supplied accepted text nodes.
+    public func nearestVisibleTextNodeAtAcceptedPoint(candidates: Array<Int64>,
+        x: Float64, y: Float64): ?Int64 {
+        return pointerInput.nearestTextNode(scenes.input, candidates, x, y)
+    }
+
+    /// Renderer status for a read-only text hit in the accepted layout. A missing accepted node can be retried.
+    public func hitTestComposableTextStatus(nodeId: Int64, x: Float64, y: Float64): Int64 {
+        return geometryQueries.hitTestComposableTextStatus(nodeId, x, y)
+    }
+
+    public func hitTestComposableText(nodeId: Int64, x: Float64, y: Float64): ?(Int64, Int64) {
+        return cjguiHitTestComposableText(sessionToken, scenes.input.version, nodeId, x, y)
+    }
+
+    /// Return status, UTF-8 display byte and affinity from one hit. Ticket 0 selects the current scene.
+    /// Captured points can be clamped to this node and clip.
+    public func hitTestComposableTextDetailed(nodeId: Int64, x: Float64, y: Float64,
+        sceneTicket!: UInt64 = 0, clampToVisible!: Bool = false): (Int32, Int64, Int64) {
+        return geometryQueries.hitTestComposableTextDetailed(nodeId, x, y, sceneTicket: sceneTicket,
+            clampToVisible: clampToVisible)
+    }
+
+    /// True during dispatch when this text point can be mapped from an older
+    /// physically presented frame to the current binding.
+    public func hasEarlierPresentedTextHit(nodeId: Int64, x: Float64, y: Float64): Bool {
+        if (let Some(presentation) <- pointerInput.presentedTextAt(x, y, scenes.input.version)) {
+            return pointerInput.mapPresentedTextPoint(pointerContext(), presentation, nodeId, true).isSome()
+        }
+        return false
+    }
+
+    /// Measure text with the same session-backed metrics used by window layout.
+    public func measureComposableText(value: String, style: CjguiComposableUiStyle, maximumWidth: Int64): CjguiComposableUiTextMeasurement {
+        return this.textMeasurer.measure(value, style, maximumWidth)
+    }
+
+    /// The font-environment key behind the numbers above, so a caller can bind a
+    /// cached measurement set to the environment that produced it.
+    public func textMeasurementEnvironmentKey(): String {
+        return this.textMeasurer.layoutMeasurementEnvironmentKey()
+    }
+
+    @When[os == "Windows"]
+    private func restageAcceptedPreviewSelectionDecoration(): Unit {
+        let publication = match (selectionPaintState.current()) { case Some(value) => value; case None => return }
+        match (publication) {
+            case CjguiPreviewSelectionPaintPublication.Restore(basis, clearPending) =>
+                this.restageOrdinaryRestoreSelectionPaint(basis, clearPending)
+            case _ => selectionPaintState.restageTransferredPreviewPaint(nativeLifetime, scenes, textBinding,
+                controller, displayEffects, publication)
+        }
+    }
+
+    @When[os != "Windows"]
+    private func restageAcceptedPreviewSelectionDecoration(): Unit {}
+
+    // A temporary mapping/prepare refusal retains this logical publication.
+    // Only an identity change retires it; a normal scene is not an ACK.
+    private func restageOrdinaryRestoreSelectionPaint(basis: CjguiAcceptedSelectionPaintBasis,
+        clearPending: Bool): Unit {
+        selectionPaintState.restageOrdinaryRestore(nativeLifetime, scenes, textBinding, textSelectionTransfer,
+            controller, displayEffects, nativeOutcome, basis, clearPending)
+    }
+
+    public func textGeometryPendingReason(): String {
+        return "pending"
+    }
+
+    public func textGeometryIdentity(nodeId: Int64): CjguiComposableTextGeometryIdentity {
+        return CjguiComposableTextGeometryIdentity(nodeId, this.contentVersionForGeometry(),
+            this.layoutVersionForGeometry(), this.transformVersionForGeometry())
+    }
+
+    public func contentVersionForGeometry(): Int64 { return this.geometryContentVersion }
+    public func layoutVersionForGeometry(): Int64 { return this.geometryLayoutVersion }
+    public func transformVersionForGeometry(): Int64 { return this.geometryTransformVersion }
+
+    /// Declare selection, caret and IME insertion geometry against one accepted identity.
+    public func declareTextInteraction(nodeId: Int64, anchorDisplayByte: Int64, focusDisplayByte: Int64,
+        contentVersion: Int64, layoutVersion: Int64, caretWidthPt: Float64,
+        affinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiComposableTextGeometry {
+        return this.declareTextInteractionTicketed(nodeId, anchorDisplayByte, focusDisplayByte,
+            contentVersion, layoutVersion, caretWidthPt, UInt64(scenes.input.version), affinity)
+    }
+
+    // Resolve display bytes in one accepted scene. Affinity distinguishes the two visual stops at a soft wrap.
+    private func declareTextInteractionTicketed(nodeId: Int64, anchorDisplayByte: Int64, focusDisplayByte: Int64,
+        contentVersion: Int64, layoutVersion: Int64, caretWidthPt: Float64,
+        sceneTicket: UInt64, affinity: UInt32): CjguiComposableTextGeometry {
+        let request = CjguiTextInteractionRequest(nodeId, anchorDisplayByte, focusDisplayByte, contentVersion,
+            layoutVersion, sceneTicket, scenes.input.version, geometryContentVersion,
+            geometryLayoutVersion, geometryTransformVersion)
+        return geometryQueries.textInteraction(request, affinity, caretWidthPt)
+    }
+
+    /// Experimental. Observe the published caret. A new owner, selection or binding stays pending until its own completion.
+    public func acceptedInputCaret(nodeId: Int64, displayByte: Int64, contentVersion: Int64,
+        layoutVersion: Int64, affinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiComposableTextGeometry {
+        let identity = CjguiComposableTextGeometryIdentity(nodeId, contentVersion, layoutVersion,
+            geometryTransformVersion)
+        if (!isWindowOpen || contentVersion != geometryContentVersion || layoutVersion != geometryLayoutVersion) {
+            return CjguiComposableTextGeometry.pending(identity, "stale_layout")
+        }
+        return geometryQueries.acceptedCaret(identity, displayByte, affinity)
+    }
+
+    public func textCaretRect(nodeId: Int64, displayByteOffset: Int64, contentVersion: Int64, layoutVersion: Int64): CjguiComposableTextGeometry {
+        return this.declareTextInteraction(nodeId, displayByteOffset, displayByteOffset, contentVersion, layoutVersion,
+            1.0)
+    }
+
+    /// Declare the accepted layout’s 1.5-point insertion bar for this turn. A negative node ID withdraws it.
+    public func declareInputCaretBar(nodeId: Int64, x: Float64, y: Float64, w: Float64, h: Float64): Int32 {
+        return unsafe { cjgui_internal_renderer_declare_input_caret(this.sessionToken, nodeId, x, y, w, h) }
+    }
+
+    public func declareInputCaretBarAbsent(): Int32 {
+        return unsafe { cjgui_internal_renderer_declare_input_caret(this.sessionToken, -1, 0.0, 0.0, 0.0, 0.0) }
+    }
+
+    /// B2:同一 session 下的状态查询(供 rangeRects 映射具名原因)。
+    private func cjguiTextGeometryCaretStatus(nodeId: Int64, displayByte: Int64): Int32 {
+        return cjguiTextGeometryCaretStatus(this.sessionToken, nodeId, displayByte, 1.0,
+            UInt64(scenes.input.version))
+    }
+
+    public func textRangeRects(nodeId: Int64, startDisplayByte: Int64, endDisplayByte: Int64, maxRects: Int64): Array<CjguiComposableTextGeometry> {
+        return cjguiTextRangeRects(CjguiTextRangeRectsFacts(sessionToken, scenes.input.version,
+            geometryContentVersion, geometryLayoutVersion, geometryTransformVersion),
+            nodeId, startDisplayByte, endDisplayByte, maxRects)
+    }
+
+    /// Whether the platform can display an accepted selection using native proxy paint or framework-staged decoration.
+    public func supportsProxySelectionPaint(): Bool {
+        return internalRendererSupportsProxySelectionPaint() ||
+            internalRendererSupportsStagedPreviewSelectionPaint()
+    }
+
+    /// Whether the renderer can stage bounded selection decoration over accepted text layout, including cross-node ranges.
+    public func supportsStagedPreviewSelectionPaint(): Bool {
+        return internalRendererSupportsStagedPreviewSelectionPaint()
+    }
+
+    /// 在同一已接受排版和文字票据上按视觉行移动，保留首选横坐标。Ready 返回本地 UTF-8 落点。
+    /// 行边界、排版未就绪和票据失效各有具名结果，保持当前插入点。
+    public func verticalMoveOnAcceptedLayout(nodeId: Int64, caretDisplayByte: Int64, down: Bool,
+        preferredX!: Float64 = -1.0, expectedText!: String = "",
+        caretAffinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiVerticalMoveResult {
+        return textPositions.verticalMoveOnAcceptedLayout(nativeLifetime, scenes, textBinding, nodeId, caretDisplayByte, down,
+            preferredX: preferredX, expectedText: expectedText, caretAffinity: caretAffinity)
+    }
+
+    /// Hit an accepted text node’s first or last visual row at the retained X. Recheck the concrete stop in the same layout and scene.
+    public func landingOnAcceptedNodeEdge(nodeId: Int64, lastVisualLine: Bool,
+        preferredX: Float64, expectedText: String): CjguiNodeEdgeLandingResult {
+        return textPositions.landingOnAcceptedNodeEdge(nativeLifetime, scenes, textBinding, nodeId,
+            lastVisualLine, preferredX, expectedText)
+    }
+
+    /// Freeze the installed source and bind the accepted target’s local TextKit intersection. Return its native transfer identity.
     public func prepareSelectionTransferFromInstalledSource(ticket: CjguiAcceptedSelectionTicket, targetAnchor16: Int64,
         targetFocus16: Int64): ?UInt64 {
         return selectionRestoration.prepareTransfer(ticket, targetAnchor16, targetFocus16)
     }
 
-
-    private let selectionGeometry = CjguiWindowSelectionGeometryState()
-
-
-    /// Experimental read-only original gesture completion, not input authority.
-    /// A caller freezes the original gesture once; it never replaces a refused
-    /// choice with another live choice or treats a native UP as owner completion.
+    /// Read the platform gesture result only while its original selection and window identity are current.
     public func readSelectionGestureCompletion(): (String, ?CjguiSelectionGeometryRequest, Array<UInt64>) {
         return selectionGeometry.readSelectionGestureCompletion(textBinding, nativeLifetime, instanceToken)
     }
@@ -3314,7 +2681,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func freezeSelectionGeometryRequest(): ?CjguiSelectionGeometryRequest {
         return selectionGeometry.freezeSelectionGeometryRequest(textBinding, nativeLifetime, instanceToken)
     }
-
 
     private func promoteAcceptedSelectionGeometry(observation: ?CjguiSelectionGeometryRequest): Unit {
         // This function runs only after successful acceptance. Absence or loss
@@ -3341,54 +2707,21 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             acceptedSemanticBindings.currentEpoch(node), nativeLayoutLease: revealLease))
     }
 
-
     @When[os == "Windows"]
     private func semanticSelectionGeometryVersion(candidate: Int64): Int64 { return scenes.input.version }
+
     @When[os != "Windows"]
     private func semanticSelectionGeometryVersion(candidate: Int64): Int64 { return candidate }
 
-    /// One original expectation, one protected UI query, then an owner-side
-    /// recheck. No owner lock is held across the dispatcher. This observation
-    /// cannot acknowledge native installation or authorize input.
+    /// Read accepted selection geometry under the expected identity and recheck the owner, scene and transform after the native query.
     public func readAcceptedSelectionGeometry(expected: CjguiSelectionGeometryRequest,
         localByte: Int64): CjguiSelectionGeometryObservation {
         return geometryReader.readAcceptedSelectionGeometry(expected, localByte, this)
     }
 
-
     public func acceptedTextPosition(nodeId: Int64, byte: Int64,
         affinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiAcceptedTextPosition {
         return geometryQueries.acceptedTextPosition(nodeId, byte, affinity: affinity)
-    }
-
-    /// Freeze a passive source-window anchor from this window's real accepted
-    /// text layout. The product supplies its source identity and mapping; the
-    /// framework supplies all coordinate facts and owns their later promotion.
-    public func freezeScrollOriginAnchor(viewport: CjguiComposableUiScrollViewport, nodeId: Int64,
-        localByte: Int64, sourceAnchor: String,
-        binding: CjguiComposableUiScrollOriginBinding): ?CjguiComposableUiScrollOriginAnchor {
-        return textPositions.freezeScrollOriginAnchor(nativeLifetime, scenes, presentSettlement, instanceToken,
-            viewport, nodeId, localByte, sourceAnchor, binding)
-    }
-
-    /// Rebase a reading glyph through the actual bound range owner. Old
-    /// geometry and new source coordinates remain separate immutable facts.
-    public func rebaseScrollOriginAnchor(viewport: CjguiComposableUiScrollViewport,
-        anchor: CjguiComposableUiScrollOriginAnchor, sourceByte: Int64,
-        target: CjguiComposableUiScrollOriginBinding): ?CjguiComposableUiScrollOriginOwnerRebase {
-        return scrollOrigin.rebaseScrollOriginAnchor(viewport, anchor, sourceByte, target)
-    }
-
-    /// Freeze the product's candidate SourceMap resolution before canonical
-    /// solve; the proof cannot later be attached to a different target/map.
-    public func stageRebasedScrollOrigin(viewport: CjguiComposableUiScrollViewport,
-        proof: CjguiComposableUiScrollOriginOwnerRebase, targetNodeId: Int64, targetLocalByte: Int64): String {
-        return scrollOrigin.stageRebasedScrollOrigin(viewport, proof, targetNodeId, targetLocalByte)
-    }
-
-    private func recordInstalledScrollOriginSource(session: CjguiTextSession, targetNodeId: Int64): Unit {
-        cjguiRecordInstalledScrollOriginSource(scenes.input, scrollState, session, targetNodeId,
-            textBinding.sourceEpoch)
     }
 
     public func positionWorkCounts(): Array<UInt64> { return cjguiAcceptedPositionWorkCounts(sessionToken) }
@@ -3397,21 +2730,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return textSelectionTransfer.freezeAcceptedSelection(textBinding, scenes, nodeId)
     }
 
-    // Stage the native declaration without publishing window ownership. The
-    // setter validates the session before any mutation and cannot fail after
-    // applying a nonzero accepted node. The semantic ticket remains unchanged.
-    /// Read-only input provenance for the just-published accepted surface.
-    /// The opaque identity does not confer a source range or authorize an edit;
-    /// the owner choice and captured native range still have to pass both checks.
-    /// Restore callbacks use it just like pointer-selection callbacks, so they
-    /// never keep an older transfer's version/body as the input origin proof.
+    /// Read the transfer identity for this installed node and resource. Input still requires the matching source choice and native range.
     public func acceptedSelectionTransferId(nodeId: Int64, resourceId: Int64): UInt64 {
         return selectionReceipts.acceptedTransferId(nodeId, resourceId)
     }
 
-    /// All SourceMap conversion happens before entry. A native rejection leaves
-    /// the complete old selection untouched. The callback publishes only an
-    /// already validated product projection and cannot return failure.
+    /// Commit a mapped selection. Native rejection preserves the entire prior selection. The publication callback must be total.
     public func commitAcceptedSelection(ticket: CjguiAcceptedSelectionTicket,
         sourceAnchor16: Int64, sourceFocus16: Int64, proxyStart16: Int64, proxyEnd16: Int64,
         publish: () -> Unit, selectionTransferId!: UInt64 = 0u64): Bool {
@@ -3419,10 +2743,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             proxyStart16, proxyEnd16, publish, selectionTransferId: selectionTransferId).committed
     }
 
-    /// Experimental admission result for ordinary consumers. Long input
-    /// surfaces keep the original source ticket in the existing restore slot
-    /// while their private TextKit graph is prepared. Retained is not committed;
-    /// only publish observes the owner/native terminal and may change the UI.
+    /// Experimental. Admit an ordinary mapped selection under the original ticket. Only the installed terminal invokes publication.
     public func submitAcceptedSelection(ticket: CjguiAcceptedSelectionTicket,
         sourceAnchor16: Int64, sourceFocus16: Int64, proxyStart16: Int64, proxyEnd16: Int64,
         publish: () -> Unit, proxyOnlyPaint!: Bool = false): CjguiSelectionSubmission {
@@ -3439,10 +2760,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             publish, proxyOnlyPaint: proxyOnlyPaint, retainedInputSequence: retainedInputSequence)
     }
 
-    /// Experimental global UTF-8 source selection, sharing the exact owner /
-    /// native decision used by bounded UTF-16 selection. The input surface is
-    /// only the local focus intersection; it cannot shorten these endpoints.
-    /// The owner proves boundary, version and revision before reservation.
+    /// Experimental. Commit global UTF-8 endpoints under the same owner decision as the local UTF-16 intersection.
     public func commitAcceptedSourceSelection(ticket: CjguiAcceptedSelectionTicket,
         sourceAnchorByte: Int64, sourceFocusByte: Int64, proxyStart16: Int64, proxyEnd16: Int64,
         publish: () -> Unit, selectionTransferId!: UInt64 = 0u64): Bool {
@@ -3453,14 +2771,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func retireCommittedSelectionTransfer(context: CjguiSelectionTransferProofContext): Bool {
         return textSelectionTransfer.retireCommitted(context, sessionToken, { reason => lastNativeFailure = reason })
     }
-
-    // Provider callbacks may install a successor or close the window.
-    // A returning old completion cannot replace its pending paint.
-    private let selectionRestore = CjguiWindowSelectionRestoreState()
-    private let selectionCompletionPublication = CjguiSelectionCompletionPublication()
-    private let selectionPaintState = CjguiWindowSelectionPaintState()
-    private let candidateSelectionState = CjguiWindowCandidateSelectionState()
-    private let initialTextFocus = CjguiWindowInitialTextFocus()
 
     public func requestTextSelectionRestore(nodeId: Int64, resourceId: Int64, nodeKind: Int64,
         value: String, start16: Int64, end16: Int64): Int64 {
@@ -3475,12 +2785,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             preserveInitialIntent: preserveInitialIntent, traceOrigin: traceOrigin)
     }
 
-    /// Queue one fully mapped candidate. Geometry can be prepared again; the
-    /// original source/selection ticket cannot be replaced while it is pending.
-    /// Only the framework installs focus, selection and presentation ownership.
-    /// Stability: experimental. `foregroundOnly` is for one-shot opening focus;
-    /// it holds an admitted restore until this window is visible, unminimized,
-    /// key/main and its application is active.
+    /// Experimental. Queue one mapped original ticket. Geometry may be prepared again. foregroundOnly waits for eligible opening focus.
     public func requestAcceptedSelectionRestore(ticket: CjguiAcceptedSelectionTicket,
         sourceAnchor16: Int64, sourceFocus16: Int64, proxyStart16: Int64, proxyEnd16: Int64,
         publish: () -> Unit, sourceCoordinatesAreBytes!: Bool = false, proxyOnlyPaint!: Bool = false,
@@ -3496,25 +2801,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return selectionRestoration.enqueueOwned(false) >= 0
     }
 
-    /// Experimental normal-opening intent. It records the owner's exact
-    /// selection ticket before the first scene exists; the common restore pump
-    /// waits for a matching accepted node and an already-active, visible window.
-    /// It never activates the application or fabricates an installation receipt.
+    /// Experimental. Capture opening focus before the first scene. Installation waits for the accepted node and an active, visible window.
     public func requestInitialOwnedTextFocusRestore(): Bool {
         return initialTextFocus.requestInitialOwnedTextFocusRestore(textBinding)
     }
 
-
-
-    /// The id of the restore request the window currently holds, or -1 when none is pending.
-    ///
-    /// `requestOwnedSelectionRestore` reports only success, but a consumer that must publish its own
-    /// state AFTER the install needs the id to ask `selectionRestoreState`. Without it the source-surface
-    /// restore is fire-and-forget: the product kept the transfer of the surface it left, and the next
-    /// keystroke's proof named the new surface, so owner authorization refused it by name.
-    public func pendingSelectionRestoreId(): Int64 {
-        return selectionRestoration.pendingId()
-    }
+    /// Read the held restore request ID, or −1 when empty. Use it with selectionRestoreState to observe actual installation.
+    public func pendingSelectionRestoreId(): Int64 { return selectionRestoration.pendingId() }
 
     /// Retire one pending restore after a consumer observes a newer author
     /// focus choice. The request id prevents cancelling another focus move.
@@ -3522,10 +2815,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return selectionRestoration.cancelForAuthorFocus(requestId)
     }
 
-    /// Experimental observation of the last actual installed selection. The
-    /// value expires with owner selection/version, binding or close; reading it
-    /// cannot revive a ticket or authorize input. Notification runs synchronously
-    /// at the common commit, before another captured input can be dequeued.
+    /// Experimental. Read the last installed selection while its owner version, binding and session remain current.
+    /// The synchronous notification precedes the next captured input.
     public func installedSelectionCompletion(): ?CjguiInstalledSelectionCompletion {
         return selectionReceipts.currentInstallation()
     }
@@ -3542,329 +2833,164 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// The host drives this after draining events and at accepted boundaries.
     /// Focus is part of installation, never inferred from the cached triple.
-    public func pumpPendingSelectionRestore(): Unit {
-        selectionSubmission.pump()
-    }
+    public func pumpPendingSelectionRestore(): Unit { selectionSubmission.pump() }
 
-    /// M2（2026-09-30）：视觉左/右邻位的**共同查询核心**——会话拥有表面
-    /// （`handlePlainHorizontalIntent`）与 presentation TEXT（产品片段水平移动）
-    /// 共用。同一 scene 票据 + 文字票；邻位来自平台插入点几何（视觉顺序、簇
-    /// 对齐），`AtBoundary` 表示邻位=原字节（已证实的可视边界，调用方接片段
-    /// 邻接语义或具名拒绝）。
+    /// 按平台的视觉顺序查询相邻字素，镜像与呈现文本共用场景和文字票据。AtBoundary 表示已确认的视觉边界。
     public func visualHorizontalNeighborOnAcceptedLayout(nodeId: Int64, caretDisplayByte: Int64,
         left: Bool, expectedText!: String = "", caretAffinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiVisualNeighborResult {
         return textPositions.visualHorizontalNeighborOnAcceptedLayout(nativeLifetime, scenes, textBinding, nodeId, caretDisplayByte, left,
             expectedText: expectedText, caretAffinity: caretAffinity)
     }
 
-    /// M2（2026-09-30）：会话拥有表面（source/第二消费者）的**水平视觉**意图。
-    /// 邻位来自平台插入点几何（视觉顺序、簇对齐；bidi 行内即视觉左右），同一
-    /// scene 票据 + 镜像文字票，具名结果与垂直同一契约：`Ready` 移动/扩选（零
-    /// 正文事务），`AtBoundary` 已证实的可视边界——镜像边缘与文档边缘具名区分
-    /// （复用水平逻辑意图的拒绝词表），`NeedPrepare`/`Rejected` 保持选区零写入。
-    /// 非空选区先折叠（与水平逻辑意图同一规则）。返回是否由本处理器判决。
-    /// R2：会话表面最近一次位置的渲染侧分支（0=Upstream/1=Downstream/2=AUTO）。
-    /// 点击/键入重置 AUTO；水平/垂直意图按结果更新——软折行边界的连续导航从
-    /// 真实分支行出发，不退回 AUTO。
+    /// 读回当前焦点是否已安装到 owned 输入节点，供模式切换后重装选区。
+    public func ownedInputFocusInstalled(): Bool { return selectionRestoration.ownedInputFocusInstalled() }
 
-    public func handlePlainHorizontalIntent(left: Bool, shift: Bool): CjguiPlainIntentDisposition {
-        return plainNavigation.horizontal(left, shift, this)
-    }
-
-    /// 焦点是否已实际落在 owned 输入节点（产品在模式切换后等待它再重装选区——
-    /// pending 语义焦点的 makeFirstResponder 会把代理选区重置为折叠，恢复必须
-    /// 在其后）。
-    public func ownedInputFocusInstalled(): Bool {
-        return selectionRestoration.ownedInputFocusInstalled()
-    }
-
-    /// 无条件把会话当前选区重装到 owned 输入代理（模式切换焦点落定后由产品
-    /// 调用）。与 `restoreOwnedTextSelectionNow` 的区别：不依赖会话的
-    /// needsNativeSelectionRestore 标志——该标志可能在切换前已被置 false，
-    /// 而代理选区在模式切换/pending 焦点 makeFirstResponder 中被平台重置为
-    /// 折叠（RED：restore=true 后键入仍成插入）。带绑定身份校验；返回安装
-    /// 是否成功且与请求一致。
+    /// 按当前绑定立即重装代理选区，即便恢复标志已清除。返回 native 确认的选区是否匹配。
     public func reinstallOwnedSelectionToProxyNow(): Bool {
         return selectionSubmission.reinstallOwnedSelectionToProxyNow()
     }
 
-    /// 显式请求把会话当前选区重装到 owned 输入代理（模式切换等焦点重建后由
-    /// 产品调用；正常 accept 路径自动执行，此处覆盖场景未再变化、恢复被早先
-    /// 焦点不匹配跳过的窗口）。返回会话是否已无未恢复选区。
+    /// 在焦点重建后恢复仍待安装的 owned 选区，返回会话是否已完成恢复。
     public func restoreOwnedTextSelectionNow(): Bool {
         return selectionSubmission.restoreOwnedTextSelectionNow(refreshState)
     }
 
+    // Package fixtures
 
-    private func finishAcceptedScene(root!: CjguiComposableUiNode, paintScene!: CjguiComposableUiScene,
-        previouslySubmittedScene!: CjguiComposableUiScene, participant!: ?CjguiComposableUiSceneRefreshParticipant,
-        candidateCommands!: ArrayList<CjguiComposableUiCommand>,
-        candidateDataTransferBindings!: ArrayList<CjguiComposableUiDataTransferBinding>, declaredVersion!: Int64,
-        candidateBusinessOwnerRevision!: Int64,
-        viewportResizeVersion!: UInt64, viewportResourceCompletionVersion!: UInt64, frameIndex!: Int64,
-        readbackCompleted!: UInt8, windowBackgroundToken!: String,
-        windowBackgroundColorScheme!: UInt32,
-        consumedRequestEpoch!: Int64,
-        selectionTransfer!: ?CjguiCandidateSelectionTransfer = None,
-        candidateSelection!: ?CjguiCandidateSelectionDeclaration = None,
-        selectionObservation!: ?CjguiSelectionGeometryRequest = None,
-        residentSource!: ?CjguiResidentInstalledSelectionSource = None,
-        modalReturn!: ?CjguiCandidateModalReturn = None): Bool {
-        candidateObserver.traceFallbackAccepted(paintScene.version, previouslySubmittedScene.version, consumedRequestEpoch, selectionTransfer)
-        let traceModalAcceptance = modalReturns.traceEnabled() &&
-            (layerFocus.modalLayerId().size > 0 || cjguiTopModalFocusLayer(root).isSome())
-        if (traceModalAcceptance) { selectionRestoration.traceModalCandidate("accept_before", root, paintScene) }
-        let phaseStarted = this.beginOwnerTracePhase(106u32)
-        try {
-        if (focusScrollTrace.isFocusScrollActive()) {
-            this.traceFocusScrollLine("accept", "base_scene=${previouslySubmittedScene.version} scene=${paintScene.version} " +
-                "frame=${frameIndex} consumed_epoch=${consumedRequestEpoch}")
-            this.traceFocusScrollScene("accepted_before", previouslySubmittedScene, scenes.root)
+    /// Test-only: enable/disable the bounded per-write trace above.
+    public func testSetSceneWriteTrace(enabled: Bool): Unit {
+        diagnostics.setSceneWriteTrace(enabled)
+        scrollState.resetWheelTrace()
+    }
+
+    /// Test-only: why this window first stopped being open ("" while it is open),
+    /// with the native event kind/status that triggered it when there was one.
+    public func testCloseTrace(): String { return closeRequests.testCloseTrace() }
+
+    /// Test observation of the latest successful native submission, its monotonic time, version and count.
+    public func testLastNativeSubmissionSnapshot(): ?CjguiComposableUiNativeSubmissionSnapshot {
+        return displayEffects.lastFullSubmission
+    }
+
+    func testRouteKeyPrefixWithoutWindow(scene: CjguiComposableUiScene, event: InternalRendererPumpResult): ?CjguiKeyPrefix {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN || event.eventKind != 35u32) {
+            return None
         }
-        let focusScrollOffsets = scrollState.freezeFocusedScrollOffsets(previouslySubmittedScene, paintScene,
-                projectedFocus.nodeId, instanceToken)
-        this.traceViewportCommit("before", paintScene, previouslySubmittedScene.version)
-        finalizeWorkloadAttempt("accepted", acceptedScene: paintScene.version, acceptedFrame: frameIndex)
-        acceptedInput.acceptRendered(root, paintScene, ownerTurns)
-        let (successor, authorFocusSuperseded) = selectionReceipts.acceptSceneChoice(residentSource,
-            selectionTransfer, candidateSelection, focusRegistration, modalReturns)
-        acceptedInput.certifySliderBeforeParticipantCommit()
-        // Publish these three versions at the same accepted native boundary as
-        // the visual sidecar. Interaction-paint-only frames leave them alone;
-        // rejected candidates cannot advance any of them.
-        geometryContentVersion = declaredVersion
-        geometryLayoutVersion = paintScene.version
-        geometryTransformVersion = geometryTransformVersion + 1
-        var partStarted = ownerTurns.ownerPhaseStarted()
-        presentationSurface.reconcile()
-        ownerTurns.traceOwnerPhase("accepted_text_surface", partStarted)
-        let viewSpan = this.beginOwnerTracePhase(107u32)
-        try {
-        semanticPresentation.prepareAcceptedLayout(root)
-        reconcileScrollActivitiesAfterAcceptance()
-        this.traceViewportCommit("accepted", paintScene, previouslySubmittedScene.version, frame: frameIndex)
-        if (let Some(session) <- textBinding.session) {
-            this.recordInstalledScrollOriginSource(session, projectedFocus.nodeId)
+        scenes.setFixtureInput(scene)
+        return Some(keyInput.routePrefix(event))
+    }
+
+    func testDispatchPlainEvent35WithoutWindow(scene: CjguiComposableUiScene,
+        event: InternalRendererPumpResult): CjguiKeyPumpOutcome {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN || event.eventKind != 35u32) {
+            return CjguiKeyPumpOutcome(CjguiKeyPumpAction.StopPump)
         }
-        // B2: a tab switch is presented by THIS scene, so the page the person
-        // switched to restores its own valid focus/selection now. It runs only
-        // here, where `scenes.input` is the scene just accepted.
-        focusNavigation.restorePageFocusAfterAcceptedScene(allowRestore: !authorFocusSuperseded)
-        framePublication.publishFullFrame(paintScene, frameIndex, readbackCompleted,
-            windowBackgroundToken, windowBackgroundColorScheme)
-        framePublication.commitFullProjection(declaredVersion, candidateBusinessOwnerRevision, paintScene,
-            frameIndex, viewportResizeVersion, viewportResourceCompletionVersion, consumedRequestEpoch)
-        } finally {
-            this.endOwnerTracePhase(107u32, viewSpan)
+        scenes.setFixtureInput(scene)
+        return keyInput.dispatchPlainEvent35(event, this)
+    }
+
+    func testRouteUnclaimedKeyWithoutWindow(scene: CjguiComposableUiScene,
+        event: InternalRendererPumpResult, text: String): (Bool, Bool) {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN ||
+            event.eventKind != 35u32) { return (false, false) }
+        scenes.setFixtureInput(scene)
+        let resolved = keyInput.routePrefix(event)
+        let prefix = CjguiKeyPrefix(resolved.kind, resolved.resolved, resolved.resolvedNavigate, text, resolved.nodeId,
+            resolved.selectionStart, resolved.selectionEnd)
+        return keyInput.dispatchUnclaimedNavigation(event, prefix)
+    }
+
+    func testSessionToken(): UInt64 { return sessionToken }
+
+    func commandProbe(): CjguiWindowCommandProbe {
+        return CjguiWindowCommandProbe(nativeLifetime, scenes, controller, commandState,
+            candidateCancellation, focusPublication, caretInput, textBinding,
+            contextMenu)
+    }
+
+    func nodeInputProbe(): CjguiWindowNodeInputProbe {
+        return CjguiWindowNodeInputProbe(nativeLifetime, scenes, acceptedSemanticBindings, layerFocus,
+            nodeInput, scrollState)
+    }
+
+    func compositionProbe(): CjguiWindowCompositionProbe {
+        return CjguiWindowCompositionProbe(scenes, textBinding, composition, compositionDelivery)
+    }
+
+    func interactionProbe(): CjguiWindowInteractionProbe {
+        return CjguiWindowInteractionProbe(scenes, nativeLifetime, inputFeedback, interactionPaint,
+            animationDriver, hoverState, pressState, acceptedSemanticBindings, interactionStage, controller)
+    }
+
+    func projectionProbe(): CjguiWindowProjectionProbe {
+        return CjguiWindowProjectionProbe(nativeLifetime, layoutPreparation, preparation, presentSettlement,
+            refreshState, diagnostics, passMetrics)
+    }
+
+    func pointerProbe(): CjguiWindowPointerProbe {
+        return CjguiWindowPointerProbe(pointerInput, pointerAccess, pointerCapture, capturedRangeInput,
+            acceptedSemanticBindings, scrollState, scenes, nativeLifetime)
+    }
+
+    func closedProjectionProbe(): CjguiWindowClosedProjectionProbe {
+        return CjguiWindowClosedProjectionProbe(nativeLifetime, projectionDeclaration, layoutPreparation,
+            interactionPaint, projectionFailure, platformAppearance, projectionRevisions, identityRegistry,
+            semanticPublication)
+    }
+
+    func testRefusedNativeDrainWithoutWindow(): ?(CjguiComposableUiWindowPumpResult, Bool, String) {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
+            return None
         }
-        partStarted = this.beginOwnerTracePhase(103u32)
-        focusNavigation.finishCandidateFocus(authorFocusSuperseded, projectionRefresh)
-        this.endOwnerTracePhase(103u32, partStarted)
-        // A participant's commit is only the Cangjie-side candidate swap;
-        // it runs after, never instead of, native acceptance. Implementors
-        // must keep it total. If an application callback nevertheless throws
-        // here (or during focus restoration), the window is terminally
-        // closed below rather than falsely rolling the accepted scene back.
-            partStarted = this.beginOwnerTracePhase(104u32)
-            if (let Some(value) <- participant) {
-                value.commitSceneRefresh()
-            }
-            acceptedInput.certifySliderAfterParticipantCommit()
-            promoteAcceptedSelectionGeometry(selectionObservation)
-            selectionReceipts.publishAfterParticipant(candidateCommands, selectionTransfer, successor, selectionSubmission)
-            candidateObserver.finishPreparationCorrelation(paintScene, frameIndex)
-            this.endOwnerTracePhase(104u32, partStarted)
-            acceptedInput.publishFullFrameTransfers(candidateDataTransferBindings, paintScene, frameIndex)
-        // Native staging/present accepted this exact scene. Failed native
-        // candidates return through `rejectParticipantCandidate`, which
-        // discards the pending derived entries instead of caching failure.
-        layoutPreparation.commitPass()
-        modalFocus.updateAcceptedLayers(root, modalReturn: modalReturn, focusAlreadyChosen: authorFocusSuperseded)
-        if (traceModalAcceptance) { this.traceModalReturn("accept_modal_updated",
-            "candidate=${paintScene.version} atomic=${modalReturn.isSome()}") }
-        // A1：关闭意图挂起时不再恢复焦点（关闭态不得绑定交互状态）。
-        acceptedFocusRestoration.restore(root, paintScene, previouslySubmittedScene, focusScrollOffsets,
-            declaredVersion, modalReturn, authorFocusSuperseded, traceModalAcceptance, this, readingLayoutFocus,
-            focusRequests, projectionRefresh, selectionSubmission)
-        acceptedInput.reconcilePointerFrame()
-        syncDiagnosticOverlayAfterAcceptance()
-        traceTabsCandidateScene("native_accepted", scenes.input)
-        // Both complete scene swaps and interaction-only paints advance the
-        // native input lease. Menu guards follow that accepted boundary even
-        // when the application host deferred this window's publication.
-        reconcileContextMenuAfterAcceptedScene()
-        return projectionFailure.completeAcceptedScene(modalReturn, localText)
-        } finally {
-            this.endOwnerTracePhase(106u32, phaseStarted)
+        match (inputDrain.consume(0u32, this)) {
+            case Returned(value) => return Some((value, eventSchedule.isDraining, nativeOutcome.failure))
+            case Drained(_) => return None
         }
     }
 
-    /// A1：交互投影的接受收尾。交互投影没有 participant/identity/layout 候选，
-    /// 因此不得调用完整刷新的回滚链，只晋升自己的场景与绑定（Astra 第 1 点）。
-    private func finishAcceptedInteractionPaint(paintScene!: CjguiComposableUiScene, issuedVersion!: Int64,
-        dataTransferBindings!: ArrayList<CjguiComposableUiDataTransferBinding>, nativeFrame!: UInt64,
-        readbackCompleted!: UInt8, consumedRequestEpoch!: ?Int64,
-        selectionObservation!: ?CjguiSelectionGeometryRequest = None): Bool {
-        let frame = Int64(nativeFrame)
-        interactionStage.beginAcceptedPaint(paintScene, issuedVersion, frame)
-        acceptedInput.acceptPaint(paintScene)
-        promoteAcceptedSelectionGeometry(selectionObservation)
-        acceptedInput.publishInteraction(paintScene, dataTransferBindings, frame, consumedRequestEpoch.isSome())
-        displayEffects.publishInteractionScene(paintScene.version)
-        if (consumedRequestEpoch.isSome()) { this.restageAcceptedPreviewSelectionDecoration() }
-        interactionPaint.commitStagedAnimationPaint(animationDriver)
-        displayEffects.recordSubmittedFrame(frame)
-        this.traceViewportCommit("accepted", paintScene, scenes.previousInput.version,
-            frame: if (consumedRequestEpoch.isSome()) { frame } else { displayEffects.submittedFrameIndex })
-        framePublication.recordInteractionReceipt(paintScene, nativeFrame, readbackCompleted, consumedRequestEpoch)
-        if (let Some(epoch) <- consumedRequestEpoch) {
-            refreshState.settleAccepted(epoch)
-            syncDiagnosticOverlayAfterAcceptance()
-        } else {
-            refreshState.settleSynchronousInteractionPaint()
+    func nativeControlProbe(): CjguiWindowNativeControlProbe {
+        return CjguiWindowNativeControlProbe(nativeLifetime, sessionRetirement, nativeEvents)
+    }
+
+    func selectionInputProbe(): CjguiWindowSelectionInputProbe {
+        return CjguiWindowSelectionInputProbe(nativeLifetime, scenes, selectionInput)
+    }
+
+    func focusProbe(): CjguiWindowFocusProbe {
+        return CjguiWindowFocusProbe(projectedFocus, pageFocus, focusPublication, scenes,
+            focusRequests, initialTextFocus, selectionRestore)
+    }
+
+    func modalFocusFixtureForTest(): CjguiWindowModalFocusFixture {
+        return CjguiWindowModalFocusFixture(nativeLifetime, scenes, projectedFocus, focusPublication, identityRegistry,
+            layerFocus, modalReturns, modalFocus, selectionRestoration, selectionRestore, textBinding, focusRequests,
+            preparation, candidateCancellation)
+    }
+
+    /// Package-only probe：触发一次与事件循环尾部相同的交互绘制投影（含颜色过渡
+    /// 目标同步），使被注入的交互状态真正进入投影。
+    func testFinishInteractionAfterNewRefreshWithoutWindow(scene: CjguiComposableUiScene,
+        consumedEpoch: ?Int64): Bool {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
+        refreshState.requestRefresh()
+        return finishAcceptedInteractionPaint(paintScene: scene, issuedVersion: scene.version,
+            dataTransferBindings: ArrayList<CjguiComposableUiDataTransferBinding>(), nativeFrame: UInt64(scene.version),
+            readbackCompleted: 0u8, consumedRequestEpoch: consumedEpoch)
+    }
+
+    func testRefreshInteractionPaint(): Bool { return refreshInteractionPaintIfNeeded() }
+
+    /// Window probe. Re-present the accepted scene with a changed clear value and read native progress.
+    public func testPresentEffectClear(alpha: Float64): Bool {
+        if (!isWindowOpen || alpha < 0.0 || alpha > 1.0) {
+            return false
         }
-        reconcileContextMenuAfterAcceptedScene()
-        return true
+        let result = internalRendererPresentClear(sessionToken,
+            CjguiInternalRendererClearColor(red: 0.08, green: 0.16, blue: 0.20, alpha: alpha))
+        return result.status == CJGUI_INTERNAL_RENDERER_OK
     }
 
-
-
-
-    /// A1：前置结算门。所有可能刷新或分发交互的入口都必须先经过它。
-    ///
-    /// 返回 true 表示本轮**不得**提交新候选：仍有未决票据，或刚完成一次结算而需要
-    /// 重新评估刷新条件。返回 false 表示没有未决票据，可以正常继续。
-    func settlePendingPresent(): Bool {
-        let tx = match (presentSettlement.pending()) {
-            case Some(value) => value
-            case None => return false
-        }
-        let result = tx.advance(sessionToken, { frameIndex =>
-            lastNativeStatus = CJGUI_INTERNAL_RENDERER_OK
-            applyPendingAcceptance(tx, frameIndex)
-        }, { receipt =>
-            let _ = projectionFailure.rollbackPendingTransaction(tx, receipt)
-        })
-        if (let Some(blockNewSubmission) <- presentSettlement.recordAdvance(result)) {
-            sessionRetirement.resumeDiscardAfterPresent()
-            return blockNewSubmission
-        }
-        return true
-    }
-
-
-    /// A1：按原提交类型执行原接受链一次。
-    private func applyPendingAcceptance(tx: CjguiComposableUiPendingPresentTransaction, settledFrameIndex: UInt64): Bool {
-        if (CJGUI_WINDOW_GATE_ACCEPTANCE_THROW) {
-            CJGUI_WINDOW_GATE_ACCEPTANCE_THROW = false
-            throw Exception("gate_injected_acceptance_exception")
-        }
-        if (tx.kind == 1) {
-            match (tx.interactionDataTransferBindings) {
-                case Some(bindings) => return finishAcceptedInteractionPaint(paintScene: tx.paintScene,
-                    issuedVersion: tx.paintScene.version, dataTransferBindings: bindings, nativeFrame: settledFrameIndex,
-                    readbackCompleted: 0u8, consumedRequestEpoch: Some(tx.consumedRequestEpoch), selectionObservation: tx.selectionObservation)
-                case None => return false
-            }
-        }
-        let (rootValue, commands, bindings, previous) = match (tx.fullSceneInputs()) {
-            case Some(value) => value
-            case None => return false
-        }
-        return finishAcceptedScene(root: rootValue, paintScene: tx.paintScene, previouslySubmittedScene: previous,
-            participant: tx.participant, candidateCommands: commands, candidateDataTransferBindings: bindings,
-            declaredVersion: tx.declaredVersion, candidateBusinessOwnerRevision: tx.candidateBusinessOwnerRevision,
-            viewportResizeVersion: tx.viewportResizeVersion,
-            viewportResourceCompletionVersion: tx.viewportResourceCompletionVersion,
-            frameIndex: Int64(settledFrameIndex), readbackCompleted: 0u8,
-            windowBackgroundToken: tx.windowBackgroundToken,
-            windowBackgroundColorScheme: tx.windowBackgroundColorScheme,
-            consumedRequestEpoch: tx.consumedRequestEpoch,
-            selectionTransfer: tx.selectionTransfer, candidateSelection: tx.candidateSelection, selectionObservation: tx.selectionObservation, residentSource: tx.residentSource, modalReturn: tx.modalReturn)
-    }
-
-    /// A1：按原提交类型回滚原候选一次。完整刷新走 participant/registry 回滚链；
-    /// 交互投影只丢弃自己的 staged 事实。
-
-
-
-
-    // ---- H2：窗口拥有的滚动活动 ----
-
-    /// 声明本窗口的滚动物理策略。`None` 恢复平台默认（共同核心不合成额外惯性），
-    /// 同时终结本窗口的滚动活动，使旧推进票据失效；已经产生的请求保留，由普通
-    /// 接受事务提交，不被伪装成“已撤销”。
-    /// 返回是否被接受：未知/非法声明具名拒绝且**保持原配置与活动不变**。
-    public func configureScrollPhysics(policy: ?CjguiComposableUiScrollPhysicsPolicy): Bool {
-        return projectionFailure.recordScrollPolicyResult(scrollState.configureScrollPhysics(policy))
-    }
-
-    /// 可发现/可校验的策略 token 入口：手写与公开生成走**同一个** token、
-    /// 同一套校验与公布。未知 token 具名拒绝，原配置保持不变。
-    public func configureScrollPhysicsToken(token: String): Bool {
-        return projectionFailure.recordScrollPolicyResult(scrollState.configureScrollPhysicsToken(token))
-    }
-
-    /// 已声明/实际生效/支持状态/规范（单位与参数）。不把“声明过”当“已生效”。
-    public func scrollPhysicsInfo(): CjguiComposableUiScrollPhysicsInfo {
-        return scrollState.scrollPhysicsInfo()
-    }
-
-    /// 绑定代次更换（换绑/ABA）也必须让活动失效：同一对象留在树里不代表
-    /// 它仍然是同一个滚动绑定。
-    public func acceptedScrollBindingCount(): Int64 {
-        return scrollState.acceptedScrollBindingCount()
-    }
-
-    public func hasActiveWindowActivities(): Bool {
-        return scrollState.hasActiveWindowActivities()
-    }
-
-    /// 推进本窗口所有**已被接受**的滚动活动。宿主只调这一个入口：不在样例里
-    /// 逐个枚举视口，也不由平台常驻计时器推进。
-    /// `changed` 只表示这一次真的改变了 requested 位置；`active` 表示之后仍需
-    /// 要下一次有界唤醒。停止但仍有位置变化的末帧必须交付（changed=true）。
-    public func stepWindowActivities(now: MonoTime): CjguiComposableUiActivityStep {
-        return scrollState.stepWindowActivities(now)
-    }
-
-    /// 立即终结本窗口的全部滚动活动（close/停机/策略清除）。所有权与
-    /// native 销毁仍按既有规则释放，不在这里发明新的生命周期。
-    public func stopWindowActivities(): Unit {
-        scrollState.stopWindowActivities()
-    }
-
-    /// 显式定位/显式 reveal 的接管入口：活动在**接受后**由新请求接管，
-    /// 旧推进票据立即失效；这里只终结活动，不替调用方写位置。
-    public func takeOverScrollActivity(viewport: CjguiComposableUiScrollViewport): Unit {
-        scrollState.takeOverScrollActivity(viewport)
-    }
-
-    private func reconcileScrollActivitiesAfterAcceptance(): Unit {
-        scrollState.reconcileScrollActivitiesAfterAcceptance(scenes.input, instanceToken,
-            acceptedSemanticBindings, projectionFailure)
-    }
-
-
-
-    /// 最近一次因非法效果被拒的声明路径（`/shadow` 或 `/gradient`）；空串 = 无。
-    public func lastRefusedEffectPath(): String {
-        return projectionFailure.refusedEffectPath
-    }
-
-
-
-}
-
-/// Map a style weight onto the value the native renderer expects. The native
-/// side accepts the legacy boolean (0/1) and the numeric scale, so the value is
-/// passed through unchanged except for clamping.
-func composableNativeFontWeight(fontWeight: Int64): UInt32 {
-    if (fontWeight <= 0) {
-        return 0
-    }
-    if (fontWeight > 1000) {
-        return 1000
-    }
-    return UInt32(fontWeight)
+    /// Package-only probe：以显式毫秒推进本窗动画/颜色过渡，确定性测试用它驱动
+    /// 同一 `advanceAnimations` 路径，而不依赖真实时钟。
+    func testAdvanceAnimationsAtMs(ms: Float64): Bool { return advanceAnimationsAtMs(ms) }
 }

@@ -670,3 +670,13 @@ class CjguiWindowCandidateSceneStaging {
         return (CJGUI_INTERNAL_RENDERER_OK, "")
     }
 }
+
+func composableNativeFontWeight(fontWeight: Int64): UInt32 {
+    if (fontWeight <= 0) {
+        return 0
+    }
+    if (fontWeight > 1000) {
+        return 1000
+    }
+    return UInt32(fontWeight)
+}

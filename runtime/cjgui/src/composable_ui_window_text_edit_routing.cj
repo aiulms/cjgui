@@ -1,7 +1,5 @@
 package cjgui
 
-import std.env.*
-
 /// Range-edit, captured selection-transfer and captured installed-range
 /// routing extracted from `CjguiComposableUiWindow`.
 ///
@@ -59,62 +57,6 @@ enum CjguiSelectionTransferInputPlan {
     | TransferRefused(CjguiTextSessionEdit, UInt64, UInt64)
     | TransferAuthorized(CjguiSourceSelectionSnapshot, CjguiInstalledSelectionInputProof,
         CjguiOwnerSelectionChoice, ?CjguiComposableUiInstalledSelectionInputProvider)
-}
-
-/// Freeze the owner choice for one captured transfer input. Every refusal is
-/// the session's own named refusal; nothing here writes text or borrows
-/// coordinates from the current mirror. The caller still owns the ACK/counters
-/// through `holdCapturedSelectionDecision` at its original point.
-func cjguiAuthorizeCapturedSelectionTransferInput(claim: InternalRendererInstalledRangeClaim,
-    context: CjguiSelectionTransferProofContext, session: CjguiTextSession, inputId: UInt64,
-    provider: ?CjguiComposableUiInstalledSelectionInputProvider): CjguiSelectionTransferInputPlan {
-    let proof = context.proof(claim, inputId)
-    if (proof.isNone()) {
-        let rejected = session.refuseCapturedInstalledRange()
-        return CjguiSelectionTransferInputPlan.TransferRefused(rejected, context.candidate.transferId, inputId)
-    }
-    let captured = proof.getOrThrow()
-    let snapshot = match (session.sourceSelectionSnapshot()) {
-        case Some(value) => value
-        case None =>
-            let rejected = session.refuseCapturedInstalledRange()
-            return CjguiSelectionTransferInputPlan.TransferRefused(rejected, captured.transferId,
-                captured.inputId)
-    }
-    if (snapshot.documentId.size == 0 || snapshot.sessionEpoch <= 0 || snapshot.version < 0 ||
-        snapshot.revision < 0 || snapshot.anchorByte < 0 || snapshot.focusByte < 0) {
-        let rejected = session.refuseCapturedInstalledRange()
-        return CjguiSelectionTransferInputPlan.TransferRefused(rejected, captured.transferId, captured.inputId)
-    }
-    let ownerChoice = match (provider) {
-        case Some(owner) =>
-            match (owner.authorizeInstalledSelectionInput(captured)) {
-                case Some(value) => value
-                case None =>
-                    getStdOut().writeln("CJGUI_SELECTION_INPUT_REFUSED stage=owner_authorization " +
-                        "transfer=${captured.transferId} source_version=${captured.sourceOwnerVersion} " +
-                        "owner_version=${snapshot.version} node=${captured.targetNodeId}")
-                    let rejected = session.refuseCapturedInstalledRange()
-                    return CjguiSelectionTransferInputPlan.TransferRefused(rejected, captured.transferId,
-                        captured.inputId)
-        }
-        case None => CjguiOwnerSelectionChoice(snapshot.documentId, snapshot.sessionEpoch,
-            snapshot.version, captured.targetProjectionVersion, session.contextEpochValue(), snapshot.revision,
-            Int64(captured.inputId), snapshot.anchorByte, snapshot.focusByte)
-    }
-    let liveTicket = session.freezeSelectionTicket()
-    if (ownerChoice.documentId != snapshot.documentId || ownerChoice.sessionEpoch != snapshot.sessionEpoch ||
-        ownerChoice.contentVersion != snapshot.version ||
-        ownerChoice.choiceId == 0 || ownerChoice.contextEpoch != session.contextEpochValue() ||
-        ownerChoice.selectionRevision != snapshot.revision || ownerChoice.anchorByte != snapshot.anchorByte ||
-        ownerChoice.focusByte != snapshot.focusByte || ownerChoice.contentVersion != liveTicket.sourceVersion ||
-        ownerChoice.contextEpoch != session.contextEpochValue() ||
-        ownerChoice.selectionRevision != liveTicket.selectionRevision ||
-        ownerChoice.anchorByte < 0 || ownerChoice.focusByte < 0) {
-        let rejected = session.refuseCapturedInstalledRange()
-        return CjguiSelectionTransferInputPlan.TransferRefused(rejected, captured.transferId, captured.inputId)
-    }
-    return CjguiSelectionTransferInputPlan.TransferAuthorized(snapshot, captured, ownerChoice, provider)
 }
 
 // -------------------------------------------------------------------------
@@ -184,4 +126,12 @@ func cjguiInstalledRangeTraceLine(claim: InternalRendererInstalledRangeClaim, de
     let start = if (let Some(b) <- localStart) { claim.input.basis.sourceStart + b } else { -1 }
     let end = if (let Some(b) <- localEnd) { claim.input.basis.sourceStart + b } else { -1 }
     return "CJGUI_INSTALLED_RANGE seq=${claim.raw.seq} previous=${claim.raw.previousSeq} nonce=${claim.raw.nonce} binding=${claim.raw.bindingEpoch} proxy=${claim.raw.proxyGeneration} base=${claim.raw.ownerVersion} owner_before=${expectedOwnerVersion} source=[${start},${end}) insert_bytes=${cjguiUtf8Length(claim.replacement)} accepted=${decision.accepted} version=${decision.versionAfter} ticket=${decision.ticket} ack=${ack} reason=${decision.reason}"
+}
+
+func cjguiLiveCandidateModalTraceBasis(modalReturns: CjguiWindowModalReturn, layerFocus: CjguiWindowLayerFocus,
+    textBinding: CjguiWindowTextBinding, lifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+    projectedFocus: CjguiWindowFocusState): CjguiCandidateModalTraceBasis {
+    return CjguiCandidateModalTraceBasis(modalReturns, layerFocus, textBinding.session, lifetime.sessionToken,
+        scenes.input.version, (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind),
+        textBinding.nativeEpoch, textBinding.surface.nodeId, textBinding.surface.resourceId, textBinding.surface.nodeKind)
 }

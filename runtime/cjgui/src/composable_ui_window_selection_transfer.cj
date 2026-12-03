@@ -7,6 +7,7 @@ import std.env.*
 /// cleanup and exactly-once acknowledgement of a captured source input.
 /// Final publication of an accepted installation remains an owner-turn action.
 class CjguiWindowSelectionTransfer {
+    private var selectionInputIdSequence: UInt64 = 0u64
     private var pendingSelectionTransferProof: ?CjguiSelectionTransferProofContext = None
     private var activeSelectionTransferProof: ?CjguiSelectionTransferProofContext = None
     private var selectionTransferRetirement: UInt64 = 0u64
@@ -20,6 +21,102 @@ class CjguiWindowSelectionTransfer {
     private var heldInstalledRangeSettlement: ?CjguiHeldInstalledRangeSettlement = None
 
     private var selectionCommitFailureStage: String = ""
+
+    func authorizeCapturedInput(claim: InternalRendererInstalledRangeClaim,
+        context: CjguiSelectionTransferProofContext, session: CjguiTextSession, controller: CjguiComposableUiController):
+        CjguiSelectionTransferInputPlan {
+        if (selectionInputIdSequence == UInt64.Max) {
+            let reject = session.refuseCapturedInstalledRange()
+            return CjguiSelectionTransferInputPlan.TransferRefused(reject, context.candidate.transferId, 0u64)
+        }
+        selectionInputIdSequence += 1u64
+        let inputId = selectionInputIdSequence
+        return this.authorizeCapturedChoice(claim, context, session, inputId,
+            (controller as CjguiComposableUiInstalledSelectionInputProvider))
+    }
+
+    /// Freeze the owner choice for one captured transfer input. Every refusal is
+    /// the session's own named refusal; nothing here writes text or borrows
+    /// coordinates from the current mirror. The caller still owns the ACK/counters
+    /// through `holdCapturedSelectionDecision` at its original point.
+    private func authorizeCapturedChoice(claim: InternalRendererInstalledRangeClaim,
+        context: CjguiSelectionTransferProofContext, session: CjguiTextSession, inputId: UInt64,
+        provider: ?CjguiComposableUiInstalledSelectionInputProvider): CjguiSelectionTransferInputPlan {
+        let proof = context.proof(claim, inputId)
+        if (proof.isNone()) {
+            let rejected = session.refuseCapturedInstalledRange()
+            return CjguiSelectionTransferInputPlan.TransferRefused(rejected, context.candidate.transferId, inputId)
+        }
+        let captured = proof.getOrThrow()
+        let snapshot = match (session.sourceSelectionSnapshot()) {
+            case Some(value) => value
+            case None =>
+                let rejected = session.refuseCapturedInstalledRange()
+                return CjguiSelectionTransferInputPlan.TransferRefused(rejected, captured.transferId,
+                    captured.inputId)
+        }
+        if (snapshot.documentId.size == 0 || snapshot.sessionEpoch <= 0 || snapshot.version < 0 ||
+            snapshot.revision < 0 || snapshot.anchorByte < 0 || snapshot.focusByte < 0) {
+            let rejected = session.refuseCapturedInstalledRange()
+            return CjguiSelectionTransferInputPlan.TransferRefused(rejected, captured.transferId, captured.inputId)
+        }
+        let ownerChoice = match (provider) {
+            case Some(owner) =>
+                match (owner.authorizeInstalledSelectionInput(captured)) {
+                    case Some(value) => value
+                    case None =>
+                        getStdOut().writeln("CJGUI_SELECTION_INPUT_REFUSED stage=owner_authorization " +
+                            "transfer=${captured.transferId} source_version=${captured.sourceOwnerVersion} " +
+                            "owner_version=${snapshot.version} node=${captured.targetNodeId}")
+                        let rejected = session.refuseCapturedInstalledRange()
+                        return CjguiSelectionTransferInputPlan.TransferRefused(rejected, captured.transferId,
+                            captured.inputId)
+            }
+            case None => CjguiOwnerSelectionChoice(snapshot.documentId, snapshot.sessionEpoch,
+                snapshot.version, captured.targetProjectionVersion, session.contextEpochValue(), snapshot.revision,
+                Int64(captured.inputId), snapshot.anchorByte, snapshot.focusByte)
+        }
+        let liveTicket = session.freezeSelectionTicket()
+        if (ownerChoice.documentId != snapshot.documentId || ownerChoice.sessionEpoch != snapshot.sessionEpoch ||
+            ownerChoice.contentVersion != snapshot.version ||
+            ownerChoice.choiceId == 0 || ownerChoice.contextEpoch != session.contextEpochValue() ||
+            ownerChoice.selectionRevision != snapshot.revision || ownerChoice.anchorByte != snapshot.anchorByte ||
+            ownerChoice.focusByte != snapshot.focusByte || ownerChoice.contentVersion != liveTicket.sourceVersion ||
+            ownerChoice.contextEpoch != session.contextEpochValue() ||
+            ownerChoice.selectionRevision != liveTicket.selectionRevision ||
+            ownerChoice.anchorByte < 0 || ownerChoice.focusByte < 0) {
+            let rejected = session.refuseCapturedInstalledRange()
+            return CjguiSelectionTransferInputPlan.TransferRefused(rejected, captured.transferId, captured.inputId)
+        }
+        return CjguiSelectionTransferInputPlan.TransferAuthorized(snapshot, captured, ownerChoice, provider)
+    }
+
+    func submitCapturedInput(session: CjguiTextSession, snapshot: CjguiSourceSelectionSnapshot,
+        captured: CjguiInstalledSelectionInputProof, choice: CjguiOwnerSelectionChoice,
+        provider: ?CjguiComposableUiInstalledSelectionInputProvider): (CjguiTextSessionEdit, Bool) {
+        let isCurrent = { =>
+            let now = session.sourceSelectionSnapshot()
+            let snapshotMatches = match (now) {
+                case Some(value) => value.documentId == choice.documentId &&
+                    value.sessionEpoch == choice.sessionEpoch && value.version == choice.contentVersion &&
+                    value.revision == choice.selectionRevision && value.anchorByte == choice.anchorByte &&
+                    value.focusByte == choice.focusByte && session.contextEpochValue() == choice.contextEpoch
+                case None => false
+            }
+            let providerMatches = match (provider) {
+                case Some(owner) => owner.installedSelectionChoiceIsCurrent(choice)
+                case None => true
+            }
+            return snapshotMatches && providerMatches
+        }
+        let decision = session.submitAuthorizedSelectionRange(
+            captured.transferId, captured.inputId, captured.inputSequence, captured.previousInputSequence,
+            choice.contentVersion, choice.selectionRevision,
+            choice.anchorByte, choice.focusByte, captured.replacement, isCurrent,
+            frozenSourceChoice: Some(snapshot))
+        let hasMemo = session.hasAuthorizedSelectionInputMemo(captured.transferId, captured.inputId)
+        return (decision, decision.accepted || hasMemo)
+    }
 
     func lastCommitFailure(): String { return selectionCommitFailureStage }
     func prepared(): ?CjguiSelectionTransferProofContext { return pendingSelectionTransferProof }

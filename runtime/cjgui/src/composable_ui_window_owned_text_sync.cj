@@ -1,5 +1,8 @@
 package cjgui
 
+import cjgui_shared_operation_core.CjguiSharedOperationFrame
+import std.env.*
+
 /// Owned-text horizontal navigation, plain-selection proxy synchronisation,
 /// and terminal Present selection-handoff retirement.
 ///
@@ -50,6 +53,7 @@ struct CjguiPresentationTextSurface {
 /// Presentation changes may advance the native binding while the logical
 /// source remains live.
 class CjguiWindowTextBinding {
+    private var rangeDeltaEnabled = false
     private var sourceSession: ?CjguiTextSession = None
     private var sourceGeneration: UInt64 = 0u64
     private var sourceIdentity = CjguiOwnedTextSurface(-1, -1, -1)
@@ -61,6 +65,10 @@ class CjguiWindowTextBinding {
     prop session: ?CjguiTextSession { get() { return sourceSession } }
     prop sourceEpoch: UInt64 { get() { return sourceGeneration } }
     prop surface: CjguiOwnedTextSurface { get() { return sourceIdentity } }
+
+    prop rangeDeltaDeliveryEnabled: Bool { get() { return rangeDeltaEnabled } }
+
+    func recordRangeDeltaDeliveryEnabled(enabled: Bool): Unit { rangeDeltaEnabled = enabled }
 
     func matchesSession(expected: CjguiTextSession): Bool {
         if (let Some(current) <- sourceSession) {
@@ -211,6 +219,103 @@ class CjguiWindowTextBinding {
         }
         this.recordPresentationScene(sceneVersion)
         return true
+    }
+
+    /// The original range edit belongs to the bound source or presentation.
+    /// Only an unclaimed event can fall through to the window controller.
+    func routeRangeEdit(nativeEvent: InternalRendererPumpResult,
+        continuation: CjguiComposableUiLayoutNode, eventText: String, composition: CjguiWindowComposition,
+        controller: CjguiComposableUiController, textSessionCounters: CjguiWindowTextSessionCounters,
+        proxyRecovery: CjguiWindowProxyRecovery, modalReturns: CjguiWindowModalReturn, layerFocus: CjguiWindowLayerFocus,
+        lifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication, projectedFocus: CjguiWindowFocusState):
+        ?CjguiComposableUiDispatchResult {
+        let rangeTrace = getVariable("CJGUI_RANGE_ROUTE_TRACE").isSome()
+        if (rangeTrace) {
+            println("CJGUI_RANGE_ENTER epoch=${nativeEvent.bindingEpoch}/${this.nativeEpoch} " +
+                "node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
+                "owned=${this.surface.nodeId}:${this.surface.resourceId}:${this.surface.nodeKind} " +
+                "bound=${this.session.isSome()} cont=${continuation.nodeId}:${continuation.resourceId}")
+        }
+        if (modalReturns.traceEnabled()) { cjguiCandidateTraceModalReturn("range_enter",
+            "event_scene=${nativeEvent.projectionVersion} captured_binding=${nativeEvent.bindingEpoch} " +
+            "node=${nativeEvent.nodeId} text_hex=${CjguiSharedOperationFrame.encodeUtf8Hex(eventText)}",
+            cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, this, lifetime, scenes, projectedFocus)) }
+        if (nativeEvent.bindingEpoch != 0u64 && nativeEvent.bindingEpoch != this.nativeEpoch) {
+            return Some(CjguiComposableUiDispatchResult(false))
+        }
+        let session = match (this.session) {
+            case Some(owned) => owned
+            case None =>
+                if (nativeEvent.bindingEpoch != 0u64) {
+                    return Some(CjguiComposableUiDispatchResult(false))
+                }
+                return None
+        }
+        if (nativeEvent.bindingEpoch != 0u64 &&
+            (Int64(nativeEvent.nodeId) != this.surface.nodeId ||
+            nativeEvent.resourceId != this.surface.resourceId ||
+            Int64(nativeEvent.nodeKind) != this.surface.nodeKind)) {
+            return Some(CjguiComposableUiDispatchResult(false))
+        }
+        let presentationSurface = continuation.nodeId == this.presentation.nodeId &&
+            continuation.resourceId == this.presentation.resourceId &&
+            continuation.nodeKind == CJGUI_COMPOSABLE_UI_TEXT
+        if (!presentationSurface &&
+            (continuation.nodeId != this.surface.nodeId ||
+            continuation.resourceId != this.surface.resourceId)) {
+            return None
+        }
+        if (rangeTrace) {
+            println("CJGUI_RANGE_ROUTE event=${nativeEvent.eventKind} node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
+                "owned=${this.surface.nodeId}:${this.surface.resourceId}:${this.surface.nodeKind} " +
+                "epoch=${nativeEvent.bindingEpoch}/${this.nativeEpoch} sel=${nativeEvent.selectionStart}:${nativeEvent.selectionEnd} " +
+                "text=${eventText} presentation=${presentationSurface} pending_native=${session.needsNativeSelectionRestore()}")
+        }
+        // 组字期间直接输入让位给 marked 提交路径：会话返回具名 `composition_busy`，
+        // 不产生第二个正文写入者，也不吞掉用户已经看到的 preedit。
+        let decision = if (presentationSurface) {
+            cjguiPresentationRangeEditDecision(session, continuation, nativeEvent, eventText,
+                composition.hasActivePresentation(),
+                (controller as CjguiComposableUiCompositionRangeProvider))
+        } else if (internalRendererInstalledRangeSupported() && rangeDeltaDeliveryEnabled &&
+            continuation.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) {
+            // Every macOS owned source range must be captured before mutation.
+            // An unclaimed legacy callback cannot borrow the current mirror's
+            // coordinates, even if it arrived while the scene still matches.
+            // Text equality is NOT a source proof: a pending restore that happens to carry the same
+            // body still has no captured input identity, so this must keep refusing. Retention, when
+            // needed, belongs to the capture/bounded-retention mechanism with the original input id,
+            // proxy/binding generation, content version, coordinate basis and FIFO predecessor.
+            session.refuseCapturedInstalledRange()
+        } else {
+            let legacy = session.replaceRange16(Int64(nativeEvent.selectionStart),
+                Int64(nativeEvent.selectionEnd), eventText)
+            // Direct range delivery has no installed-range claim: this decision
+            // is the only proof that the native proxy moved without an accepted
+            // owner write. Schedule the same bounded rollback used by claimed
+            // inputs; otherwise the session stays locked after an owner refusal
+            // (including a concurrent external write) and every later key is
+            // refused with recalibration_required.
+            if (!legacy.accepted && legacy.proxyRecoveryRequired &&
+                legacy.reason != "composition_busy") {
+                proxyRecovery.schedule(this.surface.nodeId, this.surface.resourceId,
+                    this.surface.nodeKind, this.nativeEpoch)
+            }
+            legacy
+        }
+        if (decision.ticket >= 0) {
+            let _ = session.acknowledge(decision.ticket, decision.contextEpoch)
+        }
+        textSessionCounters.recordRangeOutcome(decision.accepted)
+        if (rangeTrace) {
+            println("CJGUI_RANGE_DECISION accepted=${decision.accepted} reason=${decision.reason} " +
+                "version=${decision.versionAfter}")
+        }
+        textSessionCounters.noteDecision(decision)
+        if (modalReturns.traceEnabled()) { cjguiCandidateTraceModalReturn("range_decision",
+            "applied=${decision.accepted} reason=[${decision.reason}] version=${decision.versionAfter}",
+            cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, this, lifetime, scenes, projectedFocus)) }
+        return Some(CjguiComposableUiDispatchResult(decision.accepted))
     }
 }
 

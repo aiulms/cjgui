@@ -131,3 +131,45 @@ func windowTextBindingRetiresQueuedCommandWithoutOpeningWindow(): Unit {
     @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
     controller.window = None
 }
+
+@When[os == "macOS"]
+@Test
+func ownedRangeDispatchReadsLiveNativeDeliveryModeWithoutWindow(): Unit {
+    let owner = FakeTextOwner("ab")
+    let binding = CjguiWindowTextBinding()
+    let lifetime = CjguiWindowNativeLifetime()
+    let controller = TextBindingCommandController()
+    let composition = CjguiWindowComposition()
+    let counters = CjguiWindowTextSessionCounters()
+    let recovery = CjguiWindowProxyRecovery()
+    let modalReturns = CjguiWindowModalReturn()
+    let layerFocus = CjguiWindowLayerFocus()
+    let scenes = CjguiWindowScenePublication()
+    let focus = CjguiWindowFocusState()
+    let nodeId: Int64 = 9155
+    let resource: Int64 = 9156
+    let kind = CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT
+    binding.advanceNativeEpoch()
+    let _ = binding.bindSource(lifetime, CjguiWindowNativeOutcome(), nodeId, "range-mode",
+        owner, owner, resource, kind, 64, false, 0)
+    let bounds = CjguiComposableUiRect(0, 0, 240, 80)
+    let node = cjguiComposableMultilineTextInput(nodeId, "range-mode", "", "ab", resource, CjguiComposableUiStyle())
+    let continuation = CjguiComposableUiLayoutNode(node, bounds, bounds)
+    let edit = InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK, 51u32, 0u32, 1u32, 1u32,
+        UInt64(nodeId), 2u64, resource, UInt32(kind), 0, 0, 0.0, 0.0, 0.0, 0.0, false, 0,
+        0u32, -1, 0, -1, 0, 0u64, binding.nativeEpoch, 0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
+
+    let legacy = binding.routeRangeEdit(edit, continuation, "X", composition, controller, counters,
+        recovery, modalReturns, layerFocus, lifetime, scenes, focus).getOrThrow()
+    @Assert(legacy.didApply, true)
+    @Assert(owner.text(), "aXb")
+    @Assert(owner.writeCalls, 1)
+
+    binding.recordRangeDeltaDeliveryEnabled(true)
+    let uncaptured = binding.routeRangeEdit(edit, continuation, "Y", composition, controller, counters,
+        recovery, modalReturns, layerFocus, lifetime, scenes, focus).getOrThrow()
+    @Assert(uncaptured.didApply, false)
+    @Assert(owner.text(), "aXb")
+    @Assert(owner.writeCalls, 1)
+    @Assert(lifetime.sessionToken, CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}

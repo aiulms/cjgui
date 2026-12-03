@@ -5147,24 +5147,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // Finish the selection-bound menu before acquiring the drawable.
             // If menu preparation yields, its kind 7/8 ticket must resume as
             // itself on the next turn; kind 10 must not poll that ticket.
-            let (drawableStatus, drawableReady) = if (useOwnedPreparation) {
-                let data = CjguiPreparationOperationData(10u32)
-                data.values[0] = UInt64(paintScene.version)
-                let result = candidate.packet.stepOperation(candidate, ownerTurnBudget.getOrThrow(), data)
-                if (preparationHandoffTraceEnabled) {
-                    let facts = UInt64(result.state) | (UInt64(result.stop) << 8) | (UInt64(result.prefix) << 16)
-                    candidateObserver.traceFallbackCandidate(21u32, result.status, candidate, 0u64, extra: facts)
-                }
-                if (result.status != CJGUI_INTERNAL_RENDERER_OK &&
-                    getVariable("CJGUI_PREPARE_FAILURE_TRACE").isSome()) {
-                    println("CJGUI_DRAWABLE_PREPARATION_OPERATION status=${result.status} " +
-                        "state=${result.state} stop=${result.stop} prefix=${result.prefix}")
-                }
-                (result.status, result.state == 2u32 && result.stop != 2u32 && result.prefix == 1u32)
-            } else {
-                internalRendererReserveComposableDrawable(sessionToken, candidate.preparationId,
-                    UInt64(paintScene.version))
-            }
+            let (drawableStatus, drawableReady) = candidateConfiguration.reserveDrawable(candidate, useOwnedPreparation)
             lastNativeStatus = drawableStatus
             if (drawableStatus == CJGUI_INTERNAL_RENDERER_SCENE_STALE) {
                 return cancelSubmittedPreparedCandidate(candidate, "drawable_basis_superseded")

@@ -1,5 +1,7 @@
 package cjgui
 
+import std.env.*
+
 enum CjguiCandidateConfigurationResult {
     | Ready
     | Rejected(Int32)
@@ -112,6 +114,22 @@ class CjguiWindowCandidateConfiguration {
         candidate.staging.completeStaging()
         observer.traceFallbackCandidate(8u32, outcome.status, candidate, 0u64)
         return outcome.status
+    }
+
+    func reserveDrawable(candidate: CjguiComposableUiPreparedCandidate, useOwnedPreparation: Bool): (Int32, Bool) {
+        if (useOwnedPreparation) {
+            let data = CjguiPreparationOperationData(10u32)
+            data.values[0] = UInt64(candidate.paintScene.version)
+            let result = candidate.packet.stepOperation(candidate, turns.budget.getOrThrow(), data)
+            if (observer.handoffTraceEnabled()) { observer.traceDrawableOperation(candidate, result) }
+            if (result.status != CJGUI_INTERNAL_RENDERER_OK && getVariable("CJGUI_PREPARE_FAILURE_TRACE").isSome()) {
+                println("CJGUI_DRAWABLE_PREPARATION_OPERATION status=${result.status} " +
+                    "state=${result.state} stop=${result.stop} prefix=${result.prefix}")
+            }
+            return (result.status, result.state == 2u32 && result.stop != 2u32 && result.prefix == 1u32)
+        }
+        return internalRendererReserveComposableDrawable(lifetime.sessionToken, candidate.preparationId,
+            UInt64(candidate.paintScene.version))
     }
 
 }

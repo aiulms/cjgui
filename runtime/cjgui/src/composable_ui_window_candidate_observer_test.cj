@@ -105,6 +105,9 @@ func candidateNativeConfigurationRejectsInvalidSessionWithoutWindow(): Unit {
     @Assert(rejected, true)
     @Assert(startup.phase, "native_menu")
     @Assert(candidate.sceneBatchConfigured, false)
+    let (drawableStatus, drawableReady) = configuration.reserveDrawable(candidate, false)
+    @Assert(drawableStatus != CJGUI_INTERNAL_RENDERER_OK, true)
+    @Assert(drawableReady, false)
     @Assert(lifetime.isOpen, false)
 }
 

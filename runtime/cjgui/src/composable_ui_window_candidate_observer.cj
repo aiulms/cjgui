@@ -177,4 +177,13 @@ class CjguiWindowCandidateObserver {
                 "candidate=${candidate.preparationId} scene=${candidate.paintScene.version} status=${nativeOutcome.status}")
     }
 
+    func handoffTraceEnabled(): Bool { return preparationHandoffTraceEnabled }
+
+    func traceDrawableOperation(candidate: CjguiComposableUiPreparedCandidate,
+        result: CjguiPreparationOperationResult): Unit {
+        if (!preparationHandoffTraceEnabled) { return }
+        let facts = UInt64(result.state) | (UInt64(result.stop) << 8) | (UInt64(result.prefix) << 16)
+        traceFallbackCandidate(21u32, result.status, candidate, 0u64, extra: facts)
+    }
+
 }

@@ -28,6 +28,21 @@ class CjguiWindowCaretInput {
     // A successor document never inherits the original context's refused keys.
     private let retiredCaretRecoverySessions = ArrayList<CjguiTextSession>()
 
+    private let lifetime: CjguiWindowNativeLifetime
+    private let instanceToken: Int64
+    private let textBinding: CjguiWindowTextBinding
+    private let transfer: CjguiWindowSelectionTransfer
+    private let nativeOutcome: CjguiWindowNativeOutcome
+
+    init(lifetime: CjguiWindowNativeLifetime, instanceToken: Int64, textBinding: CjguiWindowTextBinding,
+        transfer: CjguiWindowSelectionTransfer, nativeOutcome: CjguiWindowNativeOutcome) {
+        this.lifetime = lifetime
+        this.instanceToken = instanceToken
+        this.textBinding = textBinding
+        this.transfer = transfer
+        this.nativeOutcome = nativeOutcome
+    }
+
     func beginDispatch(event: InternalRendererPumpResult, owner: CjguiTextSession): Unit {
         macCaretInput = Some(InternalRendererInputProvenance(event.inputSessionGeneration,
             event.inputSequence, event.inputPreviousSequence, event.eventKind))
@@ -149,12 +164,14 @@ class CjguiWindowCaretInput {
         return true
     }
 
-    func collectRecovery(sessionToken: UInt64, ownedTextSession: ?CjguiTextSession, reportFailure: (String) -> Unit): Bool {
+    func collectRecovery(): Bool {
+        let sessionToken = lifetime.sessionToken
+        let ownedTextSession = textBinding.session
         var count: Int64 = 0
         while (count < 64) {
             let (status, next) = internalRendererPeekCaretRecovery(sessionToken)
             if (status != CJGUI_INTERNAL_RENDERER_OK) {
-                reportFailure("input_recovery_read_failed:${status}")
+                nativeOutcome.recordFailure("input_recovery_read_failed:${status}")
                 return false
             }
             let recovery = match (next) {
@@ -164,11 +181,11 @@ class CjguiWindowCaretInput {
             let owner = match (ownedTextSession) {
                 case Some(value) => value
                 case None =>
-                    reportFailure("input_recovery_binding_absent")
+                    nativeOutcome.recordFailure("input_recovery_binding_absent")
                     return false
             }
             if (!owner.retainCaretRecovery(recovery)) {
-                reportFailure("input_recovery_handoff_pending")
+                nativeOutcome.recordFailure("input_recovery_handoff_pending")
                 return false
             }
             count += 1
@@ -214,10 +231,10 @@ class CjguiWindowCaretInput {
         return !retiredCaretRecoverySessions.isEmpty()
     }
 
-    func finish(outcome: UInt32, sessionToken: UInt64, instanceToken: Int64,
-        ownedTextSession: ?CjguiTextSession, textSessionBindingEpoch: UInt64,
-        activeTransferId: () -> UInt64, reportFailure: (String) -> Unit,
-        retireHandoff: (String) -> Unit, collectRecovery: () -> Bool): Bool {
+    func finish(outcome: UInt32, ownerHandoff: CjguiWindowOwnerHandoff): Bool {
+        let sessionToken = lifetime.sessionToken
+        let ownedTextSession = textBinding.session
+        let textSessionBindingEpoch = textBinding.nativeEpoch
         // Only an explicit native PENDING can retain a confirmation. Missing
         // receipts, retired prefixes and proof mismatches are refusals.
         macCaretConfirmationStatus = CJGUI_INTERNAL_RENDERER_SCENE_STALE
@@ -229,13 +246,13 @@ class CjguiWindowCaretInput {
             // Native already terminated this exact prefix. Preserve the owner
             // transaction and recover held drafts, then retire confirmation
             // bookkeeping; never turn cancellation into a successful ACK.
-            reportFailure("caret_input_native_retired:${input.sequence}")
+            nativeOutcome.recordFailure("caret_input_native_retired:${input.sequence}")
             cjguiTraceCaretInputSettlement(
                 "CJGUI_CARET_CONFIRMATION_TERMINAL seq=${input.sequence} previous=${input.previousSequence} " +
                     "owner_applied=${macCaretEditApplied} settled=false owner_reapplied=false")
             clearTerminalPrefix()
-            retireHandoff("native_prefix_retired")
-            let _ = collectRecovery()
+            ownerHandoff.retire("native_prefix_retired")
+            let _ = this.collectRecovery()
             return false
         }
         // Discriminating record for "a delete lands one navigation behind": name
@@ -260,7 +277,10 @@ class CjguiWindowCaretInput {
                     return false
                 }
             }
-            var nonce = activeTransferId()
+            var nonce = match (transfer.active()) {
+                case Some(context) => if (context.active) { context.candidate.transferId } else { 0u64 }
+                case None => 0u64
+            }
             if (nonce == 0u64) {
                 if (let Some(source) <- session.freezeInstalledSelectionSource(UInt64(instanceToken),
                     textSessionBindingEpoch)) {
@@ -285,7 +305,7 @@ class CjguiWindowCaretInput {
         if (status == CJGUI_INTERNAL_RENDERER_OK || outcome == 3u32) {
             clearTerminalPrefix()
         }
-        if (outcome == 3u32 && !collectRecovery()) {
+        if (outcome == 3u32 && !this.collectRecovery()) {
             return false
         }
         return status == CJGUI_INTERNAL_RENDERER_OK

@@ -254,6 +254,31 @@ class CjguiWindowOwnerHandoff {
     private var ownerHandoffBeginStatus: Int32 = CJGUI_INTERNAL_RENDERER_OK
     private var ownerBoundaryObservationCount: Int64 = 0
 
+    private let lifetime: CjguiWindowNativeLifetime
+    private let instanceToken: Int64
+    private let textBinding: CjguiWindowTextBinding
+    private let transfer: CjguiWindowSelectionTransfer
+    private let nativeOutcome: CjguiWindowNativeOutcome
+    private let caretInput: CjguiWindowCaretInput
+    private let selectionRestore: CjguiWindowSelectionRestoreState
+    private let completionPublication: CjguiSelectionCompletionPublication
+    private let detachedSourceReading: CjguiWindowDetachedSourceReading
+
+    init(lifetime: CjguiWindowNativeLifetime, instanceToken: Int64, textBinding: CjguiWindowTextBinding,
+        transfer: CjguiWindowSelectionTransfer, nativeOutcome: CjguiWindowNativeOutcome, caretInput: CjguiWindowCaretInput,
+        selectionRestore: CjguiWindowSelectionRestoreState, completionPublication: CjguiSelectionCompletionPublication,
+        detachedSourceReading: CjguiWindowDetachedSourceReading) {
+        this.lifetime = lifetime
+        this.instanceToken = instanceToken
+        this.textBinding = textBinding
+        this.transfer = transfer
+        this.nativeOutcome = nativeOutcome
+        this.caretInput = caretInput
+        this.selectionRestore = selectionRestore
+        this.completionPublication = completionPublication
+        this.detachedSourceReading = detachedSourceReading
+    }
+
     func current(): ?CjguiOwnerSelectionHandoff { return ownerSelectionHandoff }
     func beginStatus(): Int32 { return ownerHandoffBeginStatus }
 
@@ -310,9 +335,10 @@ class CjguiWindowOwnerHandoff {
         return identity
     }
 
-    func traceBoundary(stage: String, changeCalled: Bool, sessionToken: UInt64, textSessionBindingEpoch: UInt64,
-        ownedTextSession: ?CjguiTextSession, transfer: CjguiWindowSelectionTransfer,
-        selectionRestore: CjguiWindowSelectionRestoreState): Unit {
+    func traceBoundary(stage: String, changeCalled: Bool): Unit {
+        let sessionToken = lifetime.sessionToken
+        let textSessionBindingEpoch = textBinding.nativeEpoch
+        let ownedTextSession = textBinding.session
         if (ownerBoundaryObservationCount >= 64 || getVariable("CJGUI_TRACE_IME_PUMP") != Some("1")) {
             return
         }
@@ -328,8 +354,10 @@ class CjguiWindowOwnerHandoff {
                 "native_begin_status=${ownerHandoffBeginStatus}")
     }
 
-    func validate(sessionToken: UInt64, textSessionBindingEpoch: UInt64, ownedTextSession: ?CjguiTextSession,
-        retire: (String) -> Unit, complete: (CjguiInstalledSelectionCompletion, CjguiTextSelectionTicket) -> Unit): Unit {
+    func validate(): Unit {
+        let sessionToken = lifetime.sessionToken
+        let textSessionBindingEpoch = textBinding.nativeEpoch
+        let ownedTextSession = textBinding.session
         let handoff = match (ownerSelectionHandoff) {
             case Some(value) => value;
             case None => return
@@ -337,7 +365,7 @@ class CjguiWindowOwnerHandoff {
         let session = match (ownedTextSession) {
             case Some(value) => value;
             case None =>
-                retire("session_retired")
+                this.retire("session_retired")
                 return
         }
         let selected = session.sourceSelectionSnapshot()
@@ -345,9 +373,9 @@ class CjguiWindowOwnerHandoff {
             if (selected.isNone() || !cjguiSameSourceChoice(selected.getOrThrow(), completed.sourceSelection) ||
                 !session.selectionTicketMatches(completed.semantic) || completed.targetBindingEpoch !=
                 textSessionBindingEpoch) {
-                retire("completed_result_superseded")
+                this.retire("completed_result_superseded")
             } else if (let Some(requested) <- handoff.requestedSemantic) {
-                complete(completed, requested)
+                this.complete(completed, requested)
             }
             return
         }
@@ -360,7 +388,7 @@ class CjguiWindowOwnerHandoff {
             selected.isNone() || session.contextEpochValue() != handoff.context || selected.getOrThrow().documentId != handoff
             .before
             .documentId || selected.getOrThrow().sessionEpoch != handoff.before.sessionEpoch) {
-            retire("source_or_native_identity_changed")
+            this.retire("source_or_native_identity_changed")
             return
         }
         if (expected.isSome()) {
@@ -368,13 +396,13 @@ class CjguiWindowOwnerHandoff {
             let wanted = expected.getOrThrow()
             if (actual.version != wanted.version || actual.revision != wanted.revision ||
                 actual.anchorByte != wanted.anchorByte || actual.focusByte != wanted.focusByte) {
-                retire("owner_choice_changed")
+                this.retire("owner_choice_changed")
             }
         }
     }
 
-    func retire(reason: String, sessionToken: UInt64, caretInput: CjguiWindowCaretInput,
-        finishAbortedInput: () -> Bool, collectRecovery: () -> Bool, reportFailure: (String) -> Unit): Unit {
+    func retire(reason: String): Unit {
+        let sessionToken = lifetime.sessionToken
         lastCompletedOwnerCommandReceipt = None
         if (let Some(handoff) <- ownerSelectionHandoff) {
             let cancelledSourceClick = isSelectionOnlyFor(caretInput.handoffIdentity()) &&
@@ -386,20 +414,24 @@ class CjguiWindowOwnerHandoff {
                 // restore may be cancelled before any B or restore ID admits
                 // an ACK. Finish the original input as refused, preserving
                 // any native recovery payload under its original binding.
-                let _ = finishAbortedInput()
+                let _ = caretInput.finish(3u32, this)
             } else {
-                let _ = collectRecovery()
+                let _ = caretInput.collectRecovery()
             }
             cjguiTraceCaretInputSettlement(
                 "CJGUI_OWNER_HANDOFF_RETIRE id=${handoff.identity} reason=${reason}")
-            reportFailure("owner_handoff_retired_${reason.replace(":", "_")}")
+            nativeOutcome.recordFailure("owner_handoff_retired_${reason.replace(":", "_")}")
         }
     }
 
-    func begin(before: CjguiSourceSelectionSnapshot, nonce: UInt64, sequence: UInt64, purpose: CjguiOwnerHandoffPurpose,
-        sessionToken: UInt64, instanceToken: Int64, textSessionBindingEpoch: UInt64,
-        ownedTextSession: ?CjguiTextSession, hasActiveProof: Bool, installedCompletion: () -> ?CjguiInstalledSelectionCompletion,
-        reportFailure: (String) -> Unit, traceBoundary: (String, Bool) -> Unit): Bool {
+    func begin(before: CjguiSourceSelectionSnapshot, nonce: UInt64, sequence: UInt64,
+        purpose: CjguiOwnerHandoffPurpose): Bool {
+        // Token, binding and active-proof availability were admitted together.
+        // The actual installed receipt is observed at the original later point.
+        let sessionToken = lifetime.sessionToken
+        let textSessionBindingEpoch = textBinding.nativeEpoch
+        let ownedTextSession = textBinding.session
+        let hasActiveProof = transfer.active().isSome()
         let session = match (ownedTextSession) {
             case Some(value) => value;
             case None => return false
@@ -409,7 +441,7 @@ class CjguiWindowOwnerHandoff {
         let source = if (ownerSelectionHandoff.isSome()) {
             ownerSelectionHandoff.getOrThrow().sourceCompletion
         } else {
-            installedCompletion()
+            completionPublication.installedSelectionCompletion(textBinding, lifetime, transfer)
         }
         if (ownerSelectionHandoff.isNone() && source.isNone()) {
             ownerHandoffBeginStatus = if (!hasActiveProof) {
@@ -417,7 +449,7 @@ class CjguiWindowOwnerHandoff {
             } else {
                 CJGUI_INTERNAL_RENDERER_SCENE_STALE
             }
-            reportFailure("owner_handoff_actual_A_unavailable_before_write")
+            nativeOutcome.recordFailure("owner_handoff_actual_A_unavailable_before_write")
             traceBoundary(if (!hasActiveProof) {
                 "installed_completion_absent_no_active_proof" } else { "installed_completion_mismatch_active_proof" }, false)
             return false
@@ -426,7 +458,7 @@ class CjguiWindowOwnerHandoff {
             session.contextEpochValue(), textSessionBindingEpoch, before, nonce, sequence, purpose: purpose)
         ownerHandoffBeginStatus = status
         if (status != CJGUI_INTERNAL_RENDERER_OK || identity == 0u64) {
-            reportFailure("owner_handoff_begin:${status}")
+            nativeOutcome.recordFailure("owner_handoff_begin:${status}")
             traceBoundary("native_begin_refused", false)
             return false
         }
@@ -449,46 +481,57 @@ class CjguiWindowOwnerHandoff {
         return true
     }
 
-    func seal(identity: UInt64, selected: ?CjguiSourceSelectionSnapshot, receipt: Int64,
-        sessionToken: UInt64, ownedTextSession: ?CjguiTextSession,
-        retire: (String) -> Unit, recordSealed: (CjguiOwnerSelectionHandoff, CjguiSourceSelectionSnapshot) -> Unit): Unit {
+    func seal(identity: UInt64, selected: ?CjguiSourceSelectionSnapshot, receipt: Int64):
+        ?CjguiOwnerSelectionHandoff {
+        let sessionToken = lifetime.sessionToken
+        let ownedTextSession = textBinding.session
         let handoff = match (ownerSelectionHandoff) {
             case Some(value) => value;
-            case None => return
+            case None => return None
         }
         if (identity != handoff.identity) {
-            return
+            return None
         }
         let target = match (selected) {
             case Some(value) => value;
             case None =>
-                retire("accepted_result_selection_unavailable")
-                return
+                this.retire("accepted_result_selection_unavailable")
+                return None
         }
         let session = match (ownedTextSession) { case Some(value) => value; case None =>
-            retire("session_retired")
-            return }
+            this.retire("session_retired")
+            return None }
         if (target.documentId != handoff.before.documentId || target.sessionEpoch != handoff.before.sessionEpoch ||
             session.contextEpochValue() != handoff.context || session.contentVersion() != target.version) {
-            retire("result_identity_changed")
-            return
+            this.retire("result_identity_changed")
+            return None
         }
         if (handoff.purpose.isSelectionOnly() && !handoff.purpose.acceptsTarget(handoff.before, target)) {
-            retire("selection_only_result_mismatch")
-            return
+            this.retire("selection_only_result_mismatch")
+            return None
         }
         let status = internalRendererSealOwnerHandoff(sessionToken, identity, target, receipt)
         handoff.rememberSeal(target, status == CJGUI_INTERNAL_RENDERER_OK)
         if (status == CJGUI_INTERNAL_RENDERER_OK) {
-            recordSealed(handoff, target)
+            return Some(handoff)
         } else if (status != CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) {
-            retire("seal:${status}")
+            this.retire("seal:${status}")
         }
+        return None
     }
 
-    func admitOwnerWrite(previous: ?CjguiSharedOperationOwnerWriteAdmission, sessionToken: UInt64, unavailable: Bool,
-        ownedTextSession: ?CjguiTextSession, installationPending: () -> Bool, installationSeen: Bool,
-        installedCompletion: () -> ?CjguiInstalledSelectionCompletion): CjguiSharedOperationOwnerWriteAdmission {
+    func installationPending(initialTextFocus: CjguiWindowInitialTextFocus, includeCaretPrefix!: Bool = true): Bool {
+        return transfer.installInProgress() || initialTextFocus.hasIntent() || selectionRestore.pending().isSome() ||
+            transfer.prepared().isSome() || transfer.installedRangeSettlement().isSome() ||
+            (includeCaretPrefix && caretInput.prefix().isSome()) || ownerSelectionHandoff.isSome()
+    }
+
+    func admitOwnerWrite(previous: ?CjguiSharedOperationOwnerWriteAdmission,
+        initialTextFocus: CjguiWindowInitialTextFocus): CjguiSharedOperationOwnerWriteAdmission {
+        let sessionToken = lifetime.sessionToken
+        let unavailable = lifetime.closeStopsNewOwnerWork() || !lifetime.isOpen
+        let ownedTextSession = textBinding.session
+        let installationSeen = completionPublication.installationSeen() || transfer.active().isSome()
         let binding = Int64(sessionToken)
         if (unavailable) {
             return CjguiSharedOperationOwnerWriteAdmission(CjguiSharedOperationOwnerWriteAdmissionKind.TerminalRefusal,
@@ -515,7 +558,7 @@ class CjguiWindowOwnerHandoff {
                 predecessor: handoff.identity, binding: binding)
         }
         if (internalRendererOwnerHandoffSupported() && ownedTextSession.isSome()) {
-            if (installationPending()) {
+            if (this.installationPending(initialTextFocus)) {
                 return CjguiSharedOperationOwnerWriteAdmission(CjguiSharedOperationOwnerWriteAdmissionKind.WaitOriginal,
                     binding: binding, reason: "owner_selection_install_pending")
             }
@@ -524,7 +567,7 @@ class CjguiWindowOwnerHandoff {
                     binding: binding, reason: "owner_source_choice_unavailable")
             }
             if (installationSeen &&
-                installedCompletion().isNone()) {
+                completionPublication.installedSelectionCompletion(textBinding, lifetime, transfer).isNone()) {
                 return CjguiSharedOperationOwnerWriteAdmission(CjguiSharedOperationOwnerWriteAdmissionKind.TerminalRefusal,
                     binding: binding, reason: "owner_installed_source_unavailable")
             }
@@ -545,9 +588,8 @@ class CjguiWindowOwnerHandoff {
             selected, session.contextEpochValue(), textSessionBindingEpoch)
     }
 
-    func complete(completed: CjguiInstalledSelectionCompletion, requested: CjguiTextSelectionTicket,
-        sessionToken: UInt64, caretInput: CjguiWindowCaretInput, revealSource: (Int64, Int64, UInt64) -> Unit,
-        reportFailure: (String) -> Unit, retire: (String) -> Unit): Unit {
+    func complete(completed: CjguiInstalledSelectionCompletion, requested: CjguiTextSelectionTicket): Unit {
+        let sessionToken = lifetime.sessionToken
         let handoff = match (ownerSelectionHandoff) {
             case Some(value) => value;
             case None => return
@@ -585,12 +627,17 @@ class CjguiWindowOwnerHandoff {
                 // The same accepted target now owns input. Reuse its actual
                 // source viewport so retiring the reader does not expose the
                 // top of the new mirror, away from the clicked line.
-                revealSource(completed.targetNodeId, target.focusByte, completed.transferId)
+                detachedSourceReading.clear()
+                let revealed = detachedSourceReading.measureOwnedMultilineSourceViewport(completed.targetNodeId,
+                    target.focusByte, None)
+                if (getVariable("CJGUI_SOURCE_VIEWPORT_TRACE").isSome()) {
+                    println("CJGUI_SOURCE_READING_CLICK_REVEAL byte=${target.focusByte} transfer=${completed.transferId} applied=${revealed.isSome()}")
+                }
             }
         } else if (status == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) {
-            reportFailure("owner_handoff_completion_ack_pending")
+            nativeOutcome.recordFailure("owner_handoff_completion_ack_pending")
         } else {
-            retire("completion:${status}")
+            this.retire("completion:${status}")
         }
     }
 }

@@ -33,14 +33,19 @@ class CjguiWindowCaretInput {
     private let textBinding: CjguiWindowTextBinding
     private let transfer: CjguiWindowSelectionTransfer
     private let nativeOutcome: CjguiWindowNativeOutcome
+    private let scenes: CjguiWindowScenePublication
+    private let completionPublication: CjguiSelectionCompletionPublication
 
     init(lifetime: CjguiWindowNativeLifetime, instanceToken: Int64, textBinding: CjguiWindowTextBinding,
-        transfer: CjguiWindowSelectionTransfer, nativeOutcome: CjguiWindowNativeOutcome) {
+        transfer: CjguiWindowSelectionTransfer, nativeOutcome: CjguiWindowNativeOutcome,
+        scenes: CjguiWindowScenePublication, completionPublication: CjguiSelectionCompletionPublication) {
         this.lifetime = lifetime
         this.instanceToken = instanceToken
         this.textBinding = textBinding
         this.transfer = transfer
         this.nativeOutcome = nativeOutcome
+        this.scenes = scenes
+        this.completionPublication = completionPublication
     }
 
     func beginDispatch(event: InternalRendererPumpResult, owner: CjguiTextSession): Unit {
@@ -328,25 +333,38 @@ class CjguiWindowCaretInput {
         } finally { macCaretDispatchActive = false }
     }
 
+    private func installedCompletion(): ?CjguiInstalledSelectionCompletion {
+        return completionPublication.installedSelectionCompletion(textBinding, lifetime, transfer)
+    }
+
+    private func ticketMatches(ticket: CjguiAcceptedSelectionTicket): Bool {
+        return transfer.acceptedSelectionTicketRefusal(textBinding, scenes, ticket).size == 0
+    }
+
+    private func currentSourceChoice(): ?CjguiSourceSelectionSnapshot {
+        return match (textBinding.session) { case Some(owner) => owner.sourceSelectionSnapshot(); case None => None }
+    }
+
     func retainVisualIntent(inputSequence: UInt64, previousInputSequence: UInt64,
         rendererSessionGeneration: UInt64, sourceTicket: CjguiAcceptedSelectionTicket,
-        direction: String, shift: Bool, preferredX: Float64, transferId: UInt64,
-        isWindowOpen: Bool, sessionToken: UInt64, ticketMatches: (CjguiAcceptedSelectionTicket) -> Bool,
-        sourceChoice: () -> ?CjguiSourceSelectionSnapshot): Bool {
+        direction: String, shift: Bool, preferredX: Float64, transferId: UInt64): Bool {
+        let isWindowOpen = lifetime.isOpen
+        let sessionToken = lifetime.sessionToken
         if (!isWindowOpen || (direction != "up" && direction != "down" && direction != "left" && direction != "right") ||
             inputSequence == 0u64 || rendererSessionGeneration == 0u64 ||
             previousInputSequence == UInt64.Max || previousInputSequence + 1u64 != inputSequence ||
-            !ticketMatches(sourceTicket)) { return false }
+            !this.ticketMatches(sourceTicket)) { return false }
         let (liveGeneration, _) = internalRendererCoordinateLifetime(sessionToken)
         if (liveGeneration != rendererSessionGeneration) { return false }
         return visualInputQueue.retain(inputSequence, previousInputSequence, rendererSessionGeneration,
             sourceTicket, direction, shift, preferredX, transferId,
-            sourceChoice)
+            { => this.currentSourceChoice() })
     }
 
-    func visualHeadIsCurrent(isWindowOpen: Bool, sessionToken: UInt64,
-        installedProofIsCurrent: (CjguiInstalledTextIntentProof) -> Bool,
-        ticketMatches: (CjguiAcceptedSelectionTicket) -> Bool, finish: (UInt32) -> Bool): Bool {
+    func visualHeadIsCurrent(ownerHandoff: CjguiWindowOwnerHandoff,
+        installedProofIsCurrent: (CjguiInstalledTextIntentProof) -> Bool): Bool {
+        let isWindowOpen = lifetime.isOpen
+        let sessionToken = lifetime.sessionToken
         if (!isWindowOpen || visualInputQueue.isEmpty() ||
             visualInputQueue.rendererGeneration() == 0u64) { return false }
         let head = visualInputQueue.pending().getOrThrow()
@@ -354,8 +372,8 @@ class CjguiWindowCaretInput {
         if (head.rendererSessionGeneration != visualInputQueue.rendererGeneration() ||
             liveGeneration != visualInputQueue.rendererGeneration() ||
             (if (let Some(proof) <- head.installedSource) { !installedProofIsCurrent(proof) }
-             else { !ticketMatches(head.sourceTicket) })) {
-            let _ = finish(3u32)
+             else { !this.ticketMatches(head.sourceTicket) })) {
+            let _ = this.finish(3u32, ownerHandoff)
             visualInputQueue.clear()
             return false
         }
@@ -363,8 +381,9 @@ class CjguiWindowCaretInput {
     }
 
     func retainedVisualRequestMatches(sequence: UInt64, ticket: CjguiAcceptedSelectionTicket,
-        ownedTextSession: ?CjguiTextSession, sessionToken: UInt64,
         installedProofIsCurrent: (CjguiInstalledTextIntentProof) -> Bool): Bool {
+        let ownedTextSession = textBinding.session
+        let sessionToken = lifetime.sessionToken
         let input = match (macCaretInput) { case Some(v) => v; case None => return false }
         let head = match (visualInputQueue.pending()) { case Some(v) => v; case None => return false }
         let frozen = match (head.sourceChoice) { case Some(v) => v; case None => return false }
@@ -392,32 +411,28 @@ class CjguiWindowCaretInput {
             head.transferId != 0u64 && head.transferId == macCaretCompletionTransfer
     }
 
-    func holdVisualConfirmation(sequence: UInt64, ticket: CjguiAcceptedSelectionTicket, preferred: Float64,
-        installedCompletion: () -> ?CjguiInstalledSelectionCompletion,
-        ticketMatches: (CjguiAcceptedSelectionTicket) -> Bool, reportFailure: (String) -> Unit): Bool {
+    func holdVisualConfirmation(sequence: UInt64, ticket: CjguiAcceptedSelectionTicket, preferred: Float64): Bool {
         if (macCaretConfirmationStatus != CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) { return false }
         let head = match (visualInputQueue.pending()) { case Some(v) => v; case None => return false }
         let input = match (macCaretInput) { case Some(v) => v; case None => return false }
-        let completed = match (installedCompletion()) { case Some(v) => v; case None => return false }
+        let completed = match (this.installedCompletion()) { case Some(v) => v; case None => return false }
         if (head.sequence != sequence || input.sequence != sequence ||
             input.previousSequence != head.previousSequence || input.sessionGeneration != head.rendererSessionGeneration ||
             completed.transferId == 0u64 || completed.targetNodeId != ticket.nodeId ||
             completed.targetBindingEpoch != ticket.bindingEpoch ||
             completed.semantic.contentVersion != ticket.semantic.contentVersion ||
             completed.semantic.selectionRevision != ticket.semantic.selectionRevision ||
-            !ticketMatches(ticket)) { return false }
+            !this.ticketMatches(ticket)) { return false }
         macCaretCompletionTransfer = completed.transferId
         visualInputQueue.confirmHead(ticket, completed.transferId, preferred)
-        reportFailure("caret_candidate_completion_ack_pending")
+        nativeOutcome.recordFailure("caret_candidate_completion_ack_pending")
         cjguiTraceCaretInputSettlement("CJGUI_CARET_CONFIRMATION_PENDING sequence=${sequence} transfer=${completed.transferId} owner_reapplied=false")
         return true
     }
 
     func settleVisual(sequence: UInt64, outcome: CjguiVisualInputIntentOutcome,
         acceptedSource: ?CjguiAcceptedSelectionTicket, acceptedPreferredX: Float64,
-        ticketMatches: (CjguiAcceptedSelectionTicket) -> Bool, finish: (UInt32) -> Bool,
-        holdConfirmation: (UInt64, CjguiAcceptedSelectionTicket, Float64) -> Bool,
-        sourceChoice: () -> ?CjguiSourceSelectionSnapshot): Bool {
+        ownerHandoff: CjguiWindowOwnerHandoff): Bool {
         if (visualInputQueue.isEmpty() || visualInputQueue.rendererGeneration() == 0u64) { return false }
         let head = visualInputQueue.pending().getOrThrow()
         if (head.sequence != sequence || head.rendererSessionGeneration != visualInputQueue.rendererGeneration()) {
@@ -433,12 +448,12 @@ class CjguiWindowCaretInput {
         }
         if (isCommitted) {
             if (let Some(ticket) <- acceptedSource) {
-                if (!ticketMatches(ticket)) { return false }
+                if (!this.ticketMatches(ticket)) { return false }
             } else { return false
             }
         }
         if (macCaretInput.isSome() && macCaretInput.getOrThrow().sequence == sequence) {
-            if (!finish(if (isCommitted) {
+            if (!this.finish(if (isCommitted) {
                 1u32
             } else {
                 if (isAborted) {
@@ -446,64 +461,63 @@ class CjguiWindowCaretInput {
                 } else {
                     2u32
                 }
-            })) {
-                if (isCommitted && holdConfirmation(sequence,
+            }, ownerHandoff)) {
+                if (isCommitted && this.holdVisualConfirmation(sequence,
                     acceptedSource.getOrThrow(), acceptedPreferredX)) { return false }
-                let _ = finish(3u32)
+                let _ = this.finish(3u32, ownerHandoff)
                 return false
             }
         }
         return visualInputQueue.settle(sequence, isCommitted, isAborted, acceptedSource, acceptedPreferredX,
-            sourceChoice)
+            { => this.currentSourceChoice() })
     }
 
-    func retryCandidateCompletion(handoffPending: Bool, installedCompletion: () -> ?CjguiInstalledSelectionCompletion,
-        finish: (UInt32) -> Bool, settle: (UInt64, CjguiVisualInputIntentOutcome, ?CjguiAcceptedSelectionTicket, Float64) -> Bool,
-        reportFailure: (String) -> Unit): Bool {
+    func retryCandidateCompletion(ownerHandoff: CjguiWindowOwnerHandoff): Bool {
+        let handoffPending = ownerHandoff.current().isSome()
         if (macCaretCompletionTransfer == 0u64) {
             return true
         }
         if (handoffPending) {
             return true
         }
-        let completed = installedCompletion()
+        let completed = this.installedCompletion()
         if (completed.isNone() || completed.getOrThrow().transferId != macCaretCompletionTransfer) {
-            reportFailure("caret_candidate_completion_superseded")
-            return finish(3u32)
+            nativeOutcome.recordFailure("caret_candidate_completion_superseded")
+            return this.finish(3u32, ownerHandoff)
         }
         // This is the original physical selector's acknowledgement after the
         // actual B and participant map commit. The owner operation is final.
         let originalSequence = match (macCaretInput) { case Some(v) => v.sequence; case None => 0u64 }
         let head = visualInputQueue.pending()
-        let settled = finish(1u32)
+        let settled = this.finish(1u32, ownerHandoff)
         if (!settled) {
             let status = macCaretConfirmationStatus
             if (status == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) {
-                reportFailure("caret_candidate_completion_ack_pending")
+                nativeOutcome.recordFailure("caret_candidate_completion_ack_pending")
             } else {
                 // B's owner decision remains final. Retire only this refused
                 // original prefix and hand its held payloads to recovery.
-                let _ = finish(3u32)
+                let _ = this.finish(3u32, ownerHandoff)
                 if (head.isSome() && head.getOrThrow().sequence == originalSequence) {
-                    let _ = settle(originalSequence, CjguiVisualInputIntentOutcome.Aborted, None, -1.0)
+                    let _ = this.settleVisual(originalSequence, CjguiVisualInputIntentOutcome.Aborted, None, -1.0, ownerHandoff)
                 }
-                reportFailure("caret_candidate_completion_rejected:${status}")
+                nativeOutcome.recordFailure("caret_candidate_completion_rejected:${status}")
             }
         } else if (let Some(value) <- head) {
             if (value.sequence == originalSequence && value.confirmationSource.isSome()) {
-                if (!settle(originalSequence, CjguiVisualInputIntentOutcome.Committed,
-                    value.confirmationSource, value.confirmationPreferredX)) {
-                    let _ = settle(originalSequence, CjguiVisualInputIntentOutcome.Aborted, None, -1.0)
-                    reportFailure("caret_confirmation_choice_superseded")
+                if (!this.settleVisual(originalSequence, CjguiVisualInputIntentOutcome.Committed,
+                    value.confirmationSource, value.confirmationPreferredX, ownerHandoff)) {
+                    let _ = this.settleVisual(originalSequence, CjguiVisualInputIntentOutcome.Aborted, None, -1.0, ownerHandoff)
+                    nativeOutcome.recordFailure("caret_confirmation_choice_superseded")
                 }
             }
         }
         return settled
     }
 
-    func retryOwnerReceipt(sessionToken: UInt64, instanceToken: Int64, ownedTextSession: ?CjguiTextSession,
-        finish: (UInt32) -> Bool, reportFailure: (String) -> Unit, markHandoffAccepted: (UInt64) -> Unit,
-        completeUnchangedSelection: (CjguiTextSelectionTicket) -> Unit, refreshForAcceptedReceipt: () -> Unit): Bool {
+    func retryOwnerReceipt(ownerHandoff: CjguiWindowOwnerHandoff, refreshForAcceptedReceipt: () -> Unit): Bool {
+        let sessionToken = lifetime.sessionToken
+        let ownedTextSession = textBinding.session
         let held = match (heldCaretOwnerReceipt) {
             case Some(value) => value;
             case None => return true
@@ -520,8 +534,8 @@ class CjguiWindowCaretInput {
             input.previousSequence != held.input.previousSequence || input.eventKind != held.input.eventKind ||
             !session.isBound() || session.contextEpochValue() != held.before.contextEpoch || session.contentVersion() != held
             .afterVersion || !session.selectionTicketMatches(held.target)) {
-            reportFailure("caret_history_receipt_superseded")
-            let _ = finish(3u32)
+            nativeOutcome.recordFailure("caret_history_receipt_superseded")
+            let _ = this.finish(3u32, ownerHandoff)
             return false
         }
         let status = if (let Some(receipt) <- held.ownerCommandReceipt) {
@@ -531,15 +545,17 @@ class CjguiWindowCaretInput {
                 held.afterVersion, held.before.contextEpoch, instanceToken)
         }
         if (status != CJGUI_INTERNAL_RENDERER_OK) {
-            reportFailure("caret_history_receipt_ack:${status}")
+            nativeOutcome.recordFailure("caret_history_receipt_ack:${status}")
             cjguiTraceCaretInputSettlement("CJGUI_CARET_HISTORY_ACK_PENDING seq=${held.input.sequence} " +
                 "before=${held.before.contentVersion} after=${held.afterVersion} status=${status} owner_reapplied=false")
             return false
         }
         if (let Some(receipt) <- held.ownerCommandReceipt) {
-            markHandoffAccepted(receipt.handoffIdentity)
+            ownerHandoff.acknowledgeCommandReceipt(receipt.handoffIdentity)
             releaseOwnerAcceptedInput()
-            if (!receipt.applied) { completeUnchangedSelection(held.target) }
+            if (!receipt.applied) {
+                if (let Some(unchanged) <- this.installedCompletion()) { ownerHandoff.complete(unchanged, held.target) }
+            }
         }
         heldCaretOwnerReceipt = None
         cjguiTraceCaretInputSettlement("CJGUI_CARET_HISTORY_ACK_CONFIRMED seq=${held.input.sequence} " +
@@ -552,6 +568,30 @@ class CjguiWindowCaretInput {
         clearTerminalPrefix()
         macCaretOwnerReceiptPolicy = false
         macCaretDeclaredBusinessRevision = -1
+    }
+
+    func finishAfterRestore(id: Int64, reason: String, preserveCaretInput: Bool,
+        ownerHandoff: CjguiWindowOwnerHandoff): Unit {
+        let originalSequence = match (this.prefix()) { case Some(v) => v.sequence; case None => 0u64 }
+        // The publication may have retained this exact B's confirmation. Leave
+        // that ACK and FIFO retirement together in the existing retry entry.
+        if (this.restoreRequestId() == id && !preserveCaretInput &&
+            !this.visualConfirmationPending(originalSequence)) {
+            if (!this.finish(if (reason == "installed") {
+                1u32
+            } else {
+                3u32
+            }, ownerHandoff)) {
+                let sequence = match (this.prefix()) { case Some(v) => v.sequence; case None => 0u64 }
+                let completed = this.installedCompletion()
+                let ticket: ?CjguiAcceptedSelectionTicket = if (completed.isSome()) {
+                    transfer.freezeAcceptedSelection(textBinding, scenes, completed.getOrThrow().targetNodeId)
+                } else { None }
+                let pendingAck = reason == "installed" && ticket.isSome() &&
+                    this.holdVisualConfirmation(sequence, ticket.getOrThrow(), -1.0)
+                if (!pendingAck) { let _ = this.finish(3u32, ownerHandoff) }
+            }
+        }
     }
 }
 

@@ -76,3 +76,31 @@ func textBindingSourceReentryPublishesOuterAfterInnerWithoutWindow(): Unit {
     @Assert(window.ownedTextSessionBoundNodeId(), 9703)
     @Assert(window.textSessionMirrorText(), "outer")
 }
+
+@Test
+func selectionRestoreSettlementRejectsStaleRequestWithoutWindow(): Unit {
+    let window = CjguiComposableUiWindow(TextBindingReentryController())
+    let source = FakeTextOwner("original")
+    let session = window.bindRangeTextSession(9701, "restore-source", source, source, 9801,
+        CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+    @Assert(session.isBound(), true)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+
+    let first = window.requestTextSelectionRestore(9701, 9801, CJGUI_COMPOSABLE_UI_TEXT_INPUT, "original", 1, 2)
+    @Assert(first > 0, true)
+    @Assert(window.selectionRestoreState(first), "pending")
+    @Assert(window.requestTextSelectionRestore(9701, 9801, CJGUI_COMPOSABLE_UI_TEXT_INPUT, "original", 1, 2), first)
+
+    let second = window.requestTextSelectionRestore(9701, 9801, CJGUI_COMPOSABLE_UI_TEXT_INPUT, "original", 3, 4)
+    @Assert(second > first, true)
+    @Assert(window.selectionRestoreState(first), "superseded")
+    @Assert(window.pendingSelectionRestoreId(), second)
+    @Assert(window.cancelSelectionRestoreForAuthorFocus(first), false)
+    @Assert(window.selectionRestoreState(second), "pending")
+
+    @Assert(window.cancelSelectionRestoreForAuthorFocus(second), true)
+    @Assert(window.selectionRestoreState(second), "human_selection_superseded")
+    @Assert(window.pendingSelectionRestoreId(), -1)
+    @Assert(window.cancelSelectionRestoreForAuthorFocus(second), false)
+    @Assert(window.textSessionMirrorText(), "original")
+}

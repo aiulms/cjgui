@@ -565,7 +565,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.detachedSourceReading = CjguiWindowDetachedSourceReading(nativeLifetime, scenes, textBinding,
             layerFocus, selectionCompletionPublication, textSelectionTransfer)
         this.caretInput = CjguiWindowCaretInput(nativeLifetime, instanceToken, textBinding, textSelectionTransfer,
-            nativeOutcome)
+            nativeOutcome, scenes, selectionCompletionPublication)
         this.ownerHandoff = CjguiWindowOwnerHandoff(nativeLifetime, instanceToken, textBinding, textSelectionTransfer,
             nativeOutcome, caretInput, selectionRestore, selectionCompletionPublication, detachedSourceReading)
         this.commandState = CjguiWindowCommandState(controller, nativeLifetime, scenes, projectedFocus,
@@ -589,6 +589,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             startup, ownerTurns, candidateBasis, preparation, layoutPreparation, scenes, refreshState, textBinding,
             projectedFocus, pointerInput, scrollState, candidateFailureTrace, preparationCorrelation,
             textSelectionTransfer, ownerHandoff, preparationHandoffTraceEnabled)
+        this.selectionRestoration = CjguiWindowSelectionRestoreLifecycle(selectionRestore, selectionRestoreTrace,
+            nativeLifetime, ownerTurns, nativeOutcome, textBinding, textSelectionTransfer, caretInput, ownerHandoff,
+            controller, composition, initialTextFocus, modalReturns, layerFocus, scenes, projectedFocus)
     }
 
     /// A1：启动受理与 Ready 结果分别可观察。首帧 PENDING 不是失败：
@@ -8496,6 +8499,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let installedSource = CjguiWindowInstalledSource()
     private let localText = CjguiWindowLocalTextState()
     private let caretInput: CjguiWindowCaretInput
+    private let selectionRestoration: CjguiWindowSelectionRestoreLifecycle
     private let textSelectionTransfer = CjguiWindowSelectionTransfer()
 
     private func residentInstalledSelectionSourceIsCurrent(): Bool {
@@ -8666,9 +8670,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         rendererSessionGeneration: UInt64, sourceTicket: CjguiAcceptedSelectionTicket,
         direction: String, shift: Bool, preferredX: Float64, transferId: UInt64): Bool {
         return caretInput.retainVisualIntent(inputSequence, previousInputSequence, rendererSessionGeneration,
-            sourceTicket, direction, shift, preferredX, transferId, isWindowOpen, sessionToken,
-            { ticket => this.acceptedSelectionTicketMatches(ticket) },
-            { => match (textBinding.session) { case Some(owner) => owner.sourceSelectionSnapshot(); case None => None } })
+            sourceTicket, direction, shift, preferredX, transferId)
     }
 
     /// Read the oldest retained intent. The caller must revalidate its source
@@ -8682,13 +8684,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// replacement makes the captured source ticket stale; in that case close
     /// the whole suffix so no later key can move from an obsolete selection.
     public func visualInputIntentHeadIsCurrent(): Bool {
-        return caretInput.visualHeadIsCurrent(isWindowOpen, sessionToken,
-            { proof => this.residentTextIntentIsCurrent(proof) },
-            { ticket => this.acceptedSelectionTicketMatches(ticket) }, { outcome => this.finishMacCaretInput(outcome) })
+        return caretInput.visualHeadIsCurrent(ownerHandoff,
+            { proof => this.residentTextIntentIsCurrent(proof) })
     }
 
     private func retainedVisualSourceRequestMatches(sequence: UInt64, ticket: CjguiAcceptedSelectionTicket): Bool {
-        return caretInput.retainedVisualRequestMatches(sequence, ticket, textBinding.session, sessionToken,
+        return caretInput.retainedVisualRequestMatches(sequence, ticket,
             { proof => this.residentTextIntentIsCurrent(proof) })
     }
 
@@ -8696,13 +8697,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// its native confirmation. It must not be submitted or aborted again.
     public func visualInputIntentConfirmationPending(sequence: UInt64): Bool {
         return caretInput.visualConfirmationPending(sequence)
-    }
-
-    private func holdVisualInputConfirmation(sequence: UInt64, ticket: CjguiAcceptedSelectionTicket,
-        preferred: Float64): Bool {
-        return caretInput.holdVisualConfirmation(sequence, ticket, preferred,
-            { => this.installedSelectionCompletion() }, { value => this.acceptedSelectionTicketMatches(value) },
-            { reason => lastNativeFailure = reason })
     }
 
     /// Attach the transfer cell that the product created for the current FIFO
@@ -8718,10 +8712,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func settleVisualInputIntent(sequence: UInt64, outcome: CjguiVisualInputIntentOutcome,
         acceptedSource!: ?CjguiAcceptedSelectionTicket = None,
         acceptedPreferredX!: Float64 = -1.0): Bool {
-        return caretInput.settleVisual(sequence, outcome, acceptedSource, acceptedPreferredX,
-            { ticket => this.acceptedSelectionTicketMatches(ticket) }, { nativeOutcome => this.finishMacCaretInput(nativeOutcome) },
-            { seq, ticket, preferred => this.holdVisualInputConfirmation(seq, ticket, preferred) },
-            { => match (textBinding.session) { case Some(owner) => owner.sourceSelectionSnapshot(); case None => None } })
+        return caretInput.settleVisual(sequence, outcome, acceptedSource, acceptedPreferredX, ownerHandoff)
     }
 
     public func handlePlainVerticalIntent(down: Bool, shift: Bool): CjguiPlainIntentDisposition {
@@ -9080,31 +9071,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func retryHeldCaretOwnerReceipt(): Bool {
-        if (!this.retryMacCaretCandidateCompletion()) { return false }
-        return caretInput.retryOwnerReceipt(sessionToken, instanceToken, textBinding.session,
-            { outcome => this.finishMacCaretInput(outcome) }, { reason => lastNativeFailure = reason },
-            { identity =>
-                ownerHandoff.acknowledgeCommandReceipt(identity)
-            }, { target =>
-                if (let Some(unchanged) <- this.installedSelectionCompletion()) { this.completeOwnerSelectionHandoff(unchanged, target) }
-            }, { =>
-                if (cjguiOwnedSelectionRestoreRequired(textBinding.surface.nodeKind, textBinding.presentation.nodeId)) {
-                    let _ = (this.enqueueOwnedSelectionRestore(false, traceOrigin: "owner_receipt") >= 0)
-                }
-                this.requestRefresh()
-            })
+        if (!caretInput.retryCandidateCompletion(ownerHandoff)) { return false }
+        return caretInput.retryOwnerReceipt(ownerHandoff, { =>
+            if (cjguiOwnedSelectionRestoreRequired(textBinding.surface.nodeKind, textBinding.presentation.nodeId)) {
+                let _ = (this.enqueueOwnedSelectionRestore(false, traceOrigin: "owner_receipt") >= 0)
+            }
+            this.requestRefresh()
+        })
     }
 
     private func completeOwnerSelectionHandoff(completed: CjguiInstalledSelectionCompletion,
         requested: CjguiTextSelectionTicket): Unit {
         ownerHandoff.complete(completed, requested)
-    }
-
-    private func retryMacCaretCandidateCompletion(): Bool {
-        return caretInput.retryCandidateCompletion(ownerHandoff.current().isSome(),
-            { => this.installedSelectionCompletion() }, { nativeOutcome => this.finishMacCaretInput(nativeOutcome) },
-            { seq, outcome, source, preferred => this.settleVisualInputIntent(seq, outcome,
-                acceptedSource: source, acceptedPreferredX: preferred) }, { reason => lastNativeFailure = reason })
     }
 
     /// Retry only the captured native ACK and its ledger retirement; the owner decision is immutable here.
@@ -9775,21 +9753,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func traceSelectionRestoreRequest(phase: String, origin: String, node: Int64,
         resource: Int64, kind: Int64, a: Int64, b: Int64): Unit {
-        selectionRestoreTrace.traceRequest(ownerHandoff, selectionRestore, sessionToken, textBinding.nativeEpoch,
-            phase, origin, node, resource, kind, a, b)
+        selectionRestoration.traceRequest(phase, origin, node, resource, kind, a, b)
     }
 
     private func supersedePendingSelectionRestore(preserveOwnerHandoff!: Bool = false,
         preserveCaretInput!: Bool = false, preserveInitialTextFocusIntent!: Bool = false,
         preservePointerIdentity!: UInt64 = 0u64, preservePresentationCommit!: Bool = false): Bool {
-        if (let Some(request) <- selectionRestore.pending()) {
-            this.finishSelectionRestore(request.id, "superseded", preserveOwnerHandoff: preserveOwnerHandoff,
-                preserveCaretInput: preserveCaretInput, preservePointerIdentity: preservePointerIdentity,
-                preservePresentationCommit: preservePresentationCommit)
-        } else if (!preserveInitialTextFocusIntent && initialTextFocus.hasIntent()) {
-            initialTextFocus.clear()
-        }
-        return selectionRestore.pending().isNone()
+        return selectionRestoration.supersede(preserveOwnerHandoff: preserveOwnerHandoff,
+            preserveCaretInput: preserveCaretInput, preserveInitialTextFocusIntent: preserveInitialTextFocusIntent,
+            preservePointerIdentity: preservePointerIdentity, preservePresentationCommit: preservePresentationCommit)
     }
 
     public func requestTextSelectionRestore(nodeId: Int64, resourceId: Int64, nodeKind: Int64,
@@ -9801,18 +9773,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func requestTextSelectionRestoreInternal(nodeId: Int64, resourceId: Int64, nodeKind: Int64,
         value: String, start16: Int64, end16: Int64, preserveInitialIntent!: Bool,
         traceOrigin!: String = "text_public"): Int64 {
-        if (textSelectionTransfer.installInProgress() || this.closeStopsNewOwnerWork()) { return -1 }
-        let session = match (textBinding.session) { case Some(s) => s; case None => return -1 }
-        if (!session.isBound() || start16 < 0 || end16 < start16 || end16 > cjguiUtf16Length(value)) { return -1 }
-        let retained = selectionRestore.reassertProxyRequest(nativeLifetime, textBinding, ownerHandoff,
-            selectionRestoreTrace, initialTextFocus, session, nodeId, resourceId, nodeKind, value,
-            start16, end16, preserveInitialIntent, traceOrigin)
-        if (retained >= 0) { return retained }
-        if (!this.supersedePendingSelectionRestore(preserveInitialTextFocusIntent: preserveInitialIntent)) { return -1 }
-        selectionRestore.queueProxyRequest(textBinding, caretInput, ownerHandoff, session, nodeId,
-            resourceId, nodeKind, value, start16, end16)
-        this.armSourceSelectionInstallGate()
-        return selectionRestore.latestRequestId()
+        return selectionRestoration.requestProxy(nodeId, resourceId, nodeKind, value, start16, end16,
+            preserveInitialIntent: preserveInitialIntent, traceOrigin: traceOrigin)
     }
 
     /// Queue one fully mapped candidate. Geometry can be prepared again; the
@@ -9936,13 +9898,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         ownerHandoff.associateRestore(ticket.semantic, selectionRestore.latestRequestId())
         getStdOut().writeln("CJGUI_SEL_RESTORE_REQ id=${selectionRestore.latestRequestId()} epoch=${ticket.bindingEpoch} node=${ticket.nodeId} sel=${proxyStart16}:${proxyEnd16} mapped=true")
         getStdOut().flush()
-        this.armSourceSelectionInstallGate()
+        selectionRestoration.armInstallGate()
         return selectionRestore.latestRequestId()
-    }
-
-    private func armSourceSelectionInstallGate(): Unit {
-        selectionRestore.armSourceInstallGate(nativeLifetime, textBinding, ownerHandoff, ownerTurnBudget,
-            textRangeEditDeltaDeliveryEnabled)
     }
 
     public func requestOwnedSelectionRestore(): Bool {
@@ -10112,82 +10069,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func finishSelectionRestore(id: Int64, reason: String, preserveOwnerHandoff!: Bool = false,
         preserveCaretInput!: Bool = false, preservePointerIdentity!: UInt64 = 0u64,
         preservePresentationCommit!: Bool = false): Unit {
-        if (modalReturns.traceEnabled() && (id == modalReturns.restoreId() || layerFocus.modalLayerId().size > 0)) {
-            this.traceModalReturn("restore_ticket_finished", "request=${id} reason=${reason}")
-        }
-        this.traceSelectionRestoreRequest("finish", reason, -1, -1, -1, id, if (preserveOwnerHandoff) { 1 } else { 0 })
-        if (!preserveOwnerHandoff && reason != "installed" && ownerHandoff.current().isSome() &&
-            ownerHandoff.current().getOrThrow().requestId == id) {
-            this.retireOwnerSelectionHandoff("restore:${reason}")
-        }
-        if (let Some(request) <- selectionRestore.pending()) {
-            if (request.id == id) {
-                if (!selectionRestore.retireRequestInput(nativeLifetime, textSelectionTransfer, caretInput,
-                    request, reason, preservePointerIdentity)) {
-                    this.traceSelectionRestoreWait(id, "resource_retirement_retained")
-                    return
-                }
-                if (let Some(budget) <- ownerTurnBudget) {
-                    budget.releasePreparedOwner(sessionToken + 0x8000000000000000u64)
-                }
-                if (!selectionRestore.settleNativeRequest(nativeLifetime, controller, request, reason)) { return }
-            }
-        }
-        selectionRestore.recordTerminal(id, reason)
-        if (!preservePresentationCommit) { composition.finishPointerPresentationRestore(id) }
-        modalReturns.selectionRestoreSettled(id, reason, sessionToken, selectionRestore)
-        if (initialTextFocus.ownsRequest(id)) { initialTextFocus.clear() }
-        let originalSequence = match (caretInput.prefix()) { case Some(v) => v.sequence; case None => 0u64 }
-        // The publication may have retained this exact B's confirmation. Leave
-        // that ACK and FIFO retirement together in the existing retry entry.
-        if (caretInput.restoreRequestId() == id && !preserveCaretInput &&
-            !this.visualInputIntentConfirmationPending(originalSequence)) {
-            if (!this.finishMacCaretInput(if (reason == "installed") {
-                1u32
-            } else {
-                3u32
-            })) {
-                let sequence = match (caretInput.prefix()) { case Some(v) => v.sequence; case None => 0u64 }
-                let completed = this.installedSelectionCompletion()
-                let ticket: ?CjguiAcceptedSelectionTicket = if (completed.isSome()) {
-                    this.freezeAcceptedSelection(completed.getOrThrow().targetNodeId)
-                } else { None }
-                let pendingAck = reason == "installed" && ticket.isSome() &&
-                    this.holdVisualInputConfirmation(sequence, ticket.getOrThrow(), -1.0)
-                if (!pendingAck) { let _ = this.finishMacCaretInput(3u32) }
-            }
-        }
-        // A previous candidate may have retained this carrier while native
-        // acknowledgement/recovery was unresolved. Retire only its matching
-        // identity after that exact request actually reaches this terminal.
-        if (modalReturns.outcome() != "pending") {
-            if (let Some(intent) <- modalReturns.carrier()) {
-                if (intent.request == id) { this.retireTerminalModalReturnCarrier(intent) }
-            }
-        }
-        getStdOut().writeln("CJGUI_SEL_RESTORE_END id=${id} reason=${reason}")
-        getStdOut().flush()
+        selectionRestoration.finish(id, reason, preserveOwnerHandoff: preserveOwnerHandoff,
+            preserveCaretInput: preserveCaretInput, preservePointerIdentity: preservePointerIdentity,
+            preservePresentationCommit: preservePresentationCommit)
     }
 
     /// The host drives this after draining events and at accepted boundaries.
     /// Focus is part of installation, never inferred from the cached triple.
     private func traceSelectionRestoreWait(id: Int64, reason: String): Unit {
-        let enabled = match (getVariable("CJGUI_TRACE_IME_PUMP")) {
-            case Some(value) => value == "1"
-            case None => false
-        }
-        if (enabled) {
-            getStdOut().writeln("CJGUI_SEL_RESTORE_WAIT id=${id} attempts=${selectionRestore.attemptCount()} scene=${scenes.input.version} reason=${reason} native_status=${lastNativeStatus}")
-            getStdOut().flush()
-        }
+        selectionRestoration.traceWait(id, reason)
     }
     private func traceSelectionRestoreGate(reason: String): Unit {
-        if (let Some(id) <- selectionRestoreTrace.admitGate(selectionRestore, reason,
-            getVariable("CJGUI_TRACE_RESTORE_DEFER") == Some("1"))) {
-            let remaining = if (let Some(budget) <- ownerTurnBudget) { budget.remainingMicroseconds() } else { -1 }
-            println("CJGUI_SELECTION_RESTORE_GATE id=${id} reason=${reason} scene=${scenes.input.version} " +
-                "budget_us=${remaining} transfer=${selectionRestore.transferId()}")
-        }
+        selectionRestoration.traceGate(reason)
     }
 
     private func associateInlineSelectionRestore(request: Int64, transfer: UInt64): Bool {
@@ -10721,7 +10614,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                             caretInput.retainCompletionTransfer(completed.transferId)
                         }
                         this.completeOwnerSelectionHandoff(completed, transfer.projection.semantic)
-                        let _ = this.retryMacCaretCandidateCompletion()
+                        let _ = caretInput.retryCandidateCompletion(ownerHandoff)
                     }
                 }
             }
@@ -11033,93 +10926,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // owner body/selection. Successor handoffs and unresolved restore work stay
     // live when any identity or settlement check differs.
     private func retireTerminalPresentSelectionHandoff(transfer: CjguiCandidateSelectionTransfer, reason: String): Unit {
-        let transferId = transfer.context.candidate.transferId
-        let handoff = match (ownerHandoff.current()) {
-            case Some(value) => value
-            case None => return
-        }
-        let projection = transfer.projection
-        if (transferId == 0u64 || transfer.ownerHandoffIdentity == 0u64 || handoff.identity != transfer
-            .ownerHandoffIdentity) {
-            return
-        }
-        let session = match (textBinding.session) {
-            case Some(value) => value
-            case None => return
-        }
-        let currentChoice = match (session.sourceSelectionSnapshot()) {
-            case Some(value) => value
-            case None => return
-        }
-        let handoffTarget = match (handoff.target) {
-            case Some(value) => value
-            case None => return
-        }
-        if (session.contextEpochValue() != handoff.context || !session.selectionTicketMatches(projection.semantic) ||
-            !cjguiSameSourceChoice(currentChoice, projection.selection) ||
-            !cjguiSameSourceChoice(handoffTarget, projection.selection) ||
-            handoff.sourceForCandidate(projection.selection, projection.semantic, sessionToken).isNone()) {
-            return
-        }
-        if (let Some(proof) <- textSelectionTransfer.prepared()) {
-            if (proof.candidate.transferId != transferId) {
-                return
-            }
-        }
-        if (selectionRestore.transferId() != 0u64 && selectionRestore.transferId() != transferId) {
-            return
-        }
-
-        let restore = selectionRestore.pending()
-        if (handoff.requestId >= 0) {
-            let request = match (restore) {
-                case Some(value) => value
-                case None => return
-            }
-            let sourceChoice = match (request.frozenSourceChoice) {
-                case Some(value) => value
-                case None => return
-            }
-            let requestSemantic = request.semantic
-            let projectedSemantic = projection.semantic
-            if (request.id != handoff.requestId || request.bindingEpoch != textBinding.nativeEpoch ||
-                !session.selectionTicketMatches(requestSemantic) || requestSemantic.contextEpoch != projectedSemantic
-                .contextEpoch || requestSemantic.mirrorRevision != projectedSemantic.mirrorRevision ||
-                requestSemantic.contentVersion != projectedSemantic.contentVersion || requestSemantic.sourceVersion != projectedSemantic
-                .sourceVersion || requestSemantic.selectionRevision != projectedSemantic.selectionRevision ||
-                !cjguiSameSourceChoice(sourceChoice, projection.selection) ||
-                !handoff.matchesRequestedChoice(requestSemantic, sourceChoice.anchorByte, sourceChoice.focusByte) ||
-                request.nodeId != projection.targetNodeId || request.resourceId != projection.targetResourceId ||
-                request.nodeKind != projection.targetNodeKind || request.value != projection.targetBody || (request
-                .sourceCoordinatesAreBytes && (request.sourceAnchor16 != projection.selection.anchorByte ||
-                request.sourceFocus16 != projection.selection.focusByte))) {
-                return
-            }
-        } else {
-            // A requestless handoff is terminal only when the exact candidate,
-            // owner choice, and non-foreign transfer guards above all match.
-            if (restore.isSome()) {
-                return
-            }
-        }
-
-        if (let Some(proof) <- textSelectionTransfer.prepared()) {
-            if (proof.candidate.transferId != transferId) {
-                return
-            }
-            session.settleReservedSelectionRevision(textSelectionTransfer.reservationRevision())
-            textSelectionTransfer.clearReservationRevision()
-            textSelectionTransfer.clearPrepared()
-        }
-        if (selectionRestore.transferId() == transferId) {
-            selectionRestore.clearTransfer()
-        }
-
-        if (let Some(request) <- restore) {
-            this.finishSelectionRestore(request.id, reason)
-        } else {
-            this.retireOwnerSelectionHandoff(reason)
-        }
+        selectionRestoration.retireTerminalPresentHandoff(transfer, reason)
     }
 
     private func traceFirstSourceStale(status: Int32, stage: String, reason: String): Unit {

@@ -694,23 +694,23 @@ func composableTabNativeMouseUpDoesNotCrossViewStateOwnerReplacement(): Unit {
         window.testSetSceneWriteTrace(true)
         let oldTitle = pressLeaseTabAcceptedNode(window, "press-lease-native-tabs-tab-advanced")
         let stableNodeId = pressLeaseTabAcceptedNode(window, "press-lease-tabs-stable").nodeId
-        let (initialInputOwner, initialEpoch, initialLeaseValid) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (initialInputOwner, initialEpoch, initialLeaseValid) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
         let x = Float32(oldTitle.bounds.x + oldTitle.bounds.width / 2)
         let y = Float32(oldTitle.bounds.y + oldTitle.bounds.height / 2)
         let session = window.testSessionToken()
         let down = unsafe { cjgui_internal_renderer_test_send_composable_mouse(session, 1u32, x, y) }
         let downTurn = window.pump(0u32)
-        let (downInputOwner, downEpoch, downLeaseValid) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (downInputOwner, downEpoch, downLeaseValid) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
 
         let newOwner = CjguiComposableUiTabsState("basic")
         controller.replaceTabs(newOwner)
         let bAccepted = window.refresh()
         let reboundTitle = pressLeaseTabAcceptedNode(window, "press-lease-native-tabs-tab-advanced")
-        let (reboundInputOwner, reboundEpoch, reboundLeaseValid) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (reboundInputOwner, reboundEpoch, reboundLeaseValid) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
 
         let up = unsafe { cjgui_internal_renderer_test_send_composable_mouse(session, 3u32, x, y) }
         let upTurn = window.pump(0u32)
-        let (finalInputOwner, finalEpoch, finalLeaseValid) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (finalInputOwner, finalEpoch, finalLeaseValid) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
         let sameGeometry = reboundTitle.nodeId == oldTitle.nodeId &&
             reboundTitle.bounds.x == oldTitle.bounds.x && reboundTitle.bounds.y == oldTitle.bounds.y &&
             reboundTitle.bounds.width == oldTitle.bounds.width && reboundTitle.bounds.height == oldTitle.bounds.height
@@ -765,29 +765,29 @@ func composableTabNativeMouseUpDoesNotReviveAcrossViewStateOwnerAba(): Unit {
         window.testSetSceneWriteTrace(true)
         let firstTitle = pressLeaseTabAcceptedNode(window, "press-lease-native-tabs-tab-advanced")
         let stableNodeId = pressLeaseTabAcceptedNode(window, "press-lease-tabs-stable").nodeId
-        let (firstInputOwner, firstEpoch, firstLeaseValid) = window.testAcceptedTabsBinding(firstTitle.nodeId)
+        let (firstInputOwner, firstEpoch, firstLeaseValid) = window.interactionProbe().testAcceptedTabsBinding(firstTitle.nodeId)
         let x = Float32(firstTitle.bounds.x + firstTitle.bounds.width / 2)
         let y = Float32(firstTitle.bounds.y + firstTitle.bounds.height / 2)
         let session = window.testSessionToken()
         let down = unsafe { cjgui_internal_renderer_test_send_composable_mouse(session, 1u32, x, y) }
         let downTurn = window.pump(0u32)
-        let (downInputOwner, downEpoch, downLeaseValid) = window.testAcceptedTabsBinding(firstTitle.nodeId)
+        let (downInputOwner, downEpoch, downLeaseValid) = window.interactionProbe().testAcceptedTabsBinding(firstTitle.nodeId)
 
         let secondOwner = CjguiComposableUiTabsState("basic")
         controller.replaceTabs(secondOwner)
         let bAccepted = window.refresh()
         let middleTitle = pressLeaseTabAcceptedNode(window, "press-lease-native-tabs-tab-advanced")
-        let (middleInputOwner, middleEpoch, middleLeaseValid) = window.testAcceptedTabsBinding(firstTitle.nodeId)
+        let (middleInputOwner, middleEpoch, middleLeaseValid) = window.interactionProbe().testAcceptedTabsBinding(firstTitle.nodeId)
 
         controller.replaceTabs(firstOwner)
         let aReturned = window.refresh()
         let finalTitle = pressLeaseTabAcceptedNode(window, "press-lease-native-tabs-tab-advanced")
         let (finalAcceptedInputOwner, finalEpochBeforeUp, finalLeaseBeforeUp) =
-            window.testAcceptedTabsBinding(firstTitle.nodeId)
+            window.interactionProbe().testAcceptedTabsBinding(firstTitle.nodeId)
 
         let up = unsafe { cjgui_internal_renderer_test_send_composable_mouse(session, 3u32, x, y) }
         let upTurn = window.pump(0u32)
-        let (finalInputOwner, finalEpoch, finalLeaseValid) = window.testAcceptedTabsBinding(firstTitle.nodeId)
+        let (finalInputOwner, finalEpoch, finalLeaseValid) = window.interactionProbe().testAcceptedTabsBinding(firstTitle.nodeId)
         let sameGeometry = middleTitle.nodeId == firstTitle.nodeId && finalTitle.nodeId == firstTitle.nodeId &&
             middleTitle.bounds.x == firstTitle.bounds.x && middleTitle.bounds.y == firstTitle.bounds.y &&
             middleTitle.bounds.width == firstTitle.bounds.width && middleTitle.bounds.height == firstTitle.bounds.height &&
@@ -861,7 +861,7 @@ func composableTabRejectedOwnerCandidateKeepsAcceptedPressLive(): Unit {
         let downTurn = window.pump(0u32)
         let acceptedAfterDown = window.displayedSceneVersion()
         let acceptedPressProjection = window.acceptedSceneDump()
-        let (ownerAfterDown, epochAfterDown, leaseAfterDown) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (ownerAfterDown, epochAfterDown, leaseAfterDown) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
 
         let newOwner = CjguiComposableUiTabsState("basic")
         let armFailure = unsafe { cjgui_internal_renderer_test_set_composable_present_failures(session, 1u32) }
@@ -870,11 +870,11 @@ func composableTabRejectedOwnerCandidateKeepsAcceptedPressLive(): Unit {
         let rejectedNativeStatus = window.nativeStatus()
         let versionAfterReject = window.displayedSceneVersion()
         let projectionAfterReject = window.acceptedSceneDump()
-        let (ownerAfterReject, epochAfterReject, leaseAfterReject) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (ownerAfterReject, epochAfterReject, leaseAfterReject) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
 
         let up = unsafe { cjgui_internal_renderer_test_send_composable_mouse(session, 3u32, x, y) }
         let upTurn = window.pump(0u32)
-        let (ownerAfterUp, epochAfterUp, leaseAfterUp) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (ownerAfterUp, epochAfterUp, leaseAfterUp) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
         println("CJGUI_TAB_OWNER_SYNC_REJECT old=${oldOwner.viewStateIdentity()}:${oldOwner.activeKey()} " +
             "new=${newOwner.viewStateIdentity()}:${newOwner.activeKey()} arm=${armFailure} rejected=${rejectedB} " +
             "reject_status=${rejectedNativeStatus} before=${acceptedBeforeDown} down=${down}/${downTurn.isOpen}/" +
@@ -931,7 +931,7 @@ func composableTabRejectedPendingOwnerCandidateKeepsAcceptedPressLive(): Unit {
         let downTurn = window.pump(0u32)
         let acceptedPressVersion = window.displayedSceneVersion()
         let acceptedPressProjection = window.acceptedSceneDump()
-        let (ownerAfterDown, epochAfterDown, leaseAfterDown) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (ownerAfterDown, epochAfterDown, leaseAfterDown) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
 
         let newOwner = CjguiComposableUiTabsState("basic")
         let held = window.testHoldNextComposablePresent()
@@ -941,7 +941,7 @@ func composableTabRejectedPendingOwnerCandidateKeepsAcceptedPressLive(): Unit {
         let versionWhilePending = window.displayedSceneVersion()
         let projectionWhilePending = window.acceptedSceneDump()
         let (ownerWhilePending, epochWhilePending, leaseWhilePending) =
-            window.testAcceptedTabsBinding(oldTitle.nodeId)
+            window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
 
         // Change the controller back without refreshing. Settlement must apply
         // the exact saved B transaction, then reject it through the native seam.
@@ -951,11 +951,11 @@ func composableTabRejectedPendingOwnerCandidateKeepsAcceptedPressLive(): Unit {
         let settled = !window.refreshIfNeeded()
         let versionAfterReject = window.displayedSceneVersion()
         let projectionAfterReject = window.acceptedSceneDump()
-        let (ownerAfterReject, epochAfterReject, leaseAfterReject) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (ownerAfterReject, epochAfterReject, leaseAfterReject) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
 
         let up = unsafe { cjgui_internal_renderer_test_send_composable_mouse(session, 3u32, x, y) }
         let upTurn = window.pump(0u32)
-        let (ownerAfterUp, epochAfterUp, leaseAfterUp) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (ownerAfterUp, epochAfterUp, leaseAfterUp) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
         println("CJGUI_TAB_OWNER_PENDING_REJECT old=${oldOwner.viewStateIdentity()}:${oldOwner.activeKey()} " +
             "new=${newOwner.viewStateIdentity()}:${newOwner.activeKey()} held=${held} pending=${submittedPendingB}/" +
             "${pendingStatus}/${versionWhilePending}/${ownerWhilePending}/${epochWhilePending}/${leaseWhilePending} " +
@@ -1018,7 +1018,7 @@ func composableTabAcceptedPendingOwnerTransactionRevokesThenAllowsFreshPress(): 
         let downTurn = window.pump(0u32)
         let acceptedPressVersion = window.displayedSceneVersion()
         let acceptedPressProjection = window.acceptedSceneDump()
-        let (ownerAfterDown, epochAfterDown, leaseAfterDown) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (ownerAfterDown, epochAfterDown, leaseAfterDown) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
 
         let newOwner = CjguiComposableUiTabsState("basic")
         let held = window.testHoldNextComposablePresent()
@@ -1028,7 +1028,7 @@ func composableTabAcceptedPendingOwnerTransactionRevokesThenAllowsFreshPress(): 
         let versionWhilePending = window.displayedSceneVersion()
         let projectionWhilePending = window.acceptedSceneDump()
         let (ownerWhilePending, epochWhilePending, leaseWhilePending) =
-            window.testAcceptedTabsBinding(oldTitle.nodeId)
+            window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
 
         // Deliberately restore A before resolving. If settlement reads the
         // controller's latest tree instead of tx.paintScene, accepted owner B
@@ -1038,17 +1038,17 @@ func composableTabAcceptedPendingOwnerTransactionRevokesThenAllowsFreshPress(): 
         let settled = !window.refreshIfNeeded()
         let versionAfterB = window.displayedSceneVersion()
         let projectionAfterB = window.acceptedSceneDump()
-        let (ownerAfterB, epochAfterB, leaseAfterB) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (ownerAfterB, epochAfterB, leaseAfterB) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
         let renderedOwnerAfterB = pressLeaseRenderedTabsOwner(window)
         let sceneUnchangedAcrossOwnerOnlyAccept = projectionAfterB == acceptedPressProjection
         let oldUp = unsafe { cjgui_internal_renderer_test_send_composable_mouse(session, 3u32, x, y) }
         let oldUpTurn = window.pump(0u32)
-        let (ownerAfterOldUp, epochAfterOldUp, leaseAfterOldUp) = window.testAcceptedTabsBinding(oldTitle.nodeId)
+        let (ownerAfterOldUp, epochAfterOldUp, leaseAfterOldUp) = window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
         let oldOwnerAfterOldUp = oldOwner.activeKey()
         let newOwnerAfterOldUp = newOwner.activeKey()
         let alignedA = window.refresh()
         let (ownerAfterAlignA, epochAfterAlignA, leaseAfterAlignA) =
-            window.testAcceptedTabsBinding(oldTitle.nodeId)
+            window.interactionProbe().testAcceptedTabsBinding(oldTitle.nodeId)
         let alignedRenderedOwnerA = pressLeaseRenderedTabsOwner(window)
 
         let finalTitle = pressLeaseTabAcceptedNode(window, "press-lease-native-tabs-tab-advanced")
@@ -1059,7 +1059,7 @@ func composableTabAcceptedPendingOwnerTransactionRevokesThenAllowsFreshPress(): 
         let freshUp = unsafe { cjgui_internal_renderer_test_send_composable_mouse(session, 3u32, finalX, finalY) }
         let freshUpTurn = window.pump(0u32)
         let (ownerAfterFreshUp, epochAfterFreshUp, leaseAfterFreshUp) =
-            window.testAcceptedTabsBinding(finalTitle.nodeId)
+            window.interactionProbe().testAcceptedTabsBinding(finalTitle.nodeId)
         println("CJGUI_TAB_OWNER_PENDING_ACCEPT old=${oldOwner.viewStateIdentity()}:${oldOwner.activeKey()} " +
             "new=${newOwner.viewStateIdentity()}:${newOwner.activeKey()} pending=${held}/${submittedPendingB}/" +
             "${pendingStatus}/${versionWhilePending}/${ownerWhilePending}/${epochWhilePending}/${leaseWhilePending} " +

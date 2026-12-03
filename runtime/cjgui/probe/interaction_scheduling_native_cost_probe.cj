@@ -181,7 +181,7 @@ private func runNodeCount(nodeCount: Int64): Bool {
         let after = nativeCostCounters(session)
         let present = nativePresentTiming(session)
         let (encoderStatus, encoderMicros) = nativeEncoderCpuMicros(session)
-        let timing = window.testRefreshTiming()
+        let timing = window.projectionProbe().testRefreshTiming()
         let projection = window.windowProjection()
         let configureDelta = after.configureMicros - before.configureMicros
         let setDelta = after.setMicros - before.setMicros

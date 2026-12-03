@@ -62,6 +62,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let nativeSurface: CjguiWindowNativeSurface
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let focusPublication: CjguiWindowFocusPublication
+    private let framePublication: CjguiWindowFramePublication
     private let frameObservation: CjguiWindowFrameObservation
     private let focusRegistration: CjguiWindowFocusRegistration
     private let focusNavigation: CjguiWindowFocusNavigation
@@ -497,6 +498,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             selectionPaintState, diagnostics, passMetrics, identityRegistry)
         this.focusPublication = CjguiWindowFocusPublication(controller, displayEffects, identityRegistry,
             layerFocus, modalReturns, nativeLifetime, pageFocus, projectedFocus, scenes, textBinding)
+        this.framePublication = CjguiWindowFramePublication(displayEffects, passMetrics, projectionRevisions,
+            refreshState, windowBackground, platformAppearance, inputLinkTrace, nativeLifetime, identityRegistry,
+            nativeOutcome, scenes)
         this.frameObservation = CjguiWindowFrameObservation(nativeLifetime, scenes, displayEffects,
             passMetrics, projectedFocus, focusPublication, refreshState, nativeOutcome, startup, layerFocus,
             windowBackground, diagnostics)
@@ -919,14 +923,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return eventSchedule.schedulingObservation()
     }
 
-    func testEditingReturnAfterAcceptedScene(original: CjguiComposableUiLayoutNode,
-        replacement: ?CjguiComposableUiLayoutNode, newSession!: Bool = false): Bool {
-        return modalFocusFixture().testEditingReturnAfterAcceptedScene(original, replacement, newSession: newSession)
-    }
 
-    func testScopedFocusReturnCandidate(editing: Bool): String {
-        return modalFocusFixture().testScopedFocusReturnCandidate(editing)
-    }
 
     func hasDeferredEventWork(): Bool {
         return eventSchedule.hasDeferredEventWork()
@@ -1072,9 +1069,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     func testResolvePendingComposablePresent(): Bool {
         return presentSettlement.hasPending() &&
             internalRendererTestResolvePendingComposablePresent(sessionToken) == CJGUI_INTERNAL_RENDERER_OK
-    }
-    func testSelectionRestoreAttemptCount(): Int64 {
-        return selectionRestore.attemptCount()
     }
 
     /// 取消一个身份上的动效，恢复该节点为它的 accepted 样式 paint。返回真表示
@@ -2707,44 +2701,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// controller event as a keyboard chord; it never calls an application
     /// operation directly.
     public func invokeCommand(commandId: String): Bool {
-        if (!isWindowOpen) {
-            return false
-        }
-        let target = commandState.boundCommandTarget(commandId, true, -1)
-        if (target.nodeId < 0) {
-            return false
-        }
-        candidateCancellation.cancel("accepted_command")
-        let dispatch = focusPublication.applyBoundCommand(target, scenes.input.version)
-        if (dispatch.shouldClose) {
-            close();
-            return dispatch.didApply
-        }
-        requestRefresh()
-        let _ = refreshIfNeeded()
-        return dispatch.didApply
+        if (!isWindowOpen) { return false }
+        return finishCommandDispatch(commandState.applyAcceptedCommand(commandId, true, candidateCancellation,
+            focusPublication), false)
     }
     /// Invoke the accepted declaration for an encoded shortcut through the
     /// SAME target/text route a native key event uses. It resolves nothing on
     /// its own: the focused-scope declaration, live target and component-owned
     /// intent stay the only authority.
     public func invokeShortcut(shortcut: String): Bool {
-        if (!isWindowOpen) {
-            return false
-        }
-        let target = commandState.boundCommandTarget(shortcut, false, -1)
-        if (target.nodeId < 0) {
-            return false
-        }
-        candidateCancellation.cancel("accepted_command")
-        let dispatch = focusPublication.applyBoundCommand(target, scenes.input.version, commandId: shortcut)
-        if (dispatch.shouldClose) {
-            close();
-            return dispatch.didApply
-        }
-        requestRefresh()
-        let _ = refreshIfNeeded()
-        return dispatch.didApply
+        if (!isWindowOpen) { return false }
+        return finishCommandDispatch(commandState.applyAcceptedCommand(shortcut, false, candidateCancellation,
+            focusPublication), false)
     }
     /// Declare a command only while the accepted context request still names
     /// its original target, selection and binding. A newly focused node can
@@ -2758,16 +2726,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     public func invokeContextMenuCommand(requestId: Int64, commandId: String): Bool {
-        let dispatch = match (contextMenu.dispatchInvocation(requestId, commandId, selectionRestoration, focusPublication)) {
-            case Some(value) => value
-            case None => return false
-        }
+        return finishCommandDispatch(contextMenu.dispatchInvocation(requestId, commandId, selectionRestoration,
+            focusPublication), true)
+    }
+
+    private func finishCommandDispatch(answer: ?CjguiComposableUiDispatchResult, reconcileMenu: Bool): Bool {
+        let dispatch = match (answer) { case Some(value) => value; case None => return false }
         if (dispatch.shouldClose) {
             close()
-            return dispatch.didApply
+        } else {
+            requestRefresh()
+            if (refreshIfNeeded() && reconcileMenu) { reconcileContextMenuAfterAcceptedScene() }
         }
-        requestRefresh()
-        if (refreshIfNeeded()) { reconcileContextMenuAfterAcceptedScene() }
         return dispatch.didApply
     }
     // Probe-only package seam. It is intentionally not public: ordinary
@@ -2790,6 +2760,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             originToken: token, identity: Some(identity)))
         commandState.replaceCommandBindings(ArrayList<CjguiComposableUiCommand>([command]))
         return token
+    }
+
+    func testDispatchAcceptedCommandWithoutWindow(command: String, matchesId: Bool): ?CjguiComposableUiDispatchResult {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return None }
+        return commandState.applyAcceptedCommand(command, matchesId, candidateCancellation, focusPublication)
     }
 
     func testDispatchPumpCommandWithoutWindow(scene: CjguiComposableUiScene, command: String,
@@ -2886,178 +2861,53 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             gate.wantsWheelDelta, 0, 0u64, false)
     }
 
-    // A static candidate can exercise cancellation before it owns native work.
-    func testRetainStaticLayoutWithoutWindow(candidate: CjguiComposableUiStaticLayoutPreparation): Bool {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN ||
-            candidate.session != sessionToken || layoutPreparation.staticLayout().isSome()) { return false }
-        layoutPreparation.retainStaticLayout(candidate)
-        return true
-    }
 
     func testSessionToken(): UInt64 {
         return sessionToken
     }
 
-    func testCompletedPointerDispatch(): UInt64 {
-        return pointerInput.completedDispatch()
-    }
 
     func testContextMenuAcceptedForCurrentScene(): Bool {
         return contextMenu.acceptedVersion() >= 0 && contextMenu.acceptedVersion() == scenes.input.version
     }
 
-    func testPreparedRunSourceCount(): Int64 {
-        return match (preparation.nativeCandidate()) {
-            case Some(candidate) => candidate.packet.remainingRunSources()
-            case None => 0
-        }
+
+    func interactionProbe(): CjguiWindowInteractionProbe {
+        return CjguiWindowInteractionProbe(scenes, nativeLifetime, inputFeedback, interactionPaint,
+            animationDriver, hoverState, pressState, acceptedSemanticBindings)
     }
 
-    func testPreparedCandidateReady(): Bool {
-        return match (preparation.nativeCandidate()) {
-            case Some(candidate) => candidate.packet.ready
-            case None => false
-        }
+    func projectionProbe(): CjguiWindowProjectionProbe {
+        return CjguiWindowProjectionProbe(nativeLifetime, layoutPreparation, preparation, presentSettlement,
+            refreshState, diagnostics, passMetrics)
     }
-    // Read-only fixture observation of the real pending selection-bound menu.
-    func testSelectionRefreshIdentity(): Array<Int64> {
-        let preparation = match (preparation.nativeCandidate()) {
-            case Some(value) => Int64(value.preparationId)
-            case None => 0
-        }
-        return [Int64(refreshState.epoch), preparation,
-            if (presentSettlement.hasPending()) { 1 } else { 0 }, if (refreshState.requested) { 1 } else { 0 }]
+
+    func pointerProbe(): CjguiWindowPointerProbe {
+        return CjguiWindowPointerProbe(pointerInput, pointerAccess, pointerCapture, capturedRangeInput,
+            acceptedSemanticBindings, scrollState, scenes, nativeLifetime)
     }
-    func testSelectionBoundMenuPending(): Bool {
-        if (let Some(candidate) <- preparation.nativeCandidate()) {
-            return candidate.selectionTransfer.isSome() && candidate.packet.operationNonce() != 0u64 &&
-                candidate.packet.operationKind() == 7u32 &&
-                candidate.packet.commandBindingEpoch == candidate.bindingEpoch + 1u64
-        }
-        return false
+
+    func focusProbe(): CjguiWindowFocusProbe {
+        return CjguiWindowFocusProbe(projectedFocus, pageFocus, focusPublication, scenes,
+            focusRequests, initialTextFocus, selectionRestore)
     }
-    private func modalFocusFixture(): CjguiWindowModalFocusFixture {
+
+    func modalFocusFixtureForTest(): CjguiWindowModalFocusFixture {
         return CjguiWindowModalFocusFixture(nativeLifetime, scenes, projectedFocus, focusPublication, identityRegistry,
             layerFocus, modalReturns, modalFocus, selectionRestoration, selectionRestore, textBinding, focusRequests)
     }
 
-    func testInitialLayerFocusPreservesReturnBookmark(nested!: Bool = false, observePreExit!: Bool = false,
-        observedTarget!: Int64 = 401, preExitRefusal!: String = ""): ArrayList<String> {
-        return modalFocusFixture().testInitialLayerFocusPreservesReturnBookmark(nested: nested, observePreExit: observePreExit,
-            observedTarget: observedTarget, preExitRefusal: preExitRefusal)
-    }
 
-    func testAcceptFocusLayersWithoutWindow(root: CjguiComposableUiNode, scene: CjguiComposableUiScene): String {
-        return modalFocusFixture().testAcceptFocusLayersWithoutWindow(root, scene)
-    }
 
-    func testNontextLayerFocusCandidate(): ArrayList<String> {
-        return modalFocusFixture().testNontextLayerFocusCandidate()
-    }
 
-    func testModalConfirmationClosingCandidate(withBookmark!: Bool = false,
-        complete!: Bool = false, cancel!: Bool = false): ArrayList<String> {
-        return modalFocusFixture().testModalConfirmationClosingCandidate(withBookmark: withBookmark, complete: complete, cancel: cancel)
-    }
 
-    func testModalReturnConfirmationState(withBookmark!: Bool = false,
-        body!: String = "abcdef", sourceSurface!: Bool = false): ArrayList<String> {
-        return modalFocusFixture().testModalReturnConfirmationState(withBookmark: withBookmark, body: body, sourceSurface: sourceSurface)
-    }
 
-    func testOrdinaryModalReturnWithoutBookmark(targetChanged!: Bool = false, localTarget!: Bool = false): ArrayList<String> {
-        return modalFocusFixture().testOrdinaryModalReturnWithoutBookmark(targetChanged: targetChanged, localTarget: localTarget)
-    }
 
     func testModalReturnCarrierRebuild(rebind!: Bool = true, checkUnsettled!: Bool = false): ArrayList<String> {
-        return modalFocusFixture().testModalReturnCarrierRebuild(preparation, candidateCancellation, rebind: rebind, checkUnsettled: checkUnsettled)
+        return modalFocusFixtureForTest().testModalReturnCarrierRebuild(preparation, candidateCancellation, rebind: rebind, checkUnsettled: checkUnsettled)
     }
     // Read-only assertion of the real candidate/receipt retirement path.
     func testHasModalReturnCarrier(): Bool { return modalReturns.carrier().isSome() }
-    func testOwnedModalReturnRejectedCandidateFacts(root: CjguiComposableUiNode,
-        oldScene: CjguiComposableUiScene, newScene: CjguiComposableUiScene,
-        nodeId: Int64): ArrayList<String> {
-        return modalFocusFixture().testOwnedModalReturnRejectedCandidateFacts(root, oldScene, newScene, nodeId)
-    }
-    // Probe-only snapshot of timings captured inside one actual
-    // `syncProjection` execution. It cannot trigger a refresh or expose a
-    // native handle, and it intentionally stays outside the public consumer
-    // projection contract.
-    func testRefreshTiming(): CjguiComposableUiRefreshTiming {
-        return diagnostics.testTiming()
-    }
-    func testNativeMeasurementCallCount(): Int64 {
-        return passMetrics.lastNativeMeasurementCalls()
-    }
-    func testStaticLayoutPreparing(): Bool {
-        return layoutPreparation.staticLayout().isSome()
-    }
-    func testStaticLayoutWorkerStartCount(): Int64 {
-        return layoutPreparation.workerStartCount()
-    }
-    /// Package-only trace of the bounded per-page focus bookmarks. It exposes
-    /// view positions (identity + selection) only, never a business value, and no
-    /// native handle or controller object reaches a probe.
-    func testPageFocusBookmarkTrace(): String {
-        var text = "focused=${projectedFocus.nodeId} sel=${projectedFocus.selectionStart}-${projectedFocus.selectionEnd}"
-        for (index in 0..pageFocus.bookmarkCount()) {
-            let bookmark = pageFocus.bookmarkAt(index)
-            text += "|group=${bookmark.groupIdentity} page=${bookmark.pageKey} node=${bookmark.nodeId} kind=${bookmark.nodeKind} sel=${bookmark.selectionStart}-${bookmark.selectionEnd}"
-        }
-        return text
-    }
-    /// Package-only probe for the SELECTION half of the page bookmark. It runs the
-    /// SAME bookkeeping the production SELECTION_CHANGED event (kind 33) takes, so a
-    /// test can pin "a person's place in a page survives being hidden" without a
-    /// native event. It is not a second input route and does not write the accepted
-    /// scene; it reports whether a focused node existed to receive the position.
-    func testRememberFocusedSelection(start: Int64, end: Int64): Bool {
-        let node = scenes.input.nodeForId(projectedFocus.nodeId)
-        if (node.nodeId != projectedFocus.nodeId) {
-            return false
-        }
-        focusPublication.rememberInteraction(node, 33, start, end)
-        return true
-    }
-    /// Package-only probe for the tab TITLE keyboard rule: it runs the SAME
-    /// decision the native NAVIGATE branch takes (event 35 + left/right on a tab
-    /// title), so the rule can be pinned without a native event. It is not a
-    /// second input route: the production path is unchanged.
-    func testNavigateTabTitle(nodeId: Int64, direction: String): Bool {
-        let node = scenes.input.nodeForId(nodeId)
-        if (node.nodeId != nodeId || !node.isTabTitle() || !node.isEnabled) {
-            return false
-        }
-        return inputFeedback.applyTabsTitleNavigation(node, direction)
-    }
-    /// Package-only probe for the tab TITLE activation rule: the same decision the
-    /// native ACTIVATE branch (Enter/Space, AXPress, pointer) takes for a title.
-    func testActivateTabTitle(nodeId: Int64): Bool {
-        let node = scenes.input.nodeForId(nodeId)
-        if (node.nodeId != nodeId) {
-            return false
-        }
-        return inputFeedback.applyTabsActivationStep(node)
-    }
-    /// Package-only probe：用与真实事件循环相同的决策注入一个交互意图
-    /// （43 hover / 44 leave / 45 press-down / 46 press-up / 47 cancel）。它不增加
-    /// 第二条输入路由，只是让确定性测试能在离屏窗口上驱动同一状态机。
-    func testApplyInteractionIntent(eventKind: UInt32, nodeId: Int64,
-        pressSequence!: UInt64 = 0u64, pointX!: Float64 = 0.0, pointY!: Float64 = 0.0): Bool {
-        let node = scenes.input.nodeForId(nodeId)
-        if (node.nodeId != nodeId) {
-            return false
-        }
-        return inputFeedback.applyInteractionIntent(eventKind, UInt64(nodeId), node.resourceId, UInt32(node.nodeKind),
-            UInt64(scenes.input.version), pressSequence: pressSequence, pointX: pointX, pointY: pointY)
-    }
-    // Drive the real hover intent against one managed scene without creating a native session.
-    func testApplyHoverIntentWithoutWindow(scene: CjguiComposableUiScene, eventKind: UInt32, nodeId: Int64): Bool {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN ||
-            (eventKind != 43u32 && eventKind != 44u32)) { return false }
-        scenes.setFixtureInput(scene)
-        return testApplyInteractionIntent(eventKind, nodeId)
-    }
     /// Package-only probe：触发一次与事件循环尾部相同的交互绘制投影（含颜色过渡
     /// 目标同步），使被注入的交互状态真正进入投影。
     func testFinishInteractionAfterNewRefreshWithoutWindow(scene: CjguiComposableUiScene,
@@ -3095,82 +2945,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// 同一 `advanceAnimations` 路径，而不依赖真实时钟。
     func testAdvanceAnimationsAtMs(ms: Float64): Bool {
         return advanceAnimationsAtMs(ms)
-    }
-    /// Package-only probe：当前 hover 目标节点 id（未命中为 -1）。
-    func testHoveredInteractionNodeId(): Int64 {
-        return hoverState.node.nodeId
-    }
-    /// Package-only 诊断：把该节点交互颜色过渡的声明/绑定/活动/目标/呈现拼成
-    /// 一行，供测试在不通关时直接读出原因。
-    func testInteractionTransitionDiagnostic(nodeId: Int64): String {
-        let node = scenes.input.nodeForId(nodeId)
-        if (node.nodeId != nodeId) {
-            return "node_absent"
-        }
-        let declares = CjguiWindowInteractionPaint.interactionStyleDeclaresPaint(node.interactionStyle)
-        let bound = animationDriver.hasColorBinding(node.identityKey)
-        let entryActive = animationDriver.hasActive()
-        let epoch = match (interactionPaint.acceptedBinding(node.identityKey)) {
-            case Some(value) => value.acceptedBindingEpoch
-            case None => 0
-        }
-        let target = match (animationDriver.paintColorTargetFor(node.identityKey, node.nodeId,
-            resourceId: node.resourceId, nodeKind: node.nodeKind, actionName: node.actionName,
-            operationActionName: node.operationActionName, operationResourceId: node.operationResourceId,
-            fieldId: node.fieldId, acceptedBindingEpoch: epoch)) {
-            case Some(value) => value.background.red
-            case None => -99.0
-        }
-        let presented = match (animationDriver.paintColorFor(node.identityKey, node.nodeId, resourceId: node.resourceId,
-            nodeKind: node.nodeKind, actionName: node.actionName, operationActionName: node.operationActionName,
-            operationResourceId: node.operationResourceId, fieldId: node.fieldId, acceptedBindingEpoch: epoch)) {
-            case Some(value) => value.background.red
-            case None => -99.0
-        }
-        return "declares=${if (declares) { 1 } else { 0 }} bound=${if (bound) { 1 } else { 0 }} " +
-            "active=${if (entryActive) { 1 } else { 0 }} target=${target} presented=${presented}"
-    }
-    /// Package-only probe：当前交互解析后的 paint 颜色目标（未过渡），供测试对照
-    /// "过渡中间值落在起点与终点之间"。
-    func testInteractionTargetColorFor(nodeId: Int64): ?CjguiComposableUiPaintColorSet {
-        let node = scenes.input.nodeForId(nodeId)
-        if (node.nodeId != nodeId) {
-            return None
-        }
-        let style = node.interactionStyle.resolve(node.declaredStyle, inputFeedback.interactionStateFor(node))
-        return Some(CjguiComposableUiPaintColorSet(style.background, style.border, style.textColor))
-    }
-    /// Package-only probe：该节点当前的颜色过渡呈现值（未绑定时为 None）。
-    func testInteractionColorFor(nodeId: Int64): ?CjguiComposableUiPaintColorSet {
-        let node = scenes.input.nodeForId(nodeId)
-        if (node.nodeId != nodeId) {
-            return None
-        }
-        let epoch = match (interactionPaint.acceptedBinding(node.identityKey)) {
-            case Some(value) => value.acceptedBindingEpoch
-            case None => 0
-        }
-        return animationDriver.paintColorFor(node.identityKey, node.nodeId, resourceId: node.resourceId,
-            nodeKind: node.nodeKind, actionName: node.actionName, operationActionName: node.operationActionName,
-            operationResourceId: node.operationResourceId, fieldId: node.fieldId, acceptedBindingEpoch: epoch)
-    }
-    /// Package-only input provenance trace. It exposes copied action text and
-    /// booleans only; no native handle or controller object reaches probes.
-    func testPressedInteractionActionName(): String {
-        return pressState.pressedActionName()
-    }
-    func testLastTerminalPressIdentityChanged(): Bool {
-        return pressState.lastTerminalIdentityChanged()
-    }
-    func testLastPressActivationSuppressed(): Bool {
-        return pressState.lastActivationSuppressed()
-    }
-    // Package-only copied acceptance facts for owner-lifecycle counterexamples.
-    func testAcceptedTabsBinding(nodeId: Int64): (Int64, UInt64, Bool) {
-        let node = scenes.input.nodeForId(nodeId)
-        let owner = if (let Some(state) <- node.tabsState) { state.viewStateIdentity() } else { 0 }
-        let (_, valid) = pressState.leaseObservation()
-        return (owner, currentAcceptedBindingEpoch(node), valid)
     }
     public func windowProjection(): CjguiSharedOperationWindowProjection {
         return frameObservation.windowProjection()
@@ -4280,24 +4054,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             case CjguiWindowInteractionStageResult.Ready(scene, version, bindings, started) => (scene, version, bindings, started)
         }
         let selectionObservation = selectionObservationForInteraction()
-        let frame = internalRendererPresentComposableScene(sessionToken)
-        let elapsed = MonoTime.now() - stageStarted
-        passMetrics.setLastStageAndSubmitElapsedMs(elapsed.toMilliseconds())
-        diagnostics.recordNativeStageAndSubmitNanoseconds(elapsed.toNanoseconds())
-        lastNativeStatus = frame.status
-        if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING) {
-            eventSchedule.deferPaint()
-            return false
-        }
-        if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) {
-            // A1：交互投影同样会产生票据，必须建立自己的事务（它没有 participant /
-            // identity / layout 候选，收尾不走完整刷新链，也不调用完整回滚链）。
-            return presentSettlement.retainInteraction(paintScene: paintScene,
-                dataTransferBindings: interactionDataTransferBindings, ticketId: frame.ticketId,
-                consumedRequestEpoch: refreshState.epoch, selectionObservation: selectionObservation)
-        }
-        if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK && lastNativeStatus != CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
-            return projectionFailure.noteInteractionPaintFailure(lastNativeStatus)
+        let frame = match (interactionStage.submit(paintScene, interactionDataTransferBindings, stageStarted,
+            selectionObservation, presentSettlement, eventSchedule, projectionFailure)) {
+            case CjguiWindowInteractionSubmitResult.Accepted(value) => value
+            case CjguiWindowInteractionSubmitResult.Finished(done) => return done
         }
         return finishAcceptedInteractionPaint(paintScene: paintScene, issuedVersion: candidateVersion,
             dataTransferBindings: interactionDataTransferBindings, nativeFrame: frame.frameIndex,
@@ -4413,43 +4173,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return pointerAccess
     }
 
-    // Package-local production-path probe: tests feed a frozen native POD
-    // through the same capture/controller dispatch used by pumpEvent.
-    func dispatchPointerEventForTest(event: InternalRendererPumpResult): CjguiComposableUiDispatchResult {
-        return pointerInput.dispatchPointerEvent(pointerContext(), event)
-    }
-    func testRouteCapturedSidebandWithoutWindow(event: InternalRendererPumpResult): Bool {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
-        return capturedRangeInput.routeCapturedInstalledRange(event)
-    }
 
-    func testReadPointerStateAfterOwnerCallback(node: CjguiComposableUiLayoutNode): (Int64, Int64, Int64) {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return (-1, -1, -1) }
-        let pointer = pointerContext()
-        let version = pointer.ownerVersion(node)
-        let bound = match (pointer.textSession()) { case Some(value) => value.boundNode(); case None => -1 }
-        return (version, pointer.scene().version, bound)
-    }
 
-    func macTextCoordinateLifetimeForTest(): (UInt64, UInt64) {
-        return internalRendererCoordinateLifetime(sessionToken)
-    }
-    func dispatchPointerEventWithCoordinateForTest(event: InternalRendererPumpResult,
-        generation: UInt64, coordinate: UInt64): CjguiComposableUiDispatchResult {
-        return pointerInput.dispatchTestCoordinate(pointerContext(), event, generation, coordinate)
-    }
-    func dispatchSliderPointerWithProvenanceForTest(event: InternalRendererPumpResult,
-        generation: UInt64, coordinate: UInt64, first: UInt64, last: UInt64,
-        previous: UInt64): CjguiComposableUiDispatchResult {
-        return pointerInput.dispatchTestSlider(pointerContext(), event, generation, coordinate, first: first, last: last, previous: previous)
-    }
-    func acceptedBindingEpochForTest(nodeId: Int64): UInt64 {
-        return currentAcceptedBindingEpoch(scenes.input.nodeForId(nodeId))
-    }
-    func acceptedWheelBindingBirthForTest(nodeId: Int64): Int64 {
-        return scrollState.bindingBirth(nodeId)
-    }
-    func acceptedWheelSceneVersionForTest(): Int64 { return scenes.input.version }
     /// Whether an accepted selection is guaranteed to reach the screen on this
     /// platform, so a consumer may publish decoration only and skip its own scene
     /// publication. True where the native renderer paints the accepted selection on
@@ -4467,24 +4192,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func supportsStagedPreviewSelectionPaint(): Bool {
         return internalRendererSupportsStagedPreviewSelectionPaint()
     }
-    func setFocusNativeStatusesForTest(statuses: ArrayList<Int32>): Unit {
-        focusRequests.setNativeTestStatuses(statuses)
-    }
-    func focusNativeCallsForTest(): Int64 {
-        return focusRequests.nativeTestCalls()
-    }
-    func hasPendingSemanticFocusForTest(): Bool {
-        return focusRequests.hasPendingSemanticFocus()
-    }
-    func focusedNodeIdForTest(): Int64 {
-        return projectedFocus.nodeId
-    }
-    func pointerCaptureActiveForTest(): Bool { return pointerCapture.isActive() }
-    func macTextCaptureSerialForTest(): UInt64 {
-        return match (pointerInput.activeTextCapture()) { case Some(value) => value.serial; case None => 0u64 }
-    }
-    func pointerCaptureSplitStartVersionForTest(): Int64 { return pointerCapture.splitStartVersion() }
-    func pointerCaptureSplitContinuousVersionForTest(): Int64 { return pointerCapture.splitContinuousVersion() }
 
     /// Admit only the single-generation continuation that was produced by
     /// the live focused text adapter while its accepted successor scene was
@@ -5465,14 +5172,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return initialTextFocus.requestInitialOwnedTextFocusRestore(textBinding)
     }
 
-    func testSetInitialTextFocusWindowState(key: Bool, isMainWindow: Bool, appActive: Bool,
-        visible: Bool, minimized: Bool): Unit {
-        initialTextFocus.setFixtureWindowState((key, isMainWindow, appActive, visible, minimized))
-    }
 
-    func testInitialTextFocusIntentPending(): Bool {
-        return initialTextFocus.hasIntent()
-    }
 
     /// The id of the restore request the window currently holds, or -1 when none is pending.
     ///
@@ -5623,14 +5323,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let focusScrollOffsets = freezeFocusedScrollOffsets(previouslySubmittedScene, paintScene)
         this.traceViewportCommit("before", paintScene, previouslySubmittedScene.version)
         finalizeWorkloadAttempt("accepted", acceptedScene: paintScene.version, acceptedFrame: frameIndex)
-        scenes.publishRendered(root, paintScene)
-        let bindingSpan = this.beginOwnerTracePhase(102u32)
-        try {
-            acceptedInput.publishBindings(paintScene)
-        } finally {
-            this.endOwnerTracePhase(102u32, bindingSpan)
-        }
-        scenes.acceptInput(paintScene)
+        acceptedInput.acceptRendered(root, paintScene, ownerTurns)
         caretInput.publishResidentTextSource(residentSource)
         let (successor, authorFocusSuperseded) = selectionReceipts.adoptCandidateSelectionCompletion(selectionTransfer, focusRegistration, modalReturns)
         candidateSelectionState.publish(candidateSelection, focusSuperseded: authorFocusSuperseded)
@@ -5657,33 +5350,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // switched to restores its own valid focus/selection now. It runs only
         // here, where `scenes.input` is the scene just accepted.
         focusNavigation.restorePageFocusAfterAcceptedScene(allowRestore: !authorFocusSuperseded)
-        displayEffects.acceptScene(paintScene.version)
-        platformAppearance.promoteAcceptedAccent(displayEffects.acceptedSceneVersion)
-        windowBackground.adoptAccepted(windowBackgroundToken, windowBackgroundColorScheme)
-        displayEffects.recordFullSubmission(paintScene.version, frameIndex, passMetrics)
-        if (readbackCompleted != 0u8) {
-            displayEffects.recordReadback(frameIndex)
-        }
-        projectionRevisions.recordAcceptedOwner(declaredVersion, candidateBusinessOwnerRevision)
-        inputLinkTrace.acceptedIfTarget(sessionToken, consumedRequestEpoch, paintScene.version, frameIndex)
-        if (inputLinkTrace.isActive()) {
-            this.traceInputLink("accepted", "declared=${declaredVersion} request_consumed=${consumedRequestEpoch} request_current=${refreshState.epoch} " +
-                "scene=${paintScene.version} frame=${frameIndex}")
-        }
-        projectionRevisions.recordAcceptedViewport(viewportResizeVersion, viewportResourceCompletionVersion)
-        refreshState.settleAccepted(consumedRequestEpoch)
-        identityRegistry.commitCandidate()
+        framePublication.publishFullFrame(paintScene, frameIndex, readbackCompleted,
+            windowBackgroundToken, windowBackgroundColorScheme)
+        framePublication.commitFullProjection(declaredVersion, candidateBusinessOwnerRevision, paintScene,
+            frameIndex, viewportResizeVersion, viewportResourceCompletionVersion, consumedRequestEpoch)
         } finally {
             this.endOwnerTracePhase(107u32, viewSpan)
         }
         partStarted = this.beginOwnerTracePhase(103u32)
-        if (authorFocusSuperseded) {
-            focusRequests.clearScopedFocus()
-            focusRequests.resetSemanticFocus()
-        } else {
-            focusNavigation.flushPendingScopedFocus(projectionRefresh)
-            focusNavigation.flushPendingSemanticFocus(projectionRefresh)
-        }
+        focusNavigation.finishCandidateFocus(authorFocusSuperseded, projectionRefresh)
         this.endOwnerTracePhase(103u32, partStarted)
         // A participant's commit is only the Cangjie-side candidate swap;
         // it runs after, never instead of, native acceptance. Implementors
@@ -5737,14 +5412,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // native input lease. Menu guards follow that accepted boundary even
         // when the application host deferred this window's publication.
         reconcileContextMenuAfterAcceptedScene()
-        if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
-            lastNativeFailure = nativeStatusReason(lastNativeStatus)
-            return true
-        }
-        lastNativeFailure = if (modalReturn.isSome() && modalReturns.outcome() != "installed") { modalReturns.outcome() } else { "none" }
-        projectionFailure.rememberReportedReason("")
-        localText.clearPending()
-        return true
+        return projectionFailure.completeAcceptedScene(modalReturn, localText)
         } finally {
             this.endOwnerTracePhase(106u32, phaseStarted)
         }
@@ -5767,7 +5435,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         displayEffects.recordSubmittedFrame(frame)
         this.traceViewportCommit("accepted", paintScene, scenes.previousInput.version,
             frame: if (consumedRequestEpoch.isSome()) { frame } else { displayEffects.submittedFrameIndex })
-        interactionStage.recordAcceptedFrame(paintScene, nativeFrame, readbackCompleted, consumedRequestEpoch, displayEffects)
+        framePublication.recordInteractionReceipt(paintScene, nativeFrame, readbackCompleted, consumedRequestEpoch)
         if (let Some(epoch) <- consumedRequestEpoch) {
             refreshState.settleAccepted(epoch)
             syncDiagnosticOverlayAfterAcceptance()

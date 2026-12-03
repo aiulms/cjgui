@@ -191,7 +191,7 @@ private func macTextMappedRestoreScenario(successor: Int64, sourceCoordinatesAre
             @Assert(controller.owner.focus, successorChoice.focusByte)
             controller.hideFirst = true; controller.revision += 1
             @Assert(window.refresh(), true)
-            @Assert(window.pointerCaptureActiveForTest(), false)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
             @Assert(unsafe { cjgui_internal_renderer_test_active_pointer_epoch(window.testSessionToken()) }, 0u64)
             @Assert(controller.owner.body.text(), if (successor == 2) { "Q" + originalBody } else { originalBody })
             println("MAC_TEXT_RESTORE_RETIRED successor=${successor} old_completion_zero_write=true old_gesture_retired=true")
@@ -207,20 +207,20 @@ private func macTextMappedRestoreScenario(successor: Int64, sourceCoordinatesAre
         controller.revision += 1
         @Assert(window.refresh(), true)
         if (successor == 3) {
-            @Assert(window.pointerCaptureActiveForTest(), false)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
             @Assert(unsafe { cjgui_internal_renderer_test_active_pointer_epoch(window.testSessionToken()) }, 0u64)
             @Assert(controller.owner.body.text(), originalBody)
             println("MAC_TEXT_RESTORE_NEW_CHOICE installed=true inherited_old_dispatch=false owner_unchanged=true")
             return
         }
         if (retireWithoutViewportAck) {
-            @Assert(window.pointerCaptureActiveForTest(), false)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
             @Assert(unsafe { cjgui_internal_renderer_test_active_pointer_epoch(window.testSessionToken()) }, 0u64)
             @Assert(controller.owner.body.text(), originalBody)
             println("MAC_TEXT_RESTORE_UNPROVED_CULL refused=true owner_unchanged=true viewport_ack=false")
             return
         }
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         @Assert(unsafe { cjgui_internal_renderer_test_active_pointer_epoch(window.testSessionToken()) }, gesture)
         @Assert(unsafe { cjgui_internal_renderer_test_captured_pointer_phase(window.testSessionToken(),
             2u32, nextX + 15.0, nextY) }, CJGUI_INTERNAL_RENDERER_OK)
@@ -229,7 +229,7 @@ private func macTextMappedRestoreScenario(successor: Int64, sourceCoordinatesAre
         @Assert(controller.owner.body.text(), originalBody)
         @Assert(unsafe { cjgui_internal_renderer_test_captured_pointer_phase(window.testSessionToken(),
             3u32, nextX + 15.0, nextY) }, CJGUI_INTERNAL_RENDERER_OK)
-        macRestorePump(window, { => !window.pointerCaptureActiveForTest() })
+        macRestorePump(window, { => !window.pointerProbe().pointerCaptureActiveForTest() })
         @Assert(unsafe { cjgui_internal_renderer_test_pointer_edge_active(window.testSessionToken()) }, 0)
         println("MAC_TEXT_RESTORE_CONTINUATION real_down=true original_gesture=${gesture} mapped_receipt=true owner_unchanged=true up_stops=true")
     } finally { window.close() }
@@ -270,17 +270,17 @@ func macTextRepeatRestoreAfterAcceptedOriginCaptureMigrationRetainsReceipt(): Un
         // One actual move into the edge starts residence. There is no further
         // physical event between the accepted origin and the repeated restore.
         let (_, scrollY) = macRestorePoint(window, 9180)
-        let serialBefore = window.macTextCaptureSerialForTest()
+        let serialBefore = window.pointerProbe().macTextCaptureSerialForTest()
         controller.wantsPassiveOrigin = true
         @Assert(unsafe { cjgui_internal_renderer_test_captured_pointer_phase(window.testSessionToken(),
             2u32, nextX, scrollY + 125.0) }, CJGUI_INTERNAL_RENDERER_OK)
         macRestorePump(window, { => controller.viewport.acceptedCoordinateOrigin().getOrThrow().layoutOrigin ==
-            "origin-B" && window.macTextCaptureSerialForTest() > serialBefore })
+            "origin-B" && window.pointerProbe().macTextCaptureSerialForTest() > serialBefore })
         let receipt = controller.completion.getOrThrow()
         let choice = receipt.sourceSelection
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         @Assert(unsafe { cjgui_internal_renderer_test_active_pointer_epoch(window.testSessionToken()) }, gesture)
-        println("MAC_TEXT_REPEAT_RESTORE stage=migrated serial=${serialBefore}->${window.macTextCaptureSerialForTest()} " +
+        println("MAC_TEXT_REPEAT_RESTORE stage=migrated serial=${serialBefore}->${window.pointerProbe().macTextCaptureSerialForTest()} " +
             "gesture=${gesture} transfer=${receipt.transferId}")
         let commitsBefore = controller.pointerCommits
         let repeat = window.requestAcceptedSelectionRestore(window.freezeAcceptedSelection(9172).getOrThrow(),
@@ -292,7 +292,7 @@ func macTextRepeatRestoreAfterAcceptedOriginCaptureMigrationRetainsReceipt(): Un
         controller.revision += 1
         @Assert(window.refresh(), true)
         let _ = window.pump(0u32)
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         @Assert(unsafe { cjgui_internal_renderer_test_active_pointer_epoch(window.testSessionToken()) }, gesture)
         @Assert(controller.pointerCommits, commitsBefore)
         @Assert(controller.owner.body.text(), body)

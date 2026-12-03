@@ -199,3 +199,22 @@ func commandPumpEventRoutesAcceptedShortcutWithoutWindow(): Unit {
     @Assert(fixture.writes, 1)
     @Assert(fixture.action, "SAVE")
 }
+
+@Test
+func programmaticCommandsDispatchOnlyTheirAcceptedTargetWithoutWindow(): Unit {
+    let fixture = CommandOriginWriteFixture()
+    fixture.allowUnprovedPumpDispatch = true
+    let window = CjguiComposableUiWindow(fixture)
+    let shortcut = CjguiComposableUiShortcut("s")
+    let command = CjguiComposableUiCommand("save", 41, shortcut)
+    let scene = commandOriginScene(17, "", -1, 0, action: "SAVE", label: "Save")
+    @Assert(window.testAcceptCommandOriginScene(scene, command) > 0u64, true)
+    @Assert(window.invokeCommand(command.id), false)
+    @Assert(window.invokeShortcut(shortcut.encoded()), false)
+    @Assert(window.testDispatchAcceptedCommandWithoutWindow("undeclared", true).isNone(), true)
+    @Assert(fixture.writes, 0)
+    @Assert(window.testDispatchAcceptedCommandWithoutWindow(command.id, true).getOrThrow().didApply, true)
+    @Assert(window.testDispatchAcceptedCommandWithoutWindow(shortcut.encoded(), false).getOrThrow().didApply, true)
+    @Assert(fixture.writes, 2)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}

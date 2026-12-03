@@ -37,15 +37,15 @@ func ordinaryPacketBudgetYieldSchedulesReadyOwnerWork(): Unit {
             // Nothing marks native Ready or invents a completion notification.
             budget.testUseClock({ =>
                 let actual = Int64(unsafe { cjgui_internal_renderer_owner_clock_ns() })
-                return actual + if (window.testPreparedRunSourceCount() > 0) { 98500000 } else { 0 }
+                return actual + if (window.projectionProbe().testPreparedRunSourceCount() > 0) { 98500000 } else { 0 }
             })
             for (_ in 0..48) {
                 @Assert(budget.begin(budgetMicroseconds: 100000), true)
                 let _ = window.refreshIfNeeded()
-                if (window.testPreparedRunSourceCount() > 0) { break }
+                if (window.projectionProbe().testPreparedRunSourceCount() > 0) { break }
                 budget.end()
             }
-            @Assert(window.testPreparedRunSourceCount() > 0, true)
+            @Assert(window.projectionProbe().testPreparedRunSourceCount() > 0, true)
             @Assert(budget.hasReadyContinuation(), true)
             @Assert(window.ownerIdleWaitAllowance(UInt32.Max, frameworkOwnsTurn: true), 0u32)
             budget.end()

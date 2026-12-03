@@ -130,7 +130,7 @@ func splitColorSchemeReofferDuringRollbackWithoutWindow(): Unit {
             0, 1, 0, viewport, 1, "", 0u32, ArrayList<CjguiComposableUiCommand>(),
             0, session, 0u64, (-1, -1, -1), None, ArrayList<CjguiStaticLayoutViewportBasis>(),
             CjguiPreparedStaticTextMeasurer(CjguiInternalRendererTextMeasurer(session), CjguiOwnerTurnBudget()))
-        @Assert(window.testRetainStaticLayoutWithoutWindow(candidate), true)
+        @Assert(window.projectionProbe().testRetainStaticLayoutWithoutWindow(candidate), true)
         let before = owner.rollbacks
         owner.reofferDuringRollback = true
         @Assert(window.offerPlatformColorScheme(CjguiComposableUiColorScheme.Dark), true)

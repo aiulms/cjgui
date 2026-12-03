@@ -3,6 +3,11 @@ package cjgui
 import std.collection.*
 import std.time.*
 
+enum CjguiWindowInteractionSubmitResult {
+    | Accepted(InternalRendererFrameResult)
+    | Finished(Bool)
+}
+
 enum CjguiWindowInteractionStageResult {
     | Ready(CjguiComposableUiScene, Int64, ArrayList<CjguiComposableUiDataTransferBinding>, MonoTime)
     | Unchanged
@@ -76,6 +81,32 @@ class CjguiWindowInteractionStage {
         inputLinkTrace.trace(stage, details, nativeLifetime.sessionToken)
     }
 
+    func submit(paintScene: CjguiComposableUiScene,
+        interactionDataTransferBindings: ArrayList<CjguiComposableUiDataTransferBinding>, stageStarted: MonoTime,
+        selectionObservation: ?CjguiSelectionGeometryRequest, presentSettlement: CjguiWindowPresentSettlement,
+        eventSchedule: CjguiWindowEventSchedule, projectionFailure: CjguiWindowProjectionFailure): CjguiWindowInteractionSubmitResult {
+        let frame = internalRendererPresentComposableScene(nativeLifetime.sessionToken)
+        let elapsed = MonoTime.now() - stageStarted
+        passMetrics.setLastStageAndSubmitElapsedMs(elapsed.toMilliseconds())
+        diagnostics.recordNativeStageAndSubmitNanoseconds(elapsed.toNanoseconds())
+        nativeOutcome.recordStatus(frame.status)
+        if (nativeOutcome.status == CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING) {
+            eventSchedule.deferPaint()
+            return CjguiWindowInteractionSubmitResult.Finished(false)
+        }
+        if (nativeOutcome.status == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) {
+            // A1：交互投影同样会产生票据，必须建立自己的事务（它没有 participant /
+            // identity / layout 候选，收尾不走完整刷新链，也不调用完整回滚链）。
+            return CjguiWindowInteractionSubmitResult.Finished(presentSettlement.retainInteraction(paintScene: paintScene,
+                dataTransferBindings: interactionDataTransferBindings, ticketId: frame.ticketId,
+                consumedRequestEpoch: refreshState.epoch, selectionObservation: selectionObservation))
+        }
+        if (nativeOutcome.status != CJGUI_INTERNAL_RENDERER_OK && nativeOutcome.status != CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
+            return CjguiWindowInteractionSubmitResult.Finished(projectionFailure.noteInteractionPaintFailure(nativeOutcome.status))
+        }
+        return CjguiWindowInteractionSubmitResult.Accepted(frame)
+    }
+
     func beginAcceptedPaint(scene: CjguiComposableUiScene, issuedVersion: Int64, frameIndex: Int64): Unit {
         diagnostics.finalizeWorkloadAttempt(nativeLifetime.sessionToken, "accepted", scene.version, frameIndex,
             ownerTurns, scenes, passMetrics)
@@ -83,21 +114,6 @@ class CjguiWindowInteractionStage {
         scenes.publishPaint(scene)
     }
 
-    func recordAcceptedFrame(scene: CjguiComposableUiScene, nativeFrame: UInt64, readbackCompleted: UInt8,
-        consumedEpoch: ?Int64, display: CjguiWindowDisplayProgressState): Unit {
-        if (inputLinkTrace.isActive()) {
-            let consumed = match (consumedEpoch) { case Some(epoch) => epoch.toString(); case None => "unknown" }
-            let frame = if (consumedEpoch.isSome()) { Int64(nativeFrame).toString() } else { nativeFrame.toString() }
-            this.traceInputLink("accepted", "declared=unknown declared_base=${projectionRevisions.acceptedUiVersion} " +
-                "request_consumed=${consumed} request_current=${refreshState.epoch} " +
-                "base_scene=${scenes.previousInput.version} scene=${scene.version} frame=${frame} kind=interaction")
-        }
-        passMetrics.incrementNativeSubmissionCount()
-        if (readbackCompleted != 0u8) { display.recordReadback(Int64(nativeFrame)) }
-        nativeOutcome.recordFailure(if (nativeOutcome.status == CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
-            nativeStatusReason(nativeOutcome.status)
-        } else { "none" })
-    }
 
     func resolveScene(source: CjguiComposableUiScene, version!: Int64 = -1,
         candidateModalLayerId!: ?String = None): CjguiComposableUiScene {

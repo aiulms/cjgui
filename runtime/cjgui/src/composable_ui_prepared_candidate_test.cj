@@ -106,7 +106,7 @@ private class SelectionRestorePacedController <: CjguiComposableUiController & C
     public func buildUi(): CjguiComposableUiNode {
         builds += 1
         if (let Some(window) <- fixtureWindow) {
-            let facts = window.testSelectionRefreshIdentity()
+            let facts = window.projectionProbe().testSelectionRefreshIdentity()
             let deadline = match (fixtureBudget) { case Some(budget) => budget.deadlineNs(); case None => 0u64 }
             let now = unsafe { cjgui_internal_renderer_owner_clock_ns() }
             println("PACED_SELECTION_BUILD phase=${fixturePhase} count=${builds} " +
@@ -153,7 +153,7 @@ private class SelectionRestorePacedController <: CjguiComposableUiController & C
     public func commitSceneRefresh(): Unit {
         accepted = candidate; commits += 1
         if (let Some(window) <- fixtureWindow) {
-            let facts = window.testSelectionRefreshIdentity()
+            let facts = window.projectionProbe().testSelectionRefreshIdentity()
             println("PACED_SELECTION_COMMIT phase=${fixturePhase} count=${commits} epoch=${facts[0]}")
         }
     }
@@ -220,7 +220,7 @@ private func settlePacedFocusSetup(window: CjguiComposableUiWindow,
     var priorBuilds: Int64 = -1
     while (turns < 48 && MonoTime.now() < deadline) {
         if (!runPacedOwnerTurn(window, budget, scheduling: true)) { return false }
-        let facts = window.testSelectionRefreshIdentity()
+        let facts = window.projectionProbe().testSelectionRefreshIdentity()
         if (controller.builds == priorBuilds && facts[1] == 0 && facts[2] == 0 && facts[3] == 0 &&
             !window.hasDeferredEventWork() && !budget.hasPreparedWork()) {
             stable += 1
@@ -483,7 +483,7 @@ func testPacedReadyCandidateRetainsOriginalWhenSubmitBudgetIsSpent(): Unit {
     let chargeReadyWork = PacedReadyTestWorkCharge()
     budget.testUseClock({ =>
         let actual = Int64(unsafe { cjgui_internal_renderer_owner_clock_ns() })
-        return if (chargeReadyWork.enabled && window.testPreparedCandidateReady()) {
+        return if (chargeReadyWork.enabled && window.projectionProbe().testPreparedCandidateReady()) {
             actual + 10000000
         } else { actual }
     })
@@ -499,13 +499,13 @@ func testPacedReadyCandidateRetainsOriginalWhenSubmitBudgetIsSpent(): Unit {
         @Assert(window.refreshIfNeeded(), false)
         budget.end()
         var turn: Int64 = 0
-        while (!window.testPreparedCandidateReady() && turn < 48) {
+        while (!window.projectionProbe().testPreparedCandidateReady() && turn < 48) {
             @Assert(budget.begin(), true)
             @Assert(window.refreshIfNeeded(), false)
             budget.end()
             turn += 1
         }
-        @Assert(window.testPreparedCandidateReady(), true)
+        @Assert(window.projectionProbe().testPreparedCandidateReady(), true)
         @Assert(budget.hasPreparedWork(), true)
         @Assert(controller.builds, 2)
         @Assert(controller.commits, 1)
@@ -588,7 +588,7 @@ private func pacedSelectionMenuOperationResumesBeforeDrawableBody(): Unit {
         @Assert(session.sourceSelectionSnapshot().isSome(), true)
         // Only host eligibility is controlled; the initial installation and
         // subsequent A->B receipts still come from actual native admission.
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.requestInitialOwnedTextFocusRestore(), true)
         window.useOwnerTurnBudget(budget)
         @Assert(budget.begin(), true)
@@ -629,16 +629,16 @@ private func pacedSelectionMenuOperationResumesBeforeDrawableBody(): Unit {
         var turns: Int64 = 0
         while (turns < 96 && !accepted) {
             @Assert(budget.begin(), true)
-            if (window.testSelectionBoundMenuPending()) { observedPendingMenu = true }
+            if (window.projectionProbe().testSelectionBoundMenuPending()) { observedPendingMenu = true }
             let _ = window.refreshIfNeeded()
             // Observe the real yielded operation before pump can resume it.
-            if (window.testSelectionBoundMenuPending()) {
+            if (window.projectionProbe().testSelectionBoundMenuPending()) {
                 observedPendingMenu = true
                 @Assert(unsafe { cjgui_internal_renderer_test_menu_preparation_gate(window.testSessionToken(), 0u8) },
                     CJGUI_INTERNAL_RENDERER_OK)
             }
             let _ = window.pump(0u32)
-            if (window.testSelectionBoundMenuPending()) { observedPendingMenu = true }
+            if (window.projectionProbe().testSelectionBoundMenuPending()) { observedPendingMenu = true }
             let _ = budget.finishScheduling()
             budget.end()
             accepted = (window.acceptedNodeValue("selection-restore-body") ?? "") == expected &&
@@ -695,7 +695,7 @@ private func pacedCandidateResultSelectionRestoreDoesNotCancelExternalOwnerRefre
         @Assert(controller.commits, 1)
         controller.fixturePhase = "setup_focus"
         @Assert(focusSelectionRestoreFixture(window), true)
-        @Assert(window.focusedNodeIdForTest(), 9891)
+        @Assert(window.focusProbe().focusedNodeIdForTest(), 9891)
         @Assert(settlePacedFocusSetup(window, budget, controller), true)
         @Assert(controller.builds, 1)
         @Assert(controller.commits, 1)

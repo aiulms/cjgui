@@ -176,7 +176,7 @@ func ownedModalReturnCoordinatesTheAdapterChoiceBeforeItsBasis(): Unit {
     let oldScene = modalReturnOwnedScene("https://api.example.com/v")
     let newScene = modalReturnOwnedScene("https://api.example.com/v2")
     source.externalWholeValue("https://api.example.com/v2")
-    let facts = window.testOwnedModalReturnRejectedCandidateFacts(modalReturnOwnedRoot(),
+    let facts = window.modalFocusFixtureForTest().testOwnedModalReturnRejectedCandidateFacts(modalReturnOwnedRoot(),
         oldScene, newScene, 9901)
     @Assert(facts.size, 8)
     @Assert(facts[0], "true")
@@ -201,7 +201,7 @@ func ownedModalReturnRejectedCandidateDoesNotWriteOwnerSelection(): Unit {
     @Assert(owner.anchorValue, 2)
     @Assert(owner.focusValue, 4)
     owner.externalWholeValue("abcdefgh")
-    let facts = window.testOwnedModalReturnRejectedCandidateFacts(modalReturnOwnedRoot(),
+    let facts = window.modalFocusFixtureForTest().testOwnedModalReturnRejectedCandidateFacts(modalReturnOwnedRoot(),
         modalReturnOwnedScene("abcdef"), modalReturnOwnedScene("abcdefgh"), 9901)
     @Assert(facts.size, 8)
     @Assert(facts[0], "true")
@@ -228,7 +228,7 @@ func ownedModalReturnTargetRejectionKeepsTheValidBasisAndOwnerSelection(): Unit 
         CJGUI_COMPOSABLE_UI_TEXT_INPUT)
     session.setSelection16(2, 4)
     @Assert(owner.selectionWrites, 1)
-    let facts = window.testOwnedModalReturnRejectedCandidateFacts(modalReturnOwnedRoot(),
+    let facts = window.modalFocusFixtureForTest().testOwnedModalReturnRejectedCandidateFacts(modalReturnOwnedRoot(),
         modalReturnOwnedScene("abcdef"), modalReturnOwnedScene("abcdef", readOnly: true), 9901)
     @Assert(facts.size, 8)
     @Assert(facts[0], "true")
@@ -263,7 +263,7 @@ private class ModalReturnCarrierTestController <: CjguiComposableUiController {
 @Test
 func ordinaryModalReturnWithoutBookmarkDoesNotBlockClosingSceneOrInventSelection(): Unit {
     let window = CjguiComposableUiWindow(ModalReturnCarrierTestController())
-    let facts = window.testOrdinaryModalReturnWithoutBookmark()
+    let facts = window.modalFocusFixtureForTest().testOrdinaryModalReturnWithoutBookmark()
     @Assert(facts.size, 7)
     @Assert(facts[0], "present")
     @Assert(facts[1], "")
@@ -288,13 +288,13 @@ func ordinaryModalReturnConfirmationWaitsForClosingCandidateReceipt(): Unit {
     @Assert(window.start())
     try {
         let panel = modalReturnPendingPanel()
-        let prepared = window.testModalConfirmationClosingCandidate()
+        let prepared = window.modalFocusFixtureForTest().testModalConfirmationClosingCandidate()
         @Assert(prepared[0], "3")
         @Assert(prepared[1], "pending")
         @Assert(prepared[2], "-1:-1:false")
         @Assert(panel.takeConfirmed(window).isNone())
         @Assert(panel.takeConfirmationFailure(), "")
-        let completed = window.testModalConfirmationClosingCandidate(complete: true)
+        let completed = window.modalFocusFixtureForTest().testModalConfirmationClosingCandidate(complete: true)
         @Assert(completed[0], "true")
         @Assert(completed[1], "focused")
         @Assert(panel.takeConfirmed(window).getOrThrow().key, "chosen")
@@ -311,13 +311,13 @@ func ordinaryModalReturnConfirmationWaitsAfterOwnedCalibrationRefusal(): Unit {
     @Assert(window.start())
     try {
         let panel = modalReturnPendingPanel()
-        let prepared = window.testModalConfirmationClosingCandidate(withBookmark: true)
+        let prepared = window.modalFocusFixtureForTest().testModalConfirmationClosingCandidate(withBookmark: true)
         @Assert(prepared[0], "3")
         @Assert(prepared[1], "pending")
         @Assert(prepared[2], "-1:-1:false")
         @Assert(panel.takeConfirmed(window).isNone())
         @Assert(panel.takeConfirmationFailure(), "")
-        let completed = window.testModalConfirmationClosingCandidate(complete: true)
+        let completed = window.modalFocusFixtureForTest().testModalConfirmationClosingCandidate(complete: true)
         @Assert(completed[0], "true")
         @Assert(completed[1], "focused")
         @Assert(panel.takeConfirmed(window).getOrThrow().key, "chosen")
@@ -332,10 +332,10 @@ func ordinaryModalReturnConfirmationFailsOnCancelledFocusCandidate(): Unit {
     @Assert(window.start())
     try {
         let panel = modalReturnPendingPanel()
-        let prepared = window.testModalConfirmationClosingCandidate()
+        let prepared = window.modalFocusFixtureForTest().testModalConfirmationClosingCandidate()
         @Assert(prepared[1], "pending")
         @Assert(panel.takeConfirmed(window).isNone())
-        let cancelled = window.testModalConfirmationClosingCandidate(complete: true, cancel: true)
+        let cancelled = window.modalFocusFixtureForTest().testModalConfirmationClosingCandidate(complete: true, cancel: true)
         @Assert(cancelled[0], "candidate_cancelled_test")
         @Assert(panel.takeConfirmed(window).isNone())
         @Assert(panel.takeConfirmationFailure(), "candidate_cancelled_test")
@@ -348,7 +348,7 @@ func ordinaryModalReturnWithoutBookmarkReleasesTheActualPanelChoice(): Unit {
     @Assert(window.start())
     try {
         let panel = modalReturnPendingPanel()
-        let facts = window.testModalReturnConfirmationState()
+        let facts = window.modalFocusFixtureForTest().testModalReturnConfirmationState()
         let chosen = panel.takeConfirmed(window)
         @Assert(chosen.isSome())
         @Assert(chosen.getOrThrow().key, "chosen")
@@ -376,7 +376,7 @@ func ordinaryModalReturnRefusedOwnedCalibrationCannotInstallItsOldBookmark(): Un
     try {
         let panel = modalReturnPendingPanel()
         let writes = owner.selectionWrites
-        let facts = window.testModalReturnConfirmationState(withBookmark: true)
+        let facts = window.modalFocusFixtureForTest().testModalReturnConfirmationState(withBookmark: true)
         @Assert(facts[0], "true")
         @Assert(facts[1], "focused")
         @Assert(facts[2], "-1")
@@ -399,7 +399,7 @@ func ordinaryModalReturnRefusedOwnedVersionCannotInstallItsOldBookmark(): Unit {
     try {
         let panel = modalReturnPendingPanel()
         let writes = owner.selectionWrites
-        let facts = window.testModalReturnConfirmationState(withBookmark: true, body: "abcdefgh")
+        let facts = window.modalFocusFixtureForTest().testModalReturnConfirmationState(withBookmark: true, body: "abcdefgh")
         @Assert(facts[0], "true")
         @Assert(facts[1], "focused")
         @Assert(facts[2], "-1")
@@ -422,7 +422,7 @@ func ordinaryModalReturnSourceSurfaceCannotBypassRefusedOwnedProof(): Unit {
     try {
         let panel = modalReturnPendingPanel()
         let writes = owner.selectionWrites
-        let facts = window.testModalReturnConfirmationState(withBookmark: true, sourceSurface: true)
+        let facts = window.modalFocusFixtureForTest().testModalReturnConfirmationState(withBookmark: true, sourceSurface: true)
         @Assert(facts[0], "false")
         @Assert(facts[1], "restore_refused")
         @Assert(facts[2], "-1")
@@ -437,7 +437,7 @@ func ordinaryModalReturnSourceSurfaceCannotBypassRefusedOwnedProof(): Unit {
 @Test
 func ordinaryModalReturnMissingBookmarkCannotHideChangedOwner(): Unit {
     let window = CjguiComposableUiWindow(ModalReturnCarrierTestController())
-    let facts = window.testOrdinaryModalReturnWithoutBookmark(targetChanged: true)
+    let facts = window.modalFocusFixtureForTest().testOrdinaryModalReturnWithoutBookmark(targetChanged: true)
     @Assert(facts.size, 7)
     @Assert(facts[0], "present")
     @Assert(facts[1], "target_changed")
@@ -512,7 +512,7 @@ func modalCloseRetirementKeepsUnsettledReplacementAndRejectsOldReceipt(): Unit {
 @Test
 func ordinaryLocalFilterReturnRetainsSentinelIdentityAndExactSelection(): Unit {
     let window = CjguiComposableUiWindow(ModalReturnCarrierTestController())
-    let facts = window.testOrdinaryModalReturnWithoutBookmark(localTarget: true)
+    let facts = window.modalFocusFixtureForTest().testOrdinaryModalReturnWithoutBookmark(localTarget: true)
     @Assert(facts.size, 8)
     @Assert(facts[0], "present")
     @Assert(facts[1], "")
@@ -526,7 +526,7 @@ func ordinaryLocalFilterReturnRetainsSentinelIdentityAndExactSelection(): Unit {
 @Test
 func ordinaryNontextLayerReturnHasFocusFactWithoutTextSelectionTicket(): Unit {
     let window = CjguiComposableUiWindow(ModalReturnCarrierTestController())
-    let facts = window.testNontextLayerFocusCandidate()
+    let facts = window.modalFocusFixtureForTest().testNontextLayerFocusCandidate()
     @Assert(facts.size, 10)
     @Assert(facts[0], "true")
     @Assert(facts[1], "2")
@@ -543,7 +543,7 @@ func ordinaryNontextLayerReturnHasFocusFactWithoutTextSelectionTicket(): Unit {
 @Test
 func initialLayerFocusKeepsRealReturnSelection(): Unit {
     let window = CjguiComposableUiWindow(ModalReturnCarrierTestController())
-    let facts = window.testInitialLayerFocusPreservesReturnBookmark()
+    let facts = window.modalFocusFixtureForTest().testInitialLayerFocusPreservesReturnBookmark()
     @Assert(facts.size, 4)
     @Assert(facts[0], "true")
     @Assert(facts[1], "true")
@@ -554,7 +554,7 @@ func initialLayerFocusKeepsRealReturnSelection(): Unit {
 @Test
 func nestedLayerReturnsRealSelectionToStillLiveParent(): Unit {
     let window = CjguiComposableUiWindow(ModalReturnCarrierTestController())
-    let facts = window.testInitialLayerFocusPreservesReturnBookmark(nested: true)
+    let facts = window.modalFocusFixtureForTest().testInitialLayerFocusPreservesReturnBookmark(nested: true)
     @Assert(facts.size, 4)
     @Assert(facts[0], "true")
     @Assert(facts[1], "true")

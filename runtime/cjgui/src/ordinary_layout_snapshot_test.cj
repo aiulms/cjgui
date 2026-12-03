@@ -91,8 +91,8 @@ private func ordinaryDynamicLayoutFreezesCallbacksAndCancelsStalePreparationBody
             try { let _=app.pumpOneTurn() } finally { caller.end() }
             if (controller.builds>0) { break }
         }
-        println("ORDINARY_DYNAMIC preparing=${window.testStaticLayoutPreparing()} workers=${window.testStaticLayoutWorkerStartCount()} rows=${controller.rows.rowBuilds}")
-        @Assert(window.testStaticLayoutPreparing(),true)
+        println("ORDINARY_DYNAMIC preparing=${window.projectionProbe().testStaticLayoutPreparing()} workers=${window.projectionProbe().testStaticLayoutWorkerStartCount()} rows=${controller.rows.rowBuilds}")
+        @Assert(window.projectionProbe().testStaticLayoutPreparing(),true)
         // The source keeps its own declaration for ordinary action bindings;
         // scoped ID resolution must reach that original before snapshotting.
         println("ORDINARY_FROZEN_ID declared=${controller.rows.lastDeclaredRow.getOrThrow().nodeId}")
@@ -120,7 +120,7 @@ private func ordinaryDynamicLayoutFreezesCallbacksAndCancelsStalePreparationBody
         @Assert(controller.commits.contains(2),false)
         @Assert(controller.commits.contains(3),true)
         @Assert(controller.state.materializedEnd()>0,true)
-        @Assert(window.testStaticLayoutWorkerStartCount()>0,true)
+        @Assert(window.projectionProbe().testStaticLayoutWorkerStartCount()>0,true)
         @Assert(controller.builds,2)
     } finally { app.close() }
 }

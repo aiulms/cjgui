@@ -72,7 +72,7 @@ func coldLongMultilineStartupOriginalRouteSynchronouslyMeasuresBothControls(): U
         // One 16 KiB unbroken paragraph and a same-byte-count newline control
         // both traverse the actual AppKit multiline natural-height FFI when no
         // prepared candidate owns the call.
-        @Assert(window.testNativeMeasurementCallCount() >= 2, true)
+        @Assert(window.projectionProbe().testNativeMeasurementCallCount() >= 2, true)
     } finally { window.close() }
 }
 
@@ -91,14 +91,14 @@ func coldLongMultilineStartupMustYieldIntoPreparedCandidate(): Unit {
             case _ => false
         }
         @Assert(preparing, true)
-        @Assert(window.testNativeMeasurementCallCount(), 0)
+        @Assert(window.projectionProbe().testNativeMeasurementCallCount(), 0)
         @Assert(window.isStartingPreparing(), true)
         @Assert(window.windowProgress().presentationState, "unavailable")
         // Renderer/bootstrap startup may consume the full 16 ms allowance
         // before projection admission. Keep that initial surface explicitly
         // Preparing, then let the ordinary next owner turns advance it.
         var turn: Int64 = 0
-        while (window.testStaticLayoutWorkerStartCount() == 0 && turn < 4) {
+        while (window.projectionProbe().testStaticLayoutWorkerStartCount() == 0 && turn < 4) {
             @Assert(budget.begin(), true)
             try {
                 let _ = window.refreshIfNeeded()
@@ -107,8 +107,8 @@ func coldLongMultilineStartupMustYieldIntoPreparedCandidate(): Unit {
             }
             turn += 1
         }
-        @Assert(window.testStaticLayoutWorkerStartCount() > 0, true)
-        @Assert(window.testNativeMeasurementCallCount(), 0)
+        @Assert(window.projectionProbe().testStaticLayoutWorkerStartCount() > 0, true)
+        @Assert(window.projectionProbe().testNativeMeasurementCallCount(), 0)
     } finally { budget.end(); window.close() }
 }
 

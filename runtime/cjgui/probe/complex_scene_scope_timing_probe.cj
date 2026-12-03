@@ -95,7 +95,7 @@ private func runScenario(scopeCount: Int64): Bool {
             window.close();
             return false
         }
-        let timing = window.testRefreshTiming()
+        let timing = window.projectionProbe().testRefreshTiming()
         if (timing.candidateNodeCount != expectedNodes || timing.buildNanoseconds < 0 ||
             timing.identityResolutionNanoseconds < 0 || timing.candidateCloneNanoseconds < 0 ||
             timing.layoutNanoseconds < 0 || timing.sameSceneComparisonNanoseconds < 0 ||

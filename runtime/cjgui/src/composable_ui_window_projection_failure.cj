@@ -43,6 +43,17 @@ class CjguiWindowProjectionFailure {
         this.preparation = preparation
     }
 
+    func completeAcceptedScene(modalReturn: ?CjguiCandidateModalReturn, localText: CjguiWindowLocalTextState): Bool {
+        if (nativeOutcome.status == CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
+            nativeOutcome.recordFailure(nativeStatusReason(nativeOutcome.status))
+            return true
+        }
+        nativeOutcome.recordFailure(if (modalReturn.isSome() && modalReturns.outcome() != "installed") { modalReturns.outcome() } else { "none" })
+        this.rememberReportedReason("")
+        localText.clearPending()
+        return true
+    }
+
     func rememberReportedReason(reason: String): Unit { lastReportedSceneRejection = reason }
     func clearEffectPath(): Unit { lastRefusedEffectPathValue = "" }
 

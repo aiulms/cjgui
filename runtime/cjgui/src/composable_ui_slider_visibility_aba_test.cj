@@ -240,10 +240,10 @@ private func abaSettle(window: CjguiComposableUiWindow, budget: CjguiOwnerTurnBu
 private func abaDispatch(window: CjguiComposableUiWindow, kind: Int64, x: Float64,
     first: UInt64, previous: UInt64): CjguiComposableUiDispatchResult {
     let scene = window.windowProgress().acceptedSceneVersion
-    let binding = window.acceptedBindingEpochForTest(AbaSliderController.sliderNodeId)
-    let (generation, coordinate) = window.macTextCoordinateLifetimeForTest()
+    let binding = window.pointerProbe().acceptedBindingEpochForTest(AbaSliderController.sliderNodeId)
+    let (generation, coordinate) = window.pointerProbe().macTextCoordinateLifetimeForTest()
     let event = abaSliderPointer(kind, scene, binding, x)
-    return window.dispatchSliderPointerWithProvenanceForTest(event, generation, coordinate,
+    return window.pointerProbe().dispatchSliderPointerWithProvenanceForTest(event, generation, coordinate,
         first, first, previous)
 }
 
@@ -269,8 +269,8 @@ func activeSliderCaptureVisibilityAbaRejectsOldGestureWithoutOwnerWrite(): Unit 
             //    binding identity and the still-active capture are recorded.
             let begin = abaDispatch(window, 37, 40.0, 1u64, 0u64)
             @Assert(begin.didApply, true)
-            @Assert(window.pointerCaptureActiveForTest(), true)
-            @Assert(window.acceptedBindingEpochForTest(AbaSliderController.sliderNodeId) != 0u64, true)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
+            @Assert(window.pointerProbe().acceptedBindingEpochForTest(AbaSliderController.sliderNodeId) != 0u64, true)
             @Assert(controller.intentEvents, 1)
             @Assert(controller.staleIntentEvents, 0)
             @Assert(controller.committedReceipts, 1)
@@ -283,7 +283,7 @@ func activeSliderCaptureVisibilityAbaRejectsOldGestureWithoutOwnerWrite(): Unit 
             //    both toggles are dispatched back-to-back with no settle and
             //    no pointer event in between; each is accepted with exactly
             //    one transfer of history.
-            @Assert(window.pointerCaptureActiveForTest(), true)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
             let hide = abaToggle(controller)
             @Assert(hide.applied, true)
             @Assert(hide.versionAfter, hide.versionBefore + 1)
@@ -292,7 +292,7 @@ func activeSliderCaptureVisibilityAbaRejectsOldGestureWithoutOwnerWrite(): Unit 
             @Assert(show.versionAfter, show.versionBefore + 1)
             @Assert(controller.transitions, 2)
             @Assert(controller.sliderVisible, true)
-            @Assert(window.pointerCaptureActiveForTest(), true)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
             // 3) the SAME old gesture's MOVE and END through real admission:
             //    the next mapping query consumes both transfers at once, the
             //    BEGIN-era intent goes stale and neither event may write the
@@ -319,7 +319,7 @@ func activeSliderCaptureVisibilityAbaRejectsOldGestureWithoutOwnerWrite(): Unit 
             // 4) a new press establishes a new capture and commits normally.
             let newBegin = abaDispatch(window, 37, 60.0, 1u64, 0u64)
             @Assert(newBegin.didApply, true)
-            @Assert(window.pointerCaptureActiveForTest(), true)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
             let newEnd = abaDispatch(window, 39, 60.0, 2u64, 1u64)
             @Assert(newEnd.didApply, true)
             @Assert(controller.committedReceipts, receiptsAfterBegin + 2)
@@ -348,7 +348,7 @@ func visibilityAbaWithoutTransitionHistoryWouldLetOldCaptureWriteOwner(): Unit {
             @Assert(window.start(), true)
             @Assert(abaSettle(window, budget), true)
             @Assert(abaDispatch(window, 37, 40.0, 1u64, 0u64).didApply, true)
-            @Assert(window.pointerCaptureActiveForTest(), true)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
             let ownerAfterBegin = controller.ownerCount
             let hide = abaToggle(controller)
             @Assert(hide.applied, true)

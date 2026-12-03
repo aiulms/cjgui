@@ -41,7 +41,7 @@ private func ordinaryPeerReadyUsesSharedWaitTailWithoutNextCallerTurnBody(): Uni
         // Rotation chooses the OTHER window next; only this peer has work.
         let peer=if (previous.value==a.identifier.getOrThrow().value) { wa } else { wb }
         let _=peer.setReduceMotionEnabled(true)
-        @Assert(peer.testApplyInteractionIntent(43u32,98701),true)
+        @Assert(peer.interactionProbe().testApplyInteractionIntent(43u32,98701),true)
         unsafe { cjgui_internal_renderer_test_drawable_gate_close() }
         @Assert(peer.testRefreshInteractionPaint(),false)
         let started=MonoTime.now()

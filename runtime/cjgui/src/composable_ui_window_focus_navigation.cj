@@ -533,6 +533,16 @@ class CjguiWindowFocusNavigation {
     }
 
     /// Satisfy a scoped focus request whose row was not in the accepted scene yet.
+    func finishCandidateFocus(authorFocusSuperseded: Bool, projectionRefresh: CjguiWindowProjectionRefresh): Unit {
+        if (authorFocusSuperseded) {
+            focusRequests.clearScopedFocus()
+            focusRequests.resetSemanticFocus()
+        } else {
+            this.flushPendingScopedFocus(projectionRefresh)
+            this.flushPendingSemanticFocus(projectionRefresh)
+        }
+    }
+
     func flushPendingScopedFocus(projectionRefresh: CjguiWindowProjectionRefresh): Unit {
         if (let Some((scope, key)) <- focusRequests.takeScopedFocus()) {
             let _ = this.focusScopedNode(scope, key, projectionRefresh)

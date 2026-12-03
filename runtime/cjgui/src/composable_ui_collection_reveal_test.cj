@@ -96,7 +96,7 @@ private func collectionRejectedRevealPreservesPreparedCandidateBody(): Unit {
         collectionAwaitFirstAccepted(window, budget)
         budget.testUseClock({ =>
             let now = Int64(unsafe { cjgui_internal_renderer_owner_clock_ns() })
-            now + if (window.testPreparedCandidateReady()) { 10000000 } else { 0 }
+            now + if (window.projectionProbe().testPreparedCandidateReady()) { 10000000 } else { 0 }
         })
         @Assert(controller.viewport.acceptedOffset(), 0)
         @Assert(controller.uiBusinessOwnerRevision(), 1)
@@ -105,12 +105,12 @@ private func collectionRejectedRevealPreservesPreparedCandidateBody(): Unit {
         window.requestRefresh()
         var turns: Int64 = 0
         let deadline = MonoTime.now() + 5 * Duration.second
-        while (!window.testPreparedCandidateReady() && turns < 240 && MonoTime.now() < deadline) {
+        while (!window.projectionProbe().testPreparedCandidateReady() && turns < 240 && MonoTime.now() < deadline) {
             collectionAdvanceOwnerTurn(window, budget)
             turns += 1
         }
-        @Assert(window.testPreparedCandidateReady(), true)
-        let before = window.testSelectionRefreshIdentity()
+        @Assert(window.projectionProbe().testPreparedCandidateReady(), true)
+        let before = window.projectionProbe().testSelectionRefreshIdentity()
         @Assert(before[1] > 0, true)
         let beforeRollbacks = controller.rollbacks
         let beforeOffset = controller.viewport.offset()
@@ -118,13 +118,13 @@ private func collectionRejectedRevealPreservesPreparedCandidateBody(): Unit {
         foreignViewport.stageExtents(2000, 100, 0)
         foreignViewport.commitStagedExtents()
         @Assert(window.revealVirtualListItem("reveal-list", "item-10", foreignViewport), false)
-        @Assert(window.testSelectionRefreshIdentity()[1], before[1])
-        @Assert(window.testPreparedCandidateReady(), true)
+        @Assert(window.projectionProbe().testSelectionRefreshIdentity()[1], before[1])
+        @Assert(window.projectionProbe().testPreparedCandidateReady(), true)
         @Assert(controller.rollbacks, beforeRollbacks)
         @Assert(window.revealVirtualListItem("reveal-list", "missing", controller.viewport), false)
-        let after = window.testSelectionRefreshIdentity()
+        let after = window.projectionProbe().testSelectionRefreshIdentity()
         @Assert(after[1], before[1])
-        @Assert(window.testPreparedCandidateReady(), true)
+        @Assert(window.projectionProbe().testPreparedCandidateReady(), true)
         @Assert(controller.rollbacks, beforeRollbacks)
         @Assert(controller.viewport.offset(), beforeOffset)
         @Assert(controller.viewport.acceptedOffset(), 0)

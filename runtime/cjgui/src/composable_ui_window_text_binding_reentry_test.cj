@@ -24,7 +24,7 @@ private class TextBindingReentryController <: CjguiComposableUiController & Cjgu
             if (let Some(scene) <- pointerSceneAfterCapture) {
                 let _ = value.bindRangeTextSession(9702, "pointer-replacement", pointerReplacementOwner,
                     pointerReplacementOwner, 9802, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
-                let _ = value.testApplyHoverIntentWithoutWindow(scene, 43u32, 9703)
+                let _ = value.interactionProbe().testApplyHoverIntentWithoutWindow(scene, 43u32, 9703)
             }
         }
         return node.nodeId + captureRevisionDelta
@@ -149,7 +149,7 @@ func mappedSelectionRestoreCapturesAfterRetiringPredecessorWithoutWindow(): Unit
         CjguiComposableUiLayoutNode(field, bounds, bounds)]))
     // Use the existing input-only fixture. An absent target sets the fixture
     // scene without dispatching a hover event or invoking application code.
-    @Assert(window.testApplyHoverIntentWithoutWindow(scene, 43u32, nodeId + 1), false)
+    @Assert(window.interactionProbe().testApplyHoverIntentWithoutWindow(scene, 43u32, nodeId + 1), false)
     let ticket = window.freezeAcceptedSelection(nodeId).getOrThrow()
     let first = window.requestTextSelectionRestore(nodeId, resource, kind, "original", 1, 2)
     @Assert(first > 0, true)
@@ -223,13 +223,13 @@ func pointerAccessReadsSceneAndBindingAfterOwnerCallbackWithoutWindow(): Unit {
             CjguiComposableUiStyle())
         let original = CjguiComposableUiLayoutNode(field, bounds, bounds)
         let accepted = CjguiComposableUiScene(41, bounds, ArrayList<CjguiComposableUiLayoutNode>([original]))
-        @Assert(window.testApplyHoverIntentWithoutWindow(accepted, 43u32, 9703), false)
+        @Assert(window.interactionProbe().testApplyHoverIntentWithoutWindow(accepted, 43u32, 9703), false)
         let replacement = cjguiComposableTextInput(9702, "pointer-replacement", "Replacement", "replacement", 9802,
             CjguiComposableUiStyle())
         controller.pointerSceneAfterCapture = Some(CjguiComposableUiScene(42, bounds,
             ArrayList<CjguiComposableUiLayoutNode>([CjguiComposableUiLayoutNode(replacement, bounds, bounds)])))
 
-        let (version, scene, binding) = window.testReadPointerStateAfterOwnerCallback(original)
+        let (version, scene, binding) = window.pointerProbe().testReadPointerStateAfterOwnerCallback(original)
         @Assert(controller.captureReads, 1)
         @Assert(version, 9702)
         @Assert(scene, 42)
@@ -255,7 +255,7 @@ func ownedSelectionSubmissionsRetainThenSupersedeWithoutWindow(): Unit {
         CjguiComposableUiStyle())
     let scene = CjguiComposableUiScene(1, bounds, ArrayList<CjguiComposableUiLayoutNode>([
         CjguiComposableUiLayoutNode(field, bounds, bounds)]))
-    @Assert(window.testApplyHoverIntentWithoutWindow(scene, 43u32, 9703), false)
+    @Assert(window.interactionProbe().testApplyHoverIntentWithoutWindow(scene, 43u32, 9703), false)
     let ticket = window.freezeAcceptedSelection(9701).getOrThrow()
     let first = window.submitAcceptedSelection(ticket, 1, 2, 1, 2, { => controller.publications += 1 })
     let firstId = match (first) { case CjguiSelectionSubmission.Retained(id) => id; case _ => -1 }
@@ -291,15 +291,15 @@ func capturedRangeWithoutClaimRefusesOnlyCurrentBindingWithoutWindow(): Unit {
         CjguiComposableUiStyle())
     let scene = CjguiComposableUiScene(1, bounds, ArrayList<CjguiComposableUiLayoutNode>([
         CjguiComposableUiLayoutNode(node, bounds, bounds)]))
-    @Assert(window.testApplyHoverIntentWithoutWindow(scene, 43u32, 9703), false)
+    @Assert(window.interactionProbe().testApplyHoverIntentWithoutWindow(scene, 43u32, 9703), false)
     let binding = window.freezeAcceptedSelection(9701).getOrThrow().bindingEpoch
 
-    @Assert(window.testRouteCapturedSidebandWithoutWindow(capturedSidebandFixture(binding + 1u64)), false)
+    @Assert(window.pointerProbe().testRouteCapturedSidebandWithoutWindow(capturedSidebandFixture(binding + 1u64)), false)
     @Assert(window.textSessionRangeDecisionCount(), 0)
     @Assert(window.isRefusedRangeTextRecoveryPending(), false)
     @Assert(session.awaitingCalibration(), false)
 
-    @Assert(window.testRouteCapturedSidebandWithoutWindow(capturedSidebandFixture(binding)), false)
+    @Assert(window.pointerProbe().testRouteCapturedSidebandWithoutWindow(capturedSidebandFixture(binding)), false)
     @Assert(window.textSessionRangeDecisionCount(), 1)
     @Assert(window.textSessionRefusedCount(), 1)
     @Assert(window.textSessionLastDecision().getOrThrow().reason, "installed_range_sideband_invalid")
@@ -349,7 +349,7 @@ private class PlainNavigationReentryOwner <: CjguiRangeTextSource & CjguiRangeTe
                 entered = true
                 let _ = host.bindRangeTextSession(node, "plain-new", replacement, replacement, 9890,
                     CJGUI_COMPOSABLE_UI_TEXT_INPUT)
-                let _ = host.testApplyHoverIntentWithoutWindow(scene, 43u32, node + 100)
+                let _ = host.interactionProbe().testApplyHoverIntentWithoutWindow(scene, 43u32, node + 100)
             }
         }
         return CjguiSourceSelectionSnapshot(body.ver, 1, 0, 0)
@@ -391,7 +391,7 @@ private func checkPlainNavigationReentry(ownerRead: Int64, replacementNode: Int6
     let replacement = PlainNavigationReentryOwner()
     let old = host.bindRangeTextSession(9720, "plain-old", original, original, 9890, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
     @Assert(host.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
-    @Assert(host.testApplyHoverIntentWithoutWindow(plainNavigationReentryScene(9720, 1), 43u32, 9820), false)
+    @Assert(host.interactionProbe().testApplyHoverIntentWithoutWindow(plainNavigationReentryScene(9720, 1), 43u32, 9820), false)
     // The target exists and matches the accepted mirror. With no active
     // reentry the public path reaches native geometry and names its lack of
     // a native session. No refresh or AppKit window is needed for this case.

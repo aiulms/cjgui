@@ -391,6 +391,16 @@ class CjguiWindowCommandState {
         return CjguiComposableUiLayoutNode.missing()
     }
 
+    /// Programmatic commands use the accepted target, then apply against the
+    /// input scene that is current after cancellation and its callbacks.
+    func applyAcceptedCommand(command: String, matchesId: Bool, cancellation: CjguiWindowCandidateCancellation,
+        focus: CjguiWindowFocusPublication): ?CjguiComposableUiDispatchResult {
+        let target = boundCommandTarget(command, matchesId, -1)
+        if (target.nodeId < 0) { return None }
+        cancellation.cancel("accepted_command")
+        return Some(focus.applyBoundCommand(target, scenes.input.version, commandId: if (matchesId) { "" } else { command }))
+    }
+
     func nativeBoundCommandDispatch(command: String, matchesId: Bool,
         nativeEvent: InternalRendererPumpResult): ?CjguiResolvedNativeCommandDispatch {
         let traceOrigin = getVariable("CJGUI_COMMAND_ORIGIN_TRACE").isSome() && nativeEvent.inputSequence <= 16u64

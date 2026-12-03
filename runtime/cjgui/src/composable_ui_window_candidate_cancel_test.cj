@@ -31,7 +31,7 @@ private class CandidateCancelReentryController <: CjguiComposableUiController & 
             next = None
             let active = window.getOrThrow()
             active.useOwnerTurnBudget(replacement)
-            acceptedReplacement = active.testRetainStaticLayoutWithoutWindow(candidate)
+            acceptedReplacement = active.projectionProbe().testRetainStaticLayoutWithoutWindow(candidate)
         }
     }
 }
@@ -52,16 +52,16 @@ func staticCandidateRollbackCanInstallReplacementAndBudgetWithoutWindow(): Unit 
     controller.window = Some(window)
     let first = candidateCancelFixture(controller)
     let replacement = candidateCancelFixture(controller)
-    @Assert(window.testRetainStaticLayoutWithoutWindow(first), true)
+    @Assert(window.projectionProbe().testRetainStaticLayoutWithoutWindow(first), true)
     controller.next = Some(replacement)
     window.requestRefresh()
     @Assert(controller.rollbacks, 1)
     @Assert(controller.acceptedReplacement, true)
     @Assert(refEq(window.attachedOwnerTurnBudget().getOrThrow(), controller.replacement), true)
-    @Assert(window.testRetainStaticLayoutWithoutWindow(candidateCancelFixture(controller)), false)
+    @Assert(window.projectionProbe().testRetainStaticLayoutWithoutWindow(candidateCancelFixture(controller)), false)
     window.requestRefresh()
     @Assert(controller.rollbacks, 2)
-    @Assert(window.testRetainStaticLayoutWithoutWindow(candidateCancelFixture(controller)), true)
+    @Assert(window.projectionProbe().testRetainStaticLayoutWithoutWindow(candidateCancelFixture(controller)), true)
     window.requestRefresh()
     controller.window = None
 }

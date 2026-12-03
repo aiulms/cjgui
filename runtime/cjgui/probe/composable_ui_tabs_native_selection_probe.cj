@@ -76,7 +76,7 @@ main(): Int64 {
         cjgui_internal_renderer_test_set_composable_selection(window.testSessionToken(), firstIndex, 1u32, 3u32)
     }
     let selectionTurn = window.pump(0u32)
-    let bookmark = window.testPageFocusBookmarkTrace()
+    let bookmark = window.focusProbe().testPageFocusBookmarkTrace()
     if (selected != CJGUI_INTERNAL_RENDERER_OK || !bookmark.contains("sel=1-3")) {
         println("CJGUI_TABS_NATIVE_SELECTION selection_status=${selected} event=${selectionTurn.didApplyHumanAction} " +
             "bookmark=${bookmark} passed=false")
@@ -89,7 +89,7 @@ main(): Int64 {
     let _ = controller.state.select("basic")
     controller.bump()
     let back = window.refresh()
-    let restored = window.testPageFocusBookmarkTrace()
+    let restored = window.focusProbe().testPageFocusBookmarkTrace()
     let currentIndex = editorIndex(window)
     let cReplacement = unsafe { LibC.mallocCString("X") }
     var inserted: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR

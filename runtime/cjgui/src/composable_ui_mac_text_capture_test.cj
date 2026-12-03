@@ -79,8 +79,8 @@ private func macTextPointer(kind: Int64, scene: Int64, epoch!: UInt64 = 901u64,
 // Explicit synthetic unit origin; production has no fallback to this read.
 private func macTextDispatch(window: CjguiComposableUiWindow,
     event: InternalRendererPumpResult): CjguiComposableUiDispatchResult {
-    let (generation, coordinate) = window.macTextCoordinateLifetimeForTest()
-    return window.dispatchPointerEventWithCoordinateForTest(event, generation, coordinate)
+    let (generation, coordinate) = window.pointerProbe().macTextCoordinateLifetimeForTest()
+    return window.pointerProbe().dispatchPointerEventWithCoordinateForTest(event, generation, coordinate)
 }
 
 @Test
@@ -100,7 +100,7 @@ func macTextQueuedOldSceneSurvivesAcceptedCaretRedraw(): Unit {
         @Assert(controller.ownerRevision, 1)
         @Assert(controller.phases.toArray(), [37, 38, 39])
         @Assert(controller.deliveredVersions.toArray(), [beginScene, beginScene, beginScene])
-        @Assert(window.pointerCaptureActiveForTest(), false)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
     } finally { window.close() }
 }
 
@@ -116,7 +116,7 @@ func macTextCaptureRejectsOwnerChangeBeforeAnyNewFrame(): Unit {
         controller.ownerRevision += 1
         let _ = macTextDispatch(window, macTextPointer(38, scene))
         @Assert(controller.phases.toArray(), [37, 40])
-        @Assert(window.pointerCaptureActiveForTest(), false)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
     } finally { window.close() }
 }
 
@@ -142,7 +142,7 @@ func macTextCaptureFractionalMotionAndBindingAbaRemainRevoked(): Unit {
             @Assert(window.refresh(), true)
             let _ = macTextDispatch(window, macTextPointer(38, scene))
             @Assert(controller.phases.toArray(), [37, 40])
-            @Assert(window.pointerCaptureActiveForTest(), false)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
         } finally { window.close() }
     }
 }
@@ -174,7 +174,7 @@ func macTextCaptureLateForeignTerminalDoesNotEndNewGesture(): Unit {
         @Assert(macTextDispatch(window, macTextPointer(37, scene)).didApply, true)
         @Assert(macTextDispatch(window, macTextPointer(37, scene, epoch: 902u64)).didApply, true)
         let _ = macTextDispatch(window, macTextPointer(40, scene))
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         @Assert(macTextDispatch(window, macTextPointer(39, scene, epoch: 902u64)).didApply, true)
         @Assert(controller.phases.toArray(), [37, 40, 37, 39])
     } finally { window.close() }
@@ -209,13 +209,13 @@ func macTextCaptureUnknownOrChangedQueuedCoordinateIsRefused(): Unit {
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
         let scene = window.windowProgress().acceptedSceneVersion
-        @Assert(window.dispatchPointerEventWithCoordinateForTest(macTextPointer(37, scene), 0u64, 0u64).didApply, false)
+        @Assert(window.pointerProbe().dispatchPointerEventWithCoordinateForTest(macTextPointer(37, scene), 0u64, 0u64).didApply, false)
         @Assert(controller.phases.size, 0)
-        let (generation, coordinate) = window.macTextCoordinateLifetimeForTest()
-        @Assert(window.dispatchPointerEventWithCoordinateForTest(macTextPointer(37, scene), generation, coordinate).didApply, true)
-        let _ = window.dispatchPointerEventWithCoordinateForTest(macTextPointer(38, scene), generation, coordinate + 1u64)
+        let (generation, coordinate) = window.pointerProbe().macTextCoordinateLifetimeForTest()
+        @Assert(window.pointerProbe().dispatchPointerEventWithCoordinateForTest(macTextPointer(37, scene), generation, coordinate).didApply, true)
+        let _ = window.pointerProbe().dispatchPointerEventWithCoordinateForTest(macTextPointer(38, scene), generation, coordinate + 1u64)
         @Assert(controller.phases.toArray(), [37, 40])
-        @Assert(window.pointerCaptureActiveForTest(), false)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
     } finally { window.close() }
 }
 
@@ -263,7 +263,7 @@ func macTextCapturedScrollAcceptedYOffsetPreservesOriginalGesture(): Unit {
         controller.revision += 1
         @Assert(window.refresh(), true)
         @Assert(controller.viewport.acceptedOffset(), 32)
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         @Assert(macTextDispatch(window, macTextPointer(38, scene)).didApply, true)
         @Assert(macTextDispatch(window, macTextPointer(39, scene)).didApply, true)
         @Assert(controller.phases.toArray(), [37, 38, 39])
@@ -290,7 +290,7 @@ func macTextCapturedScrollStillRejectsRebindingExtentAndFractionalChanges(): Uni
             @Assert(window.refresh(), true)
             let _ = macTextDispatch(window, macTextPointer(38, scene))
             @Assert(controller.phases.toArray(), [37, 40])
-            @Assert(window.pointerCaptureActiveForTest(), false)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
         } finally { window.close() }
     }
 }
@@ -370,7 +370,7 @@ func macTextBeginQueuedBeforeSameSourceRedrawKeepsOriginalOneShot(): Unit {
         macTextPumpUntilBegin(window, controller)
         @Assert(controller.phases.toArray(), [CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN])
         @Assert(controller.deliveredVersions.toArray(), [original])
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         @Assert(internalRendererConsumePointerBeginOrigin(window.testSessionToken(), epoch).isNone(), true)
         println("MAC_TEXT_BEGIN_ORIGIN same_source_original_once=true scene=${original}")
     } finally { window.close() }
@@ -395,7 +395,7 @@ func macTextBeginOwnerChangeRejectsAndStopsMatchingNativeCapture(): Unit {
         @Assert(controller.phases.size, 0)
         @Assert(macTextNativeEpoch(window), 0u64)
         @Assert(macTextNativeEdgeActive(window), 0)
-        @Assert(window.pointerCaptureActiveForTest(), false)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
     } finally { window.close() }
 }
 
@@ -422,7 +422,7 @@ func macTextBeginQueuedIntermediateUpdatesKeepEveryAcceptedOriginalScene(): Unit
         for (_ in 0..12) { let _ = window.pump(0u32) }
         @Assert(controller.phases.toArray(), [37, 38, 38])
         @Assert(controller.deliveredVersions.toArray(), [first, second, third])
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
     } finally { window.close() }
 }
 
@@ -465,7 +465,7 @@ func macTextBeginChangedOriginRejectsBindingMapGeometryAndAba(): Unit {
                 "native_epoch=${macTextNativeEpoch(window)} scene=${window.windowProgress().acceptedSceneVersion}")
             @Assert(controller.phases.size, 0)
             @Assert(macTextNativeEpoch(window), 0u64)
-            @Assert(window.pointerCaptureActiveForTest(), false)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
         } finally { window.close() }
     }
 }
@@ -487,7 +487,7 @@ func macTextBeginOldQueuedRejectionAndUpCannotStopNewNativeEpoch(): Unit {
         for (_ in 0..12) { let _ = window.pump(0u32) }
         @Assert(controller.phases.toArray(), [37])
         @Assert(macTextNativeEpoch(window), successor)
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         let _ = internalRendererCancelComposablePointerCaptureEpoch(window.testSessionToken(), old)
         @Assert(macTextNativeEpoch(window), successor)
         let scene = window.windowProgress().acceptedSceneVersion
@@ -495,7 +495,7 @@ func macTextBeginOldQueuedRejectionAndUpCannotStopNewNativeEpoch(): Unit {
         // it cannot become a successor's event or cancel its native capture.
         @Assert(macTextDispatch(window, macTextPointer(39, scene, epoch: old)).didApply, false)
         @Assert(macTextNativeEpoch(window), successor)
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
     } finally { window.close() }
 }
 
@@ -516,7 +516,7 @@ func macTextBeginNewMapPublicationUnderSameNativeSceneOwnsNewDown(): Unit {
         @Assert(macTextNativeBegin(window), CJGUI_INTERNAL_RENDERER_OK)
         macTextPumpUntilBegin(window, controller)
         @Assert(controller.phases.toArray(), [37])
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
     } finally { window.close() }
 }
 
@@ -542,7 +542,7 @@ func macTextBeginOldAndNewDownSeparateSameSceneSourcePublications(): Unit {
         for (_ in 0..12) { let _ = window.pump(0u32) }
         @Assert(controller.phases.toArray(), [37])
         @Assert(macTextNativeEpoch(window), successor)
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
     } finally { window.close() }
 }
 

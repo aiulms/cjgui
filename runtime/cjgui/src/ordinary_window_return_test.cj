@@ -52,7 +52,7 @@ func ordinaryEditingReturnRejectsReboundOwnerAndIncarnation(): Unit {
     for (after in [ordinaryReturnNode(incarnation: 2), ordinaryReturnNode(field: "other"),
         ordinaryReturnNode(owner: 42)]) {
         let window = CjguiComposableUiWindow(OrdinaryReturnController())
-        @Assert(window.testEditingReturnAfterAcceptedScene(before, Some(after)), false)
+        @Assert(window.modalFocusFixtureForTest().testEditingReturnAfterAcceptedScene(before, Some(after)), false)
     }
 }
 
@@ -60,30 +60,30 @@ func ordinaryEditingReturnRejectsReboundOwnerAndIncarnation(): Unit {
 func ordinaryEditingReturnKeepsCurrentBodyButRejectsUnavailableOrReopened(): Unit {
     let before = ordinaryReturnNode()
     let valid = CjguiComposableUiWindow(OrdinaryReturnController())
-    @Assert(valid.testEditingReturnAfterAcceptedScene(before, Some(ordinaryReturnNode(body: "owner changed"))), true)
+    @Assert(valid.modalFocusFixtureForTest().testEditingReturnAfterAcceptedScene(before, Some(ordinaryReturnNode(body: "owner changed"))), true)
     let missing: ?CjguiComposableUiLayoutNode = None
     for (after in [missing, Some(ordinaryReturnNode(enabled: false))]) {
         let window = CjguiComposableUiWindow(OrdinaryReturnController())
-        @Assert(window.testEditingReturnAfterAcceptedScene(before, after), false)
+        @Assert(window.modalFocusFixtureForTest().testEditingReturnAfterAcceptedScene(before, after), false)
     }
     // Read-only input is still a legal selection/copy focus under the existing
     // canReceiveFocus contract; availability and edit permission differ.
     let readOnly = CjguiComposableUiWindow(OrdinaryReturnController())
-    @Assert(readOnly.testEditingReturnAfterAcceptedScene(before, Some(ordinaryReturnNode(readOnly: true))), true)
+    @Assert(readOnly.modalFocusFixtureForTest().testEditingReturnAfterAcceptedScene(before, Some(ordinaryReturnNode(readOnly: true))), true)
     let reopened = CjguiComposableUiWindow(OrdinaryReturnController())
-    @Assert(reopened.testEditingReturnAfterAcceptedScene(before, Some(before), newSession: true), false)
+    @Assert(reopened.modalFocusFixtureForTest().testEditingReturnAfterAcceptedScene(before, Some(before), newSession: true), false)
 }
 
 @Test
 func scopedEditingReturnReferenceCanPrepareTheNextDialog(): Unit {
     let window = CjguiComposableUiWindow(OrdinaryReturnController())
-    @Assert(window.testScopedFocusReturnCandidate(true), "")
+    @Assert(window.modalFocusFixtureForTest().testScopedFocusReturnCandidate(true), "")
 }
 
 @Test
 func scopedFocusedReturnReferenceCanPrepareTheNextDialog(): Unit {
     let window = CjguiComposableUiWindow(OrdinaryReturnController())
-    @Assert(window.testScopedFocusReturnCandidate(false), "")
+    @Assert(window.modalFocusFixtureForTest().testScopedFocusReturnCandidate(false), "")
 }
 
 @Test
@@ -128,7 +128,7 @@ func scopedFocusReturnReferenceFollowsAcceptedIdentityLifetime(): Unit {
 @Test
 func modalReturnQueryWaitsForExitAfterAcceptedInitialFocus(): Unit {
     let window = CjguiComposableUiWindow(OrdinaryReturnController())
-    let facts = window.testInitialLayerFocusPreservesReturnBookmark(observePreExit: true)
+    let facts = window.modalFocusFixtureForTest().testInitialLayerFocusPreservesReturnBookmark(observePreExit: true)
     @Assert(facts[0], "true")
     @Assert(facts[1], "true")
     @Assert(facts[2], "pending")
@@ -137,10 +137,10 @@ func modalReturnQueryWaitsForExitAfterAcceptedInitialFocus(): Unit {
 @Test
 func modalReturnQueryKeepsDifferentAndRefusedTargetsTerminal(): Unit {
     let wrong = CjguiComposableUiWindow(OrdinaryReturnController())
-    let changed = wrong.testInitialLayerFocusPreservesReturnBookmark(observePreExit: true, observedTarget: 999)
+    let changed = wrong.modalFocusFixtureForTest().testInitialLayerFocusPreservesReturnBookmark(observePreExit: true, observedTarget: 999)
     @Assert(changed[2], "target_changed")
     let refused = CjguiComposableUiWindow(OrdinaryReturnController())
-    let failure = refused.testInitialLayerFocusPreservesReturnBookmark(observePreExit: true,
+    let failure = refused.modalFocusFixtureForTest().testInitialLayerFocusPreservesReturnBookmark(observePreExit: true,
         preExitRefusal: "candidate_rejected")
     @Assert(failure[2], "target_changed")
 }
@@ -151,15 +151,15 @@ func scopedFocusUsesAcceptedIdentityAfterMaterializationWithoutWindow(): Unit {
     let window = CjguiComposableUiWindow(OrdinaryReturnController())
     let scope = CjguiComposableUiIdentityScope("scoped-return")
     let statuses = ArrayList<Int32>([CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD, CJGUI_INTERNAL_RENDERER_OK])
-    window.setFocusNativeStatusesForTest(statuses)
+    window.focusProbe().setFocusNativeStatusesForTest(statuses)
 
     @Assert(window.focusScopedNode(scope, "field"), false)
-    @Assert(window.focusNativeCallsForTest(), 0)
-    @Assert(window.testScopedFocusReturnCandidate(false), "")
+    @Assert(window.focusProbe().focusNativeCallsForTest(), 0)
+    @Assert(window.modalFocusFixtureForTest().testScopedFocusReturnCandidate(false), "")
     @Assert(window.focusScopedNode(scope, "field"), false)
-    @Assert(window.focusNativeCallsForTest(), 1)
+    @Assert(window.focusProbe().focusNativeCallsForTest(), 1)
     @Assert(window.focusScopedNode(scope, "field"), true)
-    @Assert(window.focusNativeCallsForTest(), 2)
+    @Assert(window.focusProbe().focusNativeCallsForTest(), 2)
     @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
 }
 
@@ -183,22 +183,22 @@ func acceptedModalFocusReturnsToOrdinaryEditorAfterQueryBindsWithoutWindow(): Un
         open.add(dialog)
         let closed = cjguiComposableVertical(400, "accepted-closed", CjguiComposableUiStyle())
         closed.add(field)
-        window.setFocusNativeStatusesForTest(ArrayList<Int32>([CJGUI_INTERNAL_RENDERER_OK, CJGUI_INTERNAL_RENDERER_OK]))
+        window.focusProbe().setFocusNativeStatusesForTest(ArrayList<Int32>([CJGUI_INTERNAL_RENDERER_OK, CJGUI_INTERNAL_RENDERER_OK]))
 
-        @Assert(window.testAcceptFocusLayersWithoutWindow(open, CjguiComposableUiScene(1, rect,
+        @Assert(window.modalFocusFixtureForTest().testAcceptFocusLayersWithoutWindow(open, CjguiComposableUiScene(1, rect,
             ArrayList<CjguiComposableUiLayoutNode>([fieldLayout, queryLayout]))), "accepted-dialog")
         @Assert(controller.focusCallbacks.size, 1)
         @Assert(controller.focusCallbacks[0], 403)
         @Assert(controller.observedOwnedQuery, true)
         @Assert(window.ownedInputFocusInstalled(), true)
 
-        @Assert(window.testAcceptFocusLayersWithoutWindow(closed, CjguiComposableUiScene(2, rect,
+        @Assert(window.modalFocusFixtureForTest().testAcceptFocusLayersWithoutWindow(closed, CjguiComposableUiScene(2, rect,
             ArrayList<CjguiComposableUiLayoutNode>([fieldLayout]))), "")
         @Assert(controller.focusCallbacks.size, 2)
         @Assert(controller.focusCallbacks[1], 401)
         @Assert(window.ownedTextSessionBoundNodeId(), 403)
         @Assert(window.ownedInputFocusInstalled(), false)
-        @Assert(window.focusNativeCallsForTest(), 2)
+        @Assert(window.focusProbe().focusNativeCallsForTest(), 2)
         @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
     } finally {
         controller.window = None

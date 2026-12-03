@@ -27,17 +27,17 @@ private class HoverReentryController <: CjguiComposableUiController {
         callbackKinds.add(event.eventKind)
         let window = windowValue.getOrThrow()
         if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_HOVER_ENTER && event.node.nodeId == HOVER_REENTRY_NODE_A) {
-            sawAInstalledBeforeCallback = window.testHoveredInteractionNodeId() == HOVER_REENTRY_NODE_A
-            let nestedApplied = window.testApplyInteractionIntent(43u32, HOVER_REENTRY_NODE_B)
+            sawAInstalledBeforeCallback = window.interactionProbe().testHoveredInteractionNodeId() == HOVER_REENTRY_NODE_A
+            let nestedApplied = window.interactionProbe().testApplyInteractionIntent(43u32, HOVER_REENTRY_NODE_B)
             sawBInstalledDuringReentry = nestedApplied &&
-                window.testHoveredInteractionNodeId() == HOVER_REENTRY_NODE_B
-            retainedBWhenOuterCallbackReturned = window.testHoveredInteractionNodeId() == HOVER_REENTRY_NODE_B
+                window.interactionProbe().testHoveredInteractionNodeId() == HOVER_REENTRY_NODE_B
+            retainedBWhenOuterCallbackReturned = window.interactionProbe().testHoveredInteractionNodeId() == HOVER_REENTRY_NODE_B
         } else if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_HOVER_ENTER &&
             event.node.nodeId == HOVER_REENTRY_NODE_B) {
-            sawBInstalledDuringReentry = window.testHoveredInteractionNodeId() == HOVER_REENTRY_NODE_B
+            sawBInstalledDuringReentry = window.interactionProbe().testHoveredInteractionNodeId() == HOVER_REENTRY_NODE_B
         } else if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_HOVER_LEAVE &&
             event.node.nodeId == HOVER_REENTRY_NODE_B) {
-            sawNoHoverBeforeBLeaveCallback = window.testHoveredInteractionNodeId() == -1
+            sawNoHoverBeforeBLeaveCallback = window.interactionProbe().testHoveredInteractionNodeId() == -1
         }
         return CjguiComposableUiDispatchResult(true)
     }
@@ -70,28 +70,28 @@ func hoverHelpReentryKeepsNewestNodeAndPairsOnlyItsLeave(): Unit {
     controller.bindWindow(window)
     let scene = hoverReentryScene()
 
-    @Assert(window.testApplyHoverIntentWithoutWindow(scene, 43u32, HOVER_REENTRY_NODE_A), true)
+    @Assert(window.interactionProbe().testApplyHoverIntentWithoutWindow(scene, 43u32, HOVER_REENTRY_NODE_A), true)
     @Assert(controller.sawAInstalledBeforeCallback, true)
     @Assert(controller.sawBInstalledDuringReentry, true)
     @Assert(controller.retainedBWhenOuterCallbackReturned, true)
-    @Assert(window.testHoveredInteractionNodeId(), HOVER_REENTRY_NODE_B)
+    @Assert(window.interactionProbe().testHoveredInteractionNodeId(), HOVER_REENTRY_NODE_B)
     @Assert(controller.callbackNodes.size, 2)
     @Assert(controller.callbackNodes[0], HOVER_REENTRY_NODE_A)
     @Assert(controller.callbackNodes[1], HOVER_REENTRY_NODE_B)
 
     // Re-entering the same interaction slot is silent. Leaving A cannot clear
     // B or notify the consumer; B is cleared before its matching leave callback.
-    @Assert(window.testApplyInteractionIntent(43u32, HOVER_REENTRY_NODE_B), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(43u32, HOVER_REENTRY_NODE_B), true)
     @Assert(controller.callbackNodes.size, 2)
-    @Assert(window.testApplyInteractionIntent(44u32, HOVER_REENTRY_NODE_A), true)
-    @Assert(window.testHoveredInteractionNodeId(), HOVER_REENTRY_NODE_B)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(44u32, HOVER_REENTRY_NODE_A), true)
+    @Assert(window.interactionProbe().testHoveredInteractionNodeId(), HOVER_REENTRY_NODE_B)
     @Assert(controller.callbackNodes.size, 2)
-    @Assert(window.testApplyInteractionIntent(44u32, HOVER_REENTRY_NODE_B), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(44u32, HOVER_REENTRY_NODE_B), true)
     @Assert(controller.sawNoHoverBeforeBLeaveCallback, true)
     @Assert(controller.callbackNodes.size, 3)
     @Assert(controller.callbackNodes[2], HOVER_REENTRY_NODE_B)
     @Assert(controller.callbackKinds[2], CJGUI_COMPOSABLE_UI_EVENT_HOVER_LEAVE)
-    @Assert(window.testHoveredInteractionNodeId(), -1)
+    @Assert(window.interactionProbe().testHoveredInteractionNodeId(), -1)
 }
 
 @Test

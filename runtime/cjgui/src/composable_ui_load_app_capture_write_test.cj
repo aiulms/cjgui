@@ -184,10 +184,10 @@ private func realLoadSettle(window: CjguiComposableUiWindow, budget: CjguiOwnerT
 private func realLoadDispatch(window: CjguiComposableUiWindow, kind: Int64, x: Float64,
     first: UInt64, previous: UInt64): CjguiComposableUiDispatchResult {
     let scene = window.windowProgress().acceptedSceneVersion
-    let binding = window.acceptedBindingEpochForTest(RealLoadCaptureController.sliderNodeId)
-    let (generation, coordinate) = window.macTextCoordinateLifetimeForTest()
+    let binding = window.pointerProbe().acceptedBindingEpochForTest(RealLoadCaptureController.sliderNodeId)
+    let (generation, coordinate) = window.pointerProbe().macTextCoordinateLifetimeForTest()
     let event = realLoadPointer(kind, scene, binding, x)
-    return window.dispatchSliderPointerWithProvenanceForTest(event, generation, coordinate,
+    return window.pointerProbe().dispatchSliderPointerWithProvenanceForTest(event, generation, coordinate,
         first, first, previous)
 }
 
@@ -207,16 +207,16 @@ func activeLoadCaptureExternalCountWriteCancelsOldGestureWithoutOwnerWrite(): Un
             getStdOut().writeln("REALLOAD_BEGIN_DIAG didApply=${begin.didApply} " +
                 "intentEvents=${controller.intentEvents} phases=${controller.phases.size} " +
                 "count=${controller.domain.snapshot().count} v=${controller.domain.snapshot().version} " +
-                "capture=${window.pointerCaptureActiveForTest()} obs=${window.schedulingObservation()}")
+                "capture=${window.pointerProbe().pointerCaptureActiveForTest()} obs=${window.schedulingObservation()}")
             getStdOut().flush()
             @Assert(begin.didApply, true)
-            @Assert(window.pointerCaptureActiveForTest(), true)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
             @Assert(controller.intentEvents, 1)
             @Assert(controller.committedReceipts, 1)
             let ownerAfterBegin = controller.domain.snapshot().count
             let acceptedAfterBegin = controller.domain.acceptedCountWrites()
             let receiptsAfterBegin = controller.committedReceipts
-            @Assert(window.pointerCaptureActiveForTest(), true)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
             // 2) while the capture is still active, the external public entry
             //    writes the target count (accepted, owner advances).
             let write = controller.domain.executeFromExternal(
@@ -242,7 +242,7 @@ func activeLoadCaptureExternalCountWriteCancelsOldGestureWithoutOwnerWrite(): Un
             @Assert(controller.domain.acceptedCountWrites(), acceptedBeforeOldStream)
             // 4) a new press rebuilds a capture and commits normally.
             @Assert(realLoadDispatch(window, 37, 60.0, 1u64, 0u64).didApply, true)
-            @Assert(window.pointerCaptureActiveForTest(), true)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
             @Assert(realLoadDispatch(window, 39, 60.0, 2u64, 1u64).didApply, true)
             @Assert(controller.committedReceipts, receiptsAfterBegin + 2)
             @Assert(controller.domain.snapshot().count != ownerAfterBegin, true)
@@ -268,7 +268,7 @@ func externalUnrelatedFieldWriteDuringLoadCaptureLetsSameGestureContinue(): Unit
             @Assert(window.start(), true)
             @Assert(realLoadSettle(window, budget), true)
             @Assert(realLoadDispatch(window, 37, 40.0, 1u64, 0u64).didApply, true)
-            @Assert(window.pointerCaptureActiveForTest(), true)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
             let receiptsAfterBegin = controller.committedReceipts
             // unrelated external field write through the public entry
             let edit = controller.domain.executeFromExternal(

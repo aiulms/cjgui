@@ -42,6 +42,18 @@ class CjguiWindowAcceptedInput {
         scroll.publishAcceptedWheelBindings(scene)
     }
 
+    func acceptRendered(root: CjguiComposableUiNode, paintScene: CjguiComposableUiScene,
+        turns: CjguiWindowOwnerTurns): Unit {
+        scenes.publishRendered(root, paintScene)
+        let bindingSpan = turns.beginOwnerTracePhase(102u32)
+        try {
+            this.publishBindings(paintScene)
+        } finally {
+            turns.endOwnerTracePhase(102u32, bindingSpan)
+        }
+        scenes.acceptInput(paintScene)
+    }
+
     func acceptPaint(scene: CjguiComposableUiScene): Unit {
         this.publishBindings(scene)
         scenes.acceptInput(scene)

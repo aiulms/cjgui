@@ -486,3 +486,79 @@ class CjguiWindowFrameObservation {
         displayEffects.applyDisplayProgress(progress)
     }
 }
+
+/// Publishes confirmed frame, owner and viewport revisions. A renderer receipt
+/// retires only the refresh epoch consumed by its own submission.
+class CjguiWindowFramePublication {
+    private let displayEffects: CjguiWindowDisplayProgressState
+    private let passMetrics: CjguiWindowPassMetrics
+    private let projectionRevisions: CjguiWindowProjectionRevisions
+    private let refreshState: CjguiWindowRefreshState
+    private let windowBackground: CjguiWindowBackgroundState
+    private let platformAppearance: CjguiWindowPlatformAppearance
+    private let inputLinkTrace: CjguiWindowInputLinkTracer
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let identityRegistry: CjguiComposableUiIdentityRegistry
+    private let nativeOutcome: CjguiWindowNativeOutcome
+    private let scenes: CjguiWindowScenePublication
+
+    init(displayEffects: CjguiWindowDisplayProgressState, passMetrics: CjguiWindowPassMetrics,
+        projectionRevisions: CjguiWindowProjectionRevisions, refreshState: CjguiWindowRefreshState,
+        windowBackground: CjguiWindowBackgroundState, platformAppearance: CjguiWindowPlatformAppearance,
+        inputLinkTrace: CjguiWindowInputLinkTracer, nativeLifetime: CjguiWindowNativeLifetime,
+        identityRegistry: CjguiComposableUiIdentityRegistry, nativeOutcome: CjguiWindowNativeOutcome,
+        scenes: CjguiWindowScenePublication) {
+        this.displayEffects = displayEffects
+        this.passMetrics = passMetrics
+        this.projectionRevisions = projectionRevisions
+        this.refreshState = refreshState
+        this.windowBackground = windowBackground
+        this.platformAppearance = platformAppearance
+        this.inputLinkTrace = inputLinkTrace
+        this.nativeLifetime = nativeLifetime
+        this.identityRegistry = identityRegistry
+        this.nativeOutcome = nativeOutcome
+        this.scenes = scenes
+    }
+
+    func publishFullFrame(paintScene: CjguiComposableUiScene, frameIndex: Int64, readbackCompleted: UInt8,
+        windowBackgroundToken: String, windowBackgroundColorScheme: UInt32): Unit {
+        displayEffects.acceptScene(paintScene.version)
+        platformAppearance.promoteAcceptedAccent(displayEffects.acceptedSceneVersion)
+        windowBackground.adoptAccepted(windowBackgroundToken, windowBackgroundColorScheme)
+        displayEffects.recordFullSubmission(paintScene.version, frameIndex, passMetrics)
+        if (readbackCompleted != 0u8) {
+            displayEffects.recordReadback(frameIndex)
+        }
+    }
+
+    func commitFullProjection(declaredVersion: Int64, candidateBusinessOwnerRevision: Int64,
+        paintScene: CjguiComposableUiScene, frameIndex: Int64, viewportResizeVersion: UInt64,
+        viewportResourceCompletionVersion: UInt64, consumedRequestEpoch: Int64): Unit {
+        projectionRevisions.recordAcceptedOwner(declaredVersion, candidateBusinessOwnerRevision)
+        inputLinkTrace.acceptedIfTarget(nativeLifetime.sessionToken, consumedRequestEpoch, paintScene.version, frameIndex)
+        if (inputLinkTrace.isActive()) {
+            inputLinkTrace.trace("accepted", "declared=${declaredVersion} request_consumed=${consumedRequestEpoch} request_current=${refreshState.epoch} " +
+                "scene=${paintScene.version} frame=${frameIndex}", nativeLifetime.sessionToken)
+        }
+        projectionRevisions.recordAcceptedViewport(viewportResizeVersion, viewportResourceCompletionVersion)
+        refreshState.settleAccepted(consumedRequestEpoch)
+        identityRegistry.commitCandidate()
+    }
+
+    func recordInteractionReceipt(scene: CjguiComposableUiScene, nativeFrame: UInt64, readbackCompleted: UInt8,
+        consumedEpoch: ?Int64): Unit {
+        if (inputLinkTrace.isActive()) {
+            let consumed = match (consumedEpoch) { case Some(epoch) => epoch.toString(); case None => "unknown" }
+            let frame = if (consumedEpoch.isSome()) { Int64(nativeFrame).toString() } else { nativeFrame.toString() }
+            inputLinkTrace.trace("accepted", "declared=unknown declared_base=${projectionRevisions.acceptedUiVersion} " +
+                "request_consumed=${consumed} request_current=${refreshState.epoch} " +
+                "base_scene=${scenes.previousInput.version} scene=${scene.version} frame=${frame} kind=interaction", nativeLifetime.sessionToken)
+        }
+        passMetrics.incrementNativeSubmissionCount()
+        if (readbackCompleted != 0u8) { displayEffects.recordReadback(Int64(nativeFrame)) }
+        nativeOutcome.recordFailure(if (nativeOutcome.status == CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
+            nativeStatusReason(nativeOutcome.status)
+        } else { "none" })
+    }
+}

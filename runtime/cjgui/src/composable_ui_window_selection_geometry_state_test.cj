@@ -116,6 +116,10 @@ func geometryReaderSamplesTheLiveTransformAgainAfterThePlatformReadWithoutWindow
     lifetime.publishCreated(CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
     let binding = CjguiWindowTextBinding()
     let session = makeSession(FakeTextOwner("abc"), nodeId: 41)
+    session.setSelection16(1, 1)
+    let (anchor, focus) = session.directedSelection16()
+    @Assert(anchor, 1)
+    @Assert(focus, 1)
     binding.publishSource(session, 41, 42, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
     let shape = CjguiComposableUiRect(0, 0, 180, 28)
     let declaration = cjguiComposableTextInput(41, "geometry", "Geometry", "abc", 42,

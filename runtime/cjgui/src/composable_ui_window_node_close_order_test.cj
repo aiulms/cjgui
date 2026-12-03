@@ -49,7 +49,7 @@ private func dispatchClosingNodeIntent(controller: ClosingNodeEditController, de
         0.0, 0.0, 0.0, 0.0, false, 0, 0u32, -1, 0, -1, 0, 0u64,
         0u64, 0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
     @Assert(window.isOpen(), false)
-    return window.testDispatchNodeInputWithoutWindow(scene, event, node, text)
+    return window.nodeInputProbe().testDispatchNodeInputWithoutWindow(scene, event, node, text)
 }
 
 @Test

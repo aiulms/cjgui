@@ -460,6 +460,26 @@ class CjguiWindowSelectionReceipts {
         return receipt
     }
 
+    func completeAcceptedOwnerHandoff(selectionTransfer: ?CjguiCandidateSelectionTransfer,
+        successor: ?CjguiInstalledSelectionCompletion): Unit {
+        if (let Some(transfer) <- selectionTransfer) {
+            if (let Some(completed) <- successor) {
+                if (ownerHandoff.current().isSome() && transfer.ownerHandoffIdentity == ownerHandoff.current()
+                    .getOrThrow()
+                    .identity) {
+                    if (caretInput.editApplied() && caretInput.prefix().isSome() &&
+                        (caretInput.prefix().getOrThrow().eventKind == 35u32 ||
+                         caretInput.prefix().getOrThrow().eventKind == 34u32) &&
+                        caretInput.handoffIdentity() == transfer.ownerHandoffIdentity) {
+                        caretInput.retainCompletionTransfer(completed.transferId)
+                    }
+                    ownerHandoff.complete(completed, transfer.projection.semantic)
+                    let _ = caretInput.retryCandidateCompletion(ownerHandoff)
+                }
+            }
+        }
+    }
+
     func notifyInstalledSelectionCompletion(completed: ?CjguiInstalledSelectionCompletion): Unit {
         let value = match (completed) { case Some(result) => result; case None => return }
         // The existing product publication can change the choice. Revalidate

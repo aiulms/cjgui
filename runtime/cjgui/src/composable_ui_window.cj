@@ -45,6 +45,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let capturedRangeInput: CjguiWindowCapturedRangeInput
     private let selectionReceipts: CjguiWindowSelectionReceipts
     private let selectionInstallation: CjguiWindowSelectionInstallation
+    private let acceptedInput: CjguiWindowAcceptedInput
     private let geometryQueries: CjguiWindowTextGeometryQueries
     private let pointerAccess: CjguiWindowPointerContext
     private let textSessionLifecycle: CjguiWindowTextSessionLifecycle
@@ -575,6 +576,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.projectionFailure = CjguiWindowProjectionFailure(candidateObserver, candidateRollback,
             selectionRestoration, modalReturns, pointerInput, pointerAccess, nativeLifetime, nativeOutcome,
             startup, displayEffects, refreshState, inputLinkTrace, preparation)
+        this.acceptedInput = CjguiWindowAcceptedInput(scenes, acceptedSemanticBindings, scrollState, pointerInput,
+            pointerAccess, inputFeedback, eventSchedule, presentationSurface, commandState, dataTransferState,
+            transferLedger, nativeLifetime)
         this.geometryQueries = CjguiWindowTextGeometryQueries(nativeLifetime, scenes, pointerInput, pointerAccess,
             inputLinkTrace, textPositions, textBinding, candidateSelectionState, instanceToken)
         this.selectionSubmission = CjguiWindowSelectionSubmission(pointerInput, pointerAccess, selectionRestoration,
@@ -3257,6 +3261,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
     /// Package-only probe：触发一次与事件循环尾部相同的交互绘制投影（含颜色过渡
     /// 目标同步），使被注入的交互状态真正进入投影。
+    func testFinishInteractionAfterNewRefreshWithoutWindow(scene: CjguiComposableUiScene,
+        consumedEpoch: ?Int64): Bool {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
+        refreshState.requestRefresh()
+        return finishAcceptedInteractionPaint(paintScene: scene, issuedVersion: scene.version,
+            dataTransferBindings: ArrayList<CjguiComposableUiDataTransferBinding>(), nativeFrame: UInt64(scene.version),
+            readbackCompleted: 0u8, consumedRequestEpoch: consumedEpoch)
+    }
+
     func testStageUnchangedInteractionWithoutWindow(): Bool {
         if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
         match (interactionStage.resolveAndStage(currentBusinessOwnerRevision())) {
@@ -3827,7 +3840,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 layoutPreparation.commitPass()
                 pointerInput.reconcilePointerCaptureAfterProjection(pointerContext())
                 pointerInput.publishMacTextPointerBeginFrame(pointerContext())
-                reconcilePressLeaseAfterProjection()
+                inputFeedback.reconcilePressLeaseAfterProjection(eventSchedule)
                 traceTabsCandidateScene("semantic_accepted", scenes.rendered)
                 projectionFailure.rememberReportedReason("")
                 finalizeWorkloadAttempt("accepted")
@@ -4406,10 +4419,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func candidateBindingEpoch(node: CjguiComposableUiLayoutNode, version: Int64): UInt64 {
         return acceptedSemanticBindings.candidateEpoch(node, version)
     }
-    private func publishAcceptedBindingEpochs(scene: CjguiComposableUiScene): Unit {
-        acceptedSemanticBindings.publishAccepted(scene)
-        scrollState.publishAcceptedWheelBindings(scene)
-    }
     private func currentAcceptedBindingEpoch(node: CjguiComposableUiLayoutNode): UInt64 {
         return acceptedSemanticBindings.currentEpoch(node)
     }
@@ -4488,11 +4497,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func traceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene): Unit {
         if (!diagnostics.sceneWriteTraceEnabled()) { return }
         diagnostics.traceTabsCandidateScene(phase, scene, scenes.input, pressState, acceptedSemanticBindings)
-    }
-    private func reconcilePressLeaseAfterProjection(): Unit {
-        if (pressState.reconcileAcceptedScene(scenes.input, layerFocus, acceptedSemanticBindings)) {
-            eventSchedule.deferPaint()
-        }
     }
 
 
@@ -4587,47 +4591,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK && lastNativeStatus != CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
             return projectionFailure.noteInteractionPaintFailure(lastNativeStatus)
         }
-        finalizeWorkloadAttempt("accepted", acceptedScene: paintScene.version, acceptedFrame: Int64(frame.frameIndex))
-        projectionRevisions.recordIssuedVersion(candidateVersion)
-        scenes.publishPaint(paintScene)
-        publishAcceptedBindingEpochs(paintScene)
-        scenes.acceptInput(paintScene)
-        promoteAcceptedSelectionGeometry(selectionObservation)
-        commandState.adoptStagedCommandBindingsForCurrentScene()
-        if (pointerInput.activeSliderCapture().isSome()) { pointerInput.certifyMacSliderCaptureAfterProjection(pointerContext()) }
-        // Interaction-only paints also advance the accepted input projection.
-        // A captured divider must certify this boundary, including diagnostic
-        // overlay redraws, before a later queued move can cross it.
-        pointerInput.reconcilePointerCaptureAfterProjection(pointerContext())
-        pointerInput.publishMacTextPointerBeginFrame(pointerContext())
-        reconcilePressLeaseAfterProjection()
-        presentationSurface.reconcile()
-        dataTransferState.replaceBindings(interactionDataTransferBindings)
-        displayEffects.publishInteractionScene(paintScene.version)
-        // accepted 结构已成功切换：立即清理退役绑定，而不是等下一动画帧。
-        reconcileAnimationBindingsAfterAcceptedChange()
-        displayEffects.recordSubmittedFrame(Int64(frame.frameIndex))
-        this.traceViewportCommit("accepted", paintScene, scenes.previousInput.version, frame: displayEffects.submittedFrameIndex)
-        if (inputLinkTrace.isActive()) {
-            this.traceInputLink("accepted", "declared=unknown declared_base=${projectionRevisions.acceptedUiVersion} " +
-                "request_consumed=unknown request_current=${refreshState.epoch} " +
-                "base_scene=${scenes.previousInput.version} scene=${paintScene.version} " +
-                "frame=${frame.frameIndex} kind=interaction")
-        }
-        passMetrics.incrementNativeSubmissionCount()
-        if (frame.readbackCompleted != 0u8) {
-            displayEffects.recordReadback(Int64(frame.frameIndex))
-        }
-        lastNativeFailure = if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
-            nativeStatusReason(lastNativeStatus)
-        } else {
-            "none"
-        }
-        // Synchronous acceptance resolves the earlier interaction refusal.
-        // A separately requested refresh still owns its next transaction.
-        refreshState.settleSynchronousInteractionPaint()
-        reconcileContextMenuAfterAcceptedScene()
-        return true
+        return finishAcceptedInteractionPaint(paintScene: paintScene, issuedVersion: candidateVersion,
+            dataTransferBindings: interactionDataTransferBindings, nativeFrame: frame.frameIndex,
+            readbackCompleted: frame.readbackCompleted, consumedRequestEpoch: None, selectionObservation: selectionObservation)
     }
 
     private func result(open: Bool, didApply: Bool): CjguiComposableUiWindowPumpResult {
@@ -5493,10 +5459,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
 
-    private func completeOwnerSelectionHandoff(completed: CjguiInstalledSelectionCompletion,
-        requested: CjguiTextSelectionTicket): Unit {
-        ownerHandoff.complete(completed, requested)
-    }
 
     private func retryHeldInstalledRangeSettlement(): Bool {
         return capturedRangeInput.retryHeldInstalledRangeSettlement()
@@ -5990,7 +5952,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         scenes.publishRendered(root, paintScene)
         let bindingSpan = this.beginOwnerTracePhase(102u32)
         try {
-            publishAcceptedBindingEpochs(paintScene)
+            acceptedInput.publishBindings(paintScene)
         } finally {
             this.endOwnerTracePhase(102u32, bindingSpan)
         }
@@ -6063,22 +6025,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             commandState.replaceCommandBindings(candidateCommands)
             // Participant mapping and accepted binding belong to this same B.
             // Complete with its original request, before the next input dequeue.
-            if (let Some(transfer) <- selectionTransfer) {
-                if (let Some(completed) <- successor) {
-                    if (ownerHandoff.current().isSome() && transfer.ownerHandoffIdentity == ownerHandoff.current()
-                        .getOrThrow()
-                        .identity) {
-                        if (caretInput.editApplied() && caretInput.prefix().isSome() &&
-                            (caretInput.prefix().getOrThrow().eventKind == 35u32 ||
-                             caretInput.prefix().getOrThrow().eventKind == 34u32) &&
-                            caretInput.handoffIdentity() == transfer.ownerHandoffIdentity) {
-                            caretInput.retainCompletionTransfer(completed.transferId)
-                        }
-                        this.completeOwnerSelectionHandoff(completed, transfer.projection.semantic)
-                        let _ = caretInput.retryCandidateCompletion(ownerHandoff)
-                    }
-                }
-            }
+            selectionReceipts.completeAcceptedOwnerHandoff(selectionTransfer, successor)
             selectionSubmission.adoptCandidatePointerContinuation(selectionTransfer, successor)
             selectionReceipts.notifyInstalledSelectionCompletion(successor)
             this.restageAcceptedPreviewSelectionDecoration()
@@ -6109,9 +6056,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (traceModalAcceptance) { this.traceModalReturn("accept_fallback_after",
             "candidate=${paintScene.version} atomic=${modalReturn.isSome()}") }
         this.endOwnerTracePhase(105u32, partStarted)
-        pointerInput.reconcilePointerCaptureAfterProjection(pointerContext())
-        pointerInput.publishMacTextPointerBeginFrame(pointerContext())
-        reconcilePressLeaseAfterProjection()
+        acceptedInput.reconcilePointerFrame()
         syncDiagnosticOverlayAfterAcceptance()
         traceTabsCandidateScene("native_accepted", scenes.input)
         // Both complete scene swaps and interaction-only paints advance the
@@ -6133,47 +6078,28 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// A1：交互投影的接受收尾。交互投影没有 participant/identity/layout 候选，
     /// 因此不得调用完整刷新的回滚链，只晋升自己的场景与绑定（Astra 第 1 点）。
-    private func finishAcceptedInteractionPaint(paintScene!: CjguiComposableUiScene,
-        dataTransferBindings!: ArrayList<CjguiComposableUiDataTransferBinding>, frameIndex!: Int64,
-        readbackCompleted!: UInt8, consumedRequestEpoch!: Int64,
+    private func finishAcceptedInteractionPaint(paintScene!: CjguiComposableUiScene, issuedVersion!: Int64,
+        dataTransferBindings!: ArrayList<CjguiComposableUiDataTransferBinding>, nativeFrame!: UInt64,
+        readbackCompleted!: UInt8, consumedRequestEpoch!: ?Int64,
         selectionObservation!: ?CjguiSelectionGeometryRequest = None): Bool {
-        finalizeWorkloadAttempt("accepted", acceptedScene: paintScene.version, acceptedFrame: frameIndex)
-        projectionRevisions.recordIssuedVersion(paintScene.version)
-        scenes.publishPaint(paintScene)
-        publishAcceptedBindingEpochs(paintScene)
-        scenes.acceptInput(paintScene)
+        let frame = Int64(nativeFrame)
+        interactionStage.beginAcceptedPaint(paintScene, issuedVersion, frame)
+        acceptedInput.acceptPaint(paintScene)
         promoteAcceptedSelectionGeometry(selectionObservation)
-        commandState.adoptStagedCommandBindingsForCurrentScene()
-        if (pointerInput.activeSliderCapture().isSome()) { pointerInput.certifyMacSliderCaptureAfterProjection(pointerContext()) }
-        pointerInput.reconcilePointerCaptureAfterProjection(pointerContext())
-        pointerInput.publishMacTextPointerBeginFrame(pointerContext())
-        reconcilePressLeaseAfterProjection()
-        presentationSurface.reconcile()
-        dataTransferState.replaceBindings(dataTransferBindings)
-        settleTransferSceneReceipts(dataTransferBindings, paintScene.version, frameIndex)
+        acceptedInput.publishInteraction(paintScene, dataTransferBindings, frame, consumedRequestEpoch.isSome())
         displayEffects.publishInteractionScene(paintScene.version)
-        this.restageAcceptedPreviewSelectionDecoration()
-        // accepted 结构已成功切换：立即清理退役绑定，而不是等下一动画帧。
-        reconcileAnimationBindingsAfterAcceptedChange()
-        displayEffects.recordSubmittedFrame(frameIndex)
-        this.traceViewportCommit("accepted", paintScene, scenes.previousInput.version, frame: frameIndex)
-        if (inputLinkTrace.isActive()) {
-            this.traceInputLink("accepted", "declared=unknown declared_base=${projectionRevisions.acceptedUiVersion} " +
-                "request_consumed=${consumedRequestEpoch} request_current=${refreshState.epoch} " +
-                "base_scene=${scenes.previousInput.version} scene=${paintScene.version} " +
-                "frame=${frameIndex} kind=interaction")
-        }
-        passMetrics.incrementNativeSubmissionCount()
-        if (readbackCompleted != 0u8) {
-            displayEffects.recordReadback(frameIndex)
-        }
-        lastNativeFailure = if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
-            nativeStatusReason(lastNativeStatus)
+        if (consumedRequestEpoch.isSome()) { this.restageAcceptedPreviewSelectionDecoration() }
+        interactionPaint.commitStagedAnimationPaint(animationDriver)
+        displayEffects.recordSubmittedFrame(frame)
+        this.traceViewportCommit("accepted", paintScene, scenes.previousInput.version,
+            frame: if (consumedRequestEpoch.isSome()) { frame } else { displayEffects.submittedFrameIndex })
+        interactionStage.recordAcceptedFrame(paintScene, nativeFrame, readbackCompleted, consumedRequestEpoch, displayEffects)
+        if (let Some(epoch) <- consumedRequestEpoch) {
+            refreshState.settleAccepted(epoch)
+            syncDiagnosticOverlayAfterAcceptance()
         } else {
-            "none"
+            refreshState.settleSynchronousInteractionPaint()
         }
-        refreshState.settleAccepted(consumedRequestEpoch)
-        syncDiagnosticOverlayAfterAcceptance()
         reconcileContextMenuAfterAcceptedScene()
         return true
     }
@@ -6218,8 +6144,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (tx.kind == 1) {
             match (tx.interactionDataTransferBindings) {
                 case Some(bindings) => return finishAcceptedInteractionPaint(paintScene: tx.paintScene,
-                    dataTransferBindings: bindings, frameIndex: Int64(settledFrameIndex), readbackCompleted: 0u8,
-                    consumedRequestEpoch: tx.consumedRequestEpoch, selectionObservation: tx.selectionObservation)
+                    issuedVersion: tx.paintScene.version, dataTransferBindings: bindings, nativeFrame: settledFrameIndex,
+                    readbackCompleted: 0u8, consumedRequestEpoch: Some(tx.consumedRequestEpoch), selectionObservation: tx.selectionObservation)
                 case None => return false
             }
         }

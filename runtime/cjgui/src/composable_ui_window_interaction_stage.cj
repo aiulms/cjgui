@@ -76,6 +76,29 @@ class CjguiWindowInteractionStage {
         inputLinkTrace.trace(stage, details, nativeLifetime.sessionToken)
     }
 
+    func beginAcceptedPaint(scene: CjguiComposableUiScene, issuedVersion: Int64, frameIndex: Int64): Unit {
+        diagnostics.finalizeWorkloadAttempt(nativeLifetime.sessionToken, "accepted", scene.version, frameIndex,
+            ownerTurns, scenes, passMetrics)
+        projectionRevisions.recordIssuedVersion(issuedVersion)
+        scenes.publishPaint(scene)
+    }
+
+    func recordAcceptedFrame(scene: CjguiComposableUiScene, nativeFrame: UInt64, readbackCompleted: UInt8,
+        consumedEpoch: ?Int64, display: CjguiWindowDisplayProgressState): Unit {
+        if (inputLinkTrace.isActive()) {
+            let consumed = match (consumedEpoch) { case Some(epoch) => epoch.toString(); case None => "unknown" }
+            let frame = if (consumedEpoch.isSome()) { Int64(nativeFrame).toString() } else { nativeFrame.toString() }
+            this.traceInputLink("accepted", "declared=unknown declared_base=${projectionRevisions.acceptedUiVersion} " +
+                "request_consumed=${consumed} request_current=${refreshState.epoch} " +
+                "base_scene=${scenes.previousInput.version} scene=${scene.version} frame=${frame} kind=interaction")
+        }
+        passMetrics.incrementNativeSubmissionCount()
+        if (readbackCompleted != 0u8) { display.recordReadback(Int64(nativeFrame)) }
+        nativeOutcome.recordFailure(if (nativeOutcome.status == CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
+            nativeStatusReason(nativeOutcome.status)
+        } else { "none" })
+    }
+
     func resolveScene(source: CjguiComposableUiScene, version!: Int64 = -1,
         candidateModalLayerId!: ?String = None): CjguiComposableUiScene {
         return interactionPaint.resolveScene(source, version, animationDriver,

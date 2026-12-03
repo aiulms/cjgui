@@ -169,3 +169,24 @@ func textHitRejectsOldSceneBeforeNativeAndKeepsThePublicCaretIdentityWithoutWind
     @Assert(caret.identity.transformVersion, 37)
     @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
 }
+
+@Test
+func acceptedInteractionRetainsNewDemandButRetiresTheEpochItsReceiptConsumedWithoutWindow(): Unit {
+    let window = CjguiComposableUiWindow(InputEventRoutingController())
+    let node = routingBooleanNode()
+    let first = routingScene(node)
+    @Assert(window.testFinishInteractionAfterNewRefreshWithoutWindow(first, Some(0)), true)
+    @Assert(window.inputSceneVersion(), first.version)
+    @Assert(window.testSelectionRefreshIdentity()[0], 1)
+    @Assert(window.testSelectionRefreshIdentity()[3], 1)
+    let second = CjguiComposableUiScene(18, CjguiComposableUiRect(0, 0, 200, 80), ArrayList<CjguiComposableUiLayoutNode>([node]))
+    @Assert(window.testFinishInteractionAfterNewRefreshWithoutWindow(second, Some(2)), true)
+    @Assert(window.inputSceneVersion(), 18)
+    @Assert(window.testSelectionRefreshIdentity()[3], 0)
+    let third = CjguiComposableUiScene(19, CjguiComposableUiRect(0, 0, 200, 80), ArrayList<CjguiComposableUiLayoutNode>([node]))
+    @Assert(window.testFinishInteractionAfterNewRefreshWithoutWindow(third, None), true)
+    @Assert(window.inputSceneVersion(), 19)
+    @Assert(window.testSelectionRefreshIdentity()[0], 3)
+    @Assert(window.testSelectionRefreshIdentity()[3], 1)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}

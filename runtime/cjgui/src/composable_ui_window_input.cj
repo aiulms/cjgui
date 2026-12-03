@@ -951,6 +951,12 @@ class CjguiWindowInputFeedback {
             acceptedSemanticBindings.candidateEpoch(node, scene.version))
     }
 
+    func reconcilePressLeaseAfterProjection(eventSchedule: CjguiWindowEventSchedule): Unit {
+        if (pressState.reconcileAcceptedScene(scenes.input, layerFocus, acceptedSemanticBindings)) {
+            eventSchedule.deferPaint()
+        }
+    }
+
     func reconcileHoverAfterProjection(): Unit { hoverState.reconcileAcceptedScene(scenes.input) }
 
     func applyInteractionIntent(eventKind: UInt32, nodeIdValue: UInt64, resourceId: Int64, nodeKind: UInt32,

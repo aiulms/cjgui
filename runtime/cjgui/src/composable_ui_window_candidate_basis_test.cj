@@ -54,3 +54,26 @@ func candidateBasisReadsFocusAfterOwnerRevisionCallbackWithoutWindow(): Unit {
     @Assert(owner.calls, 1)
     @Assert(focus.nodeId, -1)
 }
+
+@Test
+func staticLayoutAdmissionKeepsNodeCapacityWithoutWindow(): Unit {
+    let focus = CjguiWindowFocusState()
+    let controller = CandidateBasisReentrantController(focus)
+    let lifetime = CjguiWindowNativeLifetime()
+    let scenes = CjguiWindowScenePublication()
+    let binding = CjguiWindowTextBinding()
+    let refresh = CjguiWindowRefreshState()
+    let viewState = CjguiWindowViewState(1)
+    let basis = CjguiWindowCandidateBasis(controller, 1, lifetime, scenes, binding, refresh, focus,
+        viewState, CjguiComposableUiAnimationDriver(1), CjguiWindowInteractionPaint(), CjguiWindowScrollState())
+    let layout = CjguiWindowLayoutPreparation()
+    let correlation = CjguiWindowPreparationCorrelation(enabled: false, endSemantic: "", selection: false)
+    let turns = CjguiWindowOwnerTurns(lifetime, CjguiWindowLayoutSliceTrace(false), layout, basis, correlation)
+    let root = cjguiComposableVertical(8000, "capacity-root", CjguiComposableUiStyle())
+    for (index in 0..1023) {
+        root.add(cjguiComposableText(8001 + index, "capacity-${index}", "", CjguiComposableUiStyle()))
+    }
+    @Assert(layout.canPrepare(root, 1, None, basis, turns), true)
+    root.add(cjguiComposableText(9999, "capacity-overflow", "", CjguiComposableUiStyle()))
+    @Assert(layout.canPrepare(root, 1, None, basis, turns), false)
+}

@@ -4461,24 +4461,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // tabs, splits and layer hosts retain their canonical final capacity gate.
     // This probe never materializes rows or performs a text measurement.
 
-    private func canPrepareStaticLayout(root: CjguiComposableUiNode): Bool {
-        return layoutPreparation.canPrepare(root, instanceToken, textBinding.session,
-            { => candidateBasis.staticLayoutMovementIdle() }, { reason, node, depth, nodes, bytes =>
-                println(
-                    "CJGUI_STATIC_LAYOUT_ADMISSION_REFUSED session=${sessionToken} " +
-                        "turn=${ownerTurns.ownerTraceTurnIdentity()} scene=${scenes.input.version} reason=${reason} " +
-                        "node=${node} depth=${depth} nodes=${nodes} bytes=${bytes} " +
-                        "animation=${animationDriver.hasActive()} presentation=${animationDriver.hasPendingPresentation()} " +
-                        "origin_rebases=${interactionPaint.rebaseCount()} activities=${hasActiveWindowActivities()} " +
-                        "capacity=16 first_for_reason=true")
-            })
-    }
-
-
-
-
-
-
     private func advanceStaticLayoutPreparation(candidate: CjguiComposableUiStaticLayoutPreparation): Bool {
         candidateObserver.recordCandidateLifecycle("retain", "layout_preparation")
         let budget = match (ownerTurnBudget) { case Some(value) => value; case None => return false }
@@ -4688,7 +4670,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 case None => None
             }
             if (let Some(budget) <- ownerTurnBudget) {
-                if (budget.isActive() && canPrepareStaticLayout(root)) {
+                if (budget.isActive() && layoutPreparation.canPrepare(root, instanceToken, textBinding.session, candidateBasis, ownerTurns)) {
                     if (!candidateBasis.preparationDeclarationMatches(declaredVersion, frozenPreparationDependency, controller.uiSceneVersion()) ||
                         ownerRevisionBeforeBuild != currentBusinessOwnerRevision() ||
                         frozenRequestEpoch != refreshState.epoch || frozenBindingEpoch != textBinding.nativeEpoch ||

@@ -32,6 +32,16 @@ class CjguiWindowCandidateBasis {
         return -1
     }
 
+    func traceStaticLayoutAdmissionRefusal(reason: String, node: Int64, depth: Int64, nodes: Int64,
+        bytes: Int64, turns: CjguiWindowOwnerTurns): Unit {
+        println("CJGUI_STATIC_LAYOUT_ADMISSION_REFUSED session=${lifetime.sessionToken} " +
+            "turn=${turns.ownerTraceTurnIdentity()} scene=${scenes.input.version} reason=${reason} " +
+            "node=${node} depth=${depth} nodes=${nodes} bytes=${bytes} " +
+            "animation=${animationDriver.hasActive()} presentation=${animationDriver.hasPendingPresentation()} " +
+            "origin_rebases=${interactionPaint.rebaseCount()} activities=${scrollState.hasActiveWindowActivities()} " +
+            "capacity=16 first_for_reason=true")
+    }
+
     func staticLayoutSelectionBasis(): ?CjguiTextSelectionTicket {
         if (let Some(session) <- textBinding.session) { return Some(session.freezeSelectionTicket()) }
         return None

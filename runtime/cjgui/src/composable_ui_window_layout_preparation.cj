@@ -48,31 +48,31 @@ class CjguiWindowLayoutPreparation {
     }
 
     private func noteStaticLayoutAdmissionRefusal(reason: String, node: Int64, depth: Int64, nodes: Int64,
-        bytes: Int64, report: (String, Int64, Int64, Int64, Int64) -> Unit): Bool {
+        bytes: Int64, basis: CjguiWindowCandidateBasis, turns: CjguiWindowOwnerTurns): Bool {
         if (admissionTraceEnabled && admissionRefusals.size < 16 && !admissionRefusals.contains(reason)) {
             admissionRefusals.add(reason)
-            report(reason, node, depth, nodes, bytes)
+            basis.traceStaticLayoutAdmissionRefusal(reason, node, depth, nodes, bytes, turns)
         }
         return false
     }
 
     func canPrepare(root: CjguiComposableUiNode, instanceToken: Int64, textSession: ?CjguiTextSession,
-        movementIdle: () -> Bool, report: (String, Int64, Int64, Int64, Int64) -> Unit): Bool {
-        if (!movementIdle()) {
-            return noteStaticLayoutAdmissionRefusal("movement", root.nodeId, 0, 0, 0, report)
+        basis: CjguiWindowCandidateBasis, turns: CjguiWindowOwnerTurns): Bool {
+        if (!basis.staticLayoutMovementIdle()) {
+            return noteStaticLayoutAdmissionRefusal("movement", root.nodeId, 0, 0, 0, basis, turns)
         }
         if (let Some(session) <- textSession) {
             if (!session.isBound()) {
-                return noteStaticLayoutAdmissionRefusal("text_session_unbound", root.nodeId, 0, 0, 0, report)
+                return noteStaticLayoutAdmissionRefusal("text_session_unbound", root.nodeId, 0, 0, 0, basis, turns)
             }
             if (session.hasComposition()) {
-                return noteStaticLayoutAdmissionRefusal("composition", root.nodeId, 0, 0, 0, report)
+                return noteStaticLayoutAdmissionRefusal("composition", root.nodeId, 0, 0, 0, basis, turns)
             }
             if (session.awaitingCalibration()) {
-                return noteStaticLayoutAdmissionRefusal("calibration", root.nodeId, 0, 0, 0, report)
+                return noteStaticLayoutAdmissionRefusal("calibration", root.nodeId, 0, 0, 0, basis, turns)
             }
         }
-        return staticLayoutTreeAdmitted(root, 0, ArrayList<Int64>([0, 0]), instanceToken, report)
+        return staticLayoutTreeAdmitted(root, 0, ArrayList<Int64>([0, 0]), instanceToken, basis, turns)
     }
 
     // Viewport-bound scroll emits just its first child. Stop at the known
@@ -106,7 +106,7 @@ class CjguiWindowLayoutPreparation {
     }
 
     private func staticLayoutTreeAdmitted(node: CjguiComposableUiNode, depth: Int64, counts: ArrayList<Int64>, instanceToken: Int64,
-        report: (String, Int64, Int64, Int64, Int64) -> Unit): Bool {
+        basis: CjguiWindowCandidateBasis, turns: CjguiWindowOwnerTurns): Bool {
         counts[0] += 1
         counts[1] += node.value.size + node.label.size + node.semanticId.size + node.textStyleRuns.size * 160
         var reason = ""
@@ -123,17 +123,17 @@ class CjguiWindowLayoutPreparation {
             reason = "effect_group"
         }
         if (reason.size > 0) {
-            return noteStaticLayoutAdmissionRefusal(reason, node.nodeId, depth, counts[0], counts[1], report)
+            return noteStaticLayoutAdmissionRefusal(reason, node.nodeId, depth, counts[0], counts[1], basis, turns)
         }
         if (let Some(viewport) <- node.scrollViewport) {
             if (viewport.ownerWindowToken() != instanceToken &&
                 !(viewport.ownerWindowToken() == 0 && CjguiCandidateViewportReservations.matches(
                 viewport.viewStateIdentity(), instanceToken))) {
-                return noteStaticLayoutAdmissionRefusal("viewport_owner", node.nodeId, depth, counts[0], counts[1], report)
+                return noteStaticLayoutAdmissionRefusal("viewport_owner", node.nodeId, depth, counts[0], counts[1], basis, turns)
             }
         }
         for (child in node.children()) {
-            if (!staticLayoutTreeAdmitted(child, depth + 1, counts, instanceToken, report)) {
+            if (!staticLayoutTreeAdmitted(child, depth + 1, counts, instanceToken, basis, turns)) {
                 return false
             }
         }

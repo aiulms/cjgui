@@ -3042,13 +3042,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Package-only probe：用与真实事件循环相同的决策注入一个交互意图
     /// （43 hover / 44 leave / 45 press-down / 46 press-up / 47 cancel）。它不增加
     /// 第二条输入路由，只是让确定性测试能在离屏窗口上驱动同一状态机。
-    func testApplyInteractionIntent(eventKind: UInt32, nodeId: Int64): Bool {
+    func testApplyInteractionIntent(eventKind: UInt32, nodeId: Int64,
+        pressSequence!: UInt64 = 0u64, pointX!: Float64 = 0.0, pointY!: Float64 = 0.0): Bool {
         let node = scenes.input.nodeForId(nodeId)
         if (node.nodeId != nodeId) {
             return false
         }
         return inputFeedback.applyInteractionIntent(eventKind, UInt64(nodeId), node.resourceId, UInt32(node.nodeKind),
-            UInt64(scenes.input.version))
+            UInt64(scenes.input.version), pressSequence: pressSequence, pointX: pointX, pointY: pointY)
     }
     // Drive the real hover intent against one managed scene without creating a native session.
     func testApplyHoverIntentWithoutWindow(scene: CjguiComposableUiScene, eventKind: UInt32, nodeId: Int64): Bool {

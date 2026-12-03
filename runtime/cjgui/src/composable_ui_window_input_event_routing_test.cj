@@ -108,6 +108,26 @@ func nodeInputOwnerRejectsStaleGestureBindingThroughWindowWithoutOpeningSession(
 }
 
 @Test
+func nodeInputOwnerRejectsStaleGestureBindingAndConsumesPairedPressOnce(): Unit {
+    let controller = InputEventRoutingController()
+    let window = CjguiComposableUiWindow(controller)
+    let node = routingBooleanNode()
+    let scene = routingScene(node)
+    let stale = window.testAdmitNodeInputWithoutWindow(scene,
+        routingEvent(30u32, node, 17u64, gestureEpoch: 4u64, acceptedBindingEpoch: 999u64), node, "")
+    @Assert(stale.gestureBindingReady, false)
+    @Assert(window.testApplyInteractionIntent(45u32, node.nodeId, pressSequence: 51u64, pointX: 10.0, pointY: 10.0), true)
+    @Assert(window.testApplyInteractionIntent(46u32, node.nodeId, pressSequence: 51u64, pointX: 10.0, pointY: 10.0), true)
+    let activation = routingEvent(29u32, node, 17u64, bindingEpoch: 51u64)
+    let paired = window.testAdmitNodeInputWithoutWindow(scene, activation, node, "true")
+    @Assert(paired.isPressActivation, true)
+    @Assert(paired.target.nodeId, node.nodeId)
+    @Assert(window.testAdmitNodeInputWithoutWindow(scene, activation, node, "true").target.nodeId, -1)
+    @Assert(controller.applied, 0)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}
+
+@Test
 func nodeEventDispatchOwnerRoutesAcceptedNodeAndRefusesStaleBindingWithoutWindow(): Unit {
     let node = routingBooleanNode()
     let scene = routingScene(node)

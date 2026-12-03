@@ -2935,178 +2935,96 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     requiresProjection = true
                 }
             } else if (nativeEvent.eventKind == 35u32) {
-                // Native recognizes only a list-navigation gesture and its
-                // scroll-container target. Cangjie resolves the current
-                // stable-key range, so a recycled/off-screen row cannot be
-                // mistaken for the prior materialized index.
+                // Native recognizes only a navigation gesture and its target;
+                // Cangjie resolves the current stable-key range (see
+                // composable_ui_window_pump_key_events.cj for every rule here).
                 let nodeId = Int64(nativeEvent.nodeId)
-                let resolved = if (nativeEvent.nodeId == 0u64) {
-                    CjguiComposableUiLayoutNode.missing()
-                } else {
-                    nativeInputScene.resolveInput(nodeId, nativeEvent.resourceId, Int64(nativeEvent.nodeKind),
-                        Int64(nativeEvent.projectionVersion))
-                }
-                // A tab TITLE owns Left/Right inside its OWN accepted group: the
-                // focus moves to the next ENABLED title and nothing else moves.
-                // Selecting a page is the ordinary ACTIVATE interaction, so the
-                // arrow rule can never switch a page by itself.
-                var resolvedNavigate = resolved
-                if (resolvedNavigate.nodeId != nodeId && nativeEvent.nodeId != 0u64) {
-                    // A pointer-reporting, non-input presentation node resolves
-                    // through the pointer-target path: it owns caret intents but
-                    // is deliberately not an editable input.
-                    resolvedNavigate = nativeInputScene.resolvePointerTarget(nodeId, nativeEvent.resourceId,
-                        Int64(nativeEvent.nodeKind), Int64(nativeEvent.projectionVersion))
-                }
+                let resolved = cjguiPumpKeyNavigationTarget(nativeInputScene, nativeEvent)
+                let resolvedNavigate = cjguiPumpKeyNavigateOwnedTarget(nativeInputScene, nativeEvent, resolved)
                 let titleKeyboardText = internalRendererFormEventText(sessionToken)
-                if (titleKeyboardText == "source_mirror_click") {
-                    let applied = resolved.nodeId == nodeId && this.applyInstalledSourceClick(resolved,
-                        Int64(nativeEvent.selectionStart), Int64(nativeEvent.selectionEnd))
-                    return result(isWindowOpen, didApply || applied)
+                match (cjguiPumpKeyTextRoute(titleKeyboardText)) {
+                    case SourceMirrorClick =>
+                        let applied = resolved.nodeId == nodeId && this.applyInstalledSourceClick(resolved,
+                            Int64(nativeEvent.selectionStart), Int64(nativeEvent.selectionEnd))
+                        return result(isWindowOpen, didApply || applied)
+                    case SourceReadingClick =>
+                        let applied = resolved.nodeId == nodeId && this.applyDetachedSourceClick(titleKeyboardText)
+                        return result(isWindowOpen, didApply || applied)
+                    case SelectionInstallPending =>
+                        textSessionRangeDecisions += 1
+                        textSessionRefusedEdits += 1
+                        composition.noteReason("selection_install_pending")
+                        cjguiPumpKeyTraceSelectionInstallPending(nativeEvent)
+                        continue
+                    case Plain => ()
                 }
-                if (titleKeyboardText.startsWith("source_reading_click:")) {
-                    let applied = resolved.nodeId == nodeId && this.applyDetachedSourceClick(titleKeyboardText)
-                    didApply = didApply || applied
-                    return result(isWindowOpen, didApply)
-                }
-                if (titleKeyboardText.startsWith("selection_install_pending:")) {
-                    textSessionRangeDecisions += 1
-                    textSessionRefusedEdits += 1
-                    composition.noteReason("selection_install_pending")
-                    getStdOut().writeln("CJGUI_INPUT_REFUSED reason=selection_install_pending " +
-                        "node=${nativeEvent.nodeId} scene=${nativeEvent.projectionVersion} wrote_owner=false")
-                    getStdOut().flush()
-                    continue
-                }
-                // 统一普通文字意图（Astra Q5）：会话**拥有**的文字表面（source 绑定
-                // 节点）的 delete/move/Shift 扩选由框架文本会话共同处理器唯一裁决
-                // （native 选择器已拦截，不再默认执行一遍）；presentation TEXT 仍
-                // 先走产品语义层（SourceMap/reveal）。
+                // 统一普通文字意图（Astra Q5）：会话**拥有**的文字表面（source 绑定节点）的
+                // delete/move/Shift 扩选由框架文本会话共同处理器唯一裁决；presentation TEXT
+                // 仍先走产品语义层（SourceMap/reveal）。
                 if (let Some(session) <- ownedTextSession) {
-                    let sessionSurface = resolved.nodeId == Int64(nativeEvent.nodeId) &&
-                        Int64(nativeEvent.nodeId) == ownedTextSessionNodeId &&
-                        nativeEvent.resourceId == ownedTextSessionResourceId &&
-                        Int64(nativeEvent.nodeKind) == ownedTextSessionNodeKind
+                    let sessionSurface = cjguiPumpKeySessionSurface(nativeEvent, resolved,
+                        ownedTextSessionNodeId, ownedTextSessionResourceId, ownedTextSessionNodeKind)
                     let shiftHeld = (nativeEvent.modifierFlags & 0x020000) != 0
-                    var plainIntent: ?CjguiTextPlainIntent = None
-                    if (titleKeyboardText == "deleteBackward") {
-                        plainIntent = Some(CjguiTextPlainIntent.DeleteBackward)
-                    } else if (titleKeyboardText == "deleteForward") {
-                        plainIntent = Some(CjguiTextPlainIntent.DeleteForward)
-                    } else if (sessionSurface &&
-                        (titleKeyboardText == "home" || titleKeyboardText == "end") &&
-                        ((nativeEvent.modifierFlags & 0x040000) != 0 ||
-                            resolved.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT ||
-                            resolved.nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT)) {
-                        // A single-line field has the same line and document boundaries.
-                        plainIntent = Some(if (titleKeyboardText == "home") {
-                            if (shiftHeld) { CjguiTextPlainIntent.ExtendDocumentStart }
-                            else { CjguiTextPlainIntent.MoveDocumentStart }
-                        } else {
-                            if (shiftHeld) { CjguiTextPlainIntent.ExtendDocumentEnd }
-                            else { CjguiTextPlainIntent.MoveDocumentEnd }
-                        })
-                    } else if (titleKeyboardText == "left" || titleKeyboardText == "right") {
-                        // Astra 终态分发（2026-09-30）：会话表面的水平箭头由视觉
-                        // 导航处理器给出**终态**——Success/AtBoundary/NeedPrepare/
-                        // Refused 一律终止该意图（不得回落逻辑移动或平台默认）；
-                        // 只有 NotApplicable（接管前确定不归本处理器）才走旧逻辑。
-                        if (sessionSurface && internalRendererSelectionTransferSupported()) {
-                            match (this.handlePlainHorizontalIntent(titleKeyboardText == "left", shiftHeld)) {
-                                case NotApplicable => ()
-                                case AtBoundary =>
-                                            let _ = this.finishMacCaretInput(2u32)
-                                            didApply = true
-                                            return result(isWindowOpen, didApply)
-                                        case Success | Retained(_) | NeedPrepare(_) | Refused(_) =>
-                                    didApply = true
-                                    return result(isWindowOpen, didApply)
-                            }
+                    let plainIntent = cjguiPumpKeyPlainIntent(titleKeyboardText, sessionSurface, shiftHeld,
+                        nativeEvent.modifierFlags, resolved.nodeKind)
+                    // 水平/垂直箭头：会话表面的终态由视觉导航处理器唯一给出，只有
+                    // NotApplicable 才落到会话共同处理器或窗口级 accepted 排版路径。
+                    if ((titleKeyboardText == "left" || titleKeyboardText == "right") &&
+                        sessionSurface && internalRendererSelectionTransferSupported()) {
+                        let step = cjguiPumpKeyCaretStep(this.handlePlainHorizontalIntent(
+                            titleKeyboardText == "left", shiftHeld))
+                        if (step.terminate) {
+                            if (step.atBoundary) { let _ = this.finishMacCaretInput(2u32) }
+                            didApply = true
+                            return result(isWindowOpen, didApply)
                         }
-                        // Windows（无跨选择 transfer）：水平导航落到会话共同处理器，
-                        // 选区零写入即时累积，并由 pushOwnedPlainSelectionToProxy
-                        // 在同一排水步内同步推回 native 代理。
-                        plainIntent = Some(if (titleKeyboardText == "left") {
-                            if (shiftHeld) {
-                                CjguiTextPlainIntent.ExtendLeft
-                            } else {
-                                CjguiTextPlainIntent.MoveLeft
-                            }
-                        } else {
-                            if (shiftHeld) {
-                                CjguiTextPlainIntent.ExtendRight
-                            } else {
-                                CjguiTextPlainIntent.MoveRight
-                            }
-                        })
                     }
                     if (sessionSurface && plainIntent.isNone() &&
                         (titleKeyboardText == "up" || titleKeyboardText == "down")) {
-                        // 垂直意图走窗口级 accepted-排版路径（首选列位）；终态
-                        // 同样唯一消费——拒绝/待准备不落滚动语义。
-                        match (this.handlePlainVerticalIntent(titleKeyboardText == "down", shiftHeld)) {
-                            case NotApplicable => ()
-                            case AtBoundary =>
-                                        let _ = this.finishMacCaretInput(2u32)
-                                        didApply = true
-                                        return result(isWindowOpen, didApply)
-                                    case Success | Retained(_) | NeedPrepare(_) | Refused(_) =>
-                                didApply = true
-                                return result(isWindowOpen, didApply)
+                        let step = cjguiPumpKeyCaretStep(this.handlePlainVerticalIntent(
+                            titleKeyboardText == "down", shiftHeld))
+                        if (step.terminate) {
+                            if (step.atBoundary) { let _ = this.finishMacCaretInput(2u32) }
+                            didApply = true
+                            return result(isWindowOpen, didApply)
                         }
                     }
-                            if (!shiftHeld && plainIntent.isSome() && (titleKeyboardText == "left" ||
-                                titleKeyboardText == "right")) {
-                                // 水平移动重置垂直首选列位（Astra 位置契约）。
-                                this.resetPlainVerticalPreferredX()
-                            }
-                            if (caretInput.isDispatching() && caretInput.prefix().isSome() && (titleKeyboardText ==
-                                "deleteBackward" || titleKeyboardText == "deleteForward")) {
-                                let before = ownedTextSession.getOrThrow().sourceSelectionSnapshot()
-                                if (before.isNone() ||
-                                    !this.beginOwnerSelectionHandoff(before.getOrThrow(), 0u64,
-                                    caretInput.prefix().getOrThrow().sequence)) {
-                                    lastNativeFailure = "caret_mutation_actual_A_unavailable_before_write"
-                                    let _ = this.finishMacCaretInput(3u32)
-                                    requiresProjection = true
-                                    continue
-                                }
-                                // The selector's original sequence remains on native's
-                                // finite prefix. Keep its actual A before either the
-                                // ordinary session or a presentation consumer writes.
-                                caretInput.associateHandoff(ownerHandoff.current().getOrThrow().identity)
-                            }
-                            if (sessionSurface && plainIntent.isSome()) {
-                                let plain = plainIntent.getOrThrow()
-                                let plainBinding = textSessionBindingEpoch
-                                let plainSelectionBefore = session.freezeSelectionTicket()
-                                let plainSourceBefore = session.sourceSelectionSnapshot()
-                                let outcome = session.handlePlainIntent(plain)
-                                let plainSelectionChanged = outcome.handled && !outcome.wroteOwner &&
-                                    this.plainSelectionChangedInBinding(session, plainBinding,
-                                        plainSelectionBefore, plainSourceBefore)
-                                // 三类守恒：正文接受 / 零写入选区意图 / 具名拒绝。
-                                textSessionRangeDecisions += 1
-                                if (outcome.wroteOwner) {
-                                    // The actual Sink decision is recorded once against
-                                    // this physical command before its restoration/ACK.
-                                    if (caretInput.prefix().isSome()) {
-                                        if (!this.recordMacCaretOwnerEditIfApplied()) {
-                                        let _ = this.finishMacCaretInput(3u32)
-                                    } else {
-                                        // Close source admission before the new owner
-                                        // projection can replace the actual old adapter.
-                                        // This is the same restore slot and common B
-                                        // terminal used by AUTO, carrying this edit's
-                                        // immutable result and causal successors.
-                                        let _ = this.requestOwnedSelectionRestore()
-                                    }
-                            } else {
-                                // A plain single-line session has no installed
-                                // caret prefix. Its owner write still leaves
-                                // the old native proxy behind: use the same
-                                // bounded restoration slot before more input.
+                    if (!shiftHeld && plainIntent.isSome() && (titleKeyboardText == "left" ||
+                        titleKeyboardText == "right")) {
+                        this.resetPlainVerticalPreferredX()
+                    }
+                    if (caretInput.isDispatching() && caretInput.prefix().isSome() && (titleKeyboardText ==
+                        "deleteBackward" || titleKeyboardText == "deleteForward")) {
+                        let before = ownedTextSession.getOrThrow().sourceSelectionSnapshot()
+                        if (before.isNone() ||
+                            !this.beginOwnerSelectionHandoff(before.getOrThrow(), 0u64,
+                            caretInput.prefix().getOrThrow().sequence)) {
+                            lastNativeFailure = "caret_mutation_actual_A_unavailable_before_write"
+                            let _ = this.finishMacCaretInput(3u32)
+                            requiresProjection = true
+                            continue
+                        }
+                        // The selector's original sequence stays on native's finite
+                        // prefix: keep its actual A before any session write.
+                        caretInput.associateHandoff(ownerHandoff.current().getOrThrow().identity)
+                    }
+                    if (sessionSurface && plainIntent.isSome()) {
+                        let plain = plainIntent.getOrThrow()
+                        let plainBinding = textSessionBindingEpoch
+                        let plainSelectionBefore = session.freezeSelectionTicket()
+                        let plainSourceBefore = session.sourceSelectionSnapshot()
+                        let outcome = session.handlePlainIntent(plain)
+                        let plainSelectionChanged = outcome.handled && !outcome.wroteOwner &&
+                            this.plainSelectionChangedInBinding(session, plainBinding,
+                                plainSelectionBefore, plainSourceBefore)
+                        textSessionRangeDecisions += 1
+                        if (outcome.wroteOwner) {
+                            // The old native proxy is retired through the same bounded
+                            // restore slot whether or not a caret prefix is installed.
+                            if (!caretInput.prefix().isSome() || this.recordMacCaretOwnerEditIfApplied()) {
                                 let _ = this.requestOwnedSelectionRestore()
+                            } else {
+                                let _ = this.finishMacCaretInput(3u32)
                             }
                             textSessionAcceptedEdits += 1
                         } else if (outcome.handled) {
@@ -3115,95 +3033,42 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                             textSessionRefusedEdits += 1
                         }
                         composition.noteReason("plain_intent")
-                        getStdOut().writeln("CJGUI_PLAIN_INTENT text=${titleKeyboardText} " +
-                            "handled=${outcome.handled} wrote_owner=${outcome.wroteOwner} " +
-                            "reason=${outcome.reason} sel=${outcome.selectionStart16}:${outcome.selectionEnd16}")
-                        getStdOut().flush()
+                        cjguiPumpKeyTracePlainIntent(titleKeyboardText, outcome)
                         if (outcome.handled && !outcome.wroteOwner) {
-                            // Push this accepted choice through the existing native
-                            // confirmation path, then coalesce its projection at
-                            // the bounded FIFO tail even when the UI version is unchanged.
+                            // Push the accepted choice to the native proxy, then coalesce its projection.
                             this.pushOwnedPlainSelectionToProxy(session)
                             requiresProjection = requiresProjection || plainSelectionChanged
                         } else if (outcome.wroteOwner) {
                             requiresProjection = true
-                            // Astra：写入改变文字——旧位置分支明确失效，下次意图
-                            // 从新选择重解析（曾沿用到新位置产生分支错配）。
+                            // 写入改变文字——旧位置分支失效，下次意图从新选择重解析。
                             this.plainCaretAffinity = CJGUI_TEXT_AFFINITY_AUTO
                         }
                         if (outcome.handled) {
                             didApply = true
                             if (!outcome.wroteOwner) { continue }
-                            // End this FIFO batch, then run its one common
-                            // projection/restore settlement below. Returning
-                            // here strands both the new owner body and its
-                            // restore request behind the old accepted scene.
+                            // End this FIFO batch, then settle its projection/restore below.
                             break
                         }
                     }
                 }
-                let titleOwnsKeyboard = resolved.nodeId == nodeId && resolved.isTabTitle() && resolved.isEnabled && (titleKeyboardText ==
-                    "left" || titleKeyboardText == "right" || titleKeyboardText == "pageUp" || titleKeyboardText ==
-                    "pageDown" || titleKeyboardText == "up" || titleKeyboardText == "down")
+                // A tab TITLE, a state-bound divider and a visible scrollbar each
+                // consume the navigation keys they own.
+                let titleOwnsKeyboard = cjguiPumpKeyTabsTitleOwned(resolved, nodeId, titleKeyboardText)
                 let titleStepApplied = titleOwnsKeyboard && applyTabsTitleNavigation(resolved, titleKeyboardText)
-                // A divider whose author bound shared split view state is owned by
-                // the framework: the keyboard nudge is applied against the ACCEPTED
-                // track and the event never reaches an application split owner.
                 let splitKeyboardText = internalRendererFormEventText(sessionToken)
                 let splitOwnsKeyboard = resolved.nodeId == nodeId && isSplitSizeNavigation(splitKeyboardText) &&
                     cjguiWindowSplitStateForDivider(resolved).isSome()
                 let splitStepApplied = splitOwnsKeyboard && applySplitStateKeyboardStep(resolved, splitKeyboardText)
-                // A visible scrollbar consumes the same navigation keys as the
-                // scroll area it projects. Both write the shared viewport.
-                let scrollbarKeyboardText = internalRendererFormEventText(sessionToken)
-                let scrollbarKeyboardViewport = pointerInput.scrollbarViewportFor(resolved)
-                let scrollbarOwnsKeyboard = resolved.nodeId == nodeId && scrollbarKeyboardViewport.isSome() &&
-                    (scrollbarKeyboardText == "up" || scrollbarKeyboardText == "down" ||
-                    scrollbarKeyboardText == "left" || scrollbarKeyboardText == "right" ||
-                    scrollbarKeyboardText == "pageUp" || scrollbarKeyboardText == "pageDown")
-                let scrollbarStepApplied = if (scrollbarOwnsKeyboard) {
-                    match (scrollbarKeyboardViewport) {
-                        case Some(viewport) => scrollState.applyScrollbarKeyboardStep(viewport, scrollbarKeyboardText)
-                        case None => false
-                    }
-                } else { false }
-                let caretIntentOwned = resolvedNavigate.nodeId == nodeId && resolvedNavigate.nodeKind ==
-                    CJGUI_COMPOSABLE_UI_TEXT && resolvedNavigate.style.pointerInteractive && (titleKeyboardText ==
-                    "deleteBackward" || titleKeyboardText == "deleteForward" || titleKeyboardText == "left" ||
-                    titleKeyboardText == "right" || titleKeyboardText == "up" || titleKeyboardText == "down" ||
-                        // Tab in a presentation text node is the product's own intent
-                        // (e.g. table cell navigation), not a key the framework owns.
-                        titleKeyboardText == "nextCell" ||
-                        // Select All can be addressed to the focused TEXT
-                        // itself when a long node's center is outside its
-                        // scroll clip. Its source scope still belongs to the
-                        // same product handler as the scroll-addressed intent.
-                        titleKeyboardText == "select_all" ||
-                        // Cmd+Z/Cmd+Shift+Z（自绘编辑器撤销——菜单 Undo 项已退役，
-                        // native performKeyEquivalent 入队，产品 handleVisualCaretIntent
-                        // 前的 undo 分支消费）。
-                        titleKeyboardText == "undo" || titleKeyboardText == "redo")
+                let scrollbarStep = cjguiPumpKeyScrollbarStep(pointerInput, scrollState, resolved, nodeId,
+                    internalRendererFormEventText(sessionToken))
+                let caretIntentOwned = cjguiPumpKeyCaretIntentOwned(resolvedNavigate, nodeId, titleKeyboardText)
                 if (caretIntentOwned) {
                     // The product resolves this intent against its own SourceMap;
                     // the framework only reports which key was pressed.
                     let caretDispatch = controller.applyUiEvent(
-                        CjguiComposableUiEvent(resolvedNavigate, 35, titleKeyboardText, 0, 0,
-                        Int64(nativeEvent.projectionVersion),
-                            // A caret key carries its own modifiers: Shift+Left/Right
-                            // extends the product's range. Dropping them here made every
-                            // real Shift+Arrow indistinguishable from a bare arrow
-                            // (measured 2026-09-27: PHAROS_CARET_MOVE ... shift=false on a
-                            // posted Shift+Right, while the native bridge had stamped the
-                            // flag on this queued NAVIGATE).
-                            modifierFlags: Int64(nativeEvent.modifierFlags),
-                            inputSessionGeneration: nativeEvent.inputSessionGeneration,
-                            inputSequence: nativeEvent.inputSequence,
-                            inputPreviousSequence: nativeEvent.inputPreviousSequence))
+                        cjguiPumpKeyNavigationEvent(resolvedNavigate, titleKeyboardText, nativeEvent))
                     didApply = didApply || caretDispatch.didApply
-                    if (caretDispatch.shouldClose) {
-                        close()
-                        return result(isWindowOpen, didApply)
-                    }
+                    if (caretDispatch.shouldClose) { close(); return result(isWindowOpen, didApply) }
                     requiresProjection = true
                 } else if (titleOwnsKeyboard) {
                     didApply = didApply || titleStepApplied
@@ -3211,47 +3076,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 } else if (splitOwnsKeyboard) {
                     didApply = didApply || splitStepApplied
                     requiresProjection = true
-                } else if (scrollbarOwnsKeyboard) {
-                    didApply = didApply || scrollbarStepApplied
+                } else if (scrollbarStep.owns) {
+                    didApply = didApply || scrollbarStep.applied
                     requiresProjection = true
-                } else if (resolved.nodeId == nodeId && (resolved.nodeKind == CJGUI_COMPOSABLE_UI_SCROLL_AREA || ((resolved
-                    .nodeKind == CJGUI_COMPOSABLE_UI_SPLIT_HANDLE || resolved.nodeKind == CJGUI_COMPOSABLE_UI_SLIDER) &&
-                    (internalRendererFormEventText(sessionToken) == "left" ||
-                    internalRendererFormEventText(sessionToken) == "right" ||
-                    internalRendererFormEventText(sessionToken) == "up" ||
-                    internalRendererFormEventText(sessionToken) == "down")))) {
-                    let dispatch = controller.applyUiEvent(
-                        CjguiComposableUiEvent(
-                            resolved,
-                            35,
-                            internalRendererFormEventText(sessionToken),
-                            0,
-                            0,
-                            Int64(nativeEvent.projectionVersion),
-                            // The keyDown that produced this navigation carries
-                            // its own modifiers (Shift extends a range, Command
-                            // marks select-all); a programmatic/AX navigation is
-                            // enqueued with zero and never inherits a mouse
-                            // gesture's state.
-                            modifierFlags: Int64(nativeEvent.modifierFlags),
-                            inputSessionGeneration: nativeEvent.inputSessionGeneration,
-                            inputSequence: nativeEvent.inputSequence,
-                            inputPreviousSequence: nativeEvent.inputPreviousSequence
-                        )
-                    )
+                } else if (cjguiPumpKeyPresentationOwned(resolved, nodeId, sessionToken)) {
+                    let dispatch = controller.applyUiEvent(cjguiPumpKeyNavigationEvent(resolved,
+                        internalRendererFormEventText(sessionToken), nativeEvent))
                     didApply = didApply || dispatch.didApply
-                    if (dispatch.shouldClose) {
-                        close();
-                        return result(isWindowOpen, didApply)
-                    }
+                    if (dispatch.shouldClose) { close(); return result(isWindowOpen, didApply) }
                     requiresProjection = true
                 } else {
                     let rejection = controller.rejectUiEvent(35, nodeId)
                     didApply = didApply || rejection.didApply
-                    if (rejection.shouldClose) {
-                        close();
-                        return result(isWindowOpen, didApply)
-                    }
+                    if (rejection.shouldClose) { close(); return result(isWindowOpen, didApply) }
                     requiresProjection = true
                 }
             } else if (nativeEvent.eventKind == 52u32) {

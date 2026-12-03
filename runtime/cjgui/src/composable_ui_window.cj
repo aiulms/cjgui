@@ -4226,18 +4226,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// its string in `value` and a button in `label`, so the displayed text is
     /// whichever the node kind really uses.
     public func acceptedNodeText(semanticId: String): ?String {
-        if (!isWindowOpen) {
-            return None
-        }
-        for (node in renderedScene.nodes()) {
-            if (node.semanticId == semanticId) {
-                if (!node.label.isEmpty()) {
-                    return Some(node.label)
-                }
-                return Some(node.value)
-            }
-        }
-        return None
+        return cjguiAcceptedNodeText(isWindowOpen, renderedScene, semanticId)
     }
 
     /// Read-only dump of the window's accepted scene, one line per node:
@@ -4249,19 +4238,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// and style) instead of guessing a registry allocation. It reports the
     /// committed scene, never the controller's latest build.
     public func acceptedSceneDump(): String {
-        if (!isWindowOpen) {
-            return ""
-        }
-        let builder = StringBuilder()
-        for (node in renderedScene.nodes()) {
-            builder.append(
-                "${node.nodeId}|${node.nodeKind}|${node.semanticId}|${node.label}|${node.value}|" +
-                    "${node.fieldId}|${node.actionName}|${node.operationActionName}|" +
-                    "${node.operationResourceId}|${node.resourceId}|${node.displayValueRole}|" +
-                    "${node.style.gap}|${node.style.padding}|" +
-                    "${node.bounds.x},${node.bounds.y},${node.bounds.width},${node.bounds.height}\n")
-        }
-        return builder.toString()
+        return cjguiAcceptedSceneDump(isWindowOpen, renderedScene)
     }
 
     /// The historical debug representation for direct legacy callers.
@@ -4271,25 +4248,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// Capture typed facts from the adopted scene on the owning thread.
     public func uiStructureSnapshot(maxNodes: Int64): ?CjguiSharedOperationUiStructureSnapshot {
-        if (!isWindowOpen || maxNodes < 0) { return None }
-        let scene = renderedScene
-        let nodes = scene.nodes()
-        let hierarchy = CjguiDiagnosticHierarchyCursor(nodes)
-        let prefix = ArrayList<CjguiSharedOperationUiStructureNode>()
-        var index: Int64 = 0
-        while (index < nodes.size && index < maxNodes) {
-            let node = nodes[index]
-            hierarchy.advanceTo(index)
-            prefix.add(CjguiSharedOperationUiStructureNode(node.nodeId, node.nodeKind,
-                parentIndex: hierarchy.parentIndex, semanticId: node.semanticId, label: node.label, value: node.value,
-                fieldId: node.fieldId, actionName: node.actionName, operationActionName: node.operationActionName,
-                operationResourceId: node.operationResourceId, resourceId: node.resourceId,
-                displayValueRole: node.displayValueRole, gap: node.style.gap, padding: node.style.padding,
-                x: node.bounds.x, y: node.bounds.y, width: node.bounds.width, height: node.bounds.height,
-                enabled: node.isEnabled, readOnly: node.isReadOnly))
-            index += 1
-        }
-        return Some(CjguiSharedOperationUiStructureSnapshot(scene.version, scene.isValid(), nodes.size, prefix))
+        return cjguiUiStructureSnapshot(isWindowOpen, renderedScene, maxNodes)
     }
 
     /// Accepted VALUE of the node carrying this semantic id, or None when the
@@ -4297,15 +4256,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// caption (a button's label, a text node's value); an editable control's
     /// displayed content is its value, and this is the precise probe for it.
     public func acceptedNodeValue(semanticId: String): ?String {
-        if (!isWindowOpen) {
-            return None
-        }
-        for (node in renderedScene.nodes()) {
-            if (node.semanticId == semanticId) {
-                return Some(node.value)
-            }
-        }
-        return None
+        return cjguiAcceptedNodeValue(isWindowOpen, renderedScene, semanticId)
     }
 
     /// Accepted geometry of the node carrying this semantic id, or None when the
@@ -4313,39 +4264,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// caller verify that a layout change really reached the accepted scene
     /// instead of inferring it from a controller counter.
     public func acceptedNodeBounds(semanticId: String): ?CjguiComposableUiRect {
-        if (!isWindowOpen) {
-            return None
-        }
-        for (node in renderedScene.nodes()) {
-            if (node.semanticId == semanticId) {
-                return Some(node.bounds)
-            }
-        }
-        return None
+        return cjguiAcceptedNodeBounds(isWindowOpen, renderedScene, semanticId)
     }
     /// Exact logical-point presentation bounds of an accepted semantic node.
     /// `acceptedNodeBounds` remains the integer layout rectangle.
     public func acceptedNodeVisualBounds(semanticId: String): ?CjguiComposableUiVisualRect {
-        if (!isWindowOpen) { return None }
-        let nodes = renderedScene.nodes()
-        var index: Int64 = 0
-        while (index < nodes.size) {
-            if (nodes[index].semanticId == semanticId) {
-                return Some(renderedScene.visualGeometryAt(index).visualBounds(nodes[index].bounds))
-            }
-            index += 1
-        }
-        return None
+        return cjguiAcceptedNodeVisualBounds(isWindowOpen, renderedScene, semanticId)
     }
 
     /// Number of nodes in the window's accepted scene (0 when nothing is
     /// accepted). Read-only: it reports what the window committed, so a caller
     /// can record the real expansion size of the scene it timed.
     public func acceptedNodeCount(): Int64 {
-        if (!isWindowOpen) {
-            return 0
-        }
-        return renderedScene.nodes().size
+        return cjguiAcceptedNodeCount(isWindowOpen, renderedScene)
     }
 
     private func syncDiagnosticOverlayAfterAcceptance() {
@@ -4676,36 +4607,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// control. An unavailable platform, view or edition returns None.
     /// Stability: experimental.
     public func ownedMultilineViewport(nodeId: Int64): ?CjguiOwnedMultilineViewport {
-        if (!isWindowOpen || layerFocus.modalLayerId().size != 0 || nodeId <= 0 ||
-            nodeId != ownedTextSessionNodeId || ownedTextSession.isNone() ||
-            ownedTextSessionNodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) { return None }
-        let scene = nativeInputScene.version
-        if (scene < 0) { return None }
-        let identity = match (this.liveWindowSessionIdentity()) { case Some(value) => value; case None => return None }
-        let mirror = ownedTextSession.getOrThrow().mirrorSnapshot()
-        if (!mirror.prepared || mirror.contentVersion != mirror.sourceVersion) { return None }
-        if (let Some((offset, extent, content)) <- internalRendererOwnedMultilineViewport(sessionToken,
-            UInt64(scene), UInt64(nodeId), ownedTextSessionResourceId, textSessionBindingEpoch)) {
-            return Some(CjguiOwnedMultilineViewport(nodeId, ownedTextSessionResourceId, scene,
-                textSessionBindingEpoch, identity, mirror.contentVersion, offset, extent, content))
-        }
-        return None
+        return cjguiOwnedMultilineViewport(this, nodeId, isWindowOpen, layerFocus.modalLayerId(),
+            ownedTextSessionNodeId, ownedTextSession, ownedTextSessionNodeKind, nativeInputScene, sessionToken,
+            ownedTextSessionResourceId, textSessionBindingEpoch)
     }
 
     /// Scrolls the same accepted multiline control without placing a caret,
     /// moving its selection or writing to the text owner.
     /// Stability: experimental.
     public func scrollOwnedMultilineViewport(viewport: CjguiOwnedMultilineViewport, offset: Float64): Bool {
-        if (!isWindowOpen || layerFocus.modalLayerId().size != 0 || viewport.sceneVersion != nativeInputScene.version ||
-            viewport.sceneVersion < 0 || viewport.nodeId <= 0 || viewport.nodeId != ownedTextSessionNodeId ||
-            viewport.resourceId != ownedTextSessionResourceId || viewport.bindingEpoch != textSessionBindingEpoch ||
-            this.liveWindowSessionIdentity() != Some(viewport.windowIdentity)) {
-            return false
-        }
-        let session = match (ownedTextSession) { case Some(value) => value; case None => return false }
-        if (session.contentVersion() != viewport.contentVersion) { return false }
-        return internalRendererScrollOwnedMultilineViewport(sessionToken, UInt64(viewport.sceneVersion),
-            UInt64(viewport.nodeId), viewport.resourceId, viewport.bindingEpoch, offset)
+        return cjguiScrollOwnedMultilineViewport(this, viewport, offset, isWindowOpen, layerFocus.modalLayerId(),
+            nativeInputScene.version, ownedTextSessionNodeId, ownedTextSessionResourceId, textSessionBindingEpoch,
+            ownedTextSession, sessionToken)
     }
 
     /// Read the source byte span of the actual accepted multiline text layout.
@@ -4798,36 +4711,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func measureDetachedSourceReading(reading: CjguiDetachedSourceReadingPane,
         byte: Int64, present: Bool): ?CjguiOwnedMultilineSourceViewport {
-        if (!isWindowOpen || this.closeStopsNewOwnerWork() || layerFocus.modalLayerId().size != 0 ||
-            reading.nodeId != ownedTextSessionNodeId || reading.resourceId != ownedTextSessionResourceId ||
-            reading.binding != textSessionBindingEpoch || this.liveWindowSessionIdentity() != Some(reading.window)) {
-            return None
-        }
-        let installed = match (this.installedSelectionCompletion()) {
-            case Some(value) => value; case None => return None
-        }
-        if (installed.transferId != reading.transfer ||
-            !cjguiSameSourceChoice(installed.sourceSelection, reading.selection)) { return None }
-        let scene = nativeInputScene.version
-        if (scene < 0) { return None }
-        let content = reading.slice.content
-        let reveal = if (byte < 0) { -1 } else {
-            match (cjguiUtf8OffsetToUtf16(content, byte - reading.slice.actualStart)) {
-                case Some(value) => value
-                case None => return None
-            }
-        }
-        let (offset, first16, last16) = match (internalRendererDetachedSourceViewport(sessionToken, UInt64(scene),
-            UInt64(reading.nodeId), reading.resourceId, reading.binding, reading.lease,
-            if (present) { Some(content) } else { None }, reveal)) {
-            case Some(value) => value
-            case None => return None
-        }
-        let first = match (cjguiUtf16OffsetToUtf8(content, first16)) { case Some(value) => value; case None => return None }
-        let last = match (cjguiUtf16OffsetToUtf8(content, last16)) { case Some(value) => value; case None => return None }
-        return Some(CjguiOwnedMultilineSourceViewport(reading.nodeId, reading.resourceId, scene, reading.binding,
-            reading.window, ownedTextSession.getOrThrow().mirrorSnapshot(), offset, first, last,
-            readingStart: reading.slice.actualStart, readingBytes: content.size, detachedLease: reading.lease))
+        return cjguiMeasureDetachedSourceReading(this, reading, byte, present, isWindowOpen, closeIntentPending,
+            discardRetryReason.size > 0, layerFocus.modalLayerId(), ownedTextSessionNodeId,
+            ownedTextSessionResourceId, textSessionBindingEpoch, ownedTextSession, nativeInputScene.version, sessionToken)
     }
 
     private func clearDetachedSourceReading(): Unit {
@@ -4898,48 +4784,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func measureOwnedMultilineSourceViewport(nodeId: Int64, sourceByte: Int64,
         prior: ?CjguiOwnedMultilineSourceViewport): ?CjguiOwnedMultilineSourceViewport {
-        if (!isWindowOpen || this.closeStopsNewOwnerWork() || layerFocus.modalLayerId().size != 0 ||
-            nodeId <= 0 || nodeId != ownedTextSessionNodeId ||
-            ownedTextSessionNodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) { return None }
-        let session = match (ownedTextSession) { case Some(value) => value; case None => return None }
-        let identity = match (this.liveWindowSessionIdentity()) { case Some(value) => value; case None => return None }
-        let mirror = session.mirrorSnapshot()
-        let scene = nativeInputScene.version
-        if (scene < 0 || !mirror.prepared || mirror.contentVersion != mirror.sourceVersion ||
-            nativeInputScene.nodeForId(nodeId).value != mirror.text) { return None }
-        let installed = match (this.installedSelectionCompletion()) {
-            case Some(value) => value
-            case None => return None
-        }
-        if (installed.targetNodeId != nodeId || installed.targetResourceId != ownedTextSessionResourceId ||
-            installed.targetNodeKind != ownedTextSessionNodeKind || installed.targetBody != mirror.text) { return None }
-        if (let Some(viewport) <- prior) {
-            if (viewport.windowIdentity != identity || viewport.sceneVersion != scene ||
-                viewport.resourceId != ownedTextSessionResourceId || viewport.bindingEpoch != textSessionBindingEpoch ||
-                viewport.contextEpoch != mirror.contextEpoch || viewport.mirrorRevision != mirror.mirrorRevision ||
-                viewport.contentVersion != mirror.contentVersion) { return None }
-        }
-        let reveal16 = if (sourceByte < 0) { -1 } else {
-            match (cjguiUtf8OffsetToUtf16(mirror.text, sourceByte - mirror.startByte)) {
-                case Some(value) => value
-                case None => return None
-            }
-        }
-        let (offset, start16, end16) = match (internalRendererOwnedMultilineSourceViewport(sessionToken,
-            UInt64(scene), UInt64(nodeId), ownedTextSessionResourceId, textSessionBindingEpoch, reveal16)) {
-            case Some(value) => value
-            case None => return None
-        }
-        let start = match (cjguiUtf16OffsetToUtf8(mirror.text, start16)) {
-            case Some(value) => value
-            case None => return None
-        }
-        let end = match (cjguiUtf16OffsetToUtf8(mirror.text, end16)) {
-            case Some(value) => value
-            case None => return None
-        }
-        return Some(CjguiOwnedMultilineSourceViewport(nodeId, ownedTextSessionResourceId, scene,
-            textSessionBindingEpoch, identity, mirror, offset, start, end))
+        return cjguiMeasureOwnedMultilineSourceViewport(this, nodeId, sourceByte, prior, isWindowOpen,
+            closeIntentPending, discardRetryReason.size > 0, layerFocus.modalLayerId(), ownedTextSessionNodeId,
+            ownedTextSessionNodeKind, ownedTextSession, ownedTextSessionResourceId, textSessionBindingEpoch,
+            nativeInputScene, sessionToken)
     }
 
     /// Experimental on macOS. Reveal the start of the current installed owned
@@ -4956,14 +4804,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     public func acceptedSceneNodes(): ArrayList<CjguiComposableUiLayoutNode> {
-        if (!isWindowOpen) {
-            return ArrayList<CjguiComposableUiLayoutNode>()
-        }
-        let snapshot = ArrayList<CjguiComposableUiLayoutNode>()
-        for (node in renderedScene.nodes()) {
-            snapshot.add(node)
-        }
-        return snapshot
+        return cjguiAcceptedSceneNodes(isWindowOpen, renderedScene)
     }
 
     @When[os == "Windows"]

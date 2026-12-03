@@ -155,6 +155,13 @@ class CjguiWindowTextOwnerOperations {
         }
     }
 
+    func finishPumpedInput(kind: UInt32, sequence: UInt64, previousSequence: UInt64,
+        counters: CjguiWindowTextSessionCounters): Unit {
+        if (caretInput.isDispatching()) {
+            caretInput.finishPumpedDispatch(kind, sequence, previousSequence, ownerHandoff, candidateObserver, counters)
+        }
+    }
+
     func retryHeldCaretOwnerReceipt(): Bool {
         if (!caretInput.retryCandidateCompletion(ownerHandoff)) { return false }
         return caretInput.retryOwnerReceipt(ownerHandoff, selectionRestoration, projectionRefresh)

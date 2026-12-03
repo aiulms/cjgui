@@ -80,6 +80,14 @@ class CjguiWindowSelectionRestoreLifecycle {
             cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, lifetime, scenes, projectedFocus))
     }
 
+    func retryTransferRecoveryBeforeInput(): Bool {
+        return transfer.retryRecovery(lifetime.sessionToken, textBinding.session, state, caretInput)
+    }
+
+    func terminateFailedInputModalExit(): Unit {
+        modalReturns.terminateExit("modal_exit_dispatch_exception", lifetime.sessionToken)
+    }
+
     func traceConsumedModalInput(nativeEvent: InternalRendererPumpResult): Unit {
         this.traceModalReturn("pump_event",
             "kind=${nativeEvent.eventKind} node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +

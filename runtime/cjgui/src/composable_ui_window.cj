@@ -52,6 +52,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let plainNavigation: CjguiWindowPlainNavigation
     private let selectionSubmission: CjguiWindowSelectionSubmission
     private let selectionInput: CjguiWindowSelectionInput
+    private let inputReceipts: CjguiWindowInputReceipts
     private let keyInput: CjguiWindowKeyInput
     private let nodeInput: CjguiWindowNodeInput
     private let nativeEvents: CjguiWindowNativeEventDispatch
@@ -598,6 +599,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             textSessionCounters, selectionGeometry, selectionInput, detachedSourceReading, textOwnerOperations)
         this.plainNavigation = CjguiWindowPlainNavigation(nativeLifetime, scenes, textBinding, textSelectionTransfer,
             textPositions, selectionSubmission, textSessionCounters, composition)
+        this.inputReceipts = CjguiWindowInputReceipts(capturedRangeInput, selectionRestoration,
+            textOwnerOperations, pointerInput, activationPrefixGate, ownerTurns, commandState, modalReturns, textSessionCounters)
         this.keyInput = CjguiWindowKeyInput(scenes, nativeLifetime, textBinding,
             textSessionCounters, composition)
         this.nodeInput = CjguiWindowNodeInput(scenes, acceptedSemanticBindings, pressState, controller,
@@ -1183,23 +1186,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!isWindowOpen) {
             return result(false, false)
         }
-        // A failed installation keeps its exact restoration identity. Repair A
-        // before any further AppKit acquisition, owner input, or projection.
-        if (!this.retrySelectionTransferRecovery()) {
-            if (closeLifecycleTrace.isEnabled() && closeRequests.deferred) { closeRequests.trace("stage=pump_blocked reason=selection_recovery") }
-            return result(isWindowOpen, false)
-        }
-        // A captured range claim remains the native FIFO head until both its
-        // ACK and managed memo retirement settle. Retry it before any other
-        // operation can dequeue or replace the native sideband.
-        if (textSelectionTransfer.installedRangeSettlement().isSome()) {
-            if (!this.retryHeldInstalledRangeSettlement()) {
-                if (closeLifecycleTrace.isEnabled() && closeRequests.deferred) { closeRequests.trace("stage=pump_blocked reason=range_ack") }
-                return result(isWindowOpen, false)
+        let blockedInput = inputReceipts.blockedBeforeDrain()
+        if (blockedInput.size > 0) {
+            if (closeLifecycleTrace.isEnabled() && closeRequests.deferred) {
+                closeRequests.trace("stage=pump_blocked reason=${blockedInput}")
             }
-        }
-        if (!textOwnerOperations.retryHeldCaretOwnerReceipt()) {
-            if (closeLifecycleTrace.isEnabled() && closeRequests.deferred) { closeRequests.trace("stage=pump_blocked reason=caret_ack") }
             return result(isWindowOpen, false)
         }
         if (closeIntentPending || discardRetryReason.size > 0) {
@@ -1239,14 +1230,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // allowance is nearly spent. Accepted callbacks finish atomically;
             // a fast producer cannot reopen a budget or discard an input.
             if (!eventSchedule.admitsNextInputEvent()) { break }
-            // A route may have accepted its owner edit but failed native ACK
-            // earlier in this same drain. Retry the held claim before asking
-            // native for another event, which would replace its pump sideband.
-            if (textSelectionTransfer.installedRangeSettlement().isSome() &&
-                !this.retryHeldInstalledRangeSettlement()) {
-                break
-            }
-            if (!textOwnerOperations.retryHeldCaretOwnerReceipt()) { break }
+            if (!inputReceipts.mayDequeueNext()) { break }
             let pollStarted = ownerTurns.ownerPhaseStarted()
             let nativeEvent = internalRendererPumpEvent(sessionToken, waitMs, budget: ownerTurnBudget,
                 inputLinkTrace: inputLinkTrace.isEnabled())
@@ -1283,20 +1267,16 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 return result(open, didApply)
             }
             if (nativeEvent.eventKind == 0u32) {
-                wheelBatch.reachedInputBoundary()
-                activationPrefixGate.notePumpBoundary(ownerTurns)
+                inputReceipts.noteInputBoundary(wheelBatch)
                 break
             }
-            let (consumedCommandPolicy, retiredCommand, owesModalProjection) =
-                commandState.classifyConsumedInput(nativeEvent.eventKind, modalReturns)
-            if (owesModalProjection) { requiresProjection = true }
-            if (modalReturns.traceEnabled()) { selectionRestoration.traceConsumedModalInput(nativeEvent) }
-            if (nativeEvent.eventKind == 51u32 && getVariable("CJGUI_RANGE_ROUTE_TRACE").isSome()) {
-                capturedRangeInput.traceConsumedRange(nativeEvent)
+            let admitted = match (inputReceipts.admitDequeued(nativeEvent, wheelBatch, scenes, textBinding)) {
+                case Some(value) => value
+                case None => continue
             }
-            wheelBatch.recordInput(nativeEvent)
-            if (nativeEvent.eventKind == 51u32 && textBinding.rejectCapturedLegacyRange(nativeEvent)) { continue }
-            let (prefixTarget, prefixMember) = activationPrefixGate.admitPumpedInput(nativeEvent, scenes, textBinding, ownerTurns)
+            if (admitted.owesModalProjection) { requiresProjection = true }
+            let prefixTarget = admitted.target
+            let prefixMember = admitted.prefixMember
             if (prefixMember < 0) {
                 if (nativeEvent.eventKind == 47u32 && nativeEvent.bindingEpoch != 0u64) {
                     requiresInteractionPaint = inputFeedback.dispatchPumpedInteraction(nativeEvent,
@@ -1324,28 +1304,20 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 // retained or refused terminal confirmation for this same head.
                 return result(isWindowOpen, didApply)
             }
-            if (retiredCommand) {
-                commandState.retireConsumedInput(nativeEvent.eventKind, nativeEvent.projectionVersion, modalReturns)
-                continue
-            }
+            if (inputReceipts.retireCommandIfRequired(admitted.retiredCommand, nativeEvent.eventKind,
+                nativeEvent.projectionVersion)) { continue }
             // Owner/selection input retires an unsubmitted candidate before its
             // callback. A proven framework viewport wheel only requests a new
             // position; its post-dispatch generation chain decides whether A
             // may finish. No incomplete layout or accepted event is reused.
             let deferOwnerDisplayRetirement = nativeEvent.eventKind == 34u32 &&
                 internalRendererOwnerCommandReceiptSupported() &&
-                consumedCommandPolicy == 1u32
+                admitted.commandPolicy == 1u32
             if (!deferOwnerDisplayRetirement && !wheelPreparation.canRetainPreparationForFrameworkWheel(nativeEvent, wheelBatch)) {
                 candidateCancellation.cancel("accepted_input")
             }
             if (nativeEvent.eventKind == 51u32 && nativeEvent.installedRangeOwned) {
-                if (getVariable("CJGUI_RANGE_ROUTE_TRACE").isSome()) {
-                    println("CJGUI_EVENT51_INSTALLED_ROUTE node=${nativeEvent.nodeId} claim=${nativeEvent.installedRangeClaim.isSome()}")
-                }
-                // Captured source ranges are resolved by their actual installed
-                // binding before scene lookup. They never fall back to the
-                // product dispatcher if their old source is no longer valid.
-                let accepted = this.routeCapturedInstalledRange(nativeEvent)
+                let accepted = inputReceipts.dispatchCapturedRange(nativeEvent)
                 didApply = didApply || accepted
                 requiresProjection = true
                 continue
@@ -1462,20 +1434,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 }
             }
             } catch (error: Exception) {
-                modalReturns.terminateExit("modal_exit_dispatch_exception", sessionToken)
-                if (prefixMember > 0) { activationPrefixGate.cancel() }
+                inputReceipts.abandonDispatch(prefixMember)
                 throw error
             } finally {
-                if (nativeEvent.eventKind == 30u32 && nativeEvent.bindingEpoch != 0u64) {
-                    pointerInput.settlePumpedDragEdgeWheel(nativeEvent, dragEdgeFractionConsumed)
-                }
-                if (caretInput.isDispatching()) {
-                    caretInput.finishPumpedDispatch(nativeEvent.eventKind, nativeEvent.inputSequence,
-                        nativeEvent.inputPreviousSequence, ownerHandoff, candidateObserver, textSessionCounters)
-                }
-                if (prefixMember == 2) {
-                    activationPrefixGate.finishPumpMember(nativeEvent.activationPrefix, ownerTurns)
-                }
+                inputReceipts.finishDispatch(nativeEvent, dragEdgeFractionConsumed, prefixMember)
             }
         }
         } finally {
@@ -3466,10 +3428,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func clearDetachedTextInput(identity: UInt64): Bool {
         return caretInput.clearDetachedTextInput(identity)
     }
-    private func routeCapturedInstalledRange(nativeEvent: InternalRendererPumpResult): Bool {
-        return capturedRangeInput.routeCapturedInstalledRange(nativeEvent)
-    }
-
 
 
 
@@ -3783,10 +3741,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
 
 
-    private func retryHeldInstalledRangeSettlement(): Bool {
-        return capturedRangeInput.retryHeldInstalledRangeSettlement()
-    }
-
     /// Freeze the current actual installed source A and bind the accepted target
     /// B's local TextKit intersection before selection installation. The returned
     /// id is the native decision-cell identity; no proxy or body equality can
@@ -3796,10 +3750,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return selectionRestoration.prepareTransfer(ticket, targetAnchor16, targetFocus16)
     }
 
-
-    private func retrySelectionTransferRecovery(): Bool {
-        return textSelectionTransfer.retryRecovery(sessionToken, textBinding.session, selectionRestore, caretInput)
-    }
 
     private let selectionGeometry = CjguiWindowSelectionGeometryState()
 

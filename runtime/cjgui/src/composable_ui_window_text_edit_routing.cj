@@ -275,6 +275,10 @@ class CjguiWindowCapturedRangeInput {
             needsMemoRetirement, proofContext, nativeLifetime, ownerHandoff, textOwnerOperations)
     }
 
+    func retryPendingInputSettlement(): Bool {
+        return textSelectionTransfer.installedRangeSettlement().isNone() || this.retryHeldInstalledRangeSettlement()
+    }
+
     /// Retry only the captured native ACK and its ledger retirement; the owner decision is immutable here.
     func retryHeldInstalledRangeSettlement(): Bool {
         return textSelectionTransfer.retryInstalledRangeSettlement(nativeLifetime, ownerHandoff, textOwnerOperations)

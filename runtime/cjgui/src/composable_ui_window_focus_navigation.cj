@@ -2,11 +2,9 @@ package cjgui
 
 import std.collection.*
 
-// Split/tabs keyboard navigation, virtual-list item reveal, multiline
-// selection locate/install and native focus / installed-range registration
-// helpers (extracted from composable_ui_window.cj). Every declaration here is
-// package-private and stateless: the window gathers its own private facts and
-// applies the returned value, so no helper allocates a closure.
+// Accepted focus navigation uses the current scene, geometry and scope before
+// asking the native renderer to focus a target. Supporting keyboard and text
+// position rules also operate on accepted evidence.
 
 /// Accepted window facts for locating or restoring one multiline selection.
 struct CjguiMultilineLocateFacts {
@@ -544,5 +542,79 @@ class CjguiWindowFocusNavigation {
     func flushPendingSemanticFocus(projectionRefresh: CjguiWindowProjectionRefresh): Unit {
         if (!focusRequests.hasPendingSemanticFocus()) { return }
         focusRequests.flushPendingSemanticFocus(scenes.input, acceptedSemanticBindings, this, nativeOutcome, projectionRefresh)
+    }
+
+    func restoreFocusAfterProjectionChange(previousScene: CjguiComposableUiScene,
+        scrollOffsets: ?ArrayList<(CjguiComposableUiScrollViewport, Int64)>, readingLayout: Bool,
+        caretInput: CjguiWindowCaretInput, ownerHandoff: CjguiWindowOwnerHandoff,
+        projectionRefresh: CjguiWindowProjectionRefresh, refreshState: CjguiWindowRefreshState,
+        focusScrollTrace: CjguiWindowFocusScrollTracer, ownerTurns: CjguiWindowOwnerTurns): Unit {
+        if (projectedFocus.nodeId < 0) {
+            return
+        }
+        let current = scenes.input.nodeForId(projectedFocus.nodeId)
+        if (current.nodeId == projectedFocus.nodeId && current.resourceId == projectedFocus.resourceId && current.nodeKind ==
+            projectedFocus.nodeKind && current.canReceiveFocus()) {
+            let prior = previousScene.nodeForId(projectedFocus.nodeId)
+            // A surviving identity can move beyond the accepted viewport after
+            // an owner reorder or a preceding paragraph's size change. Finish
+            // the existing reveal/focus protocol before that target is used.
+            if (!focusRequests.hasPendingSemanticFocus() && prior.nodeId == current.nodeId &&
+                prior.semanticId == current.semanticId && prior.semanticIncarnation == current.semanticIncarnation &&
+                prior.fieldId == current.fieldId && prior.resourceId == current.resourceId &&
+                (prior.bounds.x != current.bounds.x || prior.bounds.y != current.bounds.y)) {
+                let explained = scrollState.focusMovedOnlyByAcceptedScroll(prior, current, scrollOffsets)
+                if (focusScrollTrace.isFocusScrollActive()) {
+                    focusScrollTrace.traceFocusScrollLine("restore_decision", "focus=${current.nodeId}:${current.resourceId} " +
+                        "accepted_scroll_explains=${explained} pending_focus=false",
+                        nativeLifetime.windowIdentity, nativeLifetime.sessionToken, cjguiFocusScrollTurnIdentity(ownerTurns.budget),
+                        refreshState.epoch)
+                }
+                if (!explained && !readingLayout) {
+                    let epochBefore = refreshState.epoch
+                    let revealed = this.revealAcceptedNodeIfNeeded(current.nodeId)
+                    if (revealed) {
+                        focusRequests.rememberSemanticFocus(current, acceptedSemanticBindings.currentEpoch(current), fresh: true)
+                        projectionRefresh.request()
+                    }
+                    if (focusScrollTrace.isFocusScrollActive()) {
+                        focusScrollTrace.traceFocusScrollLine("restore_reveal", "focus=${current.nodeId}:${current.resourceId} " +
+                            "revealed=${revealed} epoch_before=${epochBefore} epoch_after=${refreshState.epoch}",
+                            nativeLifetime.windowIdentity, nativeLifetime.sessionToken, cjguiFocusScrollTurnIdentity(ownerTurns.budget),
+                            refreshState.epoch)
+                    }
+                }
+            }
+            return
+        }
+        // Reusing a raw node id for a different resource/kind is an identity
+        // rebind, not a disabled/deleted continuation. Do not carry focus,
+        // selection or a pending platform text target into that new object.
+        if (current.nodeId == projectedFocus.nodeId && (current.resourceId != projectedFocus.resourceId || current.nodeKind !=
+            projectedFocus.nodeKind)) {
+            focusPublication.clearProjectedFocus()
+            return
+        }
+        // A completed owner edit can temporarily omit the old presentation
+        // while its real installed A still owns the responder and FIFO. This
+        // is parked input responsibility, not focus on an accepted paint node.
+        if (current.nodeId != projectedFocus.nodeId && caretInput.hasParkedOwnerTextFocus(ownerHandoff)) { return }
+        let candidate = cjguiFindFocusFallbackCandidate(previousScene, scenes.input, projectedFocus.nodeId,
+            projectedFocus.resourceId, projectedFocus.nodeKind)
+        if (candidate.isSome()) {
+            let selected = candidate.getOrThrow()
+            if (this.revealAcceptedNodeIfNeeded(selected.nodeId)) {
+                // Reuse the bounded accepted-focus continuation. A valid
+                // fallback in overscan still needs its existing reveal.
+                focusRequests.rememberSemanticFocus(selected, acceptedSemanticBindings.currentEpoch(selected), fresh: true)
+                focusRequests.clearScopedFocus()
+                projectionRefresh.request()
+                return
+            }
+            if (this.focusProjectedNode(selected.nodeId)) {
+                return
+            }
+        }
+        focusPublication.clearProjectedFocus()
     }
 }

@@ -83,12 +83,43 @@ class CjguiWindowSelectionRestoreLifecycle {
 
     func abortCandidateTransfer(id: UInt64): Bool { return transfer.abort(id, lifetime.sessionToken, caretInput) }
 
+    func traceModalCandidate(stage: String, root: CjguiComposableUiNode,
+        scene: CjguiComposableUiScene): Unit {
+        cjguiCandidateTraceModalCandidate(stage, root, scene,
+            cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, lifetime, scenes, projectedFocus))
+    }
+
+    func terminateModalCandidate(intent: CjguiCandidateModalReturn, reason: String): Unit {
+        modalReturns.terminateCandidate(intent, reason, lifetime.sessionToken, state, this, nativeOutcome)
+    }
+
+    func freezeAcceptedSelection(nodeId: Int64): ?CjguiAcceptedSelectionTicket {
+        return transfer.freezeAcceptedSelection(textBinding, scenes, nodeId)
+    }
+
+    /// Coordinate the owned mirror and selection with the closing candidate's
+    /// published body BEFORE any candidate basis is frozen. The source adapter
+    /// owns the replacement policy (a generated field's external whole-value
+    /// write moves its choice to the end); the framework adopts the exact
+    /// body that candidate publishes. No owner write happens here.
+    func coordinateOwnedModalReturnSelection(root: CjguiComposableUiNode,
+        scene: CjguiComposableUiScene): Unit {
+        this.traceModalCandidate("coordinate_begin", root, scene)
+        if (layerFocus.modalLayerId().size == 0 || cjguiTopModalFocusLayer(root).isSome() || layerFocus.restoreNodeId() < 0) { return }
+        let session = match (textBinding.session) { case Some(value) => value; case None => return }
+        if (!session.isBound() || session.hasComposition() || session.awaitingCalibration()) { return }
+        let target = scene.nodeForId(layerFocus.restoreNodeId())
+        if (target.nodeId != textBinding.surface.nodeId || target.resourceId != textBinding.surface.resourceId ||
+            target.nodeKind != textBinding.surface.nodeKind) { return }
+        let _ = session.refreshMirrorForAcceptedScene(target.value)
+        if (modalReturns.traceEnabled()) { this.traceModalReturn("coordinate_end", "target=${target.nodeId}") }
+    }
+
     func cancelCandidateModal(intent: CjguiCandidateModalReturn, reason: String, nativeCancelled: Bool,
         focusRegistration: CjguiWindowFocusRegistration): Unit {
         if (!(reason == "accepted_input" && nativeCancelled &&
             modalReturns.candidateIsCurrent(intent, focusRegistration.installedSourceFacts(), layerFocus))) {
-            modalReturns.terminateCandidate(intent, "candidate_cancelled_${reason}", lifetime.sessionToken,
-                state, this, nativeOutcome)
+            this.terminateModalCandidate(intent, "candidate_cancelled_${reason}")
         }
     }
 
@@ -806,6 +837,117 @@ class CjguiWindowSelectionRestoreLifecycle {
             installation.installOrdinary(request, session, node, ownerSelection)
         } finally {
             turns.traceOwnerPhase("selection_restore", phaseStarted)
+        }
+    }
+
+    /// Finalize the owner-side decision after an accepted declaration. The
+    /// caller installs synchronously only at a boundary that can run the pump.
+    func admitOwnedRestoreAfterAcceptedScene(refreshState: CjguiWindowRefreshState,
+        projectionRefresh: CjguiWindowProjectionRefresh): Bool {
+        let session = match (textBinding.session) {
+            case Some(value) => value
+            case None => return false
+        }
+        textBinding.refreshOwnedTextMirrorFromAcceptedScene(scenes, session)
+        let mirror = session.mirrorSnapshot()
+        let focusedSource = projectedFocus.nodeId == textBinding.surface.nodeId &&
+            projectedFocus.resourceId == textBinding.surface.resourceId && projectedFocus.nodeKind == textBinding.surface.nodeKind
+        // An empty source is a real [0,0] target even when its previous TEXT
+        // fragment disappeared. The frozen actual responder proves eligibility;
+        // only the same installed B receipt will publish the new logical focus.
+        let parkedEmptySource = mirror.sourceByteLength == 0 && caretInput.hasParkedOwnerTextFocus(ownerHandoff)
+        if (transfer.installInProgress() || session.hasComposition() || session.awaitingCalibration() ||
+            !session.needsNativeSelectionRestore() || session.boundNode() != textBinding.surface.nodeId ||
+            (!focusedSource && !parkedEmptySource)) {
+            return false
+        }
+        let node = scenes.input.nodeForId(textBinding.surface.nodeId)
+        if (node.nodeId != textBinding.surface.nodeId || node.resourceId != textBinding.surface.resourceId ||
+            node.nodeKind != textBinding.surface.nodeKind || node.value != mirror.text ||
+            !mirror.prepared || mirror.contentVersion != mirror.sourceVersion) {
+            // This is an observation of the old accepted body, not another
+            // owner edit. A requested candidate must finish before its exact
+            // restore can install. Re-marking it here cancels that candidate
+            // every owner turn and makes acceptance depend on another input.
+            if (!refreshState.requested) { projectionRefresh.request() }
+            return false
+        }
+        // Do not replace an in-flight mapped request or re-sign a failed
+        // request each turn: its identity and attempt budget must survive.
+        if (state.pending().isNone()) {
+            if (state.matchesAutomaticRequest(session, textBinding.nativeEpoch)) { return false }
+            let frozen = session.freezeSelectionTicket()
+            if (this.enqueueOwned(false) >= 0) {
+                state.rememberAutomaticRequest(frozen, textBinding.nativeEpoch)
+                getStdOut().writeln("CJGUI_SEL_RESTORE_AUTO id=${state.latestRequestId()} binding=${textBinding.nativeEpoch} content_version=${frozen.contentVersion} selection_revision=${frozen.selectionRevision}")
+                getStdOut().flush()
+            }
+        }
+        // Preserve synchronous accepted-boundary installation before any
+        // later queued selection. Idle pumping only signs the missing ticket.
+        return true
+    }
+
+    /// A selection-only move can update the already accepted proxy directly.
+    /// Read the current binding and request the regular projection on refusal.
+    func pushOwnedPlainSelectionToProxy(session: CjguiTextSession,
+        focusPublication: CjguiWindowFocusPublication, projectionRefresh: CjguiWindowProjectionRefresh): Unit {
+        if (!session.needsNativeSelectionRestore() || session.boundNode() != textBinding.surface.nodeId ||
+            projectedFocus.nodeId != textBinding.surface.nodeId || projectedFocus.resourceId != textBinding.surface.resourceId ||
+            projectedFocus.nodeKind != textBinding.surface.nodeKind) {
+            return
+        }
+        let node = scenes.input.nodeForId(textBinding.surface.nodeId)
+        let mirror = session.mirrorSnapshot()
+        if (node.nodeId != textBinding.surface.nodeId || node.resourceId != textBinding.surface.resourceId ||
+            node.nodeKind != textBinding.surface.nodeKind || node.value != mirror.text || !mirror.prepared) {
+            projectionRefresh.request()
+            return
+        }
+        let selected = session.selection16()
+        let nativeSelection = internalRendererRestoreComposableSelection(lifetime.sessionToken, node.nodeId,
+            node.resourceId, node.nodeKind, scenes.input.version, node.value,
+            selected[0], selected[1])
+        if (nativeSelection[0] == CJGUI_INTERNAL_RENDERER_OK &&
+            session.confirmNativeSelectionRestored(mirror.contentVersion,
+                nativeSelection[1], nativeSelection[2])) {
+            projectedFocus.recordSelection(nativeSelection[1], nativeSelection[2])
+            focusPublication.refreshPageFocusBookmark(node)
+            focusPublication.recordInteraction()
+        } else {
+            projectionRefresh.request()
+        }
+    }
+
+    func enqueueOwnedProxyReinstall(): ?Int64 {
+        let session = match (textBinding.session) {
+            case Some(value) => value
+            case None => return None
+        }
+        if (!session.isBound() || session.boundNode() != textBinding.surface.nodeId ||
+            projectedFocus.nodeId != textBinding.surface.nodeId || projectedFocus.resourceId != textBinding.surface.resourceId ||
+            projectedFocus.nodeKind != textBinding.surface.nodeKind) {
+            return None
+        }
+        let node = scenes.input.nodeForId(textBinding.surface.nodeId)
+        let mirror = session.mirrorSnapshot()
+        if (node.nodeId != textBinding.surface.nodeId || node.resourceId != textBinding.surface.resourceId ||
+            node.nodeKind != textBinding.surface.nodeKind || node.value != mirror.text || !mirror.prepared) {
+            return None
+        }
+        if (this.enqueueOwned(false) < 0) { return None }
+        return Some(state.latestRequestId())
+    }
+
+    func ownedInputFocusInstalled(): Bool {
+        let surface = textBinding.surface
+        return surface.hasFocus(projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
+    }
+
+    func ownedSelectionRestored(): Bool {
+        match (textBinding.session) {
+            case Some(session) => return !session.needsNativeSelectionRestore()
+            case None => return true
         }
     }
 }

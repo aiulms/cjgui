@@ -5,11 +5,26 @@ import std.unittest.*
 import std.unittest.testmacro.*
 
 private class OrdinaryReturnController <: CjguiComposableUiController {
+    let focusCallbacks = ArrayList<Int64>()
+    var window: ?CjguiComposableUiWindow = None
+    var observedOwnedQuery = false
+    let querySource = FakeTextOwner("")
+
     public func uiSceneVersion(): Int64 { return 1 }
     public func buildUi(): CjguiComposableUiNode {
         return cjguiComposableVertical(1, "ordinary-return-root", CjguiComposableUiStyle())
     }
     public func applyUiEvent(event: CjguiComposableUiEvent): CjguiComposableUiDispatchResult {
+        if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_FOCUS) {
+            focusCallbacks.add(event.node.nodeId)
+            if (let Some(current) <- window) {
+                if (event.node.nodeId == 403) {
+                    let session = current.bindRangeTextSession(403, "accepted-query", querySource, querySource,
+                        4301, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+                    observedOwnedQuery = session.isBound() && current.ownedTextSessionBoundNodeId() == 403
+                }
+            }
+        }
         return CjguiComposableUiDispatchResult(false)
     }
     public func rejectUiEvent(kind: Int64, node: Int64): CjguiComposableUiDispatchResult {
@@ -146,4 +161,46 @@ func scopedFocusUsesAcceptedIdentityAfterMaterializationWithoutWindow(): Unit {
     @Assert(window.focusScopedNode(scope, "field"), true)
     @Assert(window.focusNativeCallsForTest(), 2)
     @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}
+
+@Test
+func acceptedModalFocusReturnsToOrdinaryEditorAfterQueryBindsWithoutWindow(): Unit {
+    let controller = OrdinaryReturnController()
+    let window = CjguiComposableUiWindow(controller)
+    controller.window = Some(window)
+    try {
+        let rect = CjguiComposableUiRect(0, 0, 260, 48)
+        let field = cjguiComposableTextInput(401, "ordinary-return-field", "Name", "value", 4101,
+            CjguiComposableUiStyle(), fieldId: "name")
+        let query = cjguiComposableTextInput(403, "accepted-query", "Search", "", 4301, CjguiComposableUiStyle())
+        let fieldLayout = CjguiComposableUiLayoutNode(field, rect, rect)
+        let queryLayout = CjguiComposableUiLayoutNode(query, rect, rect, inputScopeId: "accepted-dialog")
+        let open = cjguiComposableVertical(400, "accepted-open", CjguiComposableUiStyle())
+        let dialog = cjguiComposableDialogLayer(402, "accepted-dialog", "accepted-dialog", "ordinary-return-field",
+            401, CjguiComposableUiStyle(), initialFocusNodeId: 403)
+        dialog.add(query)
+        open.add(field)
+        open.add(dialog)
+        let closed = cjguiComposableVertical(400, "accepted-closed", CjguiComposableUiStyle())
+        closed.add(field)
+        window.setFocusNativeStatusesForTest(ArrayList<Int32>([CJGUI_INTERNAL_RENDERER_OK, CJGUI_INTERNAL_RENDERER_OK]))
+
+        @Assert(window.testAcceptFocusLayersWithoutWindow(open, CjguiComposableUiScene(1, rect,
+            ArrayList<CjguiComposableUiLayoutNode>([fieldLayout, queryLayout]))), "accepted-dialog")
+        @Assert(controller.focusCallbacks.size, 1)
+        @Assert(controller.focusCallbacks[0], 403)
+        @Assert(controller.observedOwnedQuery, true)
+        @Assert(window.ownedInputFocusInstalled(), true)
+
+        @Assert(window.testAcceptFocusLayersWithoutWindow(closed, CjguiComposableUiScene(2, rect,
+            ArrayList<CjguiComposableUiLayoutNode>([fieldLayout]))), "")
+        @Assert(controller.focusCallbacks.size, 2)
+        @Assert(controller.focusCallbacks[1], 401)
+        @Assert(window.ownedTextSessionBoundNodeId(), 403)
+        @Assert(window.ownedInputFocusInstalled(), false)
+        @Assert(window.focusNativeCallsForTest(), 2)
+        @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    } finally {
+        controller.window = None
+    }
 }

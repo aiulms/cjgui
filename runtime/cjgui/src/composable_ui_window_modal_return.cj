@@ -78,7 +78,7 @@ class CjguiWindowModalReturn {
     }
 
     func retainInlineDismissal(facts: CjguiInstalledSourceFacts, layerFocus: CjguiWindowLayerFocus,
-        renderedRoot: CjguiComposableUiNode, focusedNodeId: Int64, trace: (String, String) -> Unit): Bool {
+        renderedRoot: CjguiComposableUiNode, focusedNodeId: Int64, restoration: CjguiWindowSelectionRestoreLifecycle): Bool {
         let interaction = pendingModalExitInteraction
         if (!internalRendererAtomicModalReturnSupported() || interaction == 0u64 ||
             interaction != pendingModalDismissalInteraction || layerFocus.modalLayerId().size != 0 ||
@@ -102,7 +102,7 @@ class CjguiWindowModalReturn {
         inlineDismissalReturn = Some(CjguiInlineDismissalReturn(interaction, facts.bindingEpoch,
             scope, query, selected, session.contextEpochValue()))
         if (modalReturnTraceEnabled) {
-            trace("inline_close_armed",
+            restoration.traceModalReturn("inline_close_armed",
                 "interaction=${interaction} layer=${scope} scope=${query.inputScopeId}")
         }
         return true
@@ -170,18 +170,19 @@ class CjguiWindowModalReturn {
         }
     }
 
-    func abandonCandidate(reason: String, sessionToken: UInt64, terminate: (CjguiCandidateModalReturn, String) -> Unit, trace: (String, String) -> Unit): Unit {
+    func abandonCandidate(reason: String, sessionToken: UInt64,
+        restoration: CjguiWindowSelectionRestoreLifecycle): Unit {
         terminateExit(reason, sessionToken)
         var request: Int64 = -1
         if (let Some(intent) <- modalReturnCarrier) {
             request = intent.request
-            terminate(intent, reason)
+            restoration.terminateModalCandidate(intent, reason)
         }
         modalReturnCarrier = None
         modalReturnRestoreId = -1
         modalReturnResult = reason
         if (modalReturnTraceEnabled) {
-            trace("abandon", "request=${request} reason=${reason}")
+            restoration.traceModalReturn("abandon", "request=${request} reason=${reason}")
         }
     }
 
@@ -218,9 +219,8 @@ class CjguiWindowModalReturn {
     func prepareCandidate(root: CjguiComposableUiNode, scene: CjguiComposableUiScene, preparation: UInt64,
         facts: CjguiInstalledSourceFacts, layerFocus: CjguiWindowLayerFocus, selectionRestore: CjguiWindowSelectionRestoreState,
         lastTextFocusBookmark: ?CjguiComposableUiPageFocusBookmark,
-        returnTextBookmark: (String) -> ?CjguiComposableUiPageFocusBookmark,
-        modalBookmarkMatches: (CjguiComposableUiPageFocusBookmark, CjguiComposableUiLayoutNode) -> Bool,
-        terminate: (CjguiCandidateModalReturn, String) -> Unit, trace: (String, String) -> Unit): ?CjguiCandidateModalReturn {
+        focusPublication: CjguiWindowFocusPublication,
+        restoration: CjguiWindowSelectionRestoreLifecycle): ?CjguiCandidateModalReturn {
         if (let Some(returning) <- inlineDismissalReturn) {
             if (returning.closedScene < 0) {
                 let layers = ArrayList<CjguiComposableUiNode>()
@@ -246,7 +246,7 @@ class CjguiWindowModalReturn {
                         1u32, UInt64(intent.request), "inline_owned_close_associated") == CJGUI_INTERNAL_RENDERER_OK) {
                         return Some(intent)
                     }
-                    terminate(intent, "inline_owned_close_association_refused")
+                    restoration.terminateModalCandidate(intent, "inline_owned_close_association_refused")
                 } else {
                     retireInline(returning, "inline_owned_close_scope_or_source_changed", facts.session)
                 }
@@ -271,7 +271,7 @@ class CjguiWindowModalReturn {
                     if (layerFocus.acceptedLayerId(i) != layerFocus.modalLayerId()) {
                         let anchor = facts.scene.nodeForId(layerFocus.acceptedLayerRestoreNodeId(i))
                         if (!cjguiEditableTextFocusKind(anchor.nodeKind)) {
-                            if (let Some(_) <- returnTextBookmark(layerFocus.acceptedLayerId(i))) {
+                            if (let Some(_) <- focusPublication.returnTextBookmark(root, scene, layerFocus.acceptedLayerId(i))) {
                                 returnToAnchor = false
                             }
                         }
@@ -309,7 +309,7 @@ class CjguiWindowModalReturn {
                             target.canReceiveFocus() && !target.isReadOnly && cjguiEditableTextFocusKind(target.nodeKind)
                         case None => false
                     }
-                    return prepareLayerFocus(target, scene, preparation, facts, layerFocus, selectionRestore, terminate, opensInlineLayer)
+                    return prepareLayerFocus(target, scene, preparation, facts, layerFocus, selectionRestore, restoration, opensInlineLayer)
                 }
             }
         }
@@ -322,7 +322,7 @@ class CjguiWindowModalReturn {
             if (let Some(original) <- modalReturnCarrier) { old = original.target }
         }
         if (!targetHasTextSelection(old, facts)) {
-            return prepareLayerFocus(scene.nodeForId(old.nodeId), scene, preparation, facts, layerFocus, selectionRestore, terminate, false)
+            return prepareLayerFocus(scene.nodeForId(old.nodeId), scene, preparation, facts, layerFocus, selectionRestore, restoration, false)
         }
         let next = scene.nodeForId(old.nodeId)
         var target = old
@@ -352,13 +352,13 @@ class CjguiWindowModalReturn {
                 // without installing any owned ticket or old range.
                 if (refusal.isEmpty() && ownedFailure == "owned_calibration_pending" &&
                     target.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) {
-                    return prepareLayerFocus(target, scene, preparation, facts, layerFocus, selectionRestore, terminate, false)
+                    return prepareLayerFocus(target, scene, preparation, facts, layerFocus, selectionRestore, restoration, false)
                 }
-                abandonCandidate(ownedFailure, facts.session, terminate, trace)
+                abandonCandidate(ownedFailure, facts.session, restoration)
                 return None
             }
         } else if (let Some(bookmark) <- modalTextFocusBookmark) {
-            if (modalBookmarkMatches(bookmark, target)) {
+            if (focusPublication.modalBookmarkMatches(bookmark, target)) {
                 let length = cjguiSelectionUtf16Length(target.value)
                 start = if (bookmark.selectionStart < length) { bookmark.selectionStart } else { length }
                 end = if (bookmark.selectionEnd < length) { bookmark.selectionEnd } else { length }
@@ -367,7 +367,7 @@ class CjguiWindowModalReturn {
             // No selection exists to restore. The existing focus-only carrier
             // keeps confirmation pending until this closing scene and its real
             // focus receipt are accepted; cancellation remains terminal.
-            return prepareLayerFocus(target, scene, preparation, facts, layerFocus, selectionRestore, terminate, false)
+            return prepareLayerFocus(target, scene, preparation, facts, layerFocus, selectionRestore, restoration, false)
         }
         if (selectionRestore.pending().isSome()) { refusal = "selection_restore_busy" }
         if (start < 0 || end < start || end > 4294967295) { refusal = "selection_invalid"; start = 0; end = 0 }
@@ -404,7 +404,7 @@ class CjguiWindowModalReturn {
         // install. The ordinary restore path publishes this terminal reason.
         if (refusal.size > 0 && target.nodeId == facts.sourceNode &&
             target.resourceId == facts.sourceResource && target.nodeKind == facts.sourceKind) {
-            abandonCandidate(refusal, facts.session, terminate, trace)
+            abandonCandidate(refusal, facts.session, restoration)
             return None
         }
         let intent = CjguiCandidateModalReturn(request, preparation, layerFocus.modalLayerId(), scene.version,
@@ -414,19 +414,19 @@ class CjguiWindowModalReturn {
             let status = internalRendererSettleModalExit(facts.session, pendingModalExitInteraction,
                 1u32, UInt64(request), "modal_return_associated")
             if (status != CJGUI_INTERNAL_RENDERER_OK) {
-                terminate(intent, "modal_exit_association_refused")
+                restoration.terminateModalCandidate(intent, "modal_exit_association_refused")
                 return None
             }
         }
         if (modalReturnTraceEnabled) {
-            trace("return_candidate", "request=${request} preparation=${preparation} candidate=${scene.version} target=${target.nodeId} range=${start}:${end} refusal=[${refusal}]")
+            restoration.traceModalReturn("return_candidate", "request=${request} preparation=${preparation} candidate=${scene.version} target=${target.nodeId} range=${start}:${end} refusal=[${refusal}]")
         }
         return Some(intent)
     }
 
     func prepareLayerFocus(target: CjguiComposableUiLayoutNode, scene: CjguiComposableUiScene, preparation: UInt64,
         facts: CjguiInstalledSourceFacts, layerFocus: CjguiWindowLayerFocus, selectionRestore: CjguiWindowSelectionRestoreState,
-        terminate: (CjguiCandidateModalReturn, String) -> Unit, opensInlineLayer: Bool): ?CjguiCandidateModalReturn {
+        restoration: CjguiWindowSelectionRestoreLifecycle, opensInlineLayer: Bool): ?CjguiCandidateModalReturn {
         if (!target.canReceiveFocus() || target.isReadOnly || target.nodeId < 0) { return None }
         let mode = if (cjguiEditableTextFocusKind(target.nodeKind)) { 3u64 } else { 2u64 }
         var request: Int64 = -1
@@ -440,7 +440,7 @@ class CjguiWindowModalReturn {
                 original.target.operationResourceId != target.operationResourceId ||
                 original.target.operationActionName != target.operationActionName || original.target.value != target.value ||
                 modalReturnResult != "pending") {
-                terminate(original, "layer_focus_target_changed")
+                restoration.terminateModalCandidate(original, "layer_focus_target_changed")
                 return None
             }
             request = original.request
@@ -454,7 +454,7 @@ class CjguiWindowModalReturn {
         modalReturnCarrier = Some(intent)
         if (pendingModalExitInteraction != 0u64 && internalRendererSettleModalExit(facts.session,
             pendingModalExitInteraction, 1u32, UInt64(request), "layer_focus_associated") != CJGUI_INTERNAL_RENDERER_OK) {
-            terminate(intent, "layer_focus_association_refused")
+            restoration.terminateModalCandidate(intent, "layer_focus_association_refused")
             return None
         }
         return Some(intent)
@@ -519,8 +519,8 @@ class CjguiWindowModalReturn {
 
     func finishCandidate(intent: CjguiCandidateModalReturn, status: Int32, receipt: Array<UInt64>,
         facts: CjguiInstalledSourceFacts, selectionRestore: CjguiWindowSelectionRestoreState,
-        recordFocus: (Int64, ?(Int64, Int64)) -> Unit, enqueueSourceRestore: () -> Int64,
-        settleRestore: (Int64, String) -> Unit, reportFailure: (String) -> Unit, trace: (String, String) -> Unit): Bool {
+        focusPublication: CjguiWindowFocusPublication, restoration: CjguiWindowSelectionRestoreLifecycle,
+        currentScenes: CjguiWindowScenePublication, outcome: CjguiWindowNativeOutcome): Bool {
         if (!carrierMatches(intent)) { return false }
         var reason = "native_receipt_unavailable_${status}"
         var installed = false
@@ -554,7 +554,7 @@ class CjguiWindowModalReturn {
                     modalReturnRestoreId = -1
                     modalReturnResult = "inline_close_accepted"
                     if (modalReturnTraceEnabled) {
-                        trace("inline_close_accepted",
+                        restoration.traceModalReturn("inline_close_accepted",
                             "interaction=${returning.interaction} request=${intent.request} closed=${intent.scene}")
                     }
                     return true
@@ -568,11 +568,12 @@ class CjguiWindowModalReturn {
         }
         if (installed && intent.semantic.isSome() &&
             intent.target.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) {
-            recordFocus(intent.target.nodeId, Some((intent.start, intent.end)))
+            focusPublication.recordProjectedFocus(currentScenes.input.nodeForId(intent.target.nodeId),
+                    installedRange: Some((intent.start, intent.end)))
             // The closing frame verified position and focus. The existing
             // source restore additionally installs the writable range proof.
             // Retain the physical Escape successors until that commit.
-            let sourceRequest = enqueueSourceRestore()
+            let sourceRequest = restoration.enqueueOwned(false, traceOrigin: "modal_owned_return")
             if (sourceRequest >= 0) {
                 ownedMultilineModalRestore = Some((sourceRequest, pendingModalExitInteraction, UInt64(intent.request)))
                 pendingModalExitInteraction = 0u64
@@ -595,35 +596,36 @@ class CjguiWindowModalReturn {
             // Consume the actual commit fact only. No focus/selection setter:
             // the first native edit may already be queued against this scene.
             if (intent.focusMode >= 2u64) {
-                recordFocus(intent.target.nodeId, None)
+                focusPublication.recordProjectedFocus(currentScenes.input.nodeForId(intent.target.nodeId),
+                    installedRange: None)
             } else {
-                recordFocus(intent.target.nodeId, Some((intent.start, intent.end)))
+                focusPublication.recordProjectedFocus(currentScenes.input.nodeForId(intent.target.nodeId),
+                    installedRange: Some((intent.start, intent.end)))
             }
         }
         if (intent.focusMode >= 2u64) {
             if (installed) { reason = "focused" }
             modalReturnCarrier = None; modalReturnRestoreId = -1
-        } else { settleRestore(intent.request, reason) }
+        } else { restoration.finish(intent.request, reason) }
         modalReturnResult = reason
-        if (!installed) { reportFailure(reason) }
+        if (!installed) { outcome.recordFailure(reason) }
         retireTerminalCarrier(intent, selectionRestore)
-        if (modalReturnTraceEnabled) { trace("receipt_finished", "request=${intent.request} installed=${installed} reason=${reason}") }
+        if (modalReturnTraceEnabled) { restoration.traceModalReturn("receipt_finished", "request=${intent.request} installed=${installed} reason=${reason}") }
         return installed
     }
 
     func rememberReturnPosition(root: CjguiComposableUiNode, facts: CjguiInstalledSourceFacts,
         layerFocus: CjguiWindowLayerFocus, lastTextFocusBookmark: ?CjguiComposableUiPageFocusBookmark,
         selectionCompletionPublication: CjguiSelectionCompletionPublication,
-        modalBookmarkMatches: (CjguiComposableUiPageFocusBookmark, CjguiComposableUiLayoutNode) -> Bool,
-        terminate: (CjguiCandidateModalReturn, String) -> Unit, trace: (String, String) -> Unit): Unit {
+        focusPublication: CjguiWindowFocusPublication, restoration: CjguiWindowSelectionRestoreLifecycle): Unit {
         let layer = match (cjguiTopModalFocusLayer(root)) { case Some(value) => value; case None => return }
-        if (modalReturnTraceEnabled) { trace("capture_enter",
+        if (modalReturnTraceEnabled) { restoration.traceModalReturn("capture_enter",
             "modal=[${layer.layerId()}] candidate_anchor=${layer.layerAnchorNodeId()} " +
             "last_bookmark=${match (lastTextFocusBookmark) { case Some(value) => value.nodeId; case None => -1 }}") }
         if (layer.layerId() == layerFocus.modalLayerId() && modalReturnRestoreId < 0) { return }
         if (let Some(intent) <- modalReturnCarrier) {
             if (intent.focusMode >= 2u64 && modalReturnResult == "pending") { return }
-            terminate(intent,
+            restoration.terminateModalCandidate(intent,
                 if (layer.layerId() == intent.layer) { "modal_reopened" } else { "modal_replaced" })
         }
         let anchor = layer.layerAnchorNodeId()
@@ -633,19 +635,19 @@ class CjguiWindowModalReturn {
         modalReturnRestoreId = -1; modalReturnNodeId = anchor; modalReturnResult = "pending"
         modalReturnCarrier = None
         if (let Some(bookmark) <- lastTextFocusBookmark) {
-            if (modalBookmarkMatches(bookmark, target)) { modalTextFocusBookmark = Some(bookmark) }
+            if (focusPublication.modalBookmarkMatches(bookmark, target)) { modalTextFocusBookmark = Some(bookmark) }
         }
         var source = "current"
         if (modalTextFocusBookmark.isNone()) {
             source = "none"
             if (let Some(bookmark) <- retained) {
-                if (modalBookmarkMatches(bookmark, target) && bookmark.modalBody == target.value) {
+                if (focusPublication.modalBookmarkMatches(bookmark, target) && bookmark.modalBody == target.value) {
                     modalTextFocusBookmark = Some(bookmark); source = "retained_position"
                 }
             }
         }
         if (modalReturnTraceEnabled) {
-            trace("capture_saved", "target=${anchor} saved=${modalTextFocusBookmark.isSome()} source=${source}")
+            restoration.traceModalReturn("capture_saved", "target=${anchor} saved=${modalTextFocusBookmark.isSome()} source=${source}")
         }
         let session = match (facts.source) { case Some(value) => value; case None => return }
         let selected = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return }
@@ -680,12 +682,10 @@ class CjguiWindowModalReturn {
         return modalReturnResult
     }
 
-    func restorePosition(nodeId: Int64, facts: CjguiInstalledSourceFacts, currentScene: () -> Int64,
-        requestSourceRestore: () -> Bool, pendingRestoreId: () -> Int64,
-        freezeSelection: (Int64) -> ?CjguiAcceptedSelectionTicket,
-        requestMappedRestore: (CjguiAcceptedSelectionTicket, Int64, Int64, Int64, Int64) -> Int64,
-        focus: (Int64) -> Bool, publishRange: (Int64, Int64) -> Unit, reportFailure: (String) -> Unit, trace: (String, String) -> Unit): Bool {
-        if (modalReturnTraceEnabled) { trace("restore_begin", "target=${nodeId}") }
+    func restorePosition(nodeId: Int64, facts: CjguiInstalledSourceFacts, currentScenes: CjguiWindowScenePublication,
+        restoration: CjguiWindowSelectionRestoreLifecycle, navigation: CjguiWindowFocusNavigation,
+        projectedFocus: CjguiWindowFocusState, outcome: CjguiWindowNativeOutcome): Bool {
+        if (modalReturnTraceEnabled) { restoration.traceModalReturn("restore_begin", "target=${nodeId}") }
         try {
         modalReturnNodeId = nodeId; modalReturnRestoreId = -1; modalReturnResult = "restore_refused"
         let target = facts.scene.nodeForId(nodeId)
@@ -694,9 +694,9 @@ class CjguiWindowModalReturn {
             target.nodeKind == facts.sourceKind && cjguiEditableTextFocusKind(target.nodeKind)) {
             // Generated single-line fields also bind this existing range
             // session. Its current selection must replace the old bookmark.
-            let admitted = requestSourceRestore()
-            if (admitted) { modalReturnRestoreId = pendingRestoreId() }
-            if (modalReturnTraceEnabled) { trace("restore_owned", "admitted=${admitted}") }
+            let admitted = restoration.enqueueOwned(false) >= 0
+            if (admitted) { modalReturnRestoreId = restoration.pendingId() }
+            if (modalReturnTraceEnabled) { restoration.traceModalReturn("restore_owned", "admitted=${admitted}") }
             if (admitted) { return true }
             // Match focusNativeStatus's source-surface admission: this
             // multiline protocol needs its owned proof, even if an old plain
@@ -708,7 +708,7 @@ class CjguiWindowModalReturn {
             // to the old bookmark's selection setter or claim "installed".
             ownedRestoreRefused = true
             if (modalReturnTraceEnabled) {
-                trace("restore_owned_refused_focus_fallthrough", "target=${nodeId}")
+                restoration.traceModalReturn("restore_owned_refused_focus_fallthrough", "target=${nodeId}")
             }
         } else if (target.nodeKind == CJGUI_COMPOSABLE_UI_TEXT && nodeId == facts.previewNode) {
             let saved = match (modalSelectionCoordinates) { case Some(value) => value; case None => return false }
@@ -716,17 +716,18 @@ class CjguiWindowModalReturn {
             let selected = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return false }
             if (target.resourceId != saved.targetResourceId || target.value != saved.targetBody ||
                 !saved.matches(selected, session.freezeSelectionTicket(), facts.bindingEpoch, facts.session)) { return false }
-            let ticket = match (freezeSelection(nodeId)) { case Some(value) => value; case None => return false }
-            modalReturnRestoreId = requestMappedRestore(ticket, selected.anchorByte, selected.focusByte, saved.targetSelectionStart16, saved.targetSelectionEnd16)
+            let ticket = match (restoration.freezeAcceptedSelection(nodeId)) { case Some(value) => value; case None => return false }
+            modalReturnRestoreId = restoration.requestMapped(ticket, selected.anchorByte, selected.focusByte,
+                saved.targetSelectionStart16, saved.targetSelectionEnd16, { => }, sourceCoordinatesAreBytes: true)
             return modalReturnRestoreId >= 0
         }
-        if (modalReturnTraceEnabled) { trace("restore_focus_begin", "target=${nodeId}") }
-        let focused = focus(nodeId)
-        if (modalReturnTraceEnabled) { trace("restore_focus_end", "target=${nodeId} focused=${focused}") }
+        if (modalReturnTraceEnabled) { restoration.traceModalReturn("restore_focus_begin", "target=${nodeId}") }
+        let focused = navigation.focusProjectedNode(nodeId)
+        if (modalReturnTraceEnabled) { restoration.traceModalReturn("restore_focus_end", "target=${nodeId} focused=${focused}") }
         if (!focused) { modalReturnResult = "focus_refused"; return false }
         if (ownedRestoreRefused) {
             modalReturnResult = "focused"
-            if (modalReturnTraceEnabled) { trace("restore_focus_only", "reason=owned_refused") }
+            if (modalReturnTraceEnabled) { restoration.traceModalReturn("restore_focus_only", "reason=owned_refused") }
             return true
         }
         if (let Some(bookmark) <- modalTextFocusBookmark) {
@@ -735,12 +736,12 @@ class CjguiWindowModalReturn {
                 let start = if (bookmark.selectionStart < length) { bookmark.selectionStart } else { length }
                 let end = if (bookmark.selectionEnd < length) { bookmark.selectionEnd } else { length }
                 let restored = internalRendererRestoreComposableSelection(facts.session, nodeId, target.resourceId,
-                    target.nodeKind, currentScene(), target.value, start, end)
+                    target.nodeKind, currentScenes.input.version, target.value, start, end)
                 if (restored[0] != CJGUI_INTERNAL_RENDERER_OK) {
-                    modalReturnResult = "native_refused_${restored[0]}"; reportFailure(modalReturnResult)
+                    modalReturnResult = "native_refused_${restored[0]}"; outcome.recordFailure(modalReturnResult)
                     return false
                 }
-                publishRange(restored[1], restored[2])
+                projectedFocus.recordSelection(restored[1], restored[2])
                 modalReturnResult = "installed"
                 return true
             }
@@ -752,13 +753,13 @@ class CjguiWindowModalReturn {
             // (the old bookmark_unavailable) left keyboard focus nowhere after
             // a modal exit and the first keystroke was lost.
             modalReturnResult = "focused"
-            if (modalReturnTraceEnabled) { trace("restore_focus_only", "reason=whole_value_no_bookmark") }
+            if (modalReturnTraceEnabled) { restoration.traceModalReturn("restore_focus_only", "reason=whole_value_no_bookmark") }
             return true
         }
         modalReturnResult = "focused"
         return true
         } finally {
-            if (modalReturnTraceEnabled) { trace("restore_end", "target=${nodeId}") }
+            if (modalReturnTraceEnabled) { restoration.traceModalReturn("restore_end", "target=${nodeId}") }
         }
     }
 

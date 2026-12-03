@@ -2,15 +2,8 @@ package cjgui
 
 import std.collection.*
 
-// B20: modal-return bookmarks, modal focus transitions, scoped/accepted/
-// semantic focus lookup and projected-focus validation.
-//
-// Split out of `CjguiComposableUiWindow` (task B20). Every declaration here is
-// package-private. The window stays the single writer of `lastNativeFailure`,
-// `lastNativeStatus`, `interactionVersion` and the accepted layer stack: these
-// helpers only compare facts the caller already owns and return the decision
-// the window applies through its existing private focus entries. No helper
-// takes a function value, so this file allocates no closure.
+// Accepted focus and modal-return rules. Layer focus owns the accepted scope
+// stack; the modal return carries the request and its terminal receipt.
 
 /// The one identity comparison a modal or page bookmark must pass before the
 /// window may hand the remembered editor the keyboard. `windowSession` is the
@@ -159,5 +152,162 @@ func cjguiFocusNativeFailureName(status: Int32): String {
         "focus_native_unavailable"
     } else {
         "focus_native_terminal"
+    }
+}
+
+/// Coordinates an accepted layer transition and its native focus return. The
+/// accepted layer stack and the matching return/request each keep their own
+/// storage. Receipt validation and fallback always run at their original
+/// boundary, before later input can borrow the proposed target.
+class CjguiWindowModalFocus {
+    private let modalReturns: CjguiWindowModalReturn
+    private let layerFocus: CjguiWindowLayerFocus
+    private let scenes: CjguiWindowScenePublication
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let nativeOutcome: CjguiWindowNativeOutcome
+    private let projectedFocus: CjguiWindowFocusState
+    private let pageFocus: CjguiWindowPageFocus
+    private let focusRegistration: CjguiWindowFocusRegistration
+    private let focusNavigation: CjguiWindowFocusNavigation
+    private let focusPublication: CjguiWindowFocusPublication
+    private let selectionRestore: CjguiWindowSelectionRestoreState
+    private let selectionRestoration: CjguiWindowSelectionRestoreLifecycle
+    private let selectionCompletionPublication: CjguiSelectionCompletionPublication
+    private let projectionRefresh: CjguiWindowProjectionRefresh
+
+    init(modalReturns: CjguiWindowModalReturn, layerFocus: CjguiWindowLayerFocus,
+        scenes: CjguiWindowScenePublication,
+        nativeLifetime: CjguiWindowNativeLifetime, nativeOutcome: CjguiWindowNativeOutcome,
+        projectedFocus: CjguiWindowFocusState, pageFocus: CjguiWindowPageFocus,
+        focusRegistration: CjguiWindowFocusRegistration, focusNavigation: CjguiWindowFocusNavigation,
+        focusPublication: CjguiWindowFocusPublication, selectionRestore: CjguiWindowSelectionRestoreState,
+        selectionRestoration: CjguiWindowSelectionRestoreLifecycle,
+        selectionCompletionPublication: CjguiSelectionCompletionPublication,
+        projectionRefresh: CjguiWindowProjectionRefresh) {
+        this.modalReturns = modalReturns
+        this.layerFocus = layerFocus
+        this.scenes = scenes
+        this.nativeLifetime = nativeLifetime
+        this.nativeOutcome = nativeOutcome
+        this.projectedFocus = projectedFocus
+        this.pageFocus = pageFocus
+        this.focusRegistration = focusRegistration
+        this.focusNavigation = focusNavigation
+        this.focusPublication = focusPublication
+        this.selectionRestore = selectionRestore
+        this.selectionRestoration = selectionRestoration
+        this.selectionCompletionPublication = selectionCompletionPublication
+        this.projectionRefresh = projectionRefresh
+    }
+
+    func updateAcceptedLayers(root: CjguiComposableUiNode,
+        modalReturn!: ?CjguiCandidateModalReturn = None, focusAlreadyChosen!: Bool = false): Unit {
+        let traceTransition = modalReturns.traceEnabled() &&
+            (layerFocus.modalLayerId().size > 0 || cjguiTopModalFocusLayer(root).isSome())
+        if (traceTransition) { selectionRestoration.traceModalCandidate("update_modal_before", root, scenes.input) }
+        let visibleLayers = ArrayList<CjguiComposableUiNode>()
+        cjguiCollectFocusLayers(root, visibleLayers)
+        let layersChanged = !layerFocus.matchesAcceptedLayers(visibleLayers)
+        var didSetFocus = focusAlreadyChosen
+        var attemptedReturn = false
+        if (let Some(intent) <- modalReturn) {
+            attemptedReturn = true
+            let acceptedReturn = this.consumeCandidateModalReturn(intent)
+            didSetFocus = didSetFocus || acceptedReturn
+        }
+        match (layerFocus.updateModal(cjguiTopModalFocusLayer(root))) {
+            case CjguiWindowModalFocusChange.Enter(initialNodeId) =>
+                if (!didSetFocus && initialNodeId >= 0) {
+                    didSetFocus = focusNavigation.focusLayerInitialNode(initialNodeId, projectionRefresh)
+                }
+            case CjguiWindowModalFocusChange.Leave(restoreNodeId) =>
+                if (restoreNodeId >= 0) {
+                    // A source editor must reinstall its prior owner choice
+                    // after the modal query proxy has displaced it.
+                    attemptedReturn = true
+                    if (!didSetFocus) {
+                        didSetFocus = if (let Some(intent) <- modalReturn) {
+                            this.consumeCandidateModalReturn(intent)
+                        } else { this.restoreModalReturnPosition(restoreNodeId) }
+                    }
+                }
+            case CjguiWindowModalFocusChange.Unchanged => ()
+        }
+        if (!didSetFocus && !attemptedReturn) {
+            let (restoreNodeId, textBookmark) = layerFocus.focusAfterLayerClose(visibleLayers, root,
+                scenes.input, pageFocus.lastTextBookmark(), focusPublication)
+            if (let Some(bookmark) <- textBookmark) { modalReturns.rememberTextBookmark(Some(bookmark)) }
+            if (restoreNodeId >= 0) { didSetFocus = this.restoreModalReturnPosition(restoreNodeId) }
+        }
+        if (!didSetFocus) {
+            let nodeId = layerFocus.focusAfterLayerOpen(visibleLayers, scenes.rendered, pageFocus.lastTextBookmark())
+            if (nodeId >= 0) { didSetFocus = focusNavigation.focusLayerInitialNode(nodeId, projectionRefresh) }
+        }
+        if (layerFocus.modalLayerId() == "") {
+            modalReturns.clearSelectionCoordinates()
+            if (didSetFocus) { modalReturns.rememberTextBookmark(None) }
+        }
+        if (let Some(bookmark) <- modalReturns.textBookmark()) {
+            if (!focusPublication.modalBookmarkMatches(bookmark, scenes.input.nodeForId(bookmark.nodeId))) {
+                modalReturns.rememberTextBookmark(None)
+            }
+        }
+        layerFocus.acceptLayers(visibleLayers, scenes.rendered)
+        if (layersChanged) {
+            focusPublication.recordInteraction()
+        }
+        if (traceTransition) { selectionRestoration.traceModalReturn("update_modal_after",
+            "attempted=${attemptedReturn} did_focus=${didSetFocus} layers=${layerFocus.acceptedLayerCount()}") }
+    }
+
+    private func consumeCandidateModalReturn(intent: CjguiCandidateModalReturn): Bool {
+        // Old rolled-back carriers cannot consume or terminate a replacement,
+        // and a late cancellation cannot overwrite an already installed fact.
+        if (!modalReturns.carrierMatches(intent)) { return false }
+        let (status, receipt) = internalRendererModalReturnReceipt(nativeLifetime.sessionToken,
+            UInt64(intent.scene), UInt64(intent.request))
+        if (modalReturns.traceEnabled()) { selectionRestoration.traceModalReturn("native_receipt",
+            "request=${intent.request} candidate=${intent.scene} status=${status} receipt=${receipt}") }
+        return this.finishCandidateModalReturn(intent, status, receipt)
+    }
+
+    func finishCandidateModalReturn(intent: CjguiCandidateModalReturn,
+        status: Int32, receipt: Array<UInt64>): Bool {
+        return modalReturns.finishCandidate(intent, status, receipt, focusRegistration.installedSourceFacts(), selectionRestore,
+            focusPublication, selectionRestoration, scenes, nativeOutcome)
+    }
+
+    func restoreModalReturnPosition(nodeId: Int64): Bool {
+        return modalReturns.restorePosition(nodeId, focusRegistration.installedSourceFacts(), scenes,
+            selectionRestoration, focusNavigation, projectedFocus, nativeOutcome)
+    }
+
+    func rememberModalReturnPosition(root: CjguiComposableUiNode): Unit {
+        modalReturns.rememberReturnPosition(root, focusRegistration.installedSourceFacts(), layerFocus, pageFocus.lastTextBookmark(),
+            selectionCompletionPublication, focusPublication, selectionRestoration)
+    }
+
+    /// Consume the selection the owner/source adapter has already provided for
+    /// the closing candidate. Candidate preparation never invents or writes a
+    /// selection; an invalid mapping stays a named failure.
+    func prepareCandidateModalReturn(root: CjguiComposableUiNode,
+        scene: CjguiComposableUiScene, preparation: UInt64): ?CjguiCandidateModalReturn {
+        selectionRestoration.traceModalCandidate("prepare_return", root, scene)
+        return modalReturns.prepareCandidate(root, scene, preparation, focusRegistration.installedSourceFacts(), layerFocus, selectionRestore, pageFocus.lastTextBookmark(),
+            focusPublication, selectionRestoration)
+    }
+
+    func prepareCandidateLayerFocus(target: CjguiComposableUiLayoutNode,
+        scene: CjguiComposableUiScene, preparation: UInt64,
+        opensInlineLayer!: Bool = false): ?CjguiCandidateModalReturn {
+        return modalReturns.prepareLayerFocus(target, scene, preparation, focusRegistration.installedSourceFacts(), layerFocus, selectionRestore,
+            selectionRestoration, opensInlineLayer)
+    }
+
+    /// A closing candidate cannot install its atomic return. Clear the carrier
+    /// and publish a terminal reason so the layer may still close through the
+    /// ordinary restore path; never leave the panel waiting on a stale carrier.
+    func abandonCandidateModalReturn(reason: String): Unit {
+        modalReturns.abandonCandidate(reason, nativeLifetime.sessionToken, selectionRestoration)
     }
 }

@@ -1,0 +1,136 @@
+package cjgui
+
+/// Reads live window-owned state at each candidate admission boundary.
+class CjguiWindowCandidateBasis {
+    private let controller: CjguiComposableUiController
+    private let instanceToken: Int64
+    private let lifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let textBinding: CjguiWindowTextBinding
+    private let refreshState: CjguiWindowRefreshState
+    private let projectedFocus: CjguiWindowFocusState
+    private let viewState: CjguiWindowViewState
+    private let animationDriver: CjguiComposableUiAnimationDriver
+    private let interactionPaint: CjguiWindowInteractionPaint
+    private let scrollState: CjguiWindowScrollState
+
+    init(controller: CjguiComposableUiController, instanceToken: Int64, lifetime: CjguiWindowNativeLifetime,
+        scenes: CjguiWindowScenePublication, textBinding: CjguiWindowTextBinding,
+        refreshState: CjguiWindowRefreshState, projectedFocus: CjguiWindowFocusState,
+        viewState: CjguiWindowViewState, animationDriver: CjguiComposableUiAnimationDriver,
+        interactionPaint: CjguiWindowInteractionPaint, scrollState: CjguiWindowScrollState) {
+        this.controller = controller; this.instanceToken = instanceToken; this.lifetime = lifetime
+        this.scenes = scenes; this.textBinding = textBinding; this.refreshState = refreshState
+        this.projectedFocus = projectedFocus; this.viewState = viewState; this.animationDriver = animationDriver
+        this.interactionPaint = interactionPaint; this.scrollState = scrollState
+    }
+
+    private func currentBusinessOwnerRevision(): Int64 {
+        if (let Some(provider) <- (controller as CjguiComposableUiBusinessOwnerRevisionProvider)) {
+            return provider.uiBusinessOwnerRevision()
+        }
+        return -1
+    }
+
+    func staticLayoutSelectionBasis(): ?CjguiTextSelectionTicket {
+        if (let Some(session) <- textBinding.session) { return Some(session.freezeSelectionTicket()) }
+        return None
+    }
+
+    func staticLayoutSelectionMatches(ticket: ?CjguiTextSelectionTicket): Bool {
+        if (let Some(frozen) <- ticket) {
+            return if (let Some(session) <- textBinding.session) { session.selectionTicketMatches(frozen) } else { false }
+        }
+        return textBinding.session.isNone()
+    }
+
+    func preparedSelectionAndViewportBasisMatches(candidate: CjguiComposableUiPreparedCandidate,
+        pendingWheels!: ?Iterable<CjguiWheelViewportRequest> = None): Bool {
+        if (let Some(ticket) <- candidate.selectionBasis) {
+            if (!staticLayoutSelectionMatches(Some(ticket))) { return false }
+        }
+        return viewState.preparedViewportBasisMatches(candidate, pendingWheels)
+    }
+
+    func staticLayoutMovementIdle(): Bool {
+        return !animationDriver.hasActive() && !animationDriver.hasPendingPresentation() &&
+            interactionPaint.rebaseCount() == 0 && !scrollState.hasActiveWindowActivities()
+    }
+
+    func currentPreparationDependency(): ?Int64 {
+        return match (controller as CjguiComposableUiPreparationDependencyProvider) {
+            case Some(value) => Some(value.uiPreparationDependencyVersion()); case None => None
+        }
+    }
+
+    func preparationDeclarationMatches(declared: Int64, dependency: ?Int64, current: Int64): Bool {
+        return cjguiRetainedPreparationDeclarationMatches(declared, current, dependency,
+            this.currentPreparationDependency())
+    }
+
+    func staticLayoutBasisMatches(candidate: CjguiComposableUiStaticLayoutPreparation,
+        viewport: InternalRendererViewportResult, declaredVersion: Int64): Bool {
+        if (candidate.session != lifetime.sessionToken || candidate.previousNativeSceneVersion != scenes.input.version ||
+            !this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declaredVersion) ||
+            candidate.businessOwnerRevision != currentBusinessOwnerRevision() ||
+            candidate.requestEpoch != refreshState.epoch || candidate.bindingEpoch != textBinding.nativeEpoch ||
+            candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) ||
+            candidate.viewport.resizeVersion != viewport.resizeVersion ||
+            candidate.viewport.resourceCompletionVersion != viewport.resourceCompletionVersion ||
+            !staticLayoutSelectionMatches(candidate.selection) || !staticLayoutMovementIdle() ||
+            !candidate.frozenRoot.preparedLayoutInputsMatch()) { return false }
+        for (basis in candidate.viewports) {
+            if (basis.viewport.requestGeneration() != basis.generation || basis.viewport.offset() != basis.offset ||
+                (basis.viewport.ownerWindowToken() != instanceToken &&
+                    !(basis.viewport.ownerWindowToken() == 0 && CjguiCandidateViewportReservations.matches(
+                        basis.viewport.viewStateIdentity(), instanceToken)))) { return false }
+        }
+        return true
+    }
+
+    func staticLayoutBasisChangeReason(candidate: CjguiComposableUiStaticLayoutPreparation,
+        viewport: InternalRendererViewportResult, declaredVersion: Int64): String {
+        if (candidate.session != lifetime.sessionToken) { return "session" }
+        if (candidate.previousNativeSceneVersion != scenes.input.version) { return "accepted_scene" }
+        if (!this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declaredVersion)) {
+            return if (candidate.preparationDependency.isSome() || this.currentPreparationDependency().isSome()) {
+                "preparation_dependency"
+            } else { "declared_version" }
+        }
+        if (candidate.businessOwnerRevision != currentBusinessOwnerRevision()) { return "owner_revision" }
+        if (candidate.requestEpoch != refreshState.epoch) { return "request_epoch" }
+        if (candidate.bindingEpoch != textBinding.nativeEpoch) { return "binding_epoch" }
+        if (candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)) { return "focus" }
+        if (candidate.viewport.resizeVersion != viewport.resizeVersion) { return "resize" }
+        if (candidate.viewport.resourceCompletionVersion != viewport.resourceCompletionVersion) { return "resource_completion" }
+        if (!staticLayoutSelectionMatches(candidate.selection)) { return "source_selection" }
+        if (!staticLayoutMovementIdle()) { return "movement" }
+        for (basis in candidate.viewports) {
+            if (basis.viewport.requestGeneration() != basis.generation) { return "viewport_request" }
+            if (basis.viewport.offset() != basis.offset) { return "viewport_offset" }
+            if (basis.viewport.ownerWindowToken() != instanceToken &&
+                !(basis.viewport.ownerWindowToken() == 0 && CjguiCandidateViewportReservations.matches(
+                    basis.viewport.viewStateIdentity(), instanceToken))) { return "viewport_owner" }
+        }
+        return "unclassified_basis"
+    }
+
+    func preparedCandidateBasisChangeReason(candidate: CjguiComposableUiPreparedCandidate,
+        viewport: InternalRendererViewportResult, declaredVersion: Int64): String {
+        if (candidate.session != lifetime.sessionToken) { return "session" }
+        if (candidate.previousScene.version != scenes.input.version) { return "accepted_scene" }
+        if (!this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declaredVersion)) {
+            return if (candidate.preparationDependency.isSome() || this.currentPreparationDependency().isSome()) {
+                "preparation_dependency"
+            } else { "declared_version" }
+        }
+        if (candidate.businessOwnerRevision != currentBusinessOwnerRevision()) { return "owner_revision" }
+        if (candidate.requestEpoch != refreshState.epoch && candidate.viewportDemandEpoch != refreshState.epoch) { return "request_epoch" }
+        if (candidate.bindingEpoch != textBinding.nativeEpoch) { return "binding_epoch" }
+        if (candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)) { return "focus" }
+        if (candidate.viewport.resizeVersion != viewport.resizeVersion) { return "resize" }
+        if (candidate.viewport.resourceCompletionVersion != viewport.resourceCompletionVersion) { return "resource_completion" }
+        if (!preparedSelectionAndViewportBasisMatches(candidate)) { return "selection_or_viewport" }
+        return "unclassified_basis"
+    }
+}

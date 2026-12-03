@@ -49,6 +49,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     CjguiSharedOperationWindowProgressProvider & CjguiSharedOperationTransferReceiptProvider &
     CjguiSharedOperationPositionMotionProvider & CjguiSharedOperationUiStructureProvider {
     private let controller: CjguiComposableUiController
+    private let candidateBasis: CjguiWindowCandidateBasis
     /// The per-process identity of THIS window instance, used to detect a
     /// declaration that tries to share one mutable view object between windows.
     private let instanceToken: Int64 = CjguiComposableUiWindowInstanceAllocator.allocate()
@@ -153,7 +154,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (let Some(value) <- preparation.nativeCandidate()) {
             basis = "candidate=${value.preparationId} scene=${value.paintScene.version} " +
                 "previous=${value.previousScene.version}:${scenes.input.version} " +
-                "declared=${value.declaredVersion}:${controller.uiSceneVersion()} dependency=${value.preparationDependency}:${this.currentPreparationDependency()} " +
+                "declared=${value.declaredVersion}:${controller.uiSceneVersion()} dependency=${value.preparationDependency}:${candidateBasis.currentPreparationDependency()} " +
                 "owner=${value.businessOwnerRevision}:${currentBusinessOwnerRevision()} " +
                 "request=${value.requestEpoch}:${value.viewportDemandEpoch}:${refreshState.epoch} " +
                 "binding=${value.bindingEpoch}:${textBinding.nativeEpoch} " +
@@ -165,7 +166,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         } else if (let Some(value) <- layoutPreparation.staticLayout()) {
             basis = "layout=${value.attemptId} scene=${value.candidateVersion} " +
                 "previous=${value.previousNativeSceneVersion}:${scenes.input.version} " +
-                "declared=${value.declaredVersion}:${controller.uiSceneVersion()} dependency=${value.preparationDependency}:${this.currentPreparationDependency()} " +
+                "declared=${value.declaredVersion}:${controller.uiSceneVersion()} dependency=${value.preparationDependency}:${candidateBasis.currentPreparationDependency()} " +
                 "owner=${value.businessOwnerRevision}:${currentBusinessOwnerRevision()} " +
                 "request=${value.requestEpoch}:${refreshState.epoch} " +
                 "binding=${value.bindingEpoch}:${textBinding.nativeEpoch} " +
@@ -173,7 +174,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 "${projectedFocus.nodeId},${projectedFocus.resourceId},${projectedFocus.nodeKind} " +
                 value.diagnosticProgress(true)
             progress = "layout=${value.attemptId} scene=${value.candidateVersion} " +
-                "declared=${value.declaredVersion}:${controller.uiSceneVersion()} dependency=${value.preparationDependency}:${this.currentPreparationDependency()} " +
+                "declared=${value.declaredVersion}:${controller.uiSceneVersion()} dependency=${value.preparationDependency}:${candidateBasis.currentPreparationDependency()} " +
                 "owner=${value.businessOwnerRevision}:${currentBusinessOwnerRevision()} " +
                 "request=${value.requestEpoch}:${refreshState.epoch} binding=${value.bindingEpoch}:${textBinding.nativeEpoch} " +
                 value.diagnosticProgress(false)
@@ -661,6 +662,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             projectionRevisions, identityRegistry, textBinding, ownerHandoff, nativeOutcome)
         this.contextMenu = CjguiWindowContextMenu(controller, nativeLifetime, scenes, projectedFocus,
             textBinding, commandState, identityRegistry, nativeOutcome)
+        this.candidateBasis = CjguiWindowCandidateBasis(controller, instanceToken, nativeLifetime, scenes,
+            textBinding, refreshState, projectedFocus, viewState, animationDriver, interactionPaint, scrollState)
     }
 
     /// A1：启动受理与 Ready 结果分别可观察。首帧 PENDING 不是失败：
@@ -972,18 +975,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     "demand=${candidate.viewportDemandEpoch}:${refreshState.epoch} " +
                     "binding=${candidate.bindingEpoch}:${textBinding.nativeEpoch} " +
                     "focus=${candidate.focus == (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)} " +
-                    "selection=${staticLayoutSelectionMatches(candidate.selectionBasis)} " +
+                    "selection=${candidateBasis.staticLayoutSelectionMatches(candidate.selectionBasis)} " +
                     "session=${textBinding.session.isSome()} ticket=${candidate.selectionBasis.isSome()} " +
-                    "idle=${staticLayoutMovementIdle()} deferred_paint=${deferredInteractionPaint} requests=${requests.requestCount()}")
+                    "idle=${candidateBasis.staticLayoutMovementIdle()} deferred_paint=${deferredInteractionPaint} requests=${requests.requestCount()}")
             }
             if (candidate.session == sessionToken && candidate.previousScene.version == scenes.input.version &&
-                this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, controller.uiSceneVersion()) &&
+                candidateBasis.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, controller.uiSceneVersion()) &&
                 candidate.businessOwnerRevision == currentBusinessOwnerRevision() &&
                 candidate.viewportDemandEpoch == refreshState.epoch &&
                 candidate.bindingEpoch == textBinding.nativeEpoch &&
                 candidate.focus == (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) &&
                 (textBinding.session.isNone() || candidate.selectionBasis.isSome()) &&
-                staticLayoutSelectionMatches(candidate.selectionBasis) && staticLayoutMovementIdle() &&
+                candidateBasis.staticLayoutSelectionMatches(candidate.selectionBasis) && candidateBasis.staticLayoutMovementIdle() &&
                 !deferredInteractionPaint && requests.requestCount() > 0) {
                 if (let Some(nextBases) <- scrollState.continueViewportDemand(candidate.viewportDemandBases,
                     requests, instanceToken)) {
@@ -1168,8 +1171,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (let Some(candidate) <- layoutPreparation.staticLayout()) {
             this.traceProjectionGate("static_layout")
-            if (!staticLayoutBasisMatches(candidate, viewport, declaredVersion)) {
-                recordCandidateLifecycle("invalidate", staticLayoutBasisChangeReason(candidate, viewport, declaredVersion))
+            if (!candidateBasis.staticLayoutBasisMatches(candidate, viewport, declaredVersion)) {
+                recordCandidateLifecycle("invalidate", candidateBasis.staticLayoutBasisChangeReason(candidate, viewport, declaredVersion))
                 cancelPreparedCandidate("static_layout_basis_changed")
                 return syncProjection(viewport, controller.uiSceneVersion())
             }
@@ -1178,15 +1181,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (let Some(candidate) <- preparation.nativeCandidate()) {
             this.traceProjectionGate("native_preparation")
             if (candidate.session != sessionToken || candidate.previousScene.version != scenes.input.version ||
-                !this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declaredVersion) ||
+                !candidateBasis.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declaredVersion) ||
                 candidate.businessOwnerRevision != currentBusinessOwnerRevision() ||
                 (candidate.requestEpoch != refreshState.epoch && candidate.viewportDemandEpoch != refreshState.epoch) ||
                 candidate.bindingEpoch != textBinding.nativeEpoch ||
                 candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) ||
                 candidate.viewport.resizeVersion != viewport.resizeVersion ||
                 candidate.viewport.resourceCompletionVersion != viewport.resourceCompletionVersion ||
-                !preparedSelectionAndViewportBasisMatches(candidate)) {
-                let reason = preparedCandidateBasisChangeReason(candidate, viewport, declaredVersion)
+                !candidateBasis.preparedSelectionAndViewportBasisMatches(candidate)) {
+                let reason = candidateBasis.preparedCandidateBasisChangeReason(candidate, viewport, declaredVersion)
                 if (candidate.viewportDemandEpoch != candidate.requestEpoch &&
                     getVariable("CJGUI_VIEWPORT_HANDOFF_TRACE").isSome()) {
                     println("CJGUI_VIEWPORT_HANDOFF phase=invalidate preparation=${candidate.preparationId} reason=${reason}")
@@ -3594,7 +3597,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let index = layoutSliceTrace.nextRecordIndex()
         layoutSliceTrace.finishRow("session=${sessionToken} turn=${ownerTraceTurnIdentity()} " +
             "request=${request} index=${index} " + layoutSliceTrace.timingDetails(sample) +
-            " prepared=${layoutPreparation.staticLayout().isSome()} movement_idle=${staticLayoutMovementIdle()}")
+            " prepared=${layoutPreparation.staticLayout().isSome()} movement_idle=${candidateBasis.staticLayoutMovementIdle()}")
     }
     @When[os != "macOS"]
     private func endLayoutSliceObservation(): Unit {}
@@ -4997,37 +5000,20 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return layoutElapsed
     }
 
-    private func staticLayoutSelectionBasis(): ?CjguiTextSelectionTicket {
-        if (let Some(session) <- textBinding.session) { return Some(session.freezeSelectionTicket()) }
-        return None
-    }
 
-    private func staticLayoutSelectionMatches(ticket: ?CjguiTextSelectionTicket): Bool {
-        if (let Some(frozen) <- ticket) {
-            return if (let Some(session) <- textBinding.session) { session.selectionTicketMatches(frozen) } else { false }
-        }
-        return textBinding.session.isNone()
-    }
 
-    private func preparedSelectionAndViewportBasisMatches(candidate: CjguiComposableUiPreparedCandidate,
-        pendingWheels!: ?Iterable<CjguiWheelViewportRequest> = None): Bool {
-        if (let Some(ticket) <- candidate.selectionBasis) {
-            if (!staticLayoutSelectionMatches(Some(ticket))) { return false }
-        }
-        return viewState.preparedViewportBasisMatches(candidate, pendingWheels)
-    }
 
     private func canRetainPreparationForFrameworkWheel(event: InternalRendererPumpResult,
         requests: Iterable<CjguiWheelViewportRequest>): Bool {
         if (event.eventKind != 30u32 || event.gestureEpoch != 0u64 || layoutPreparation.staticLayout().isSome()) { return false }
         let candidate = match (preparation.nativeCandidate()) { case Some(value) => value; case None => return false }
         if (candidate.session != sessionToken || candidate.previousScene.version != scenes.input.version ||
-            !this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, controller.uiSceneVersion()) ||
+            !candidateBasis.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, controller.uiSceneVersion()) ||
             candidate.businessOwnerRevision != currentBusinessOwnerRevision() ||
             candidate.viewportDemandEpoch != refreshState.epoch || candidate.bindingEpoch != textBinding.nativeEpoch ||
             candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) ||
             (textBinding.session.isSome() && candidate.selectionBasis.isNone()) ||
-            !preparedSelectionAndViewportBasisMatches(candidate, pendingWheels: Some(requests)) || !staticLayoutMovementIdle() ||
+            !candidateBasis.preparedSelectionAndViewportBasisMatches(candidate, pendingWheels: Some(requests)) || !candidateBasis.staticLayoutMovementIdle() ||
             (candidate.packet.ready && !preparedPreserveBasisStillMatches(candidate))) { return false }
         let wheel = cjguiParseWheelDelta(internalRendererFormEventText(sessionToken))
         if (wheel.isNone()) { return false }
@@ -5045,10 +5031,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return false
     }
 
-    private func staticLayoutMovementIdle(): Bool {
-        return !animationDriver.hasActive() && !animationDriver.hasPendingPresentation() &&
-            interactionPaint.rebaseCount() == 0 && !hasActiveWindowActivities()
-    }
 
     // A conservative lower bound on actual emitted nodes. Ordinary containers
     // emit every child; scroll emits only its first content child. Dynamic rows,
@@ -5057,7 +5039,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func canPrepareStaticLayout(root: CjguiComposableUiNode): Bool {
         return layoutPreparation.canPrepare(root, instanceToken, textBinding.session,
-            { => this.staticLayoutMovementIdle() }, { reason, node, depth, nodes, bytes =>
+            { => candidateBasis.staticLayoutMovementIdle() }, { reason, node, depth, nodes, bytes =>
                 println(
                     "CJGUI_STATIC_LAYOUT_ADMISSION_REFUSED session=${sessionToken} " +
                         "turn=${ownerTraceTurnIdentity()} scene=${scenes.input.version} reason=${reason} " +
@@ -5068,82 +5050,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             })
     }
 
-    private func currentPreparationDependency(): ?Int64 {
-        return match (controller as CjguiComposableUiPreparationDependencyProvider) {
-            case Some(value) => Some(value.uiPreparationDependencyVersion()); case None => None
-        }
-    }
 
-    private func preparationDeclarationMatches(declared: Int64, dependency: ?Int64, current: Int64): Bool {
-        return cjguiRetainedPreparationDeclarationMatches(declared, current, dependency,
-            this.currentPreparationDependency())
-    }
 
-    private func staticLayoutBasisMatches(candidate: CjguiComposableUiStaticLayoutPreparation,
-        viewport: InternalRendererViewportResult, declaredVersion: Int64): Bool {
-        if (candidate.session != sessionToken || candidate.previousNativeSceneVersion != scenes.input.version ||
-            !this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declaredVersion) ||
-            candidate.businessOwnerRevision != currentBusinessOwnerRevision() ||
-            candidate.requestEpoch != refreshState.epoch || candidate.bindingEpoch != textBinding.nativeEpoch ||
-            candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) ||
-            candidate.viewport.resizeVersion != viewport.resizeVersion ||
-            candidate.viewport.resourceCompletionVersion != viewport.resourceCompletionVersion ||
-            !staticLayoutSelectionMatches(candidate.selection) || !staticLayoutMovementIdle() ||
-            !candidate.frozenRoot.preparedLayoutInputsMatch()) { return false }
-        for (basis in candidate.viewports) {
-            if (basis.viewport.requestGeneration() != basis.generation || basis.viewport.offset() != basis.offset ||
-                (basis.viewport.ownerWindowToken() != instanceToken &&
-                    !(basis.viewport.ownerWindowToken() == 0 && CjguiCandidateViewportReservations.matches(
-                        basis.viewport.viewStateIdentity(), instanceToken)))) { return false }
-        }
-        return true
-    }
 
-    private func staticLayoutBasisChangeReason(candidate: CjguiComposableUiStaticLayoutPreparation,
-        viewport: InternalRendererViewportResult, declaredVersion: Int64): String {
-        if (candidate.session != sessionToken) { return "session" }
-        if (candidate.previousNativeSceneVersion != scenes.input.version) { return "accepted_scene" }
-        if (!this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declaredVersion)) {
-            return if (candidate.preparationDependency.isSome() || this.currentPreparationDependency().isSome()) {
-                "preparation_dependency"
-            } else { "declared_version" }
-        }
-        if (candidate.businessOwnerRevision != currentBusinessOwnerRevision()) { return "owner_revision" }
-        if (candidate.requestEpoch != refreshState.epoch) { return "request_epoch" }
-        if (candidate.bindingEpoch != textBinding.nativeEpoch) { return "binding_epoch" }
-        if (candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)) { return "focus" }
-        if (candidate.viewport.resizeVersion != viewport.resizeVersion) { return "resize" }
-        if (candidate.viewport.resourceCompletionVersion != viewport.resourceCompletionVersion) { return "resource_completion" }
-        if (!staticLayoutSelectionMatches(candidate.selection)) { return "source_selection" }
-        if (!staticLayoutMovementIdle()) { return "movement" }
-        for (basis in candidate.viewports) {
-            if (basis.viewport.requestGeneration() != basis.generation) { return "viewport_request" }
-            if (basis.viewport.offset() != basis.offset) { return "viewport_offset" }
-            if (basis.viewport.ownerWindowToken() != instanceToken &&
-                !(basis.viewport.ownerWindowToken() == 0 && CjguiCandidateViewportReservations.matches(
-                    basis.viewport.viewStateIdentity(), instanceToken))) { return "viewport_owner" }
-        }
-        return "unclassified_basis"
-    }
 
-    private func preparedCandidateBasisChangeReason(candidate: CjguiComposableUiPreparedCandidate,
-        viewport: InternalRendererViewportResult, declaredVersion: Int64): String {
-        if (candidate.session != sessionToken) { return "session" }
-        if (candidate.previousScene.version != scenes.input.version) { return "accepted_scene" }
-        if (!this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declaredVersion)) {
-            return if (candidate.preparationDependency.isSome() || this.currentPreparationDependency().isSome()) {
-                "preparation_dependency"
-            } else { "declared_version" }
-        }
-        if (candidate.businessOwnerRevision != currentBusinessOwnerRevision()) { return "owner_revision" }
-        if (candidate.requestEpoch != refreshState.epoch && candidate.viewportDemandEpoch != refreshState.epoch) { return "request_epoch" }
-        if (candidate.bindingEpoch != textBinding.nativeEpoch) { return "binding_epoch" }
-        if (candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)) { return "focus" }
-        if (candidate.viewport.resizeVersion != viewport.resizeVersion) { return "resize" }
-        if (candidate.viewport.resourceCompletionVersion != viewport.resourceCompletionVersion) { return "resource_completion" }
-        if (!preparedSelectionAndViewportBasisMatches(candidate)) { return "selection_or_viewport" }
-        return "unclassified_basis"
-    }
 
     private func advanceStaticLayoutPreparation(candidate: CjguiComposableUiStaticLayoutPreparation): Bool {
         recordCandidateLifecycle("retain", "layout_preparation")
@@ -5169,7 +5079,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 budget.needsReadyContinuation()
                 return false
             }
-            if (!staticLayoutBasisMatches(candidate, candidate.viewport, controller.uiSceneVersion())) {
+            if (!candidateBasis.staticLayoutBasisMatches(candidate, candidate.viewport, controller.uiSceneVersion())) {
                 cancelPreparedCandidate("static_layout_finish_basis_changed")
                 return false
             }
@@ -5217,9 +5127,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let participant = controller as CjguiComposableUiSceneRefreshParticipant
         let frozenRequestEpoch = refreshState.epoch
         let frozenBindingEpoch = textBinding.nativeEpoch
-        let frozenPreparationDependency = this.currentPreparationDependency()
+        let frozenPreparationDependency = candidateBasis.currentPreparationDependency()
         let frozenFocus = (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
-        let frozenSelection = staticLayoutSelectionBasis()
+        let frozenSelection = candidateBasis.staticLayoutSelectionBasis()
         // Reset at the exact real-refresh boundary. Unreached phases retain
         // -1 on a rejection rather than borrowing a prior successful pass.
         diagnostics.beginLayoutCandidate()
@@ -5379,11 +5289,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             if (let Some(budget) <- ownerTurnBudget) {
                 if (budget.isActive() && canPrepareStaticLayout(root)) {
-                    if (!this.preparationDeclarationMatches(declaredVersion, frozenPreparationDependency, controller.uiSceneVersion()) ||
+                    if (!candidateBasis.preparationDeclarationMatches(declaredVersion, frozenPreparationDependency, controller.uiSceneVersion()) ||
                         ownerRevisionBeforeBuild != currentBusinessOwnerRevision() ||
                         frozenRequestEpoch != refreshState.epoch || frozenBindingEpoch != textBinding.nativeEpoch ||
                         frozenFocus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) ||
-                        !staticLayoutSelectionMatches(frozenSelection)) {
+                        !candidateBasis.staticLayoutSelectionMatches(frozenSelection)) {
                         return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
                             reason: "static_layout_build_basis_changed")
                     }
@@ -8522,19 +8432,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func requestRefreshForRefusedProxyRecovery(): Unit {
         let declared = controller.uiSceneVersion()
         if (let Some(candidate) <- layoutPreparation.staticLayout()) {
-            if (staticLayoutBasisMatches(candidate, candidate.viewport, declared)) {
+            if (candidateBasis.staticLayoutBasisMatches(candidate, candidate.viewport, declared)) {
                 traceRefusedProxyRecovery("wait_static_layout")
                 return
             }
         }
         if (let Some(candidate) <- preparation.nativeCandidate()) {
             if (candidate.session == sessionToken && candidate.previousScene.version == scenes.input.version &&
-                this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declared) &&
+                candidateBasis.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declared) &&
                 candidate.businessOwnerRevision == currentBusinessOwnerRevision() &&
                 (candidate.requestEpoch == refreshState.epoch || candidate.viewportDemandEpoch == refreshState.epoch) &&
                 candidate.bindingEpoch == textBinding.nativeEpoch &&
                 candidate.focus == (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) &&
-                preparedSelectionAndViewportBasisMatches(candidate)) {
+                candidateBasis.preparedSelectionAndViewportBasisMatches(candidate)) {
                 traceRefusedProxyRecovery("wait_prepared_candidate")
                 return
             }

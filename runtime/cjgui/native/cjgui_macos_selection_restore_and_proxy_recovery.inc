@@ -553,4 +553,3 @@ cjgui_internal_renderer_cancel_composable_pointer_capture_gesture_key(
     (void)surfaceGeneration; (void)pointerId; (void)gestureEpoch;
     return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
 }
-

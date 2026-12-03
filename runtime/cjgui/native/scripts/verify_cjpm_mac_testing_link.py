@@ -10,7 +10,10 @@ members; the application-only interposed runtime launcher is never linked.
 """
 from __future__ import annotations
 import argparse
+from contextlib import contextmanager
 import fcntl
+import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -98,6 +101,39 @@ def run_logged_process(evidence: Path, label: str, command: list[str], env: dict
             'log': str(log_path)}
 
 
+def native_source_paths(runtime: Path) -> set[str]:
+    return {str(path) for path in (runtime / 'native').glob('*')
+            if path.suffix in ('.m', '.h', '.inc') and path.is_file()}
+
+
+def archive_source_files(archive, names, sources, runtime, consumer):
+    for name in sorted(names):
+        path = Path(name)
+        arcname = ('inputs/' + str(path).lstrip('/') if consumer or not path.is_relative_to(runtime)
+                   else str(path.relative_to(runtime)))
+        with path.open('rb') as source:
+            info = archive.gettarinfo(fileobj=source, arcname=arcname)
+            contents = source.read()
+        if hashlib.sha256(contents).hexdigest() != sources[name]:
+            raise ValueError(f'source changed while recording build inputs: {path}')
+        archive.addfile(info, io.BytesIO(contents))
+
+
+@contextmanager
+def source_evidence(evidence, sources, runtime, consumer):
+    # Seal native inputs before the sidecar can read them. Consumer fixtures and
+    # test resources discovered during preparation join the same archive before cjpm links.
+    initial = set(sources)
+    with tarfile.open(evidence / 'source-inputs.tar.xz', 'x:xz') as archive:
+        try:
+            archive_source_files(archive, initial, sources, runtime, consumer)
+            yield
+        finally:
+            archive_source_files(archive, sources.keys() - initial, sources, runtime, consumer)
+            with (evidence / 'source-inputs.json').open('x', encoding='utf-8') as manifest:
+                manifest.write(json.dumps(sources, indent=2) + '\n')
+
+
 def ensure_consumer_owner_fixture(consumer_source: Path, runtime: Path, package: Path,
                                   sources: dict[str, str], package_name: str,
                                   digest) -> None:
@@ -131,7 +167,7 @@ def ensure_consumer_owner_fixture(consumer_source: Path, runtime: Path, package:
     destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open('x', encoding='utf-8') as output:
         output.write(text)
-    sources[str(fixture)] = digest(fixture)
+    sources.setdefault(str(fixture), digest(fixture))
 
 
 def main() -> int:
@@ -203,6 +239,7 @@ def main() -> int:
     env.pop('CJGUI_NATIVE_CLANG_FLAGS_APPEND', None)
     env['DYLD_LIBRARY_PATH'] = str(Path(cangjie) / 'runtime/lib/darwin_aarch64_cjnative')
     steps, sources, failed_filters = [], {}, []
+    native_sources = None
     rc = 1
     result = {'runtime': str(runtime), 'package': str(package), 'evidence_output': str(evidence),
               'target_dir': str(target), 'external_target_retirement_owner': 'caller' if args.target_dir else None,
@@ -230,64 +267,59 @@ def main() -> int:
             for p, value in sources.items():
                 if p.endswith('.cj') and value != locked[Path(p).relative_to(runtime).as_posix()]:
                     raise ValueError(f'source lock changed: {p}')
-        rc = run('native-testing', ['zsh', str(runtime / 'native/scripts/build_cjgui_internal_renderer_sidecar.sh'), '--testing'])
-        if rc:
-            return rc
-        native = runtime / 'native/testing/lib'
-        archives = [native / 'libcjgui_internal_renderer.a']
-        if consumer:
-            injected = package / 'src/cjgui_macos_owner_fixture_test.cj'
-            fixture = runtime / 'src/macos_owner_fixture_test.cj'
-            if injected.exists() and fixture.is_file():
-                expected = re.sub(r'^package cjgui$', 'package ' + build.read_manifest(consumer)['package']['name'],
-                                  fixture.read_text(), count=1, flags=re.M)
-                previous = json.loads((output / 'prepared.json').read_text())
-                if previous.get('source_application') != str(consumer) or injected.read_text() != expected:
-                    raise ValueError('unowned or changed injected owner fixture on test graph reuse')
-                injected.unlink()
-            prepared = build.prepare(consumer, runtime, native, output, testing=True)
-            if prepared != package:
-                raise ValueError('consumer test output mismatch')
-            consumer_manifest = build.read_manifest(consumer)
-            consumer_source = build.resolve(consumer, consumer_manifest['package'].get('src-dir', 'src'))
-            ensure_consumer_owner_fixture(consumer_source, runtime, package, sources,
-                                          build.read_manifest(consumer)['package']['name'], build.digest)
-            result['consumer'] = str(consumer)
-            result['entry'] = 'standard_cangjie_unittest_no_application_launcher'
-        else:
-            manifest = build.relocate(build.read_manifest(runtime), runtime)
-            build.snapshot_sources(runtime / 'src', package / 'src', include_tests=True,
-                source_names=None if locked is None else {p[4:] for p in locked if p.startswith('src/')})
-            core = runtime / 'shared_operation_core'
-            build.snapshot_sources(core / 'src', package / 'shared_operation_core/src',
-                source_names=None if locked is None else {p[len('shared_operation_core/src/'):] for p in locked
-                                                         if p.startswith('shared_operation_core/src/')})
-            core_manifest = build.relocate(build.read_manifest(core), core)
-            core_manifest['package']['src-dir'] = 'src'
-            build.write_manifest(package / 'shared_operation_core/cjpm.toml', core_manifest)
-            manifest['dependencies']['cjgui_shared_operation_core']['path'] = str(package / 'shared_operation_core')
-            manifest['package']['src-dir'] = 'src'
-            manifest['package']['target-dir'] = 'target'
-            manifest['package']['link-option'] += ' -t -map cjgui-test-link.map'
-            manifest['ffi']['c']['cjgui_internal_renderer']['path'] = str(native)
-            build.write_manifest(package / 'cjpm.toml', manifest)
-        sources.update({str(p): build.digest(p) for p in (runtime / 'native').iterdir() if p.suffix in ('.m', '.h')})
-        resources = {}
-        for supplied in args.test_resource:
-            if supplied.is_symlink() or not supplied.is_file():
-                raise ValueError(f'test resource must be a regular file: {supplied}')
-            source = supplied.resolve()
-            if source.name in resources and resources[source.name] != source:
-                raise ValueError(f'test resource basename collision: {source.name}')
-            resources[source.name] = source
-            sources[str(source)] = build.digest(source)
-        with (evidence / 'source-inputs.json').open('x', encoding='utf-8') as source_manifest:
-            source_manifest.write(json.dumps(sources, indent=2) + '\n')
-        with tarfile.open(evidence / 'source-inputs.tar.xz', 'x:xz') as source_archive:
-            for name in sorted(sources):
-                source_archive.add(name, arcname=('inputs/' + str(Path(name)).lstrip('/'))
-                                   if consumer or not Path(name).is_relative_to(runtime)
-                                   else str(Path(name).relative_to(runtime)))
+        native_sources = native_source_paths(runtime)
+        sources.update({name: build.digest(Path(name)) for name in sorted(native_sources)})
+        with source_evidence(evidence, sources, runtime, consumer):
+            rc = run('native-testing', ['zsh', str(runtime / 'native/scripts/build_cjgui_internal_renderer_sidecar.sh'), '--testing'])
+            if rc:
+                return rc
+            native = runtime / 'native/testing/lib'
+            archives = [native / 'libcjgui_internal_renderer.a']
+            if consumer:
+                injected = package / 'src/cjgui_macos_owner_fixture_test.cj'
+                fixture = runtime / 'src/macos_owner_fixture_test.cj'
+                if injected.exists() and fixture.is_file():
+                    expected = re.sub(r'^package cjgui$', 'package ' + build.read_manifest(consumer)['package']['name'],
+                                      fixture.read_text(), count=1, flags=re.M)
+                    previous = json.loads((output / 'prepared.json').read_text())
+                    if previous.get('source_application') != str(consumer) or injected.read_text() != expected:
+                        raise ValueError('unowned or changed injected owner fixture on test graph reuse')
+                    injected.unlink()
+                prepared = build.prepare(consumer, runtime, native, output, testing=True)
+                if prepared != package:
+                    raise ValueError('consumer test output mismatch')
+                consumer_manifest = build.read_manifest(consumer)
+                consumer_source = build.resolve(consumer, consumer_manifest['package'].get('src-dir', 'src'))
+                ensure_consumer_owner_fixture(consumer_source, runtime, package, sources,
+                                              build.read_manifest(consumer)['package']['name'], build.digest)
+                result['consumer'] = str(consumer)
+                result['entry'] = 'standard_cangjie_unittest_no_application_launcher'
+            else:
+                manifest = build.relocate(build.read_manifest(runtime), runtime)
+                build.snapshot_sources(runtime / 'src', package / 'src', include_tests=True,
+                    source_names=None if locked is None else {p[4:] for p in locked if p.startswith('src/')})
+                core = runtime / 'shared_operation_core'
+                build.snapshot_sources(core / 'src', package / 'shared_operation_core/src',
+                    source_names=None if locked is None else {p[len('shared_operation_core/src/'):] for p in locked
+                                                             if p.startswith('shared_operation_core/src/')})
+                core_manifest = build.relocate(build.read_manifest(core), core)
+                core_manifest['package']['src-dir'] = 'src'
+                build.write_manifest(package / 'shared_operation_core/cjpm.toml', core_manifest)
+                manifest['dependencies']['cjgui_shared_operation_core']['path'] = str(package / 'shared_operation_core')
+                manifest['package']['src-dir'] = 'src'
+                manifest['package']['target-dir'] = 'target'
+                manifest['package']['link-option'] += ' -t -map cjgui-test-link.map'
+                manifest['ffi']['c']['cjgui_internal_renderer']['path'] = str(native)
+                build.write_manifest(package / 'cjpm.toml', manifest)
+            resources = {}
+            for supplied in args.test_resource:
+                if supplied.is_symlink() or not supplied.is_file():
+                    raise ValueError(f'test resource must be a regular file: {supplied}')
+                source = supplied.resolve()
+                if source.name in resources and resources[source.name] != source:
+                    raise ValueError(f'test resource basename collision: {source.name}')
+                resources[source.name] = source
+                sources.setdefault(str(source), build.digest(source))
         result['native_libraries'] = {str(p): build.digest(p) for p in archives}
         command = ['cjpm', 'test', '--skip-script', '-i', '-V', '--no-color', '--no-progress']
         if args.target_dir: command += ['--target-dir', str(target)]
@@ -326,7 +358,11 @@ def main() -> int:
         raise
     finally:
         after = build.digest(normal) if normal.exists() else None
-        changed = [p for p, value in sources.items() if not Path(p).exists() or build.digest(Path(p)) != value]
+        changed = [p for p, value in sources.items() if not Path(p).is_file() or build.digest(Path(p)) != value]
+        if native_sources is not None:
+            changed.extend(sorted(native_source_paths(runtime) - native_sources))
+        if changed or before != after:
+            rc = rc or 1
         result.update(exit_code=rc, steps=steps, failed_filters=failed_filters,
                       source_changes_during_test=changed,
                       normal_archive_before=before, normal_archive_after=after,

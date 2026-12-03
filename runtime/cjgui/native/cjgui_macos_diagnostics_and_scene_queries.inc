@@ -629,4 +629,3 @@ cjgui_internal_renderer_node_rect(uint64_t session, uint64_t nodeId,
     }
     return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND;
 }
-

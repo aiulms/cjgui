@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -33,6 +36,57 @@ class EvidenceSeparationTests(unittest.TestCase):
         env.pop('CANGJIE_HOME', None)
         return subprocess.run([sys.executable, str(DRIVER_PATH), *args],
                               capture_output=True, text=True, env=env, timeout=15)
+
+    def test_native_edit_during_build_is_detected_in_framework_and_consumer(self):
+        # These stand-ins only mark the build boundary. No compiler or window runs.
+        for use_consumer in (False, True):
+            with self.subTest(consumer=use_consumer), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                runtime = root / 'runtime'
+                include = runtime / 'native/cjgui_macos_session_creation_and_controls.inc'
+                renderer = runtime / 'native/cjgui_internal_renderer.m'
+                builder = runtime / 'native/scripts/build_cjgui_internal_renderer_sidecar.sh'
+                archive = runtime / 'native/testing/lib/libcjgui_internal_renderer.a'
+                for directory in (builder.parent, archive.parent, runtime / 'src',
+                                  runtime / 'scripts', runtime / 'shared_operation_core/src'):
+                    directory.mkdir(parents=True)
+                shutil.copyfile(RUNTIME / 'cjpm.toml', runtime / 'cjpm.toml')
+                shutil.copyfile(RUNTIME / 'shared_operation_core/cjpm.toml',
+                                runtime / 'shared_operation_core/cjpm.toml')
+                shutil.copyfile(RUNTIME / 'scripts/macos_build_config.py',
+                                runtime / 'scripts/macos_build_config.py')
+                include.write_bytes(b'/* before build */\n')
+                renderer.write_text('#include "' + include.name + '"\n')
+                builder.write_text('printf changed > native/' + include.name +
+                                   '\nprintf archive > native/testing/lib/' + archive.name + '\n')
+                cjpm = root / 'cjpm'
+                cjpm.write_text('#!/bin/sh\nprintf "%s\\n" "$TEST_ARCHIVE(unit.o)"\n')
+                cjpm.chmod(0o755)
+                env = dict(os.environ, CANGJIE_HOME=str(root), CJ_GUI_SDKROOT=str(root),
+                           TEST_ARCHIVE=str(archive), PATH=str(root) + os.pathsep + os.environ['PATH'])
+                output = root / 'run'
+                command = [sys.executable, str(DRIVER_PATH), '--runtime', str(runtime),
+                           '--output', str(output)]
+                if use_consumer:
+                    consumer = root / 'app'
+                    (consumer / 'src').mkdir(parents=True)
+                    (consumer / 'cjpm.toml').write_text(
+                        '[package]\nname="app"\nversion="0.0.1"\n[dependencies]\ncjgui={path="../runtime"}\n')
+                    command.extend(['--consumer', str(consumer)])
+
+                completed = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+
+                evidence = output / 'evidence'
+                result = json.loads((evidence / 'result.json').read_text())
+                self.assertEqual([step['exit_code'] for step in result['steps']], [0, 0], completed.stderr)
+                self.assertEqual(result['source_changes_during_test'], [str(include)])
+                self.assertNotEqual(result['exit_code'], 0)
+                self.assertNotEqual(completed.returncode, 0)
+                sources = json.loads((evidence / 'source-inputs.json').read_text())
+                self.assertEqual(sources[str(include)], hashlib.sha256(b'/* before build */\n').hexdigest())
+                member = 'inputs/' + str(include).lstrip('/') if use_consumer else 'native/' + include.name
+                with tarfile.open(evidence / 'source-inputs.tar.xz') as inputs:
+                    self.assertEqual(inputs.extractfile(member).read(), b'/* before build */\n')
 
     def test_legacy_output_collision_refuses_before_writes_or_tool_process(self):
         with tempfile.TemporaryDirectory(prefix='cjgui-link-evidence-legacy-') as temporary:

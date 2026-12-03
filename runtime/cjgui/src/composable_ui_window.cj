@@ -1608,7 +1608,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return fileChoice.chooseDirectory(nativeLifetime)
     }
 
-    /// Experimental macOS owner-thread Open sheet. A pending request completes once during an owner pump or window retirement.
+    /// Experimental macOS owner-thread Open sheet. The pump delivers the result once. Closing first discards the pending callback.
     public func beginFileChoice(onCompleted: (CjguiFileChoiceResult) -> Unit): CjguiFileChoiceStart {
         return fileChoice.begin(nativeLifetime, closeRequests, None, "", onCompleted)
     }

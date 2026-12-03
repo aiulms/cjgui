@@ -25,6 +25,11 @@ class CjguiWindowSemanticPresentation {
         views.publishAcceptedLayout(root, pointer)
     }
 
+    func prepareAcceptedLayout(root: CjguiComposableUiNode): Unit {
+        paint.commitStagedAnimationPaint(animations)
+        this.publishLayout(root)
+    }
+
     func finishVisuals(): Unit {
         effects.acceptScene(scenes.rendered.version)
         diagnostics.syncOverlayAfterAcceptance(lifetime.sessionToken, lifetime.isOpen, lifetime.windowIdentity, scenes.rendered)

@@ -126,6 +126,27 @@ class CjguiWindowProjectionDeclaration {
     }
 
 
+    /// Captures the original refresh basis before beginning workload accounting.
+    func openAttempt(viewport: InternalRendererViewportResult, refresh: CjguiWindowRefreshState,
+        binding: CjguiWindowTextBinding, basis: CjguiWindowCandidateBasis, focus: CjguiWindowFocusState,
+        layout: CjguiWindowLayoutPreparation, revisions: CjguiWindowProjectionRevisions,
+        measurer: CjguiWindowTextMeasurerState, lifetime: CjguiWindowNativeLifetime,
+        scenes: CjguiWindowScenePublication): (?CjguiComposableUiSceneRefreshParticipant,
+            (Int64, UInt64, ?Int64, (Int64, Int64, Int64), ?CjguiTextSelectionTicket)) {
+        let participant = controller as CjguiComposableUiSceneRefreshParticipant
+        let requestEpoch = refresh.epoch
+        let bindingEpoch = binding.nativeEpoch
+        let dependency = basis.currentPreparationDependency()
+        let frozenFocus = (focus.nodeId, focus.resourceId, focus.nodeKind)
+        let selection = basis.staticLayoutSelectionBasis()
+        let frozenBasis = (requestEpoch, bindingEpoch, dependency, frozenFocus, selection)
+        diagnostics.beginLayoutCandidate()
+        diagnostics.beginWorkloadAttempt(lifetime, turns, scenes, passMetrics)
+        if (viewport.resizeVersion != revisions.acceptedResizeVersion) { layout.resetCache() }
+        measurer.current.useMeasurementEnvironment(viewport.resizeVersion)
+        return (participant, frozenBasis)
+    }
+
     func buildValidated(participant: ?CjguiComposableUiSceneRefreshParticipant,
         failure: CjguiWindowProjectionFailure): ?(Int64, ?CjguiInstalledSelectionCompletion,
             CjguiComposableUiNode, ?CjguiCandidateSelectionDeclaration) {

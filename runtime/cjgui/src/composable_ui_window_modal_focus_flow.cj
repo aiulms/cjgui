@@ -1,6 +1,7 @@
 package cjgui
 
 import std.collection.*
+import std.env.*
 
 // Accepted focus and modal-return rules. Layer focus owns the accepted scope
 // stack; the modal return carries the request and its terminal receipt.
@@ -198,6 +199,27 @@ class CjguiWindowModalFocus {
         this.selectionRestoration = selectionRestoration
         this.selectionCompletionPublication = selectionCompletionPublication
         this.projectionRefresh = projectionRefresh
+    }
+
+    /// Stages the candidate's modal return at the native submission boundary.
+    func stageCandidateReturn(candidate: CjguiComposableUiPreparedCandidate, failure: CjguiWindowProjectionFailure): Bool {
+        if (let Some(intent) <- candidate.modalReturn) {
+            if (getVariable("CJGUI_MODAL_RETURN_TRACE").isSome()) {
+                println("CJGUI_MODAL_SUBMIT request=${intent.request} scene=${intent.scene} refusal=${intent.refusal} current=${this.candidateIsCurrent(intent)}")
+            }
+            if (intent.refusal.size > 0 || !this.candidateIsCurrent(intent)) {
+                return failure.rejectParticipantCandidate(candidate.participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE,
+                    reason: if (intent.refusal.size > 0) { intent.refusal } else { "modal_return_superseded" },
+                    selectionTransfer: candidate.selectionTransfer)
+            }
+            nativeOutcome.recordStatus(internalRendererStageModalReturn(nativeLifetime.sessionToken,
+                intent.wire(candidate.preparationId), if (intent.focusMode == 4u64) { "" } else { intent.target.value }))
+            if (nativeOutcome.status != CJGUI_INTERNAL_RENDERER_OK) {
+                return failure.rejectParticipantCandidate(candidate.participant, nativeOutcome.status,
+                    reason: "modal_return_prepare_refused", selectionTransfer: candidate.selectionTransfer)
+            }
+        }
+        return true
     }
 
     func updateAcceptedLayers(root: CjguiComposableUiNode,

@@ -1050,9 +1050,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// 无论是否仍有绑定，此前的"未提交终值"都已经被这个 scene 表达：在这里确认
     /// pending，避免"暂停中接受换绑/终值已随普通 scene 提交"之后恢复出无意义的
     /// 动画 tick。候选被拒不会走到本函数，pending 因而在拒绝路径上被保留。
-    private func reconcileAnimationBindingsAfterAcceptedChange(): Unit {
-        interactionPaint.commitStagedAnimationPaint(animationDriver)
-    }
 
     public func hasActiveAnimations(): Bool {
         return animationDriver.hasActive()
@@ -1933,9 +1930,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// Captures the session totals at the start of one refresh attempt so its
     /// own cost can be attributed at the accept/reject terminal.
-    private func beginWorkloadAttempt(): Unit {
-        diagnostics.beginWorkloadAttempt(nativeLifetime, ownerTurns, scenes, passMetrics)
-    }
 
     /// Stores the attempt's deltas at its accept or reject terminal. It is a
     /// no-op when observation is disabled or the attempt never captured a base.
@@ -2560,29 +2554,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (activationPrefixPending()) { return false }
         let phaseStarted = ownerTurns.ownerPhaseStarted()
         let projectionSpan = this.beginOwnerTracePhase(4u32)
-        // A participant prepares only a Cangjie candidate. It is deliberately
-        // opened before buildUi, then either promoted with the accepted native
-        // scene or rolled back on every early return below.
-        let participant = controller as CjguiComposableUiSceneRefreshParticipant
-        let frozenRequestEpoch = refreshState.epoch
-        let frozenBindingEpoch = textBinding.nativeEpoch
-        let frozenPreparationDependency = candidateBasis.currentPreparationDependency()
-        let frozenFocus = (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
-        let frozenSelection = candidateBasis.staticLayoutSelectionBasis()
-        // These are the same already-frozen facts, grouped as a value for the static owner.
-        let frozenBasis = (frozenRequestEpoch, frozenBindingEpoch, frozenPreparationDependency,
-            frozenFocus, frozenSelection)
-        // Reset at the exact real-refresh boundary. Unreached phases retain
-        // -1 on a rejection rather than borrowing a prior successful pass.
-        diagnostics.beginLayoutCandidate()
-        beginWorkloadAttempt()
-        // A resize generation also advances for a same-point backing-scale
-        // transition. AppKit text metrics may legitimately differ while the
-        // logical bounds remain equal, so no per-session entry crosses it.
-        if (viewport.resizeVersion != projectionRevisions.acceptedResizeVersion) {
-            layoutPreparation.resetCache()
-        }
-        textMeasurer.useMeasurementEnvironment(viewport.resizeVersion)
+        let (participant, frozenBasis) = projectionDeclaration.openAttempt(viewport, refreshState, textBinding,
+            candidateBasis, projectedFocus, layoutPreparation, projectionRevisions, textMeasurerState, nativeLifetime, scenes)
         // `Exception` is a recoverable language-level failure, distinct from
         // fatal runtime errors.  A controller can legitimately reject a
         // malformed candidate this way; it must not strand a registry
@@ -2656,7 +2629,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             return finishProjectionLayout(root, layoutResult, participant, viewport, declaredVersion,
                 ownerRevisionBeforeBuild, candidateVersion, candidateWindowBackgroundToken,
                 candidateWindowBackgroundColorScheme, selectionPaint: selectionPaint,
-                candidateSelection: candidateSelection, selectionObservation: selectionObservation, preparationDependency: frozenPreparationDependency)
+                candidateSelection: candidateSelection, selectionObservation: selectionObservation, preparationDependency: frozenBasis[2])
         } catch (e: Exception) {
             let _ = e
             if (acceptedCandidate) {
@@ -2865,22 +2838,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (candidate.selectionTransfer.isNone()) {
                 pointerInput.offerMacTextCaptureContinuation(pointerContext(), paintScene)
             }
-            if (let Some(intent) <- candidate.modalReturn) {
-                if (getVariable("CJGUI_MODAL_RETURN_TRACE").isSome()) {
-                    println("CJGUI_MODAL_SUBMIT request=${intent.request} scene=${intent.scene} refusal=${intent.refusal} current=${modalFocus.candidateIsCurrent(intent)}")
-                }
-                if (intent.refusal.size > 0 || !modalFocus.candidateIsCurrent(intent)) {
-                    return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE,
-                        reason: if (intent.refusal.size > 0) { intent.refusal } else { "modal_return_superseded" },
-                        selectionTransfer: candidate.selectionTransfer)
-                }
-                lastNativeStatus = internalRendererStageModalReturn(sessionToken,
-                    intent.wire(candidate.preparationId), if (intent.focusMode == 4u64) { "" } else { intent.target.value })
-                if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                    return projectionFailure.rejectParticipantCandidate(participant, lastNativeStatus,
-                        reason: "modal_return_prepare_refused", selectionTransfer: candidate.selectionTransfer)
-                }
-            }
+            if (!modalFocus.stageCandidateReturn(candidate, projectionFailure)) { return false }
             composition.stagePointerPresentationProjection(candidate, nativeLifetime, instanceToken, textBinding,
                 scenes, projectedFocus, inputLinkTrace)
             let frame = internalRendererPresentComposableScene(sessionToken)
@@ -4291,8 +4249,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         ownerTurns.traceOwnerPhase("accepted_text_surface", partStarted)
         let viewSpan = this.beginOwnerTracePhase(107u32)
         try {
-        reconcileAnimationBindingsAfterAcceptedChange()
-        viewState.publishAcceptedLayout(root, pointerInput)
+        semanticPresentation.prepareAcceptedLayout(root)
         reconcileScrollActivitiesAfterAcceptance()
         this.traceViewportCommit("accepted", paintScene, previouslySubmittedScene.version, frame: frameIndex)
         if (let Some(session) <- textBinding.session) {

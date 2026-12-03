@@ -74,12 +74,14 @@ func candidateNativeConfigurationRejectsInvalidSessionWithoutWindow(): Unit {
     let startup = CjguiWindowStartupProgress()
     let transfer = CjguiWindowSelectionTransfer()
     let completion = CjguiSelectionCompletionPublication()
-    let caret = CjguiWindowCaretInput(lifetime, 1, binding, transfer, outcome, scenes, completion)
-    let reading = CjguiWindowDetachedSourceReading(lifetime, scenes, binding, CjguiWindowLayerFocus(), completion, transfer)
+    let caret = CjguiWindowCaretInput(lifetime, 1, binding, transfer, outcome, scenes, completion, focus)
+    let layerFocus = CjguiWindowLayerFocus()
+    let reading = CjguiWindowDetachedSourceReading(lifetime, scenes, binding, layerFocus, completion, transfer)
     let handoff = CjguiWindowOwnerHandoff(lifetime, 1, binding, transfer, outcome, caret,
         CjguiWindowSelectionRestoreState(), completion, reading)
     let observer = CjguiWindowCandidateObserver(controller, lifetime, outcome, startup, turns, basis,
-        CjguiWindowPreparationState(), layout, scenes, refresh, binding, focus, CjguiWindowPointerInput(), scroll,
+        CjguiWindowPreparationState(), layout, scenes, refresh, binding, focus,
+        CjguiWindowPointerInput(lifetime, CjguiWindowPointerCapture(), layerFocus, binding, controller, scenes), scroll,
         CjguiWindowCandidateFailureTrace(enabled: false), correlation, transfer, handoff, false)
     let registry = CjguiComposableUiIdentityRegistry()
     let commandState = CjguiWindowCommandState(controller, lifetime, scenes, focus,
@@ -129,8 +131,9 @@ func candidateCommandsRespectFrozenSourceAndRejectMissingTargetWithoutWindow(): 
     let outcome = CjguiWindowNativeOutcome()
     let transfer = CjguiWindowSelectionTransfer()
     let completion = CjguiSelectionCompletionPublication()
-    let caret = CjguiWindowCaretInput(lifetime, 1, binding, transfer, outcome, scenes, completion)
-    let reading = CjguiWindowDetachedSourceReading(lifetime, scenes, binding, CjguiWindowLayerFocus(), completion, transfer)
+    let caret = CjguiWindowCaretInput(lifetime, 1, binding, transfer, outcome, scenes, completion, focus)
+    let layerFocus = CjguiWindowLayerFocus()
+    let reading = CjguiWindowDetachedSourceReading(lifetime, scenes, binding, layerFocus, completion, transfer)
     let handoff = CjguiWindowOwnerHandoff(lifetime, 1, binding, transfer, outcome, caret,
         CjguiWindowSelectionRestoreState(), completion, reading)
     let commands = CjguiWindowCommandState(controller, lifetime, scenes, focus,

@@ -4243,7 +4243,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!isWindowOpen || contentVersion != geometryContentVersion || layoutVersion != geometryLayoutVersion) {
             return CjguiComposableTextGeometry.pending(identity, "stale_layout")
         }
-        let declaration = match (acceptedCandidateSelection) {
+        let declaration = match (candidateSelectionState.current()) {
             case Some(value) => value; case None => return CjguiComposableTextGeometry.pending(identity, "caret_unpublished")
         }
         let candidate = match (declaration.projection) {
@@ -5711,8 +5711,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let sameSceneComparisonStarted = diagnosticTimerStart()
             let matchesRenderedScene = sameRenderedScene(paintScene)
             diagnostics.recordSameSceneComparisonNanoseconds(diagnosticElapsedNanoseconds(sameSceneComparisonStarted))
-            let candidateSelectionMatchesAccepted = cjguiSameCandidateSelection(acceptedCandidateSelection,
-                candidateSelection) && cjguiSelectionGeometryCanReuse(
+            let candidateSelectionMatchesAccepted = candidateSelectionState.matchesAccepted(candidateSelection) && cjguiSelectionGeometryCanReuse(
                 selectionGeometry.currentRequest(),
                 selectionObservation)
             // Same pixels do not prove the text owner is unchanged. A same-value
@@ -5783,7 +5782,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     value.commitSceneRefresh()
                 }
                 commandState.replaceCommandBindings(candidateCommands)
-                acceptedCandidateSelection = candidateSelection
+                candidateSelectionState.publish(candidateSelection)
                 dataTransferState.replaceBindings(candidateDataTransferBindings)
                 settleTransferSceneReceipts(candidateDataTransferBindings, scenes.rendered.version, displayEffects.submittedFrameIndex)
                 viewState.publishAcceptedLayout(root, { => pointerInput.retireAcceptedDragViewport() })
@@ -6146,14 +6145,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 "base_scene=${candidate.previousScene.version} scene=${candidate.paintScene.version} target=${target.nodeId}")
         }
     }
-    private let passiveSelectionTraceLeaves = ArrayList<String>()
     private func candidateSelectionNeedsInstall(value: CjguiComposableUiCandidateSelectionProjection): Bool {
-        let previous: ?CjguiComposableUiCandidateSelectionProjection = match (acceptedCandidateSelection) {
-            case Some(result) => result.projection;
-            case None => None
-        }
-        return cjguiCandidateSelectionNeedsInstall(value, ownerHandoff.current().isSome(), previous,
-            passiveSelectionTraceLeaves, sessionToken)
+        return candidateSelectionState.needsInstall(value, ownerHandoff.current().isSome(), sessionToken)
     }
     // An accepted global choice may move to another SourceMap fragment while
     // its original navigation is still pending. This is not that key's result.
@@ -6296,7 +6289,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func publishAcceptedSelectionDecoration(completion: CjguiInstalledSelectionCompletion): Bool {
         if (!this.selectionCompletionStillCurrent(completion)) { return false }
-        let prior = match (acceptedCandidateSelection) {
+        let prior = match (candidateSelectionState.current()) {
             case Some(value) => match (value.projection) { case Some(p) => p; case None =>
                 this.traceSelectionDecoration(completion, "no_accepted_projection", -1)
                 return false }
@@ -11546,7 +11539,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let selectionRestore = CjguiWindowSelectionRestoreState()
     private let selectionCompletionPublication = CjguiSelectionCompletionPublication()
     private let selectionPaintState = CjguiWindowSelectionPaintState()
-    private var acceptedCandidateSelection: ?CjguiCandidateSelectionDeclaration = None
+    private let candidateSelectionState = CjguiWindowCandidateSelectionState()
     private let initialTextFocus = CjguiWindowInitialTextFocus()
 
     private func pendingCaretSourceChoiceMatches(ticket: CjguiAcceptedSelectionTicket,
@@ -12573,7 +12566,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         scenes.acceptInput(paintScene)
         residentInstalledSelectionSource = residentSource
         let (successor, authorFocusSuperseded) = adoptCandidateSelectionCompletion(selectionTransfer)
-        acceptedCandidateSelection = if (authorFocusSuperseded) { None } else { candidateSelection }
+        candidateSelectionState.publish(candidateSelection, focusSuperseded: authorFocusSuperseded)
         this.certifySliderBeforeParticipantCommit()
         // Publish these three versions at the same accepted native boundary as
         // the visual sidecar. Interaction-paint-only frames leave them alone;

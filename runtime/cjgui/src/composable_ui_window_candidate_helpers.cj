@@ -8,8 +8,7 @@ import std.env.*
 ///
 /// These helpers own no window state. Every fact they read arrives as an
 /// argument, and the only facts they would otherwise write are returned to the
-/// caller: the bounded input-link trace counter comes back as an UInt64 and the
-/// passive-selection leaves already reported stay an ArrayList the window owns.
+/// caller. The bounded input-link trace counter comes back as an UInt64.
 /// Nothing here allocates a closure.
 
 /// The native proxy-recovery and owned-session facts that decide whether a
@@ -169,52 +168,6 @@ func cjguiCandidateSelectionIsCurrent(value: CjguiComposableUiCandidateSelection
         session.selectionTicketMatches(value.semantic)
 }
 
-
-func cjguiCandidateTracePassiveSelectionLeaf(leaf: String,
-    value: CjguiComposableUiCandidateSelectionProjection, leaves: ArrayList<String>,
-    sessionToken: UInt64): Unit {
-    if (getVariable("CJGUI_TRACE_IME_PUMP") != Some("1")) { return }
-    for (seen in leaves) { if (seen == leaf) { return } }
-    if (leaves.size >= 16) { return }
-    leaves.add(leaf)
-    let oldMirror = match (value.sourceCompletion) { case Some(v) => v.semantic.mirrorRevision; case None => -1 }
-    let oldContext = match (value.sourceCompletion) { case Some(v) => v.semantic.contextEpoch; case None => -1 }
-    let oldTransfer = match (value.sourceCompletion) { case Some(v) => v.transferId; case None => 0u64 }
-    getStdOut().writeln("CJGUI_PASSIVE_SELECTION mono_ns=${unsafe { cjgui_internal_renderer_owner_clock_ns() }} " +
-        "session=${sessionToken} leaf=${leaf} source_transfer=${oldTransfer} " +
-        "owner_version=${value.selection.version} owner_revision=${value.selection.revision} " +
-        "old_context=${oldContext} context=${value.semantic.contextEpoch} " +
-        "old_mirror=${oldMirror} mirror=${value.semantic.mirrorRevision} " +
-        "node=${value.targetNodeId} local_anchor16=${value.localAnchor16} local_focus16=${value.localFocus16}")
-    getStdOut().flush()
-}
-
-func cjguiCandidateSelectionNeedsInstall(value: CjguiComposableUiCandidateSelectionProjection,
-    ownerHandoffCurrent: Bool, previous: ?CjguiComposableUiCandidateSelectionProjection,
-    leaves: ArrayList<String>, sessionToken: UInt64): Bool {
-    if (ownerHandoffCurrent) {
-        return true
-    }
-    let source = match (value.sourceCompletion) {
-        case Some(result) => result;
-        case None => cjguiCandidateTracePassiveSelectionLeaf("source_missing_no_install", value, leaves,
-            sessionToken); return false
-    }
-    let needs = previous.isNone() || previous.getOrThrow().mappingIdentity != value.mappingIdentity ||
-        source.targetNodeId != value.targetNodeId || source.targetResourceId != value.targetResourceId ||
-        source.targetNodeKind != value.targetNodeKind || source.targetBody != value.targetBody ||
-        source.targetSelectionStart16 != min(value.localAnchor16, value.localFocus16) ||
-        source.targetSelectionEnd16 != max(value.localAnchor16, value.localFocus16)
-    let semanticChanged = source.semantic.contextEpoch != value.semantic.contextEpoch ||
-        source.semantic.mirrorRevision != value.semantic.mirrorRevision ||
-        source.semantic.contentVersion != value.semantic.contentVersion ||
-        source.semantic.sourceVersion != value.semantic.sourceVersion ||
-        source.semantic.selectionRevision != value.semantic.selectionRevision
-    cjguiCandidateTracePassiveSelectionLeaf(if (needs) { "install_required" }
-        else if (semanticChanged) { "semantic_changed_no_install" } else { "reuse_same_semantic" }, value,
-        leaves, sessionToken)
-    return needs
-}
 
 // An accepted global choice may move to another SourceMap fragment while its
 // original navigation is still pending. This is not that key's result.

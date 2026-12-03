@@ -2,6 +2,7 @@ package cjgui
 
 import std.convert.*
 import std.env.*
+import std.io.*
 
 private func cjguiOwnerTraceTargetNumber(name: String): UInt64 {
     if (let Some(value) <- getVariable(name)) { return UInt64.tryParse(value) ?? 0u64 }
@@ -27,16 +28,25 @@ struct CjguiInputLinkTraceRows {
         return next
     }
 
-    func write(stage: String, details: String, sessionToken: UInt64): CjguiInputLinkTraceRows {
+    func write(stage: String, details: String, sessionToken: UInt64,
+        output!: ?OutputStream = None): CjguiInputLinkTraceRows {
         if (used > capacity) { return this }
         if (this.needsTruncation()) {
-            getStdOut().writeln("CJGUI_INPUT_LINK stage=truncated source=owner")
+            this.writeLine("CJGUI_INPUT_LINK stage=truncated source=owner", output)
             return this.advance()
         }
         let generation = cjguiInputLinkTraceGeneration(sessionToken)
-        getStdOut().writeln("CJGUI_INPUT_LINK session=${sessionToken} generation=${generation} stage=${stage} " +
-            "ns=${unsafe { cjgui_internal_renderer_owner_clock_ns() }} ${details}")
+        this.writeLine("CJGUI_INPUT_LINK session=${sessionToken} generation=${generation} stage=${stage} " +
+            "ns=${unsafe { cjgui_internal_renderer_owner_clock_ns() }} ${details}", output)
         return this.advance()
+    }
+
+    private func writeLine(line: String, output: ?OutputStream): Unit {
+        if (let Some(stream) <- output) {
+            stream.write((line + "\n").toArray())
+        } else {
+            getStdOut().writeln(line)
+        }
     }
 }
 
@@ -46,7 +56,8 @@ struct CjguiInputLinkTraceRows {
 /// boundary may record or advance them; nothing here stages a scene or a
 /// selection decoration and nothing here changes business state.
 class CjguiWindowInputLinkTracer {
-    private let inputLinkTraceEnabled: Bool = getVariable("CJGUI_INPUT_LINK_TRACE").isSome()
+    private let inputLinkTraceEnabled: Bool
+    private let output: ?OutputStream
     private let ownerTraceTargetRaw: UInt64 = cjguiOwnerTraceTargetNumber("CJGUI_OWNER_TRACE_TARGET_RAW")
     private let ownerTraceTargetSession: UInt64 = cjguiOwnerTraceTargetNumber("CJGUI_OWNER_TRACE_TARGET_SESSION")
     private let ownerTraceTargetGeneration: UInt64 = cjguiOwnerTraceTargetNumber("CJGUI_OWNER_TRACE_TARGET_GENERATION")
@@ -56,13 +67,18 @@ class CjguiWindowInputLinkTracer {
     private var inputLinkTraceRows = CjguiInputLinkTraceRows()
     private var inputLinkEventOrdinal: UInt64 = 0u64
 
+    init(enabled!: Bool = getVariable("CJGUI_INPUT_LINK_TRACE").isSome(), output!: ?OutputStream = None) {
+        this.inputLinkTraceEnabled = enabled
+        this.output = output
+    }
+
     func isEnabled(): Bool { return inputLinkTraceEnabled }
 
     func isActive(): Bool { return inputLinkTraceEnabled && inputLinkTraceRows.canWriteRecord() }
 
     func trace(stage: String, details: String, sessionToken: UInt64): Unit {
         if (!inputLinkTraceEnabled) { return }
-        inputLinkTraceRows = inputLinkTraceRows.write(stage, details, sessionToken)
+        inputLinkTraceRows = inputLinkTraceRows.write(stage, details, sessionToken, output: output)
     }
 
     // Scalar pump admission: only an enabled nonzero event takes an ordinal,

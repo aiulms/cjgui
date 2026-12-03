@@ -1,5 +1,6 @@
 package cjgui
 
+import std.io.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -34,26 +35,62 @@ func inputLinkTraceRowsAreIndependentValues(): Unit {
 
 @Test
 func inputLinkTracePumpOrdinalContinuesAfterTruncation(): Unit {
-    let tracer = CjguiWindowInputLinkTracer()
-    @Expect(tracer.nextPumpOrdinal(0u32), 0u64)
-    let first = tracer.nextPumpOrdinal(35u32)
-    if (!tracer.isEnabled()) {
-        @Expect(first, 0u64)
-        @Expect(tracer.canRecordPumpRow(first), false)
-        @Expect(tracer.canRecordPumpTruncation(first), false)
-        return
+    let output = ByteBuffer()
+    let tracer = CjguiWindowInputLinkTracer(enabled: true, output: Some(output))
+    let event = InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK, 35u32, 0u32, 0u32, 0u32,
+        5u64, 1u64, 2, 5u32, 0, 0, 0.0, 0.0, 0.0, 0.0, false, 0, 0u32, -1, 0, 0, 0,
+        0u64, 0u64, 0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
+    @Assert(tracer.isEnabled(), true)
+    @Assert(tracer.nextPumpOrdinal(0u32), 0u64)
+    for (index in 0..4096) {
+        let ordinal = tracer.nextPumpOrdinal(event.eventKind)
+        @Assert(ordinal, UInt64(index + 1))
+        @Assert(tracer.canRecordPumpRow(ordinal), true)
+        @Assert(tracer.canRecordPumpTruncation(ordinal), false)
+        tracer.recordPumpEvent(event, ordinal, 0u64)
     }
-    @Expect(first, 1u64)
-    @Expect(tracer.canRecordPumpRow(first), true)
-    var rows = CjguiInputLinkTraceRows()
-    for (_ in 0..4096) { rows = rows.advance() }
-    let boundary = tracer.nextPumpOrdinal(35u32)
-    @Expect(boundary, 2u64)
-    @Expect(rows.canWriteRecord(), false)
-    @Expect(rows.needsTruncation(), true)
-    rows = rows.write("pump", "", 0u64)
-    let after = tracer.nextPumpOrdinal(35u32)
-    @Expect(after, 3u64)
-    @Expect(rows.canWriteRecord(), false)
-    @Expect(rows.needsTruncation(), false)
+    @Assert(tracer.isActive(), false)
+    let boundary = tracer.nextPumpOrdinal(event.eventKind)
+    @Assert(boundary, 4097u64)
+    @Assert(tracer.canRecordPumpRow(boundary), false)
+    @Assert(tracer.canRecordPumpTruncation(boundary), true)
+    tracer.recordPumpTruncation(0u64)
+    @Assert(tracer.nextPumpOrdinal(0u32), 0u64)
+    for (index in 4098..4102) {
+        let ordinal = tracer.nextPumpOrdinal(event.eventKind)
+        @Assert(ordinal, UInt64(index))
+        @Assert(tracer.canRecordPumpRow(ordinal), false)
+        @Assert(tracer.canRecordPumpTruncation(ordinal), false)
+    }
+    tracer.recordPumpTruncation(0u64)
+    tracer.trace("pump", "unexpected_after_truncation", 0u64)
+
+    var ordinary: Int64 = 0
+    var truncation: Int64 = 0
+    for (line in String.fromUtf8(output.bytes()).split("\n")) {
+        if (line.isEmpty()) { continue }
+        if (line == "CJGUI_INPUT_LINK stage=truncated source=owner") {
+            truncation += 1
+            continue
+        }
+        ordinary += 1
+        @Assert(truncation, 0)
+        @Assert(line.startsWith("CJGUI_INPUT_LINK session=0 "), true)
+        @Assert(line.contains(" ordinal=${ordinary} available="), true)
+    }
+    @Assert(ordinary, 4096)
+    @Assert(truncation, 1)
+}
+
+@Test
+func inputLinkTraceDisabledDoesNotAdvanceOrWrite(): Unit {
+    let output = ByteBuffer()
+    let tracer = CjguiWindowInputLinkTracer(enabled: false, output: Some(output))
+    let ordinal = tracer.nextPumpOrdinal(35u32)
+    @Assert(ordinal, 0u64)
+    @Assert(tracer.canRecordPumpRow(ordinal), false)
+    @Assert(tracer.canRecordPumpTruncation(ordinal), false)
+    tracer.recordPumpTruncation(0u64)
+    tracer.trace("pump", "unexpected_disabled_record", 0u64)
+    @Assert(output.bytes().size, 0)
 }

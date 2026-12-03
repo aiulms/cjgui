@@ -567,7 +567,7 @@ CjguiPresentComposableSceneOnMain(uint64_t session, CjguiInternalRendererFrameOb
                 "present_candidate_source",sceneTransfer.transferId,0);
     } else { sceneTransfer=nil; }
     CjguiPresentInputDisposition inputDisposition=
-        CjguiPresentInputDispositionOnMain(beforeCommit,sceneTransfer);
+        CjguiPresentInputDispositionForProjectionOnMain(beforeCommit,sceneTransfer,stagedDrawableProof);
     if (inputDisposition==CjguiPresentDispatchOriginalA)
         return CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING;
     if (inputDisposition==CjguiPresentConflictedInput)

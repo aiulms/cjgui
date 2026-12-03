@@ -7,8 +7,6 @@
 #import <Foundation/Foundation.h>
 #import <simd/simd.h>
 
-enum { CJGUI_INTERNAL_COMPOSABLE_CLIP_CONSTRAINT_CAPACITY = 4 };
-
 // Pure value access from a caller-selected scene. A live node implements this
 // directly; a historical frame can keep only the read-only facts, with no
 // drawable, GPU resources, text layout, NSWindow or session.
@@ -110,6 +108,11 @@ CJGUI_MACOS_NATIVE_PRIVATE void CjguiPopulateMetalVisualClipChain(
     vector_float4 *radii, vector_float4 *count, id<CjguiMacSceneGeometryNode> node);
 
 CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiComposableGeometryScalarValid(double value);
+
+// Half-open rectangular membership over caller-supplied geometry.
+CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiComposablePointInInterval(CGFloat point, int64_t start, int64_t length);
+
+CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiComposableRectContainsPoint(NSRect rect, CGFloat pointX, CGFloat pointY);
 
 CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiPreparationGeometryValid(const CjguiInternalRendererComposableNode *raw,
     const CjguiInternalRendererComposableGeometry *geometry);

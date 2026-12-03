@@ -300,11 +300,11 @@ func fPositionFocusUsesFinalAcceptedVisualClipOnBothAxes(): Unit {
     let window = CjguiComposableUiWindow(controller)
     @Assert(window.start(), true)
     @Assert(window.refresh(), true)
-    window.setFocusNativeStatusesForTest(ArrayList<Int32>([CJGUI_INTERNAL_RENDERER_OK]))
+    window.focusProbe().setFocusNativeStatusesForTest(ArrayList<Int32>([CJGUI_INTERNAL_RENDERER_OK]))
     // Layout is below the clip, yet its accepted visual rectangle is inside.
     @Assert(window.focusAcceptedSemanticNode("f-position-focus-target"), true)
-    @Assert(window.focusedNodeIdForTest(), 9951)
-    @Assert(window.focusNativeCallsForTest(), 1)
+    @Assert(window.focusProbe().focusedNodeIdForTest(), 9951)
+    @Assert(window.focusProbe().focusNativeCallsForTest(), 1)
     // A layout-visible target translated outside the Y clip must never call native focus.
     controller.declaredY = 20
     controller.visualY = 100.0
@@ -321,7 +321,7 @@ func fPositionFocusUsesFinalAcceptedVisualClipOnBothAxes(): Unit {
         }
     }
     @Assert(window.focusAcceptedSemanticNode("f-position-focus-target"), false)
-    @Assert(window.focusNativeCallsForTest(), 1)
+    @Assert(window.focusProbe().focusNativeCallsForTest(), 1)
     // The same rule applies to X; a one-axis Y-only check is insufficient.
     controller.visualY = 0.0
     controller.visualX = 110.0
@@ -331,7 +331,7 @@ func fPositionFocusUsesFinalAcceptedVisualClipOnBothAxes(): Unit {
         @Assert(bounds.x, 110.0)
     } else { @Assert(false) }
     @Assert(window.focusAcceptedSemanticNode("f-position-focus-target"), false)
-    @Assert(window.focusNativeCallsForTest(), 1)
+    @Assert(window.focusProbe().focusNativeCallsForTest(), 1)
     window.close()
 }
 
@@ -418,26 +418,26 @@ func fPositionLegacySplitQueuedUpdateAndEndSurviveOwnAcceptedRedraw(): Unit {
         @Assert(handle.nodeId >= 0, true)
         let oldVersion = window.windowProgress().acceptedSceneVersion
         let start = Float64(handle.bounds.x) + 4.0
-        @Assert(window.dispatchPointerEventForTest(fPositionLegacySplitEvent(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionLegacySplitEvent(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, handle.nodeId, oldVersion, start)).didApply, true)
-        @Assert(window.dispatchPointerEventForTest(fPositionLegacySplitEvent(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionLegacySplitEvent(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, start + 10.0)).didApply, true)
         let firstSize = controller.split.firstSize()
         @Assert(firstSize > 100, true)
         controller.revision += 1
         @Assert(fPositionAwaitAccepted(window, budget), true)
         @Assert(window.windowProgress().acceptedSceneVersion > oldVersion, true)
-        @Assert(window.pointerCaptureActiveForTest(), true)
-        @Assert(window.pointerCaptureSplitStartVersionForTest(), oldVersion)
-        @Assert(window.pointerCaptureSplitContinuousVersionForTest(), window.windowProgress().acceptedSceneVersion)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureSplitStartVersionForTest(), oldVersion)
+        @Assert(window.pointerProbe().pointerCaptureSplitContinuousVersionForTest(), window.windowProgress().acceptedSceneVersion)
         // Both are already in the native FIFO under N. N+1 is this capture's own redraw.
-        @Assert(window.dispatchPointerEventForTest(fPositionLegacySplitEvent(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionLegacySplitEvent(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, start + 20.0)).didApply, true)
         @Assert(controller.split.firstSize() > firstSize, true)
-        let _ = window.dispatchPointerEventForTest(fPositionLegacySplitEvent(
+        let _ = window.pointerProbe().dispatchPointerEventForTest(fPositionLegacySplitEvent(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_END, handle.nodeId, oldVersion, start + 20.0))
         let settled = controller.split.firstSize()
-        @Assert(window.dispatchPointerEventForTest(fPositionLegacySplitEvent(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionLegacySplitEvent(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, start + 30.0)).didApply, false)
         @Assert(controller.split.firstSize(), settled)
         } finally { budget.end(); window.close() }
@@ -461,16 +461,16 @@ func fPositionSplitCaptureCancelsAfterIndependentAncestorMotion(): Unit {
         @Assert(handle.nodeId >= 0, true)
         let oldVersion = window.windowProgress().acceptedSceneVersion
         let start = Float64(handle.bounds.x) + 4.0
-        @Assert(window.dispatchPointerEventForTest(fPositionLegacySplitEvent(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionLegacySplitEvent(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, handle.nodeId, oldVersion, start)).didApply, true)
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         let originalSize = controller.split.firstSize()
         controller.ancestorTranslateX = 16.0
         controller.revision += 1
         @Assert(fPositionAwaitAccepted(window, budget), true)
         @Assert(window.windowProgress().acceptedSceneVersion > oldVersion, true)
-        @Assert(window.pointerCaptureActiveForTest(), false)
-        @Assert(window.dispatchPointerEventForTest(fPositionLegacySplitEvent(
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionLegacySplitEvent(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, start + 24.0)).didApply, false)
         @Assert(controller.split.firstSize(), originalSize)
         } finally { budget.end(); window.close() }
@@ -508,16 +508,16 @@ func fPositionVerticalSplitPointerDragFollowsPointerY(): Unit {
         let oldVersion = window.windowProgress().acceptedSceneVersion
         let startX = Float64(handle.bounds.x) + 40.0
         let startY = Float64(handle.bounds.y) + 4.0
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, handle.nodeId, oldVersion, startX, startY)).didApply, true)
         // Drag DOWN along Y with X unchanged: a vertical divider must follow.
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, startX, startY + 30.0)).didApply, true)
         @Assert(controller.split.firstSize(), 130)
-        let _ = window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        let _ = window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_END, handle.nodeId, oldVersion, startX, startY + 30.0))
         let settled = controller.split.firstSize()
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, startX, startY + 40.0)).didApply, false)
         @Assert(controller.split.firstSize(), settled)
         } finally { budget.end(); window.close() }
@@ -545,9 +545,9 @@ func fPositionVerticalSplitPressAtDifferentGrabPointDoesNotJumpOnRelease(): Unit
         // grab offset must cancel the track mapping, not jump the divider.
         let startX = Float64(handle.bounds.x) + 10.0
         let pressY = Float64(handle.bounds.y) + 6.0
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, handle.nodeId, oldVersion, startX, pressY)).didApply, true)
-        let _ = window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        let _ = window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_END, handle.nodeId, oldVersion, startX, pressY))
         @Assert(controller.split.firstSize(), originalSize)
         } finally { budget.end(); window.close() }
@@ -572,17 +572,17 @@ func fPositionVerticalSplitClampsAtMinimumsThenRecovers(): Unit {
         let oldVersion = window.windowProgress().acceptedSceneVersion
         let startX = Float64(handle.bounds.x) + 40.0
         let startY = Float64(handle.bounds.y) + 4.0
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, handle.nodeId, oldVersion, startX, startY)).didApply, true)
         // Far above the track: the framework's one rule clamps to minFirst=40.
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, startX, startY - 400.0)).didApply, true)
         @Assert(controller.split.firstSize(), 40)
         // Dragging back into the legal range moves again.
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, startX, startY + 40.0)).didApply, true)
         @Assert(controller.split.firstSize(), 140)
-        let _ = window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        let _ = window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_END, handle.nodeId, oldVersion, startX, startY + 40.0))
         } finally { budget.end(); window.close() }
     })
@@ -612,12 +612,12 @@ func fPositionVerticalSplitMapsThroughAncestorTranslate(): Unit {
         let oldVersion = window.windowProgress().acceptedSceneVersion
         let startX = Float64(handle.bounds.x) + 40.0
         let visualStartY = 124.0
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, handle.nodeId, oldVersion, startX, visualStartY)).didApply, true)
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, startX, visualStartY + 30.0)).didApply, true)
         @Assert(controller.split.firstSize(), 130)
-        let _ = window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        let _ = window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_END, handle.nodeId, oldVersion, startX, visualStartY + 30.0))
         } finally { budget.end(); window.close() }
     })
@@ -641,25 +641,25 @@ func fPositionVerticalSplitQueuedUpdateAndEndSurviveOwnAcceptedRedraw(): Unit {
         let oldVersion = window.windowProgress().acceptedSceneVersion
         let startX = Float64(handle.bounds.x) + 40.0
         let startY = Float64(handle.bounds.y) + 4.0
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, handle.nodeId, oldVersion, startX, startY)).didApply, true)
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, startX, startY + 10.0)).didApply, true)
         let firstSize = controller.split.firstSize()
         @Assert(firstSize > 100, true)
         controller.revision += 1
         @Assert(fPositionAwaitAccepted(window, budget), true)
         @Assert(window.windowProgress().acceptedSceneVersion > oldVersion, true)
-        @Assert(window.pointerCaptureActiveForTest(), true)
-        @Assert(window.pointerCaptureSplitStartVersionForTest(), oldVersion)
-        @Assert(window.pointerCaptureSplitContinuousVersionForTest(), window.windowProgress().acceptedSceneVersion)
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureSplitStartVersionForTest(), oldVersion)
+        @Assert(window.pointerProbe().pointerCaptureSplitContinuousVersionForTest(), window.windowProgress().acceptedSceneVersion)
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, startX, startY + 20.0)).didApply, true)
         @Assert(controller.split.firstSize() > firstSize, true)
-        let _ = window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        let _ = window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_END, handle.nodeId, oldVersion, startX, startY + 20.0))
         let settled = controller.split.firstSize()
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, startX, startY + 30.0)).didApply, false)
         @Assert(controller.split.firstSize(), settled)
         } finally { budget.end(); window.close() }
@@ -684,16 +684,16 @@ func fPositionVerticalSplitCaptureCancelsAfterIndependentAncestorMotion(): Unit 
         let oldVersion = window.windowProgress().acceptedSceneVersion
         let startX = Float64(handle.bounds.x) + 40.0
         let startY = Float64(handle.bounds.y) + 4.0
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, handle.nodeId, oldVersion, startX, startY)).didApply, true)
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         let originalSize = controller.split.firstSize()
         controller.ancestorTranslateY = 16.0
         controller.revision += 1
         @Assert(fPositionAwaitAccepted(window, budget), true)
         @Assert(window.windowProgress().acceptedSceneVersion > oldVersion, true)
-        @Assert(window.pointerCaptureActiveForTest(), false)
-        @Assert(window.dispatchPointerEventForTest(fPositionSplitEventAt(
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
+        @Assert(window.pointerProbe().dispatchPointerEventForTest(fPositionSplitEventAt(
             CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, handle.nodeId, oldVersion, startX, startY + 24.0)).didApply, false)
         @Assert(controller.split.firstSize(), originalSize)
         } finally { budget.end(); window.close() }

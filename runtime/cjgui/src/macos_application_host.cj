@@ -372,9 +372,8 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
     // the participant set whose native sessions have already been destroyed.
     private var applicationExitCommitInProgress = false
     private var applicationExitDecisionInProgress = false
-    private let closeLifecycleTraceEnabled = getVariable("CJGUI_CLOSE_LIFECYCLE_TRACE") == Some("1")
-    private var closeLifecycleTraceLast = ""
-    private var closeLifecycleTraceRows: Int64 = 0
+    private let closeLifecycleTrace = CjguiCloseLifecycleTrace(
+        enabled: getVariable("CJGUI_CLOSE_LIFECYCLE_TRACE") == Some("1"))
     private var applicationExitApproved: Bool
     private var applicationExitLifecycleFinalized: Bool
     private let applicationExitBasis: ArrayList<CjguiMacosApplicationExitBasis>
@@ -717,7 +716,7 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
     /// startup rollback or a caller that has separately completed this step.
     public func requestApplicationExit(): Bool {
         if (closed || applicationExitCommitInProgress || exitDecisionProvider.isNone()) { return false }
-        if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=request_exit pumping=${isPumpingTurn}") }
+        if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=request_exit pumping=${isPumpingTurn}") }
         deferredApplicationExit = true
         cjguiNotifySchedulingWork()
         if (isPumpingTurn || applicationExitDecisionInProgress) { return true }
@@ -725,8 +724,7 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
     }
 
     private func traceCloseLifecycle(state: String): Unit {
-        if (!closeLifecycleTraceEnabled || closeLifecycleTraceRows >= 64 || state == closeLifecycleTraceLast) { return }
-        closeLifecycleTraceLast = state; closeLifecycleTraceRows += 1
+        if (!closeLifecycleTrace.recordIfNew(state)) { return }
         println("CJGUI_CLOSE_LIFECYCLE scope=host ${state}")
         getStdOut().flush()
     }
@@ -1118,7 +1116,7 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
         // fail closed instead of selecting an arbitrary sibling window.
         if (ownsProcessLoopReference &&
             CjguiMacosApplicationLoopReferenceRegistry.takeUnkeyedExitRequest(applicationIdentity)) {
-            if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=consume_unkeyed") }
+            if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=consume_unkeyed") }
             internalRendererCompleteApplicationExitRequest()
             testExitIntentTraceValue = "unkeyed_exit_intent_consumed"
             let _ = requestApplicationExit()
@@ -1127,7 +1125,7 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
         for (identifier in windowIdentifiers()) {
             if (let Some(composableWindow) <- window(identifier)) {
                 if (composableWindow.consumeApplicationExitRequest()) {
-                    if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=consume_42 window=${identifier.value}") }
+                    if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=consume_42 window=${identifier.value}") }
                     testExitIntentTraceValue = "window_exit_intent_consumed window=${identifier.value}"
                     let _ = requestApplicationExit()
                     return
@@ -1290,7 +1288,7 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
             let (token, generation) = match (entry.composableWindow.applicationExitPreflight()) {
                 case Some(value) => value
                 case None =>
-                    if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=preflight_blocked window=${entry.identifier.value}") }
+                    if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=preflight_blocked window=${entry.identifier.value}") }
                     return true
             }
             sessions.add(token); generations.add(generation); participants.add(entry)
@@ -1313,7 +1311,7 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
                     deferredApplicationExit = false
                     return false
             }
-            if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=provider_enter windows=${windows.size}") }
+            if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=provider_enter windows=${windows.size}") }
             applicationExitDecisionInProgress = true
             var allowed = false
             try {
@@ -1326,7 +1324,7 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
             } finally {
                 applicationExitDecisionInProgress = false
             }
-            if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=provider_return allowed=${allowed}") }
+            if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=provider_return allowed=${allowed}") }
             if (!allowed) {
                 deferredApplicationExit = false
                 applicationExitApproved = false
@@ -1351,7 +1349,7 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
         let reservedConnections = ArrayList<CjguiSharedOperationExternalConnection>()
         if (let Some(connection) <- externalConnection) {
             if (!connection.tryReserveApplicationExit()) {
-                if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=external_reservation_blocked") }
+                if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=external_reservation_blocked") }
                 return true
             }
             reservedConnections.add(connection)
@@ -1360,13 +1358,13 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
             if (!connection.tryReserveApplicationExit()) {
                 var index = reservedConnections.size - 1
                 while (index >= 0) { reservedConnections[index].releaseApplicationExitReservation(); index -= 1 }
-                if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=external_reservation_blocked") }
+                if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=external_reservation_blocked") }
                 return true
             }
             reservedConnections.add(connection)
         }
         let status = internalRendererExitCommit(sessions.toArray(), generations.toArray())
-        if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=batch_commit status=${status}") }
+        if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=batch_commit status=${status}") }
         if (status != CJGUI_INTERNAL_RENDERER_OK) {
             var index = reservedConnections.size - 1
             while (index >= 0) { reservedConnections[index].releaseApplicationExitReservation(); index -= 1 }

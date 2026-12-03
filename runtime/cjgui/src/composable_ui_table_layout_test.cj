@@ -535,12 +535,12 @@ func tableColumnResizeSurvivesAcceptedRedrawThroughWindowCapture(): Unit {
     @Assert(grip.nodeId >= 0, true)
     let oldVersion = window.windowProgress().acceptedSceneVersion
     let startX = Float64(grip.bounds.x) + 2.0
-    @Assert(window.dispatchPointerEventForTest(tableColumnPointerEvent(
+    @Assert(window.pointerProbe().dispatchPointerEventForTest(tableColumnPointerEvent(
         CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, grip.nodeId, oldVersion, startX)).didApply, true)
     @Assert(controller.layout.resizeActive(), true)
-    @Assert(window.pointerCaptureActiveForTest(), true)
+    @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
     let beforeUpdate = controller.layout.width("status")
-    @Assert(window.dispatchPointerEventForTest(tableColumnPointerEvent(
+    @Assert(window.pointerProbe().dispatchPointerEventForTest(tableColumnPointerEvent(
         CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, grip.nodeId, oldVersion, startX + 20.0)).didApply, true)
     let afterUpdate = controller.layout.width("status")
     @Assert(afterUpdate > beforeUpdate, true)
@@ -549,22 +549,22 @@ func tableColumnResizeSurvivesAcceptedRedrawThroughWindowCapture(): Unit {
     @Assert(settleTableColumnWindow(window), true)
     let redrawnVersion = window.windowProgress().acceptedSceneVersion
     @Assert(redrawnVersion > oldVersion, true)
-    @Assert(window.pointerCaptureActiveForTest(), true)
+    @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
     // The next UPDATE still belongs to the original gesture. It names the
     // current accepted projection, exactly as a real pointer move after the
     // redraw would.
-    let secondApplied = window.dispatchPointerEventForTest(tableColumnPointerEvent(
+    let secondApplied = window.pointerProbe().dispatchPointerEventForTest(tableColumnPointerEvent(
         CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, grip.nodeId, redrawnVersion, startX + 40.0))
     @Assert(secondApplied.didApply, true)
     @Assert(controller.layout.width("status") > afterUpdate, true)
     // END uses its own terminal coordinate, different from the last UPDATE.
     let finalX = startX + 55.0
-    let _ = window.dispatchPointerEventForTest(tableColumnPointerEvent(
+    let _ = window.pointerProbe().dispatchPointerEventForTest(tableColumnPointerEvent(
         CJGUI_COMPOSABLE_UI_EVENT_POINTER_END, grip.nodeId, redrawnVersion, finalX))
     @Assert(controller.layout.width("status"), 123)
     @Assert(controller.layout.resizeActive(), false)
-    @Assert(window.pointerCaptureActiveForTest(), false)
-    @Assert(window.dispatchPointerEventForTest(tableColumnPointerEvent(
+    @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
+    @Assert(window.pointerProbe().dispatchPointerEventForTest(tableColumnPointerEvent(
         CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE, grip.nodeId, redrawnVersion, finalX + 20.0)).didApply, false)
     @Assert(controller.layout.width("status"), 123)
     window.close()

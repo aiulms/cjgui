@@ -1,5 +1,7 @@
 package cjgui
 
+import std.collection.*
+
 private func prefixFixture(kind: UInt32, ordinal: UInt32, nonce!: UInt64 = 1u64,
     generation!: UInt64 = 7u64, binding!: UInt64 = 1u64, resource!: Int64 = 102, eventBinding!: UInt64 = 0u64): InternalRendererPumpResult {
     var p = InternalRendererActivationPrefix()
@@ -263,4 +265,92 @@ func activationCommandOriginRequiresNonzeroOwnerBindingAndRejectsCancelledPair()
     let cancelled = prefixFixture(27u32, 2u32, nonce: 2u64)
     @Assert(gate.admit(cancelled, 1u64, true), -1)
     @Assert(gate.commandActionSequence(cancelled, 2, 1u64), 0u64)
+}
+
+private class PumpedPrefixFixtureController <: CjguiComposableUiController {
+    public func uiSceneVersion(): Int64 { return 1 }
+    public func buildUi(): CjguiComposableUiNode {
+        return cjguiComposableVertical(400, "prefix-root", CjguiComposableUiStyle())
+    }
+    public func applyUiEvent(event: CjguiComposableUiEvent): CjguiComposableUiDispatchResult {
+        return CjguiComposableUiDispatchResult(false)
+    }
+    public func rejectUiEvent(eventKind: Int64, nodeId: Int64): CjguiComposableUiDispatchResult {
+        return CjguiComposableUiDispatchResult(false)
+    }
+    public func requestWindowClose(): CjguiComposableUiDispatchResult { return CjguiComposableUiDispatchResult(false) }
+}
+
+@Test
+func queuedActivationRetainsExactTerminalUntilCleanupWithoutWindow(): Unit {
+    let gate = CjguiMacActivationPrefixGate()
+    let lifetime = CjguiWindowNativeLifetime()
+    let binding = CjguiWindowTextBinding()
+    binding.advanceNativeEpoch()
+    let scenes = CjguiWindowScenePublication()
+    let box = CjguiComposableUiRect(0, 0, 50, 50)
+    let button = cjguiComposableButton(4, "prefix-button", "Button", "activate", 102, CjguiComposableUiStyle())
+    let nodes = ArrayList<CjguiComposableUiLayoutNode>()
+    nodes.add(CjguiComposableUiLayoutNode(button, box, box))
+    scenes.acceptInput(CjguiComposableUiScene(1, box, nodes))
+    let basis = CjguiWindowCandidateBasis(PumpedPrefixFixtureController(), 1, lifetime, scenes, binding,
+        CjguiWindowRefreshState(), CjguiWindowFocusState(), CjguiWindowViewState(1), CjguiComposableUiAnimationDriver(1),
+        CjguiWindowInteractionPaint(), CjguiWindowScrollState())
+    let turns = CjguiWindowOwnerTurns(lifetime, CjguiWindowLayoutSliceTrace(false), CjguiWindowLayoutPreparation(),
+        basis, CjguiWindowPreparationCorrelation(enabled: false, endSemantic: "", selection: false))
+    let first = prefixFixture(31u32, 1u32)
+    let terminal = prefixFixture(27u32, 2u32)
+    let (focusTarget, focusMember) = gate.admitPumpedInput(first, scenes, binding, turns)
+    @Assert(focusTarget.nodeId, 4)
+    @Assert(focusMember, 1)
+    gate.notePumpBoundary(turns)
+    @Assert(gate.pending(), true)
+    let (activationTarget, terminalMember) = gate.admitPumpedInput(terminal, scenes, binding, turns)
+    @Assert(activationTarget.nodeId, 4)
+    @Assert(terminalMember, 2)
+    @Assert(gate.commandActionSequence(terminal, terminalMember, binding.nativeEpoch), 1u64)
+    gate.finishPumpMember(terminal.activationPrefix, turns)
+    @Assert(gate.pending(), false)
+    @Assert(gate.commandActionSequence(terminal, terminalMember, binding.nativeEpoch), 0u64)
+    @Assert(gate.admitPumpedInput(terminal, scenes, binding, turns)[1], -1)
+
+    let secondFocus = prefixFixture(31u32, 1u32, nonce: 2u64)
+    @Assert(gate.admitPumpedInput(secondFocus, scenes, binding, turns)[1], 1)
+    binding.advanceNativeEpoch()
+    let oldTerminal = prefixFixture(27u32, 2u32, nonce: 2u64)
+    let (stillAccepted, refusedMember) = gate.admitPumpedInput(oldTerminal, scenes, binding, turns)
+    @Assert(stillAccepted.nodeId, 4)
+    @Assert(refusedMember, -1)
+    @Assert(gate.pending(), false)
+    scenes.acceptInput(CjguiComposableUiScene(2, box, nodes))
+    let staleFocus = prefixFixture(31u32, 1u32, nonce: 3u64, binding: 2u64)
+    let (staleTarget, staleMember) = gate.admitPumpedInput(staleFocus, scenes, binding, turns)
+    @Assert(staleTarget.nodeId, -1)
+    @Assert(staleMember, -1)
+    @Assert(lifetime.sessionToken, CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}
+
+private func legacyRangeFixture(epoch: UInt64, owned!: Bool = false, node!: UInt64 = 410u64,
+    resource!: Int64 = 102, kind!: UInt32 = 5u32): InternalRendererPumpResult {
+    return InternalRendererPumpResult(0, 51u32, 0u32, 0u32, 0u32, node, 1u64, resource, kind,
+        0, 0, 0.0, 0.0, 0.0, 0.0, false, 0, 0u32, -1, 0, -1, 0,
+        0u64, epoch, 0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64, installedRangeOwned: owned)
+}
+
+@Test
+func capturedLegacyRangeRejectsOldBindingButKeepsInstalledReceiptWithoutWindow(): Unit {
+    let binding = CjguiWindowTextBinding()
+    let source = makeSession(FakeTextOwner("range"), nodeId: 410)
+    binding.publishSource(source, 410, 102, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+    binding.advanceNativeEpoch()
+    @Assert(binding.rejectCapturedLegacyRange(legacyRangeFixture(1u64)), false)
+    @Assert(binding.rejectCapturedLegacyRange(legacyRangeFixture(1u64, node: 411u64)), true)
+    @Assert(binding.rejectCapturedLegacyRange(legacyRangeFixture(1u64, resource: 103)), true)
+    @Assert(binding.rejectCapturedLegacyRange(legacyRangeFixture(1u64, kind: 10u32)), true)
+    binding.advanceNativeEpoch()
+    @Assert(binding.rejectCapturedLegacyRange(legacyRangeFixture(1u64)), true)
+    @Assert(binding.rejectCapturedLegacyRange(legacyRangeFixture(1u64, owned: true, node: 411u64)), false)
+    @Assert(binding.rejectCapturedLegacyRange(legacyRangeFixture(0u64)), false)
+    binding.retireSession()
+    @Assert(binding.rejectCapturedLegacyRange(legacyRangeFixture(2u64)), true)
 }

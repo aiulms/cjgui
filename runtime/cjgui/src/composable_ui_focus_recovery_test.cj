@@ -39,13 +39,13 @@ func productionBoundCommandPreservesItsExistingTextFocus(): Unit {
     @Assert(window.refresh(), true)
     let statuses = ArrayList<Int32>()
     statuses.add(CJGUI_INTERNAL_RENDERER_OK)
-    window.setFocusNativeStatusesForTest(statuses)
+    window.focusProbe().setFocusNativeStatusesForTest(statuses)
     @Assert(window.focusAcceptedSemanticNode("focus-recovery-editor"), true)
-    @Assert(window.focusedNodeIdForTest(), 9901)
+    @Assert(window.focusProbe().focusedNodeIdForTest(), 9901)
     @Assert(window.declareCommand(CjguiComposableUiCommand("focus-command", 9902,
         CjguiComposableUiShortcut("z"))), true)
     @Assert(window.invokeCommand("focus-command"), true)
-    @Assert(window.focusedNodeIdForTest(), 9901)
+    @Assert(window.focusProbe().focusedNodeIdForTest(), 9901)
     window.close()
 }
 
@@ -109,17 +109,17 @@ func productionSemanticFocusRetainsNativeFailureAndSettlesOnAcceptedRefresh(): U
     let statuses = ArrayList<Int32>()
     statuses.add(CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD)
     statuses.add(CJGUI_INTERNAL_RENDERER_OK)
-    window.setFocusNativeStatusesForTest(statuses)
+    window.focusProbe().setFocusNativeStatusesForTest(statuses)
 
     @Assert(window.focusAcceptedSemanticNode("focus-recovery-editor"), false)
-    @Assert(window.hasPendingSemanticFocusForTest(), true)
-    @Assert(window.focusNativeCallsForTest(), 1)
-    @Assert(window.focusedNodeIdForTest(), -1)
+    @Assert(window.focusProbe().hasPendingSemanticFocusForTest(), true)
+    @Assert(window.focusProbe().focusNativeCallsForTest(), 1)
+    @Assert(window.focusProbe().focusedNodeIdForTest(), -1)
 
     @Assert(window.refresh(), true)
-    @Assert(window.hasPendingSemanticFocusForTest(), false)
-    @Assert(window.focusNativeCallsForTest(), 2)
-    @Assert(window.focusedNodeIdForTest() > 0, true)
+    @Assert(window.focusProbe().hasPendingSemanticFocusForTest(), false)
+    @Assert(window.focusProbe().focusNativeCallsForTest(), 2)
+    @Assert(window.focusProbe().focusedNodeIdForTest() > 0, true)
     window.close()
 }
 
@@ -133,16 +133,16 @@ func productionPendingSemanticFocusRejectsAcceptedBindingAba(): Unit {
     let statuses = ArrayList<Int32>()
     statuses.add(CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD)
     statuses.add(CJGUI_INTERNAL_RENDERER_OK)
-    window.setFocusNativeStatusesForTest(statuses)
+    window.focusProbe().setFocusNativeStatusesForTest(statuses)
     @Assert(window.focusAcceptedSemanticNode("focus-recovery-editor"), false)
-    @Assert(window.hasPendingSemanticFocusForTest(), true)
-    @Assert(window.focusNativeCallsForTest(), 1)
+    @Assert(window.focusProbe().hasPendingSemanticFocusForTest(), true)
+    @Assert(window.focusProbe().focusNativeCallsForTest(), 1)
 
     controller.resourceId = 9902
     controller.revision += 1
     @Assert(window.refresh(), true)
-    @Assert(window.hasPendingSemanticFocusForTest(), false)
-    @Assert(window.focusNativeCallsForTest(), 1)
-    @Assert(window.focusedNodeIdForTest(), -1)
+    @Assert(window.focusProbe().hasPendingSemanticFocusForTest(), false)
+    @Assert(window.focusProbe().focusNativeCallsForTest(), 1)
+    @Assert(window.focusProbe().focusedNodeIdForTest(), -1)
     window.close()
 }

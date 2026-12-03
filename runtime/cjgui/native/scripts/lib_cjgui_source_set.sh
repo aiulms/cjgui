@@ -17,36 +17,6 @@ text_session.cj
   installed_range_input.cj
   owner_turn_budget.cj
   composable_ui_window.cj
-  composable_ui_window_caret_input.cj
-  composable_ui_window_command_state.cj
-  composable_ui_window_commands.cj
-  composable_ui_window_context_menu.cj
-  composable_ui_window_effect_projection.cj
-  composable_ui_window_events.cj
-  composable_ui_window_file_choice.cj
-  composable_ui_window_focus.cj
-  composable_ui_window_focus_requests.cj
-  composable_ui_window_input.cj
-  composable_ui_window_installed_source.cj
-  composable_ui_window_layer_focus.cj
-  composable_ui_window_layout_preparation.cj
-  composable_ui_window_modal_return.cj
-  composable_ui_window_observation.cj
-  composable_ui_window_pointer_capture.cj
-  composable_ui_window_pointer_input.cj
-  composable_ui_window_preparation.cj
-  composable_ui_window_present_settlement.cj
-  composable_ui_window_projection_comparison.cj
-  composable_ui_window_scene_nodes.cj
-  composable_ui_window_scroll.cj
-  composable_ui_window_scroll_state.cj
-  composable_ui_window_selection_restore_state.cj
-  composable_ui_window_selection_transfer.cj
-  composable_ui_window_transfer.cj
-  composable_ui_window_transfer_ledger.cj
-  composable_ui_window_turn.cj
-  composable_ui_window_view_state.cj
-  composable_ui_window_visual_input_queue.cj
   mac_text_pointer_capture.cj
   mac_slider_pointer_capture.cj
   mac_activation_prefix.cj
@@ -94,27 +64,29 @@ text_session.cj
 typeset -ga CJGUI_GENERATED_SOURCE_NAMES
 CJGUI_GENERATED_SOURCE_NAMES=(composable_ui_composite_component.cj composable_ui_generated.cj)
 
+# The standalone profiles share the window and all of its production modules.
+# Resolve those siblings in the selected runtime so a snapshot consumes its own host.
 cjgui_framework_source_names() {
-  local include_generated="${1:-false}" source_name
-  print -rl -- "${CJGUI_FRAMEWORK_SOURCE_NAMES[@]}"
+  local include_generated="${1:-false}" runtime_dir="${2:-${${(%):-%x}:A:h:h:h}}" source_name window_source
+  for source_name in "${CJGUI_FRAMEWORK_SOURCE_NAMES[@]}"; do
+    print -r -- "$source_name"
+    if [[ "$source_name" == composable_ui_window.cj ]]; then
+      for window_source in "$runtime_dir"/src/composable_ui_window_*.cj(N.); do
+        [[ "$window_source" == *_test.cj ]] && continue
+        print -r -- "${window_source:t}"
+      done
+    fi
+  done
   if [[ "$include_generated" == "true" ]]; then
     print -rl -- "${CJGUI_GENERATED_SOURCE_NAMES[@]}"
   fi
 }
 
-# Emit the exact framework source paths for use by standalone cjc consumers.
-# Generated definitions stay in the source set for consumers that expose the
-# generated API; callers testing the handwritten window path may omit them.
 cjgui_framework_source_paths() {
   local runtime_dir="$1" include_generated="${2:-false}" source_name
-  for source_name in "${CJGUI_FRAMEWORK_SOURCE_NAMES[@]}"; do
+  while IFS= read -r source_name; do
     print -r -- "$runtime_dir/src/$source_name"
-  done
-  if [[ "$include_generated" == "true" ]]; then
-    for source_name in "${CJGUI_GENERATED_SOURCE_NAMES[@]}"; do
-      print -r -- "$runtime_dir/src/$source_name"
-    done
-  fi
+  done < <(cjgui_framework_source_names "$include_generated" "$runtime_dir")
 }
 
 # Both current cjpm packages declare src-dir="src". Match their production
@@ -173,6 +145,8 @@ cjgui_macos_renderer_inputs() {
       cjgui_macos_vector_geometry.m
       cjgui_macos_scene_geometry.m
       cjgui_macos_presented_scene.m
+      cjgui_macos_renderer_records.m
+      cjgui_macos_text_geometry.m
       cjgui_macos_text_style_wire.m
       cjgui_macos_text_tiles.m
       cjgui_macos_textkit_layout.m
@@ -206,6 +180,8 @@ cjgui_macos_renderer_inputs() {
       cjgui_macos_vector_geometry.h
       cjgui_macos_scene_geometry.h
       cjgui_macos_presented_scene.h
+      cjgui_macos_renderer_records.h
+      cjgui_macos_text_geometry.h
       cjgui_macos_text_style_wire.h
       cjgui_macos_text_tiles.h
       cjgui_macos_textkit_layout.h

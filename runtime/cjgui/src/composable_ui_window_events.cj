@@ -243,10 +243,6 @@ class CjguiComposableUiPressLease {
     let modalLayerId: String
     let downX: Float64
     let downY: Float64
-    var valid: Bool = true
-    var ended: Bool = false
-    var endX: Float64 = 0.0
-    var endY: Float64 = 0.0
     init(sequence: UInt64, node: CjguiComposableUiLayoutNode, bindingEpoch: UInt64,
         geometry: CjguiComposableUiVisualGeometry, viewport: CjguiComposableUiRect,
         modalLayerId: String, downX: Float64, downY: Float64) {

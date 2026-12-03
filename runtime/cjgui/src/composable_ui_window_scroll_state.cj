@@ -5,28 +5,6 @@ import std.env.*
 import std.convert.*
 import std.time.*
 
-func cjguiWindowNativeSemanticBindingKey(node: CjguiComposableUiLayoutNode): String {
-    // Length-prefix each caller-controlled part. Equal numeric node ids
-    // cannot make an old AX object follow a different field or operation.
-    // A scroll animation belongs to the same viewport identity as wheel
-    // admission. Rebinding the node retires its old native AX proxy now,
-    // without treating each accepted scene version as a new binding.
-    let viewportBinding = match (node.scrollViewport) {
-        case Some(viewport) => ":viewport:${viewport.viewStateIdentity()}"
-        case None => ""
-    }
-    return "${node.identityKey.size}:${node.identityKey}" +
-        "${node.semanticId.size}:${node.semanticId}" +
-        "${node.semanticKey.size}:${node.semanticKey}" +
-        "${node.actionName.size}:${node.actionName}" +
-        "${node.fieldId.size}:${node.fieldId}" +
-        "${node.operationActionName.size}:${node.operationActionName}" +
-        "${node.pointerControlRole.size}:${node.pointerControlRole}" +
-        "${node.resourceId}:${node.operationResourceId}:${node.nodeKind}:${node.semanticIncarnation}" +
-        ":${node.tabsState.isSome()}:${CjguiComposableUiProjectionComparison.tabsBindingOwner(node.tabsState)}:${node.tabsPageKey.size}:${node.tabsPageKey}" +
-        viewportBinding
-}
-
 func cjguiWindowViewportAncestorsInScene(scene: CjguiComposableUiScene,
     target: CjguiComposableUiLayoutNode): ArrayList<CjguiComposableUiLayoutNode> {
     let matches = ArrayList<CjguiComposableUiLayoutNode>()
@@ -240,7 +218,7 @@ class CjguiWindowScrollState {
     }
 
     func rememberWheelEndRefreshBasis(requests: CjguiWindowWheelBatch, refreshRequestEpoch: Int64,
-        declarationVersion: () -> Int64, businessRevision: () -> Int64, textSessionBindingEpoch: UInt64): Unit {
+        controller: CjguiComposableUiController, textSessionBindingEpoch: UInt64): Unit {
         let viewportId = requests.requestAt(0).after.viewport.viewStateIdentity()
         var changed = false
         for (request in requests) {
@@ -248,34 +226,34 @@ class CjguiWindowScrollState {
             changed = changed || request.before.offset != request.after.offset
         }
         if (changed) {
-            wheelEndRefreshBasis = Some((refreshRequestEpoch, declarationVersion(),
-                businessRevision(), textSessionBindingEpoch, requests.requestAt(requests.requestCount() - 1).after))
+            wheelEndRefreshBasis = Some((refreshRequestEpoch, controller.uiSceneVersion(),
+                cjguiCurrentBusinessOwnerRevision(controller), textSessionBindingEpoch, requests.requestAt(requests.requestCount() - 1).after))
         }
     }
 
     func rememberWheelEndInputGate(status: UInt32, refreshRequestEpoch: Int64,
         sessionToken: UInt64, acceptedScene: Int64, ownerTurnBudget: ?CjguiOwnerTurnBudget,
-        traceInputLink: (String, String) -> Unit): Unit {
+        tracer: CjguiWindowInputLinkTracer, lifetime: CjguiWindowNativeLifetime): Unit {
         if (let Some((epoch, _, _, _, _)) <- wheelEndRefreshBasis) {
             if (epoch != refreshRequestEpoch) { return }
             if (let Some(budget) <- ownerTurnBudget) {
                 if (!budget.isActive()) { return }
                 wheelEndInputGate = (budget.turnIdentity(), epoch, sessionToken, acceptedScene)
-                if (wheelEndRefreshTrace) { traceInputLink("wheel_end_refresh_gate", "gate=${status} epoch=${epoch}") }
+                if (wheelEndRefreshTrace) { tracer.trace("wheel_end_refresh_gate", "gate=${status} epoch=${epoch}", lifetime.sessionToken) }
             }
         }
     }
 
     func resumeWheelEndRefresh(requests: CjguiWindowWheelBatch,
-        refreshRequestEpoch: Int64, declarationVersion: () -> Int64, businessRevision: () -> Int64,
+        refreshRequestEpoch: Int64, controller: CjguiComposableUiController,
         textSessionBindingEpoch: UInt64, instanceToken: Int64, sessionToken: UInt64, acceptedScene: Int64,
-        ownerTurnBudget: ?CjguiOwnerTurnBudget, traceInputLink: (String, String) -> Unit): Unit {
+        ownerTurnBudget: ?CjguiOwnerTurnBudget, tracer: CjguiWindowInputLinkTracer, lifetime: CjguiWindowNativeLifetime): Unit {
         let (epoch, declarationRevision, ownerRevision, binding, basis) = match (wheelEndRefreshBasis) {
             case Some(value) => value
             case None => return
         }
-        if (epoch != refreshRequestEpoch || declarationVersion() != declarationRevision ||
-            businessRevision() != ownerRevision || textSessionBindingEpoch != binding) { return }
+        if (epoch != refreshRequestEpoch || controller.uiSceneVersion() != declarationRevision ||
+            cjguiCurrentBusinessOwnerRevision(controller) != ownerRevision || textSessionBindingEpoch != binding) { return }
         let viewport = basis.viewport
         if (viewport.ownerWindowToken() != instanceToken || viewport.requestGeneration() != basis.generation ||
             viewport.offset() != basis.offset || viewport.acceptedOffset() == basis.offset) { return }
@@ -291,8 +269,8 @@ class CjguiWindowScrollState {
             let gate = internalRendererOwnerPumpClaimRefreshDemand(sessionToken, true)
             if (gate == 0u32 || gate == 3u32) { budget.needsReadyContinuation() }
             if (wheelEndRefreshTrace) {
-                traceInputLink("wheel_end_refresh_resume", "gate=${gate} epoch=${epoch} " +
-                    "viewport=${viewport.viewStateIdentity()} request=${basis.generation}")
+                tracer.trace("wheel_end_refresh_resume", "gate=${gate} epoch=${epoch} " +
+                    "viewport=${viewport.viewStateIdentity()} request=${basis.generation}", lifetime.sessionToken)
             }
         }
     }
@@ -334,21 +312,6 @@ class CjguiWindowScrollState {
         return if (valid) { Some(nextBases) } else { None }
     }
 
-    func shouldReplacePreparedWheel(request: CjguiWheelViewportRequest, keepsTransaction: () -> Bool): Bool {
-        let viewport = request.after.viewport
-        let requested = request.after.offset
-        if (requested == request.before.offset || request.after.generation != viewport.requestGeneration() ||
-            keepsTransaction() ||
-            viewport.originStagePending() || viewport.stagedOriginNavigation() || viewport.pendingOriginAnchor().isSome()) {
-            return false
-        }
-        let accepted = viewport.acceptedOffset()
-        let projected = viewport.projectedOffset()
-        if (requested < request.before.offset) {
-            return projected > accepted && projected > requested
-        }
-        return projected < accepted && projected < requested
-    }
 
     func clearWheelBindings(): Unit { acceptedWheelBindings.clear() }
     func resetWheelTrace(): Unit { wheelBindingTraceCount = 0 }
@@ -477,7 +440,7 @@ class CjguiWindowScrollState {
 
     func consumeWheelLifecycle(event: InternalRendererPumpResult, target: CjguiComposableUiLayoutNode,
         payload: CjguiWindowWheelPayload, wantsWheelDelta: Bool, requests: CjguiWindowWheelBatch,
-        refreshRequestEpoch: Int64, traceInputLink: (String, String) -> Unit): Bool {
+        refreshRequestEpoch: Int64, inputLinkTrace: CjguiWindowInputLinkTracer, lifetime: CjguiWindowNativeLifetime): Bool {
         // Zero-y lifecycle packets are observable only by an opted-in
         // consumer. They cannot activate the legacy next/previous step.
         if (!payload.isWheel || target.nodeId != Int64(event.nodeId) || payload.text.size != 0 || wantsWheelDelta) {
@@ -488,9 +451,9 @@ class CjguiWindowScrollState {
         if (payload.ordinary) {
             if (let Some(viewport) <- target.scrollViewport) {
                 if (requests.recordLifecycle(viewport, event, wheel) && wheelEndRefreshTrace) {
-                    traceInputLink("wheel_end", "raw=${event.traceRawId} " +
+                    inputLinkTrace.trace("wheel_end", "raw=${event.traceRawId} " +
                         "epoch=${refreshRequestEpoch} viewport=${viewport.viewStateIdentity()} " +
-                        "phase=${wheel.phase} momentum=${wheel.momentumPhase}")
+                        "phase=${wheel.phase} momentum=${wheel.momentumPhase}", lifetime.sessionToken)
                 }
             }
         }
@@ -670,6 +633,16 @@ class CjguiWindowScrollState {
         return ""
     }
 
+    func configureScrollPhysicsToken(token: String): String {
+        if (token == "platform_default") {
+            return this.configureScrollPhysics(CjguiComposableUiScrollPhysicsPolicy.PlatformDefault)
+        }
+        if (token == "experimental_exponential") {
+            return this.configureScrollPhysics(CjguiComposableUiScrollPhysicsPolicy.ExperimentalExponential)
+        }
+        return "scroll_physics_unknown_token_${token}"
+    }
+
     func scrollPhysicsInfo(): CjguiComposableUiScrollPhysicsInfo {
         let declared = scrollPhysicsDeclaration
         let declaredText = match (declared) {
@@ -728,7 +701,7 @@ class CjguiWindowScrollState {
     ///  - 绑定不变 → 活动继续（自身滚动接受新帧不会杀掉活动）；
     ///  - 同一 viewport 被两个独立 scrollArea 使用时拒绝歧义绑定。
     func reconcileScrollActivitiesAfterAcceptance(nativeInputScene: CjguiComposableUiScene, instanceToken: Int64,
-        bindingEpoch: (CjguiComposableUiLayoutNode) -> UInt64, reportRejection: (String) -> Unit): Unit {
+        bindings: CjguiWindowSemanticBindings, failure: CjguiWindowProjectionFailure): Unit {
         let previous = acceptedScrollBindings
         let next = ArrayList<CjguiComposableUiScrollBindingRecord>()
         var ambiguous = false
@@ -754,10 +727,10 @@ class CjguiWindowScrollState {
                 continue
             }
             next.add(CjguiComposableUiScrollBindingRecord(viewport, identity, node.nodeId,
-                node.resourceId, node.nodeKind, bindingEpoch(node)))
+                node.resourceId, node.nodeKind, bindings.currentEpoch(node)))
         }
         if (ambiguous) {
-            reportRejection("scroll_activity_ambiguous_viewport")
+            failure.rememberReportedReason("scroll_activity_ambiguous_viewport")
         }
         for (record in previous) {
             var kept = false

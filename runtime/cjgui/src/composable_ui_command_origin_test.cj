@@ -78,6 +78,7 @@ func commandDispatchProofPreservesNoBodyOwnerSentinel(): Unit {
 
 private class CommandOriginWriteFixture <: CjguiComposableUiController {
     var writes: Int64 = 0
+    var allowUnprovedPumpDispatch = false
     var action = ""
     var owner: Int64 = -1
     var incarnation: Int64 = -1
@@ -87,7 +88,8 @@ private class CommandOriginWriteFixture <: CjguiComposableUiController {
         return cjguiComposableVertical(1, "command-origin-root", CjguiComposableUiStyle())
     }
     public func applyUiEvent(event: CjguiComposableUiEvent): CjguiComposableUiDispatchResult {
-        if (event.eventKind != CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE || event.commandProof.isNone()) {
+        if (event.eventKind != CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE ||
+            (event.commandProof.isNone() && !allowUnprovedPumpDispatch)) {
             return CjguiComposableUiDispatchResult(false)
         }
         writes += 1
@@ -126,17 +128,17 @@ private func assertReboundCommandSourceRetires(operation: String, owner: Int64, 
     let window = CjguiComposableUiWindow(fixture)
     let shortcut = CjguiComposableUiShortcut("r")
     let command = CjguiComposableUiCommand("same-key-command", 41, shortcut)
-    let tokenA = window.testAcceptCommandOriginScene(commandOriginScene(17, "APPLY_DRAFT", 101, 7), command)
+    let tokenA = window.commandProbe().testAcceptCommandOriginScene(commandOriginScene(17, "APPLY_DRAFT", 101, 7), command)
     @Assert(tokenA > 0u64, true)
     let oldQueuedSource = windowShortcutSource(tokenA, 17u64)
-    let tokenB = window.testAcceptCommandOriginScene(commandOriginScene(18, operation, owner, incarnation), command)
+    let tokenB = window.commandProbe().testAcceptCommandOriginScene(commandOriginScene(18, operation, owner, incarnation), command)
     @Assert(tokenB > 0u64, true)
 
-    let oldApplied = window.testApplyConsumedCommandSource(shortcut.encoded(), oldQueuedSource)
+    let oldApplied = window.commandProbe().testApplyConsumedCommandSource(shortcut.encoded(), oldQueuedSource)
     @Assert(fixture.writes, 0)
     @Assert(oldApplied, false)
     @Assert(tokenB != tokenA, true)
-    @Assert(window.testApplyConsumedCommandSource(shortcut.encoded(), windowShortcutSource(tokenB, 18u64)), true)
+    @Assert(window.commandProbe().testApplyConsumedCommandSource(shortcut.encoded(), windowShortcutSource(tokenB, 18u64)), true)
     @Assert(fixture.writes, 1)
     @Assert(fixture.action, operation)
     @Assert(fixture.owner, owner)
@@ -164,13 +166,55 @@ func commandOriginKeepsHandwrittenShortcutAcrossPureRedraw(): Unit {
     let window = CjguiComposableUiWindow(fixture)
     let shortcut = CjguiComposableUiShortcut("s")
     let command = CjguiComposableUiCommand("save", 41, shortcut)
-    let token = window.testAcceptCommandOriginScene(commandOriginScene(17, "", -1, 0,
+    let token = window.commandProbe().testAcceptCommandOriginScene(commandOriginScene(17, "", -1, 0,
         action: "SAVE", label: "Save"), command)
     @Assert(token > 0u64, true)
     let beforeRedraw = windowShortcutSource(token, 17u64)
-    @Assert(window.testAcceptCommandOriginScene(commandOriginScene(18, "", -1, 0,
+    @Assert(window.commandProbe().testAcceptCommandOriginScene(commandOriginScene(18, "", -1, 0,
         action: "SAVE", label: "Save document"), command), token)
-    @Assert(window.testApplyConsumedCommandSource(shortcut.encoded(), beforeRedraw), true)
+    @Assert(window.commandProbe().testApplyConsumedCommandSource(shortcut.encoded(), beforeRedraw), true)
     @Assert(fixture.writes, 1)
     @Assert(fixture.action, "SAVE")
+}
+
+
+@Test
+func commandPumpEventRoutesAcceptedShortcutWithoutWindow(): Unit {
+    let fixture = CommandOriginWriteFixture()
+    fixture.allowUnprovedPumpDispatch = true
+    let window = CjguiComposableUiWindow(fixture)
+    let shortcut = CjguiComposableUiShortcut("s")
+    let command = CjguiComposableUiCommand("save", 41, shortcut)
+    let scene = commandOriginScene(17, "", -1, 0, action: "SAVE", label: "Save")
+    @Assert(window.commandProbe().testAcceptCommandOriginScene(scene, command) > 0u64, true)
+    let event = InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK, 34u32,
+        0u32, 0u32, 0u32, 41u64, 17u64, 3, UInt32(CJGUI_COMPOSABLE_UI_BUTTON),
+        0, 0, 0.0, 0.0, 0.0, 0.0, false, 0, 0u32, -1, 0, -1, 0,
+        0u64, 0u64, 0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
+    let outcome = window.commandProbe().testDispatchPumpCommandWithoutWindow(scene, shortcut.encoded(), event)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(outcome.dispatch.isSome(), true)
+    @Assert(outcome.didApply, true)
+    @Assert(outcome.requiresProjection, true)
+    @Assert(fixture.writes, 1)
+    @Assert(fixture.action, "SAVE")
+}
+
+@Test
+func programmaticCommandsDispatchOnlyTheirAcceptedTargetWithoutWindow(): Unit {
+    let fixture = CommandOriginWriteFixture()
+    fixture.allowUnprovedPumpDispatch = true
+    let window = CjguiComposableUiWindow(fixture)
+    let shortcut = CjguiComposableUiShortcut("s")
+    let command = CjguiComposableUiCommand("save", 41, shortcut)
+    let scene = commandOriginScene(17, "", -1, 0, action: "SAVE", label: "Save")
+    @Assert(window.commandProbe().testAcceptCommandOriginScene(scene, command) > 0u64, true)
+    @Assert(window.invokeCommand(command.id), false)
+    @Assert(window.invokeShortcut(shortcut.encoded()), false)
+    @Assert(window.commandProbe().testDispatchAcceptedCommandWithoutWindow("undeclared", true).isNone(), true)
+    @Assert(fixture.writes, 0)
+    @Assert(window.commandProbe().testDispatchAcceptedCommandWithoutWindow(command.id, true).getOrThrow().didApply, true)
+    @Assert(window.commandProbe().testDispatchAcceptedCommandWithoutWindow(shortcut.encoded(), false).getOrThrow().didApply, true)
+    @Assert(fixture.writes, 2)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
 }

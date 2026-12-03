@@ -70,7 +70,7 @@ class CjguiWindowLayerFocus {
     /// A non-text popup anchor gives priority to the still-live displaced editor.
     func focusAfterLayerClose(layers: ArrayList<CjguiComposableUiNode>, root: CjguiComposableUiNode,
         scene: CjguiComposableUiScene, lastTextBookmark: ?CjguiComposableUiPageFocusBookmark,
-        textBookmarkIsLive: (CjguiComposableUiPageFocusBookmark) -> Bool): (Int64, ?CjguiComposableUiPageFocusBookmark) {
+        publication: CjguiWindowFocusPublication): (Int64, ?CjguiComposableUiPageFocusBookmark) {
         var textBookmark: ?CjguiComposableUiPageFocusBookmark = None
         for (index in 0..activeLayerIds.size) {
             let id = activeLayerIds[index]
@@ -79,11 +79,11 @@ class CjguiWindowLayerFocus {
             if (restoreNodeId >= 0 && !cjguiEditableTextFocusKind(scene.nodeForId(restoreNodeId).nodeKind)) {
                 var chosen: ?CjguiComposableUiPageFocusBookmark = None
                 if (let Some(bookmark) <- lastTextBookmark) {
-                    if (textBookmarkIsLive(bookmark)) { chosen = Some(bookmark) }
+                    if (publication.liveTextBookmark(bookmark, root)) { chosen = Some(bookmark) }
                 }
                 if (chosen.isNone()) {
                     if (let Some(bookmark) <- displacedTextBookmarks.get(id)) {
-                        if (textBookmarkIsLive(bookmark)) { chosen = Some(bookmark) }
+                        if (publication.liveTextBookmark(bookmark, root)) { chosen = Some(bookmark) }
                     }
                 }
                 if (let Some(bookmark) <- chosen) {

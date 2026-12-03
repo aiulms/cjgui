@@ -346,3 +346,100 @@ func layoutDiagnosticBelongsToCurrentCandidateAttempt(): Unit {
     @Assert(window.lastCandidateLayoutDiagnostic(), "")
     window.close()
 }
+
+@Test
+func closeLifecycleTraceDeduplicatesAndKeepsAnIndependentLimit(): Unit {
+    let window = CjguiCloseLifecycleTrace(enabled: true)
+    @Assert(window.recordIfNew(""), false)
+    @Assert(window.recordIfNew("A"), true)
+    @Assert(window.recordIfNew("A"), false)
+    @Assert(window.recordIfNew("B"), true)
+    @Assert(window.recordIfNew("A"), true)
+    for (index in 0..61) { @Assert(window.recordIfNew("row=${index}"), true) }
+    @Assert(window.recordIfNew("overflow"), false)
+
+    let host = CjguiCloseLifecycleTrace(enabled: true)
+    @Assert(host.recordIfNew("row=60"), true)
+    @Assert(host.recordIfNew("overflow"), true)
+    let disabled = CjguiCloseLifecycleTrace(enabled: false)
+    @Assert(disabled.isEnabled(), false)
+    @Assert(disabled.recordIfNew("disabled"), false)
+}
+
+@Test
+func projectionGateTraceDeduplicatesEachReasonAtTheCurrentBoundary(): Unit {
+    let diagnostics = CjguiWindowDiagnostics()
+    @Assert(diagnostics.hasProjectionGateTraceCapacity(), true)
+    diagnostics.traceProjectionGateIfChanged("request", "projection_probe=request")
+    diagnostics.traceProjectionGateIfChanged("closed", "projection_probe=closed")
+    diagnostics.traceProjectionGateIfChanged("request", "projection_probe=request")
+    for (index in 0..94) {
+        @Assert(diagnostics.hasProjectionGateTraceCapacity(), true)
+        diagnostics.traceProjectionGateIfChanged("budget", "projection_probe=budget_${index}")
+    }
+    @Assert(diagnostics.hasProjectionGateTraceCapacity(), false)
+    diagnostics.resetForOpen()
+    @Assert(diagnostics.hasProjectionGateTraceCapacity(), false)
+}
+
+@Test
+func layoutAttemptOwnerClearsPreviousDetailBeforeEarlyRefusal(): Unit {
+    let diagnostics = CjguiWindowDiagnostics()
+    let bounds = CjguiComposableUiRect(0, 0, 140, 80)
+    let noNodes = ArrayList<CjguiComposableUiLayoutNode>()
+    let broken = CjguiComposableUiScene(1, bounds, noNodes, valid: false,
+        layoutError: "clip_limit_exceeded", layoutDiagnostic: "node=8190 limit=8")
+    let emptyFailure = CjguiComposableUiScene(2, bounds, noNodes, valid: false)
+    let valid = CjguiComposableUiScene(3, bounds, noNodes)
+
+    diagnostics.beginLayoutCandidate()
+    @Assert(diagnostics.noteLayoutCandidate(broken).getOrThrow(), "clip_limit_exceeded")
+    @Assert(diagnostics.candidateLayoutIssue(), "node=8190 limit=8")
+    diagnostics.beginLayoutCandidate()
+    @Assert(diagnostics.candidateLayoutIssue(), "")
+    @Assert(diagnostics.noteLayoutCandidate(emptyFailure).getOrThrow(), "invalid_scene")
+    @Assert(diagnostics.candidateLayoutIssue(), "")
+    let _ = diagnostics.noteLayoutCandidate(broken)
+    @Assert(diagnostics.noteLayoutCandidate(valid).isNone(), true)
+    @Assert(diagnostics.candidateLayoutIssue(), "")
+}
+
+@Test
+func projectionPassMetricsCountTheMeasuredLayoutAtCandidateEntry(): Unit {
+    let pass = CjguiWindowPassMetrics()
+    let metrics = CjguiComposableUiLayoutMetrics(0, 0, 0, 0, 0, 0, 0, 0,
+        subtreeReuseHitCount: 2, subtreeReuseMissCount: 3, subtreeReuseRevalidationNodeCount: 4,
+        subtreeReuseReplayedNodeCount: 5, subtreeReuseEntryCount: 6)
+    pass.recordLayoutMeasurementSlice(1, 2, 3)
+    @Assert(pass.layoutPasses(), 0)
+    pass.recordLayoutCandidate(metrics)
+    @Assert(pass.layoutPasses(), 1)
+    @Assert(pass.lastLayoutReuseHits(), 2)
+    @Assert(pass.lastLayoutReuseReplayedNodes(), 5)
+    @Assert(pass.lastNativeMeasurementMs(), 2)
+    @Assert(pass.lastNativeMeasurementCalls(), 3)
+    @Assert(pass.nativeSubmissions(), 0)
+}
+
+@Test
+func tabBindingTraceHonorsTheSharedCapAndExplicitReset(): Unit {
+    let diagnostics = CjguiWindowDiagnostics()
+    let tabs = CjguiComposableUiTabsState("main")
+    let tab = CjguiComposableUiNode(610, "traced-tab", CJGUI_COMPOSABLE_UI_TAB_TITLE,
+        "", "", "", -1, CjguiComposableUiStyle(), tabsState: Some(tabs), tabsPageKey: "main", tabsPageActive: true)
+    @Assert(diagnostics.traceTabsCandidateTree(tab), 0)
+    diagnostics.setSceneWriteTrace(true)
+    for (index in 1..257) {
+        @Assert(diagnostics.traceTabsCandidateTree(tab), index)
+    }
+    @Assert(diagnostics.traceTabsCandidateTree(tab), 256)
+    let bounds = CjguiComposableUiRect(0, 0, 80, 60)
+    let scene = CjguiComposableUiScene(1, bounds,
+        ArrayList<CjguiComposableUiLayoutNode>([CjguiComposableUiLayoutNode(tab, bounds, bounds)]))
+    diagnostics.traceTabsCandidateScene("capped_scene", scene, scene,
+        CjguiWindowPressState(), CjguiWindowSemanticBindings())
+    diagnostics.disableSceneWriteTrace()
+    @Assert(diagnostics.traceTabsCandidateTree(tab), 256)
+    diagnostics.setSceneWriteTrace(true)
+    @Assert(diagnostics.traceTabsCandidateTree(tab), 1)
+}

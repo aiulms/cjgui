@@ -141,7 +141,7 @@ private func runScale(controlCount: Int64): Bool {
         let elapsed = MonoTime.now() - started
         let after = window.windowProjection()
         let nativeAfter = nativeCounters(session)
-        let timing = window.testRefreshTiming()
+        let timing = window.projectionProbe().testRefreshTiming()
         let buildDelta = after.buildPassCount - before.buildPassCount
         let layoutDelta = after.layoutPassCount - before.layoutPassCount
         let submitDelta = after.nativeSubmissionCount - before.nativeSubmissionCount

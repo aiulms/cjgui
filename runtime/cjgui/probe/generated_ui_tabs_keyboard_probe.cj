@@ -299,7 +299,7 @@ main(): Int64 {
     // 6. The disabled title is never a navigation target: from the first title,
     //    Right must land on notes (already proven); a direct activation of the
     //    disabled title is refused by the framework.
-    let disabledActivation = window.testActivateTabTitle(advancedTitle.nodeId)
+    let disabledActivation = window.interactionProbe().testActivateTabTitle(advancedTitle.nodeId)
     let disabledOk = !disabledActivation && state.activeKey() == "basic"
     println("CJGUI_TABS_KEYBOARD_DISABLED activated=${disabledActivation} active=${state.activeKey()} " +
         "ok=${disabledOk}")

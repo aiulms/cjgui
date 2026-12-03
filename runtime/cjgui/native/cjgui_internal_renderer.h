@@ -3284,6 +3284,33 @@ CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_selection_d
     int64_t anchor, int64_t focus, uint8_t coversEnd);
 CjguiInternalRendererStatus cjgui_internal_renderer_refuse_pointer_selection_dispatch(
     uint64_t session, uint64_t identity);
+// Terminal refusal of the exact consumed UPDATE, including an absent freeze.
+CjguiInternalRendererStatus cjgui_internal_renderer_refuse_pointer_selection_update_origin(
+    uint64_t session, const CjguiInternalPointerSelectionOrigin *origin);
+// A presentation composition remains tied to its actual terminal and owner
+// transaction; it is unrelated to the multiline source-composition contract.
+CjguiInternalRendererStatus cjgui_internal_renderer_accept_pointer_presentation_commit(
+    uint64_t session, uint64_t window, uint64_t composition, uint64_t oldBinding,
+    uint64_t nodeId, int64_t resourceId, uint32_t nodeKind, int64_t seq, int64_t ticket,
+    int64_t context, int64_t version, int64_t mirror, int64_t sourceRevision,
+    int64_t anchorByte, int64_t focusByte);
+// Allows this prepared projection to publish while its own original keys wait.
+// The projection itself never installs a selection or authorizes input.
+CjguiInternalRendererStatus cjgui_internal_renderer_stage_pointer_presentation_projection(
+    uint64_t session, uint64_t window, uint64_t composition, uint64_t oldBinding,
+    uint64_t nodeId, int64_t resourceId, uint32_t nodeKind, int64_t seq, int64_t ticket,
+    int64_t context, int64_t version, int64_t mirror, int64_t sourceRevision,
+    int64_t anchorByte, int64_t focusByte, uint64_t terminalScene, uint64_t preparation,
+    uint64_t baseScene, uint64_t scene);
+CjguiInternalRendererStatus cjgui_internal_renderer_complete_pointer_presentation_commit(
+    uint64_t session, uint64_t window, uint64_t composition, uint64_t oldBinding,
+    uint64_t nodeId, int64_t resourceId, uint32_t nodeKind, int64_t seq, int64_t ticket,
+    int64_t context, int64_t version, int64_t mirror, int64_t sourceRevision,
+    int64_t anchorByte, int64_t focusByte, const CjguiInternalSelectionTransferReceipt *receipt,
+    int64_t installedOwnerRevision);
+CjguiInternalRendererStatus cjgui_internal_renderer_refuse_pointer_presentation_commit(
+    uint64_t session, uint64_t window, uint64_t composition, uint64_t oldBinding,
+    uint64_t nodeId, int64_t resourceId, uint32_t nodeKind);
 // Same installed receipt plus the common owner's adopted choice. This only
 // publishes metadata; it does not satisfy a paint obligation or run providers.
 CjguiInternalRendererStatus cjgui_internal_renderer_publish_installed_selection_owner(

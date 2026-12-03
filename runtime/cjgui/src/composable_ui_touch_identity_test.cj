@@ -94,21 +94,21 @@ func stalePlatformCancelDoesNotEndNewCoreCapture(): Unit {
             @Assert(window.start(), true)
             @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
             let version = window.windowProgress().acceptedSceneVersion
-            let binding = window.acceptedBindingEpochForTest(801)
+            let binding = window.pointerProbe().acceptedBindingEpochForTest(801)
             @Assert(binding != 0u64, true)
 
             let aBegin = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, 71u64, binding, version)
             let bBegin = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, 72u64, binding, version)
             let aCancel = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL, 71u64, binding, version)
             let bEnd = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_END, 72u64, binding, version)
-            @Assert(window.dispatchPointerEventForTest(aBegin).didApply, true)
-            @Assert(window.dispatchPointerEventForTest(bBegin).didApply, true)
+            @Assert(window.pointerProbe().dispatchPointerEventForTest(aBegin).didApply, true)
+            @Assert(window.pointerProbe().dispatchPointerEventForTest(bBegin).didApply, true)
             @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL), 1)
-            let _ = window.dispatchPointerEventForTest(aCancel)
+            let _ = window.pointerProbe().dispatchPointerEventForTest(aCancel)
             @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL), 1)
-            @Assert(window.dispatchPointerEventForTest(bEnd).didApply, true)
+            @Assert(window.pointerProbe().dispatchPointerEventForTest(bEnd).didApply, true)
             @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_END), 1)
-            let _ = window.dispatchPointerEventForTest(aCancel)
+            let _ = window.pointerProbe().dispatchPointerEventForTest(aCancel)
             @Assert(countPointerPhase(controller.phases, CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL), 1)
             window.close()
         } finally {
@@ -130,28 +130,28 @@ func acceptedBindingAbaRejectsOldPointerBeforeController(): Unit {
             @Assert(window.start(), true)
             @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
             let firstVersion = window.windowProgress().acceptedSceneVersion
-            let firstEpoch = window.acceptedBindingEpochForTest(801)
+            let firstEpoch = window.pointerProbe().acceptedBindingEpochForTest(801)
             @Assert(firstEpoch != 0u64, true)
             controller.invalidDuplicate = true
             controller.fieldId = "REJECTED"
             controller.revision += 1
             let _ = window.refresh()
-            @Assert(window.acceptedBindingEpochForTest(801), firstEpoch)
+            @Assert(window.pointerProbe().acceptedBindingEpochForTest(801), firstEpoch)
             controller.invalidDuplicate = false
             controller.fieldId = "B"
             controller.revision += 1
             @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
-            let secondEpoch = window.acceptedBindingEpochForTest(801)
+            let secondEpoch = window.pointerProbe().acceptedBindingEpochForTest(801)
             @Assert(secondEpoch != firstEpoch, true)
             controller.fieldId = "A"
             controller.revision += 1
             @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
-            let restoredEpoch = window.acceptedBindingEpochForTest(801)
+            let restoredEpoch = window.pointerProbe().acceptedBindingEpochForTest(801)
             @Assert(restoredEpoch != firstEpoch && restoredEpoch != secondEpoch, true)
 
             let stale = frozenPointerEvent(CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN, 73u64,
                 firstEpoch, firstVersion)
-            @Assert(window.dispatchPointerEventForTest(stale).didApply, false)
+            @Assert(window.pointerProbe().dispatchPointerEventForTest(stale).didApply, false)
             @Assert(controller.phases.size, 0)
             window.close()
         } finally {
@@ -172,14 +172,14 @@ func acceptedBindingEpochSurvivesSameBindingGeometryChange(): Unit {
             @Assert(window.start(), true)
             @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
             let initialVersion = window.windowProgress().acceptedSceneVersion
-            let bindingEpoch = window.acceptedBindingEpochForTest(801)
+            let bindingEpoch = window.pointerProbe().acceptedBindingEpochForTest(801)
             @Assert(bindingEpoch != 0u64, true)
 
             controller.targetOffsetY = 12
             controller.revision += 1
             @Assert(settleTouchIdentityRefresh(window, budget: Some(budget)), true)
             @Assert(window.windowProgress().acceptedSceneVersion > initialVersion, true)
-            @Assert(window.acceptedBindingEpochForTest(801), bindingEpoch)
+            @Assert(window.pointerProbe().acceptedBindingEpochForTest(801), bindingEpoch)
             window.close()
         } finally {
             let _ = budget.finishScheduling()

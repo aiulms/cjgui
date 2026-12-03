@@ -720,7 +720,7 @@ private func runOverlap(application: CjguiMacosApplication, windowA: CjguiCompos
         cjgui_internal_renderer_test_send_composable_mouse(sessionA, 1u32, 40.0f32, 14.0f32)
     }
     let downTurn = application.pumpOneTurn(turnBudgetMs: 16u32)
-    let pressedAction = windowA.testPressedInteractionActionName()
+    let pressedAction = windowA.interactionProbe().testPressedInteractionActionName()
 
     // Fill A's native FIFO once.  The Cangjie event budget and the native
     // capacity are both 64, so this is a measured atomic drain boundary, not
@@ -756,15 +756,15 @@ private func runOverlap(application: CjguiMacosApplication, windowA: CjguiCompos
     let wait = waitForOverlapAck(application, windowA, windowB, controllerB, sessionA, sessionB,
         "${ackDirectory}/overlap-start-1", ackPath, emptyText, postRefresh)
     application.setTestPostRefreshObserver(None)
-    let pressSnapshotBeforeUp = windowA.testPressedInteractionActionName()
+    let pressSnapshotBeforeUp = windowA.interactionProbe().testPressedInteractionActionName()
     let beforeUp = nativeStats(sessionA)
     let upStatus = unsafe {
         cjgui_internal_renderer_test_send_composable_mouse(sessionA, 3u32, 40.0f32, 14.0f32)
     }
     let upTurn = application.pumpOneTurn(turnBudgetMs: 16u32)
     let upTrace = nativeInteractionTrace(sessionA)
-    let terminalIdentityChanged = windowA.testLastTerminalPressIdentityChanged()
-    let terminalActivationSuppressed = windowA.testLastPressActivationSuppressed()
+    let terminalIdentityChanged = windowA.interactionProbe().testLastTerminalPressIdentityChanged()
+    let terminalActivationSuppressed = windowA.interactionProbe().testLastPressActivationSuppressed()
     let actionDelta = controllerA.actionCount() - beforeActionCount
     let terminalPlatformCancel = upTrace.lastPumpedKind == 47u32 && actionDelta == 0
     let terminalRebindSuppressed = terminalIdentityChanged && terminalActivationSuppressed && actionDelta == 0
@@ -869,7 +869,7 @@ private func runScale(application: CjguiMacosApplication, windowA: CjguiComposab
         let beforeWaitAOpen = windowA.isOpen()
         let beforeWaitBOpen = windowB.isOpen()
         let ack = waitForAck(application, windowA, windowB, ackPath)
-        let pressSnapshotBeforeUp = windowA.testPressedInteractionActionName()
+        let pressSnapshotBeforeUp = windowA.interactionProbe().testPressedInteractionActionName()
         let afterWaitApplicationOpen = application.isOpen()
         let afterWaitAOpen = windowA.isOpen()
         let afterWaitBOpen = windowB.isOpen()
@@ -883,8 +883,8 @@ private func runScale(application: CjguiMacosApplication, windowA: CjguiComposab
         let upTurn = application.pumpOneTurn(turnBudgetMs: 16u32)
         let upPumpNs = (MonoTime.now() - upPumpStarted).toNanoseconds()
         let upTrace = nativeInteractionTrace(sessionA)
-        let terminalIdentityChanged = windowA.testLastTerminalPressIdentityChanged()
-        let terminalActivationSuppressed = windowA.testLastPressActivationSuppressed()
+        let terminalIdentityChanged = windowA.interactionProbe().testLastTerminalPressIdentityChanged()
+        let terminalActivationSuppressed = windowA.interactionProbe().testLastPressActivationSuppressed()
         let afterA = windowA.windowProjection()
         let afterB = windowB.windowProjection()
         let afterNative = nativeStats(sessionA)

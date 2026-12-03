@@ -4,6 +4,7 @@ import std.collection.*
 
 /// Retains accepted focus requests across one or more scene commits.
 class CjguiWindowFocusRequests {
+    private var deferredPairRevealNode: Int64 = -1
     private var pendingScopedFocusScope: ?CjguiComposableUiIdentityScope = None
     private var pendingScopedFocusKey: String = ""
     private var pendingSemanticFocusNode: ?CjguiComposableUiLayoutNode = None
@@ -16,6 +17,10 @@ class CjguiWindowFocusRequests {
     private var focusNativeTestIndex: Int64 = 0
     private var focusNativeTestCalls: Int64 = 0
 
+    func pairedRevealNode(): Int64 { return deferredPairRevealNode }
+    func deferPairedReveal(nodeId: Int64): Unit { deferredPairRevealNode = nodeId }
+    func clearPairedReveal(): Unit { deferredPairRevealNode = -1 }
+
     func takeScopedFocus(): ?(CjguiComposableUiIdentityScope, String) {
         if (let Some(scope) <- pendingScopedFocusScope) {
             let key = pendingScopedFocusKey
@@ -26,9 +31,8 @@ class CjguiWindowFocusRequests {
     }
 
     func flushPendingSemanticFocus(nativeInputScene: CjguiComposableUiScene,
-        bindingEpoch: (CjguiComposableUiLayoutNode) -> UInt64, reveal: (Int64) -> Bool,
-        focus: (Int64) -> Bool, nativeFailure: () -> String, reportFailure: (String) -> Unit,
-        requestRefresh: () -> Unit): Unit {
+        bindings: CjguiWindowSemanticBindings, navigation: CjguiWindowFocusNavigation,
+        nativeOutcome: CjguiWindowNativeOutcome, projectionRefresh: CjguiWindowProjectionRefresh): Unit {
         if (let Some(prior) <- pendingSemanticFocusNode) {
             let current = nativeInputScene.nodeForId(prior.nodeId)
             if (current.nodeId == prior.nodeId && current.semanticId == prior.semanticId &&
@@ -38,45 +42,45 @@ class CjguiWindowFocusRequests {
                 current.operationActionName == prior.operationActionName &&
                 current.operationResourceId == prior.operationResourceId &&
                 cjguiFocusBindingEpochMatches(pendingSemanticFocusBindingEpoch,
-                    bindingEpoch(current)) &&
+                    bindings.currentEpoch(current)) &&
                 current.canReceiveFocus()) {
-                if (reveal(current.nodeId)) {
+                if (navigation.revealAcceptedNodeIfNeeded(current.nodeId)) {
                     pendingSemanticFocusAttempts = cjguiFocusNextAttemptCount(pendingSemanticFocusAttempts, false)
                     if (cjguiFocusRetryAllowed(pendingSemanticFocusAttempts, false)) {
                         pendingSemanticFocusNode = Some(current)
-                        pendingSemanticFocusBindingEpoch = bindingEpoch(current)
-                        requestRefresh()
+                        pendingSemanticFocusBindingEpoch = bindings.currentEpoch(current)
+                        projectionRefresh.request()
                     } else {
                         pendingSemanticFocusNode = None
                         pendingSemanticFocusAttempts = 0
-                        reportFailure("focus_reveal_retry_exhausted")
+                        nativeOutcome.recordFailure("focus_reveal_retry_exhausted")
                     }
                     return
                 }
-                if (focus(current.nodeId)) {
+                if (navigation.focusProjectedNode(current.nodeId)) {
                     pendingSemanticFocusNode = None
                     pendingSemanticFocusAttempts = cjguiFocusNextAttemptCount(pendingSemanticFocusAttempts, true)
                     return
                 }
                 pendingSemanticFocusAttempts = cjguiFocusNextAttemptCount(pendingSemanticFocusAttempts, false)
-                if (nativeFailure() == "focus_native_unavailable" &&
+                if (nativeOutcome.failure == "focus_native_unavailable" &&
                     cjguiFocusRetryAllowed(pendingSemanticFocusAttempts, false)) {
                     pendingSemanticFocusNode = Some(current)
-                    pendingSemanticFocusBindingEpoch = bindingEpoch(current)
-                    requestRefresh()
+                    pendingSemanticFocusBindingEpoch = bindings.currentEpoch(current)
+                    projectionRefresh.request()
                 } else {
                     pendingSemanticFocusNode = None
                     pendingSemanticFocusAttempts = 0
-                    if (nativeFailure() == "focus_target_fully_clipped") {
-                        reportFailure("focus_reveal_did_not_expose_target")
-                    } else if (nativeFailure() == "focus_native_unavailable") {
-                        reportFailure("focus_native_retry_exhausted")
+                    if (nativeOutcome.failure == "focus_target_fully_clipped") {
+                        nativeOutcome.recordFailure("focus_reveal_did_not_expose_target")
+                    } else if (nativeOutcome.failure == "focus_native_unavailable") {
+                        nativeOutcome.recordFailure("focus_native_retry_exhausted")
                     }
                 }
             } else {
                 pendingSemanticFocusNode = None
                 pendingSemanticFocusAttempts = 0
-                reportFailure("focus_binding_replaced")
+                nativeOutcome.recordFailure("focus_binding_replaced")
             }
         }
     }
@@ -144,7 +148,32 @@ class CjguiWindowPageFocus {
     // and only such a switch may move focus back into a page.
     private var acceptedActivePageKeys: HashMap<Int64, String> = HashMap<Int64, String>()
 
-    func rememberBookmark(bookmark: CjguiComposableUiPageFocusBookmark): Unit {
+    // Modal/text return keeps its independently guarded window identity.
+    private var lastTextFocus: ?CjguiComposableUiPageFocusBookmark = None
+
+    func lastTextBookmark(): ?CjguiComposableUiPageFocusBookmark { return lastTextFocus }
+
+    func rememberTextFocus(node: CjguiComposableUiLayoutNode, selectionStart: Int64, selectionEnd: Int64,
+        windowSessionIdentity: String): Unit {
+        lastTextFocus = Some(CjguiComposableUiPageFocusBookmark(0, "", node.nodeId, node.resourceId,
+            node.nodeKind, selectionStart, selectionEnd, cjguiSelectionUtf16Length(node.value),
+            windowSession: windowSessionIdentity, semanticId: node.semanticId,
+            semanticIncarnation: node.semanticIncarnation, fieldId: node.fieldId,
+            operationResourceId: node.operationResourceId, operationActionName: node.operationActionName,
+            modalBody: if (node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT ||
+                node.nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT) { node.value } else { "" }))
+    }
+
+    func rememberFocusedPage(node: CjguiComposableUiLayoutNode, input: CjguiComposableUiScene,
+        root: CjguiComposableUiNode, focus: CjguiWindowFocusState): Unit {
+        let context = cjguiPageContextForNode(input, root, node)
+        if (context.isNone()) { return }
+        let (group, key) = context.getOrThrow()
+        rememberBookmark(CjguiComposableUiPageFocusBookmark(group, key, node.nodeId, node.resourceId,
+            node.nodeKind, focus.selectionStart, focus.selectionEnd, cjguiSelectionUtf16Length(node.value)))
+    }
+
+    private func rememberBookmark(bookmark: CjguiComposableUiPageFocusBookmark): Unit {
         var index = 0
         while (index < pageFocusBookmarks.size) {
             let existing = pageFocusBookmarks[index]
@@ -201,7 +230,7 @@ class CjguiWindowPageFocus {
     func bookmarkCount(): Int64 { return pageFocusBookmarks.size }
     func bookmarkAt(index: Int64): CjguiComposableUiPageFocusBookmark { return pageFocusBookmarks[index] }
 
-    func clear(): Unit {
+    func clearPages(): Unit {
         pageFocusBookmarks = ArrayList<CjguiComposableUiPageFocusBookmark>()
         acceptedActivePageKeys = HashMap<Int64, String>()
     }

@@ -156,7 +156,7 @@ private func runScale(objectCount: Int64): Bool {
         window.testSetSceneWriteTrace(sample < 2)
         controller.advanceLocalPaint()
         let refreshed = window.refresh()
-        let timing = window.testRefreshTiming()
+        let timing = window.projectionProbe().testRefreshTiming()
         valid = valid && refreshed && timing.candidateNodeCount == 1 + (objectCount + 7) / 8 + objectCount * 2 &&
             timing.buildNanoseconds >= 0 && timing.layoutNanoseconds >= 0 && timing.nativeStageAndSubmitNanoseconds >= 0
         println("CJGUI_VECTOR_SCALE_SAMPLE objects=${objectCount} sample=${sample} build_ns=${timing.buildNanoseconds} layout_ns=${timing.layoutNanoseconds} stage_submit_ns=${timing.nativeStageAndSubmitNanoseconds} nodes=${timing.candidateNodeCount}")

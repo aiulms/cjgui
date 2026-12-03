@@ -153,7 +153,7 @@ func cangjieWindowViewportRefreshRunsThePreparedReuseBridge(): Unit {
         let sceneBeforeCancel = window.displayedSceneVersion()
         budget.testUseClock({ =>
             let actual = Int64(unsafe { cjgui_internal_renderer_owner_clock_ns() })
-            return if (window.testPreparedCandidateReady()) { actual + 10000000 } else { actual }
+            return if (window.projectionProbe().testPreparedCandidateReady()) { actual + 10000000 } else { actual }
         })
         controller.stringMutation = 1
         controller.revision += 1
@@ -165,7 +165,7 @@ func cangjieWindowViewportRefreshRunsThePreparedReuseBridge(): Unit {
             @Assert(window.refreshIfNeeded(), false)
             let _ = window.pump(0u32)
             budget.end()
-            cancelReady = window.testPreparedCandidateReady()
+            cancelReady = window.projectionProbe().testPreparedCandidateReady()
             cancelTurns += 1
         }
         @Assert(cancelReady, true)
@@ -238,7 +238,7 @@ func preparedReadySubmitBudgetYieldDoesNotWaitForWorker(): Unit {
         let oldDump = window.acceptedSceneDump()
         budget.testUseClock({ =>
             let actual = Int64(unsafe { cjgui_internal_renderer_owner_clock_ns() })
-            return if (window.testPreparedCandidateReady()) { actual + 10000000 } else { actual }
+            return if (window.projectionProbe().testPreparedCandidateReady()) { actual + 10000000 } else { actual }
         })
         budget.testUseSchedulingWait({ _, _ => waitState.calls += 1; return 0 })
         controller.stringMutation = 1
@@ -248,7 +248,7 @@ func preparedReadySubmitBudgetYieldDoesNotWaitForWorker(): Unit {
         while (!retainedReady && turns < 64) {
             @Assert(budget.begin(), true)
             let _ = window.refreshIfNeeded()
-            retainedReady = window.testPreparedCandidateReady()
+            retainedReady = window.projectionProbe().testPreparedCandidateReady()
             if (retainedReady) {
                 @Assert(window.displayedSceneVersion(), oldScene)
                 @Assert(window.acceptedSceneDump(), oldDump)

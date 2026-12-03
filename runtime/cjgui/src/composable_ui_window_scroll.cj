@@ -2,6 +2,7 @@ package cjgui
 
 import std.collection.*
 import std.convert.*
+import std.env.*
 import std.math.*
 
 /// A slider with this pointer-control role leaves keyboard focus with the
@@ -272,6 +273,369 @@ class CjguiDetachedSourceReadingPane {
         this.transfer = installed.transferId
         this.selection = installed.sourceSelection
         this.slice = slice
+    }
+}
+
+/// Owns the installed detached reading pane and its non-reusable lease.
+class CjguiWindowDetachedSourceReading {
+    private let lifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let textBinding: CjguiWindowTextBinding
+    private let layerFocus: CjguiWindowLayerFocus
+    private let completion: CjguiSelectionCompletionPublication
+    private let transfer: CjguiWindowSelectionTransfer
+    private var pane: ?CjguiDetachedSourceReadingPane = None
+    private var sequence: UInt64 = 0u64
+
+    init(lifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication, textBinding: CjguiWindowTextBinding,
+        layerFocus: CjguiWindowLayerFocus, completion: CjguiSelectionCompletionPublication, transfer: CjguiWindowSelectionTransfer) {
+        this.lifetime = lifetime
+        this.scenes = scenes
+        this.textBinding = textBinding
+        this.layerFocus = layerFocus
+        this.completion = completion
+        this.transfer = transfer
+    }
+
+    func current(): ?CjguiDetachedSourceReadingPane { return pane }
+    private func publish(reading: CjguiDetachedSourceReadingPane): Unit { pane = Some(reading) }
+
+    private func installedCompletion(): ?CjguiInstalledSelectionCompletion {
+        return completion.installedSelectionCompletion(textBinding, lifetime, transfer)
+    }
+
+    func clear(): Unit {
+        if (let Some(reading) <- pane) {
+            internalRendererClearDetachedSourceViewport(lifetime.sessionToken, reading.lease)
+            pane = None
+        }
+    }
+
+    private func preparePresentation(viewport: CjguiOwnedMultilineSourceViewport, session: CjguiTextSession,
+        installed: CjguiInstalledSelectionCompletion, slice: CjguiRangeTextSlice): ?CjguiDetachedSourceReadingPane {
+        let mirror = session.mirrorSnapshot()
+        if (installed.targetNodeId != viewport.nodeId || installed.targetResourceId != viewport.resourceId ||
+            installed.targetNodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT ||
+            installed.targetBody != mirror.text || slice.byteLength != mirror.sourceByteLength ||
+            slice.actualStart > slice.byteLength - slice.content.size) { return None }
+        sequence += 1u64
+        return Some(CjguiDetachedSourceReadingPane(sequence, viewport, installed, slice))
+    }
+
+    private func measure(reading: CjguiDetachedSourceReadingPane, byte: Int64, present: Bool,
+        installed: CjguiInstalledSelectionCompletion): ?CjguiOwnedMultilineSourceViewport {
+        if (installed.transferId != reading.transfer ||
+            !cjguiSameSourceChoice(installed.sourceSelection, reading.selection)) { return None }
+        let scene = scenes.input.version
+        if (scene < 0) { return None }
+        let content = reading.slice.content
+        let reveal = if (byte < 0) { -1 } else {
+            match (cjguiUtf8OffsetToUtf16(content, byte - reading.slice.actualStart)) {
+                case Some(value) => value
+                case None => return None
+            }
+        }
+        let (offset, first16, last16) = match (internalRendererDetachedSourceViewport(lifetime.sessionToken, UInt64(scene),
+            UInt64(reading.nodeId), reading.resourceId, reading.binding, reading.lease,
+            if (present) { Some(content) } else { None }, reveal)) {
+            case Some(value) => value
+            case None => return None
+        }
+        let first = match (cjguiUtf16OffsetToUtf8(content, first16)) { case Some(value) => value; case None => return None }
+        let last = match (cjguiUtf16OffsetToUtf8(content, last16)) { case Some(value) => value; case None => return None }
+        return Some(CjguiOwnedMultilineSourceViewport(reading.nodeId, reading.resourceId, scene, reading.binding,
+            reading.window, textBinding.session.getOrThrow().mirrorSnapshot(), offset, first, last,
+            readingStart: reading.slice.actualStart, readingBytes: content.size, detachedLease: reading.lease))
+    }
+
+    // The native hit was captured against the still-installed choice. Bind the
+    // absolute owner choice and its new proxy through the same terminal as a
+    // click on a detached reading pane, before admitting its following keys.
+    func applyInstalledSourceClick(node: CjguiComposableUiLayoutNode, start16: Int64, end16: Int64,
+        caretInput: CjguiWindowCaretInput, textOwnerOperations: CjguiWindowTextOwnerOperations): Bool {
+        if (!caretInput.isDispatching() || start16 != end16 || start16 < 0) { return false }
+        let input = match (caretInput.prefix()) { case Some(value) => value; case None => return false }
+        let before = match (caretInput.sourceTicket()) { case Some(value) => value; case None => return false }
+        let session = match (textBinding.session) { case Some(value) => value; case None => return false }
+        let old = match (this.installedCompletion()) { case Some(value) => value; case None => return false }
+        let mirror = session.mirrorSnapshot()
+        if (old.targetNodeId != node.nodeId || old.targetResourceId != node.resourceId ||
+            old.targetNodeKind != node.nodeKind || node.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT ||
+            old.targetBindingEpoch != textBinding.nativeEpoch || old.targetBody != node.value ||
+            mirror.text != node.value || !mirror.prepared || mirror.contentVersion != mirror.sourceVersion ||
+            !session.selectionTicketMatches(before) || cjguiUtf16OffsetToUtf8(mirror.text, start16).isNone()) { return false }
+        let applied = textOwnerOperations.performSourceSelectionMove({ =>
+            session.setSelection16(start16, end16)
+            return true
+        }, clickSequence: input.sequence)
+        if (getVariable("CJGUI_SOURCE_VIEWPORT_TRACE").isSome()) {
+            println("CJGUI_SOURCE_MIRROR_CLICK sequence=${input.sequence} utf16=${start16} applied=${applied}")
+        }
+        return applied
+    }
+
+    func applyDetachedSourceClick(intent: String,
+        caretInput: CjguiWindowCaretInput, textOwnerOperations: CjguiWindowTextOwnerOperations): Bool {
+        let reading = match (this.current()) { case Some(value) => value; case None => return false }
+        let fields = intent.split(":")
+        if (fields.size != 3 || UInt64.tryParse(fields[1]) != Some(reading.lease) ||
+            reading.binding != textBinding.nativeEpoch || lifetime.liveWindowIdentity() != Some(reading.window) ||
+            !caretInput.isDispatching() || caretInput.prefix().isNone() || caretInput.sourceTicket().isNone()) { return false }
+        let utf16 = match (Int64.tryParse(fields[2])) { case Some(value) => value; case None => return false }
+        let local = match (cjguiUtf16OffsetToUtf8(reading.slice.content, utf16)) {
+            case Some(value) => value; case None => return false
+        }
+        let sourceByte = reading.slice.actualStart + local
+        let session = textBinding.session.getOrThrow()
+        let selection = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return false }
+        let before = caretInput.sourceTicket().getOrThrow()
+        let installation = this.installedCompletion()
+        if (!cjguiSameSourceChoice(reading.selection, selection) || !session.selectionTicketMatches(before) ||
+            installation.isNone() || installation.getOrThrow().transferId != reading.transfer) { return false }
+        let applied = textOwnerOperations.performSourceSelectionMove({ =>
+            this.applyClickChoice(session, selection.version, sourceByte)
+        }, clickSequence: caretInput.prefix().getOrThrow().sequence)
+        if (!applied) { this.clear() }
+        if (getVariable("CJGUI_SOURCE_VIEWPORT_TRACE").isSome()) {
+            println("CJGUI_DETACHED_SOURCE_CLICK byte=${sourceByte} lease=${reading.lease} applied=${applied}")
+        }
+        return applied
+    }
+
+    private func applyClickChoice(session: CjguiTextSession, version: Int64, sourceByte: Int64): Bool {
+        let _ = session.revealByte(sourceByte)
+        if (session.prepareSourceRange(version, sourceByte, sourceByte).isNone()) { return false }
+        let mirror = session.mirrorSnapshot()
+        let caret = match (cjguiUtf8OffsetToUtf16(mirror.text, sourceByte - mirror.startByte)) {
+            case Some(value) => value; case None => return false
+        }
+        session.setSelection16(caret, caret)
+        return true
+    }
+
+    private func canRestoreInstalledViewport(viewport: CjguiOwnedMultilineSourceViewport, reading: CjguiDetachedSourceReadingPane,
+        mirror: CjguiTextSessionMirrorSnapshot, sourceByte: Int64): Bool {
+        return !(viewport.nodeId != reading.nodeId || viewport.resourceId != reading.resourceId ||
+            viewport.contentVersion != mirror.contentVersion || viewport.contextEpoch != mirror.contextEpoch ||
+            viewport.mirrorRevision != mirror.mirrorRevision || sourceByte < mirror.startByte ||
+            sourceByte - mirror.startByte > mirror.text.size ||
+            (sourceByte - mirror.startByte == mirror.text.size && sourceByte != mirror.sourceByteLength))
+    }
+
+    private func viewportContainsSourceByte(view: CjguiOwnedMultilineSourceViewport, sourceByte: Int64, sourceLength: Int64): Bool {
+        return view.visibleStartByte <= sourceByte &&
+            (sourceByte < view.visibleEndByte ||
+             (sourceByte == view.visibleEndByte && sourceByte == sourceLength))
+    }
+
+    func ownedMultilineViewport(nodeId: Int64): ?CjguiOwnedMultilineViewport {
+        let isWindowOpen = lifetime.isOpen
+        let modalLayerId = layerFocus.modalLayerId()
+        let sessionNodeId = textBinding.surface.nodeId
+        let session = textBinding.session
+        let sessionNodeKind = textBinding.surface.nodeKind
+        let scene = scenes.input
+        let sessionToken = lifetime.sessionToken
+        let sessionResourceId = textBinding.surface.resourceId
+        let bindingEpoch = textBinding.nativeEpoch
+        if (!isWindowOpen || modalLayerId.size != 0 || nodeId <= 0 ||
+            nodeId != sessionNodeId || session.isNone() ||
+            sessionNodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) { return None }
+        let sceneVersion = scene.version
+        if (sceneVersion < 0) { return None }
+        let identity = match (lifetime.liveWindowIdentity()) {
+            case Some(value) => value
+            case None => return None
+        }
+        let mirror = session.getOrThrow().mirrorSnapshot()
+        if (!mirror.prepared || mirror.contentVersion != mirror.sourceVersion) { return None }
+        if (let Some((offset, extent, content)) <- internalRendererOwnedMultilineViewport(sessionToken,
+            UInt64(sceneVersion), UInt64(nodeId), sessionResourceId, bindingEpoch)) {
+            return Some(CjguiOwnedMultilineViewport(nodeId, sessionResourceId, sceneVersion,
+                bindingEpoch, identity, mirror.contentVersion, offset, extent, content))
+        }
+        return None
+    }
+
+    func scrollOwnedMultilineViewport(viewport: CjguiOwnedMultilineViewport, offset: Float64): Bool {
+        let isWindowOpen = lifetime.isOpen
+        let modalLayerId = layerFocus.modalLayerId()
+        let sceneVersion = scenes.input.version
+        let sessionNodeId = textBinding.surface.nodeId
+        let sessionResourceId = textBinding.surface.resourceId
+        let bindingEpoch = textBinding.nativeEpoch
+        let session = textBinding.session
+        let sessionToken = lifetime.sessionToken
+        if (!isWindowOpen || modalLayerId.size != 0 || viewport.sceneVersion != sceneVersion ||
+            viewport.sceneVersion < 0 || viewport.nodeId <= 0 || viewport.nodeId != sessionNodeId ||
+            viewport.resourceId != sessionResourceId || viewport.bindingEpoch != bindingEpoch ||
+            lifetime.liveWindowIdentity() != Some(viewport.windowIdentity)) {
+            return false
+        }
+        let owned = match (session) { case Some(value) => value; case None => return false }
+        if (owned.contentVersion() != viewport.contentVersion) { return false }
+        return internalRendererScrollOwnedMultilineViewport(sessionToken, UInt64(viewport.sceneVersion),
+            UInt64(viewport.nodeId), viewport.resourceId, viewport.bindingEpoch, offset)
+    }
+
+    func ownedMultilineSourceViewport(nodeId: Int64): ?CjguiOwnedMultilineSourceViewport {
+        if (let Some(reading) <- this.current()) {
+            if (reading.nodeId == nodeId) {
+                if (let Some(view) <- this.measureDetachedSourceReading(reading, -1, false)) { return Some(view) }
+                this.clear()
+            }
+        }
+        return this.measureOwnedMultilineSourceViewport(nodeId, -1, None)
+    }
+
+    func scrollOwnedMultilineToSourceByte(viewport: CjguiOwnedMultilineSourceViewport,
+        sourceByte: Int64, preferInstalled!: Bool = false): ?CjguiOwnedMultilineSourceViewport {
+        if (viewport.detached) {
+            if (let Some(reading) <- this.current()) {
+                if (viewport.detachedLease == reading.lease && viewport.sceneVersion == scenes.input.version &&
+                    viewport.bindingEpoch == textBinding.nativeEpoch &&
+                    lifetime.liveWindowIdentity() == Some(viewport.windowIdentity)) {
+                    if (preferInstalled) {
+                        return this.restoreInstalledMultilineViewport(viewport, reading, sourceByte)
+                    }
+                    if (sourceByte >= viewport.mirrorStartByte && sourceByte <= viewport.mirrorEndByte) {
+                        return this.measureDetachedSourceReading(reading, sourceByte, false)
+                    }
+                }
+            }
+            return None
+        }
+        if (sourceByte < viewport.mirrorStartByte || sourceByte > viewport.mirrorEndByte) { return None }
+        return this.measureOwnedMultilineSourceViewport(viewport.nodeId, sourceByte, Some(viewport))
+    }
+
+    private func restoreInstalledMultilineViewport(viewport: CjguiOwnedMultilineSourceViewport,
+        reading: CjguiDetachedSourceReadingPane, sourceByte: Int64): ?CjguiOwnedMultilineSourceViewport {
+        let session = match (textBinding.session) { case Some(value) => value; case None => return None }
+        let mirror = session.mirrorSnapshot()
+        if (!this.canRestoreInstalledViewport(viewport, reading, mirror, sourceByte) ||
+            this.measureDetachedSourceReading(reading, -1, false).isNone()) { return None }
+        let revealed = this.measureOwnedMultilineSourceViewport(reading.nodeId, sourceByte, None)
+        if (let Some(view) <- revealed) {
+            if (this.viewportContainsSourceByte(view, sourceByte, mirror.sourceByteLength)) {
+                this.clear()
+                return Some(view)
+            }
+        }
+        return None
+    }
+
+    private func matchesPresentationViewport(viewport: CjguiOwnedMultilineSourceViewport,
+        slice: CjguiRangeTextSlice, sourceByte: Int64): Bool {
+        return !(viewport.sceneVersion != scenes.input.version || viewport.bindingEpoch != textBinding.nativeEpoch ||
+            lifetime.liveWindowIdentity() != Some(viewport.windowIdentity) ||
+            slice.contentVersion != viewport.contentVersion || !slice.complete || slice.actualStart < 0 ||
+            slice.content.size == 0 || slice.content.size > 32768 ||
+            sourceByte < slice.actualStart || sourceByte - slice.actualStart > slice.content.size ||
+            sequence == UInt64.Max)
+    }
+
+    func presentDetachedSourceViewport(viewport: CjguiOwnedMultilineSourceViewport,
+        slice: CjguiRangeTextSlice, sourceByte: Int64,
+        textOwnerOperations: CjguiWindowTextOwnerOperations): ?CjguiOwnedMultilineSourceViewport {
+        if (!this.matchesPresentationViewport(viewport, slice, sourceByte) ||
+            textOwnerOperations.selectionInstallationPending()) { return None }
+        let session = match (textBinding.session) { case Some(value) => value; case None => return None }
+        let installed = match (this.installedCompletion()) {
+            case Some(value) => value; case None => return None
+        }
+        let reading = match (this.preparePresentation(viewport, session, installed, slice)) {
+            case Some(value) => value
+            case None => return None
+        }
+        let result = this.measureDetachedSourceReading(reading, sourceByte, true)
+        if (result.isSome()) { this.publish(reading) }
+        return result
+    }
+
+    private func measureDetachedSourceReading(reading: CjguiDetachedSourceReadingPane,
+        byte: Int64, present: Bool): ?CjguiOwnedMultilineSourceViewport {
+        if (!lifetime.isOpen || lifetime.closeStopsNewOwnerWork() || layerFocus.modalLayerId().size != 0 ||
+            reading.nodeId != textBinding.surface.nodeId || reading.resourceId != textBinding.surface.resourceId ||
+            reading.binding != textBinding.nativeEpoch || lifetime.liveWindowIdentity() != Some(reading.window)) {
+            return None
+        }
+        let installed = match (this.installedCompletion()) {
+            case Some(value) => value; case None => return None
+        }
+        return this.measure(reading, byte, present, installed)
+    }
+
+    func measureOwnedMultilineSourceViewport(nodeId: Int64, sourceByte: Int64,
+        prior: ?CjguiOwnedMultilineSourceViewport): ?CjguiOwnedMultilineSourceViewport {
+        // These are the original native query facts. The completion consulted
+        // after the mirror read is live and must still match this measurement.
+        let isWindowOpen = lifetime.isOpen
+        let closePending = lifetime.hasCloseIntent
+        let retryPending = lifetime.discardReason.size > 0
+        let modalLayerId = layerFocus.modalLayerId()
+        let sessionNodeId = textBinding.surface.nodeId
+        let sessionNodeKind = textBinding.surface.nodeKind
+        let session = textBinding.session
+        let sessionResourceId = textBinding.surface.resourceId
+        let bindingEpoch = textBinding.nativeEpoch
+        let scene = scenes.input
+        let sessionToken = lifetime.sessionToken
+        if (!isWindowOpen || internalRendererCloseStopsNewOwnerWork(closePending, retryPending) ||
+            modalLayerId.size != 0 || nodeId <= 0 || nodeId != sessionNodeId ||
+            sessionNodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) { return None }
+        let owned = match (session) { case Some(value) => value; case None => return None }
+        let identity = match (lifetime.liveWindowIdentity()) {
+            case Some(value) => value
+            case None => return None
+        }
+        let mirror = owned.mirrorSnapshot()
+        let sceneVersion = scene.version
+        if (sceneVersion < 0 || !mirror.prepared || mirror.contentVersion != mirror.sourceVersion ||
+            scene.nodeForId(nodeId).value != mirror.text) { return None }
+        let installed = match (this.installedCompletion()) {
+            case Some(value) => value
+            case None => return None
+        }
+        if (installed.targetNodeId != nodeId || installed.targetResourceId != sessionResourceId ||
+            installed.targetNodeKind != sessionNodeKind || installed.targetBody != mirror.text) { return None }
+        if (let Some(viewport) <- prior) {
+            if (viewport.windowIdentity != identity || viewport.sceneVersion != sceneVersion ||
+                viewport.resourceId != sessionResourceId || viewport.bindingEpoch != bindingEpoch ||
+                viewport.contextEpoch != mirror.contextEpoch || viewport.mirrorRevision != mirror.mirrorRevision ||
+                viewport.contentVersion != mirror.contentVersion) { return None }
+        }
+        let reveal16 = if (sourceByte < 0) { -1 } else {
+            match (cjguiUtf8OffsetToUtf16(mirror.text, sourceByte - mirror.startByte)) {
+                case Some(value) => value
+                case None => return None
+            }
+        }
+        let (offset, start16, end16) = match (internalRendererOwnedMultilineSourceViewport(sessionToken,
+            UInt64(sceneVersion), UInt64(nodeId), sessionResourceId, bindingEpoch, reveal16)) {
+            case Some(value) => value
+            case None => return None
+        }
+        let start = match (cjguiUtf16OffsetToUtf8(mirror.text, start16)) {
+            case Some(value) => value
+            case None => return None
+        }
+        let end = match (cjguiUtf16OffsetToUtf8(mirror.text, end16)) {
+            case Some(value) => value
+            case None => return None
+        }
+        return Some(CjguiOwnedMultilineSourceViewport(nodeId, sessionResourceId, sceneVersion,
+            bindingEpoch, identity, mirror, offset, start, end))
+    }
+
+    func revealInstalledOwnedMultilineSelection(completion: CjguiInstalledSelectionCompletion): Bool {
+        let scene = scenes.input.version
+        if (scene <= 0 || layerFocus.modalLayerId().size != 0 ||
+            completion.targetNodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT ||
+            completion.targetNodeId <= 0 || completion.targetNodeId != textBinding.surface.nodeId ||
+            completion.targetResourceId != textBinding.surface.resourceId ||
+            !cjguiCandidateSelectionCompletionStillCurrent(completion, this.installedCompletion())) { return false }
+        return internalRendererRevealOwnedMultilineSelection(UInt64(scene), completion)
     }
 }
 

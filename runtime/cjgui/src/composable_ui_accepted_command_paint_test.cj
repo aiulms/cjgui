@@ -55,7 +55,7 @@ func interactionPaintUsesAcceptedCommandIdentityAfterCandidateRetires(): Unit {
             let _ = window.pump(1u32)
         }
         @Assert(window.windowProgress().acceptedSceneVersion > 0, true)
-        @Assert(window.testApplyInteractionIntent(43u32, 2), true)
+        @Assert(window.interactionProbe().testApplyInteractionIntent(43u32, 2), true)
         @Assert(window.testRefreshInteractionPaint(), true)
         controller.enabled = false
         controller.revision += 1

@@ -389,7 +389,7 @@ func composableQueuedWheelFrameworkCoarseKeepsStep(): Unit {
     try {
         @Assert(window.start(), true)
         @Assert(queuedWheelEnqueueForged(window.testSessionToken(),
-            UInt64(window.acceptedWheelSceneVersionForTest()), queuedWheelAcceptedResource(window),
+            UInt64(window.pointerProbe().acceptedWheelSceneVersionForTest()), queuedWheelAcceptedResource(window),
             UInt32(CJGUI_COMPOSABLE_UI_SCROLL_AREA), "cjgui-wheel-v1|0|-20|0|0|0"), 0)
         @Assert(window.pump(0u32).isOpen, true)
         @Assert(viewport.acceptedOffset(), viewport.viewportExtent() / 2)
@@ -484,20 +484,20 @@ private func readyRetainedViewportWheel(controller: RetainedViewportWheelControl
     // No synthetic receipt or prepared data is supplied by the fixture.
     budget.testUseClock({ =>
         let actual = Int64(unsafe { cjgui_internal_renderer_owner_clock_ns() })
-        actual + if (window.testPreparedCandidateReady()) { 10000000 } else { 0 }
+        actual + if (window.projectionProbe().testPreparedCandidateReady()) { 10000000 } else { 0 }
     })
     @Assert(queuedWheelEnqueue(window.testSessionToken(), -20.0, 1u32), 0)
     @Assert(budget.begin(), true)
     @Assert(window.pump(0u32).isOpen, true)
     budget.end()
     var turn: Int64 = 0
-    while (!window.testPreparedCandidateReady() && turn < 48) {
+    while (!window.projectionProbe().testPreparedCandidateReady() && turn < 48) {
         @Assert(budget.begin(), true)
         let _ = window.refreshIfNeeded()
         budget.end()
         turn += 1
     }
-    let originalViewportAReady = window.testPreparedCandidateReady()
+    let originalViewportAReady = window.projectionProbe().testPreparedCandidateReady()
     @Assert(originalViewportAReady, true)
     @Assert(controller.builds, 2)
     @Assert(controller.commits, 1)
@@ -524,7 +524,7 @@ func composableQueuedWheelRetainsFrozenViewportAAndLaterRequestB(): Unit {
         @Assert(budget.begin(), true)
         @Assert(window.pump(0u32).isOpen, true)
         budget.end()
-        let laterWheelRetainedOriginalA = window.testPreparedCandidateReady()
+        let laterWheelRetainedOriginalA = window.projectionProbe().testPreparedCandidateReady()
         println("CJGUI_VIEWPORT_RETAIN_FIXTURE after_wheel_b ready=${laterWheelRetainedOriginalA} " +
             "builds=${controller.builds} rollbacks=${controller.rollbacks} " +
             "accepted=${controller.viewport.acceptedOffset()} requested=${controller.viewport.offset()}")
@@ -574,7 +574,7 @@ func composableQueuedWheelDomainChangeStillRetiresFrozenViewport(): Unit {
             @Assert(budget.begin(), true)
             @Assert(window.pump(0u32).isOpen, true)
             budget.end()
-            @Assert(window.testPreparedCandidateReady(), false)
+            @Assert(window.projectionProbe().testPreparedCandidateReady(), false)
             @Assert(controller.rollbacks, 1)
             @Assert(controller.commits, 1)
             @Assert(controller.viewport.acceptedOffset(), 0)
@@ -598,7 +598,7 @@ func composableQueuedWheelBatchCoalescesAfterOriginalViewport(): Unit {
         @Assert(window.pumpEventsWithoutRefresh(0u32).isOpen, true)
         budget.end()
         @Assert(controller.wheels, 3)
-        let sameBatchRetainedOriginalA = window.testPreparedCandidateReady()
+        let sameBatchRetainedOriginalA = window.projectionProbe().testPreparedCandidateReady()
         @Assert(sameBatchRetainedOriginalA, true)
         @Assert(controller.builds, 2)
         @Assert(controller.rollbacks, 0)
@@ -637,7 +637,7 @@ func composableQueuedWheelUnrecordedViewportRequestRetiresOriginal(): Unit {
         @Assert(budget.begin(), true)
         @Assert(window.pump(0u32).isOpen, true)
         budget.end()
-        @Assert(window.testPreparedCandidateReady(), true)
+        @Assert(window.projectionProbe().testPreparedCandidateReady(), true)
         @Assert(controller.viewport.requestOffset(60), true)
         controller.spent = false
         controller.spendOnWheel = false
@@ -661,7 +661,7 @@ func composableQueuedWheelExplicitRefreshStillRetiresOriginal(): Unit {
         readyRetainedViewportWheel(controller, window, budget)
         @Assert(controller.viewport.requestOffset(40), true)
         window.requestRefresh()
-        @Assert(window.testPreparedCandidateReady(), false)
+        @Assert(window.projectionProbe().testPreparedCandidateReady(), false)
         @Assert(controller.rollbacks, 1)
         @Assert(controller.commits, 1)
         @Assert(controller.viewport.acceptedOffset(), 0)
@@ -684,7 +684,7 @@ func composableQueuedWheelIncompleteStaticLayoutStillRetiresOriginal(): Unit {
         @Assert(budget.begin(), true)
         @Assert(window.pump(0u32).isOpen, true)
         budget.end()
-        @Assert(window.testStaticLayoutPreparing(), true)
+        @Assert(window.projectionProbe().testStaticLayoutPreparing(), true)
         @Assert(controller.builds, 2)
         @Assert(controller.rollbacks, 0)
         controller.spent = false
@@ -693,7 +693,7 @@ func composableQueuedWheelIncompleteStaticLayoutStillRetiresOriginal(): Unit {
         @Assert(budget.begin(), true)
         @Assert(window.pumpEventsWithoutRefresh(0u32).isOpen, true)
         budget.end()
-        @Assert(window.testStaticLayoutPreparing(), false)
+        @Assert(window.projectionProbe().testStaticLayoutPreparing(), false)
         @Assert(controller.rollbacks, 1)
         @Assert(controller.commits, 1)
         @Assert(controller.viewport.acceptedOffset(), 0)
@@ -1029,16 +1029,16 @@ func composableQueuedWheelLifecycleOrderSurvivesPaintAdvance(): Unit {
         @Assert(window.start(), true)
         window.testSetSceneWriteTrace(true)
         let session = window.testSessionToken()
-        let acceptedP = window.acceptedWheelSceneVersionForTest()
-        let birth = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let acceptedP = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birth = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let begin = queuedWheelEnqueue(session, -1.0, 1u32)
 
         // First BEGIN belongs to P. A paint-only accepted generation must not
         // retire this gesture ticket before the following ordered packets.
         controller.changePaint()
         let paintAccepted = window.refresh()
-        let afterPaintP = window.acceptedWheelSceneVersionForTest()
-        let afterPaintBirth = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let afterPaintP = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let afterPaintBirth = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let changed = queuedWheelEnqueue(session, -1.0, 4u32)
         let phaseZero = queuedWheelEnqueueMomentum(session, 0.25, 0u32, 0u32)
         let ended = queuedWheelEnqueue(session, 0.0, 8u32)
@@ -1079,31 +1079,31 @@ func composableQueuedWheelFullAndInteractionPaintKeepBirth(): Unit {
         @Assert(window.start(), true)
         window.testSetSceneWriteTrace(true)
         let session = window.testSessionToken()
-        let initialP = window.acceptedWheelSceneVersionForTest()
-        let birth = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let initialP = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birth = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let oldTicket = queuedWheelEnqueue(session, -1.0, 1u32)
 
         controller.changePaint()
         let fullAccepted = window.refresh()
-        let fullP = window.acceptedWheelSceneVersionForTest()
-        let fullBirth = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let fullP = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let fullBirth = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let samePixelFullRefresh = window.refresh()
-        let samePixelFullP = window.acceptedWheelSceneVersionForTest()
-        let samePixelFullBirth = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let samePixelFullP = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let samePixelFullBirth = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
 
         // The hover target changes at t=0 while the presented pixels remain
         // the same. This exercises the same-pixels path without inventing a
         // native present; advancing the animation then exercises the accepted
         // interaction-paint present.
         @Assert(window.testRefreshInteractionPaint(), true)
-        @Assert(window.testApplyInteractionIntent(43u32, QUEUED_WHEEL_NODE_ID), true)
+        @Assert(window.interactionProbe().testApplyInteractionIntent(43u32, QUEUED_WHEEL_NODE_ID), true)
         let samePixelRefresh = window.testRefreshInteractionPaint()
-        let samePixelP = window.acceptedWheelSceneVersionForTest()
-        let samePixelBirth = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let samePixelP = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let samePixelBirth = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let advanced = window.testAdvanceAnimationsAtMs(90.0)
         let interactionAccepted = window.testRefreshInteractionPaint()
-        let interactionP = window.acceptedWheelSceneVersionForTest()
-        let interactionBirth = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let interactionP = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let interactionBirth = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let turn = window.pump(0u32)
         println("CJGUI_QUEUED_WHEEL_PAINT_BIRTH P=${initialP}->${fullP}->${samePixelFullP}->${samePixelP}->${interactionP} " +
             "birth=${birth}->${fullBirth}->${samePixelFullBirth}->${samePixelBirth}->${interactionBirth} " +
@@ -1202,30 +1202,30 @@ func composableQueuedWheelPendingAcceptedFreezesUntilPumpAndKeepsBirth(): Unit {
         @Assert(window.start(), true)
         window.testSetSceneWriteTrace(true)
         let session = window.testSessionToken()
-        let acceptedP = window.acceptedWheelSceneVersionForTest()
-        let birth = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let acceptedP = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birth = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let old = queuedWheelEnqueue(session, -1.0, 1u32)
-        let held = window.testHoldNextComposablePresent()
+        let held = window.projectionProbe().testHoldNextComposablePresent()
         controller.changePaint()
         let pending = !window.refreshIfNeeded()
         let pendingStatus = window.nativeStatus()
-        let pWhilePending = window.acceptedWheelSceneVersionForTest()
-        let birthWhilePending = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let pWhilePending = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birthWhilePending = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let frozenTurn = window.pumpEventsWithoutRefresh(0u32)
-        let pAfterFrozenTurn = window.acceptedWheelSceneVersionForTest()
-        let birthAfterFrozenTurn = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let pAfterFrozenTurn = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birthAfterFrozenTurn = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let packetsWhilePending = controller.packetCount()
-        let resolved = window.testResolvePendingComposablePresent()
-        let pAfterNativeResolve = window.acceptedWheelSceneVersionForTest()
-        let birthAfterNativeResolve = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let resolved = window.projectionProbe().testResolvePendingComposablePresent()
+        let pAfterNativeResolve = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birthAfterNativeResolve = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let fresh = queuedWheelEnqueue(session, 0.25, 4u32)
         let turn = window.pumpEventsWithoutRefresh(0u32)
-        let pAfterPump = window.acceptedWheelSceneVersionForTest()
-        let birthAfterPump = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
-        let duplicateSettlement = window.testResolvePendingComposablePresent()
+        let pAfterPump = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birthAfterPump = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let duplicateSettlement = window.projectionProbe().testResolvePendingComposablePresent()
         let noPendingSettlement = window.settlePendingPresent()
-        let pAfterObservation = window.acceptedWheelSceneVersionForTest()
-        let birthAfterObservation = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let pAfterObservation = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birthAfterObservation = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         println("CJGUI_QUEUED_WHEEL_PENDING_ACCEPT old=${old} held=${held} pending=${pending}/${pendingStatus} " +
             "freeze=${frozenTurn.isOpen}/${packetsWhilePending} fresh=${fresh} resolved=${resolved} " +
             "P=${acceptedP}/${pWhilePending}/${pAfterFrozenTurn}/${pAfterNativeResolve}->${pAfterPump}->${pAfterObservation} " +
@@ -1267,20 +1267,20 @@ func composableQueuedWheelPendingRejectedRetainsOldBirthAndTicket(): Unit {
         @Assert(window.start(), true)
         window.testSetSceneWriteTrace(true)
         let session = window.testSessionToken()
-        let acceptedP = window.acceptedWheelSceneVersionForTest()
-        let birth = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let acceptedP = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birth = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let old = queuedWheelEnqueue(session, -1.0, 1u32)
-        let held = window.testHoldNextComposablePresent()
+        let held = window.projectionProbe().testHoldNextComposablePresent()
         controller.changePaint()
         let pending = !window.refreshIfNeeded()
         let armFailure = unsafe {
             cjgui_internal_renderer_test_set_composable_present_failures(session, 1u32)
         }
-        let resolved = window.testResolvePendingComposablePresent()
+        let resolved = window.projectionProbe().testResolvePendingComposablePresent()
         let settled = window.settlePendingPresent()
         let noPendingSettlement = window.settlePendingPresent()
-        let retainedP = window.acceptedWheelSceneVersionForTest()
-        let retainedBirth = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let retainedP = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let retainedBirth = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let turn = window.pumpEventsWithoutRefresh(0u32)
         println("CJGUI_QUEUED_WHEEL_PENDING_REJECT old=${old} held=${held} pending=${pending} " +
             "arm=${armFailure} resolve=${resolved} settled=${settled}/${noPendingSettlement} P=${acceptedP}->${retainedP} " +
@@ -1310,17 +1310,17 @@ func composableQueuedWheelPendingAcceptedFreezesOwnerAndPublishesSavedBinding():
         @Assert(window.start(), true)
         window.testSetSceneWriteTrace(true)
         let session = window.testSessionToken()
-        let acceptedA = window.acceptedWheelSceneVersionForTest()
-        let birthA = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let acceptedA = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birthA = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let oldA = queuedWheelEnqueue(session, -1.0, 1u32)
 
-        let held = window.testHoldNextComposablePresent()
+        let held = window.projectionProbe().testHoldNextComposablePresent()
         controller.rebind(82, "SCROLL_B")
         let pendingB = !window.refreshIfNeeded()
         let statusPendingB = window.nativeStatus()
         let (versionWhileBPending, birthWhileBPending, resourceWhileBPending) =
-            (window.acceptedWheelSceneVersionForTest(),
-                window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID),
+            (window.pointerProbe().acceptedWheelSceneVersionForTest(),
+                window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID),
                 queuedWheelAcceptedResource(window))
 
         // The live owner moves on to C while the renderer still owns the
@@ -1329,27 +1329,27 @@ func composableQueuedWheelPendingAcceptedFreezesOwnerAndPublishesSavedBinding():
         controller.rebind(93, "SCROLL_C")
         let frozenTurn = window.pumpEventsWithoutRefresh(0u32)
         let packetsWhilePending = controller.packetCount()
-        let versionAfterFrozenTurn = window.acceptedWheelSceneVersionForTest()
-        let birthAfterFrozenTurn = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
-        let resolveAcceptedB = window.testResolvePendingComposablePresent()
-        let versionAfterNativeB = window.acceptedWheelSceneVersionForTest()
-        let birthAfterNativeB = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let versionAfterFrozenTurn = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birthAfterFrozenTurn = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let resolveAcceptedB = window.projectionProbe().testResolvePendingComposablePresent()
+        let versionAfterNativeB = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birthAfterNativeB = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let freshB = queuedWheelEnqueue(session, 0.25, 4u32)
         let turn = window.pumpEventsWithoutRefresh(0u32)
-        let acceptedB = window.acceptedWheelSceneVersionForTest()
-        let birthB = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let acceptedB = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birthB = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let acceptedResourceB = queuedWheelAcceptedResource(window)
-        let duplicateSettlement = window.testResolvePendingComposablePresent()
+        let duplicateSettlement = window.projectionProbe().testResolvePendingComposablePresent()
         let noPendingSettlement = window.settlePendingPresent()
-        let versionAfterDuplicate = window.acceptedWheelSceneVersionForTest()
-        let birthAfterDuplicate = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let versionAfterDuplicate = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birthAfterDuplicate = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
 
         // C is the current live controller value but cannot replace the saved
         // pending B transaction during its settlement. Only the next ordinary
         // refresh may accept C and mint the next binding birth.
         let acceptedC = window.refresh()
-        let versionC = window.acceptedWheelSceneVersionForTest()
-        let birthC = window.acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
+        let versionC = window.pointerProbe().acceptedWheelSceneVersionForTest()
+        let birthC = window.pointerProbe().acceptedWheelBindingBirthForTest(QUEUED_WHEEL_NODE_ID)
         let acceptedResourceC = queuedWheelAcceptedResource(window)
         println("CJGUI_QUEUED_WHEEL_PENDING_OWNER A=${acceptedA}/${birthA} pending=${held}/${pendingB}/${statusPendingB} " +
             "frozen=${frozenTurn.isOpen}/${packetsWhilePending}/${versionAfterFrozenTurn}/${birthAfterFrozenTurn} " +
@@ -1400,7 +1400,7 @@ func composableQueuedWheelRejectsForgedVersionsIdentityAndPayload(): Unit {
         @Assert(window.start(), true)
         window.testSetSceneWriteTrace(true)
         let session = window.testSessionToken()
-        let p = UInt64(window.acceptedWheelSceneVersionForTest())
+        let p = UInt64(window.pointerProbe().acceptedWheelSceneVersionForTest())
         // The accepted resource is the declaration's 41; appliedResource is
         // intentionally unset until delivery, so keep this private fixture
         // scalar explicit and visible in the diagnostic.

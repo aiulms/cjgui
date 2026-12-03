@@ -80,6 +80,14 @@ class CjguiAcceptedSelectionGeometry {
         this.request = request; this.scene = scene; this.resize = resize; this.transform = transform
         this.nativeBinding = nativeBinding; this.nativeLayoutLease = nativeLayoutLease
     }
+
+    func isRevealedIn(scene: Int64, resize: UInt64, choice: CjguiSelectionGeometryRequest): Bool {
+        return this.scene == scene && this.resize == resize && cjguiSameSelectionGeometryRequest(request, choice)
+    }
+
+    func leaseFor(choice: CjguiSelectionGeometryRequest): UInt64 {
+        return if (cjguiSameSelectionGeometryRequest(request, choice)) { nativeLayoutLease } else { 0u64 }
+    }
 }
 
 /// Ready contains one actual accepted layout position. Pending contains only
@@ -172,4 +180,17 @@ func cjguiReadSelectionGeometryNative(session: UInt64, accepted: CjguiAcceptedSe
     let rect = Array<Float64>(10, repeat: 0.0)
     return (CjguiAcceptedTextPosition(CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED,
         accepted.request.nodeId, UInt64(accepted.scene), meta, rect), rect, 0u64, 0u64, [])
+}
+
+/// Interprets the native sample after its caller has rechecked the source and
+/// projection. These results are already owned by the native read.
+func cjguiObservedSelectionPosition(expected: CjguiSelectionGeometryRequest, accepted: CjguiAcceptedSelectionGeometry,
+    sample: (CjguiAcceptedTextPosition, Array<Float64>, UInt64, UInt64, Array<UInt64>)): CjguiSelectionGeometryObservation {
+    let (position, rect, dpi, bodyHash, nativeRange) = sample
+    if (position.status != CJGUI_INTERNAL_RENDERER_OK || position.sceneVersion != UInt64(accepted.scene) ||
+        position.nodeId != expected.nodeId || position.layoutLease == 0u64 || dpi == 0u64) {
+        return CjguiSelectionGeometryObservation(cjguiTextGeometryReasonForStatus(position.status), expected)
+    }
+    return CjguiSelectionGeometryObservation("ready", expected, position: Some(position),
+        screenX: rect[4], screenY: rect[5], dpi: dpi, bodyHash: bodyHash, nativeRange: nativeRange, visibleBounds: rect[6..10])
 }

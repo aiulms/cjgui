@@ -16,12 +16,123 @@ struct CjguiWindowCompositionSurfaceFacts {
     }
 }
 
+struct CjguiPointerPresentationCommitOrigin {
+    let session: UInt64
+    let window: UInt64
+    let composition: UInt64
+    let binding: UInt64
+    let scene: UInt64
+    let node: UInt64
+    let resource: Int64
+    let kind: UInt32
+
+    init(session: UInt64, window: UInt64, composition: UInt64, binding: UInt64, scene: UInt64,
+        node: UInt64, resource: Int64, kind: UInt32) {
+        this.session = session; this.window = window; this.composition = composition; this.binding = binding
+        this.scene = scene
+        this.node = node; this.resource = resource; this.kind = kind
+    }
+
+    func matches(other: CjguiPointerPresentationCommitOrigin): Bool {
+        return session == other.session && window == other.window && composition == other.composition &&
+            binding == other.binding && scene == other.scene && node == other.node &&
+            resource == other.resource && kind == other.kind
+    }
+}
+
+/// Correlates one accepted presentation edit to a restore of its directed source choice.
+class CjguiPointerPresentationCommit {
+    let origin: CjguiPointerPresentationCommitOrigin
+    let decision: CjguiTextSessionEdit
+    let choice: CjguiSourceSelectionSnapshot
+    private let semantic: CjguiTextSelectionTicket
+    private var restoreId: Int64 = -1
+    private var target: ?CjguiAcceptedSelectionTicket = None
+    private var settled = false
+
+    init(origin: CjguiPointerPresentationCommitOrigin, decision: CjguiTextSessionEdit,
+        choice: CjguiSourceSelectionSnapshot, semantic: CjguiTextSelectionTicket) {
+        this.origin = origin; this.decision = decision; this.choice = choice; this.semantic = semantic
+    }
+
+    private func matchesChoice(selected: CjguiSourceSelectionSnapshot, requested: CjguiTextSelectionTicket): Bool {
+        return cjguiSameSourceChoice(choice, selected) &&
+            semantic.contextEpoch == requested.contextEpoch && semantic.mirrorRevision == requested.mirrorRevision &&
+            semantic.contentVersion == requested.contentVersion && semantic.sourceVersion == requested.sourceVersion &&
+            semantic.selectionRevision == requested.selectionRevision
+    }
+
+    func matchesRestore(ticket: CjguiAcceptedSelectionTicket, selected: CjguiSourceSelectionSnapshot,
+        anchor: Int64, focus: Int64): Bool {
+        return !settled && ticket.nodeKind == CJGUI_COMPOSABLE_UI_TEXT &&
+            choice.anchorByte == anchor && choice.focusByte == focus && matchesChoice(selected, ticket.semantic)
+    }
+
+    func matchesProjection(projection: CjguiComposableUiCandidateSelectionProjection, binding: UInt64): Bool {
+        // This stage permits publication of the proposed map. The real restore
+        // and the successor key still require their own installation receipt.
+        return !settled && restoreId < 0 && origin.binding == binding &&
+            origin.kind == UInt32(CJGUI_COMPOSABLE_UI_TEXT) && decision.accepted && decision.ticket >= 0 &&
+            decision.reason != CJGUI_RANGE_TEXT_REASON_COMPOSITION_NO_CHANGE && projection.sourceCompletion.isNone() &&
+            projection.targetNodeKind == CJGUI_COMPOSABLE_UI_TEXT && projection.mappingIdentity.size > 0 &&
+            matchesChoice(projection.selection, projection.semantic)
+    }
+
+    func bindRestore(id: Int64, ticket: CjguiAcceptedSelectionTicket): Unit {
+        restoreId = id
+        target = Some(ticket)
+    }
+
+    func ownsRestore(id: Int64): Bool { return id >= 0 && restoreId == id }
+
+    private func matchesInstallation(value: CjguiInstalledSelectionCompletion): Bool {
+        let adopted = value.sourceSelection
+        return !settled && value.transferId != 0u64 && value.windowSession == origin.session &&
+            value.windowInstanceToken == origin.window && value.targetNodeKind == CJGUI_COMPOSABLE_UI_TEXT &&
+            value.sourceContextEpoch == decision.contextEpoch && value.sourceMirrorRevision == decision.mirrorRevision &&
+            value.semantic.contextEpoch == semantic.contextEpoch && value.semantic.mirrorRevision == semantic.mirrorRevision &&
+            value.semantic.contentVersion == decision.versionAfter && value.semantic.sourceVersion == decision.versionAfter &&
+            adopted.documentId == choice.documentId && adopted.sessionEpoch == choice.sessionEpoch &&
+            adopted.viewGeneration == choice.viewGeneration && adopted.version == choice.version &&
+            value.sourceOwnerVersion == decision.versionAfter && adopted.revision == value.semantic.selectionRevision &&
+            adopted.anchorByte == choice.anchorByte && adopted.focusByte == choice.focusByte
+    }
+
+    func completeRestore(value: CjguiInstalledSelectionCompletion, notify: () -> Bool): Bool {
+        let ticket = match (target) { case Some(request) => request; case None => return false }
+        if (!ownsRestore(value.requestId) || value.targetNodeId != ticket.nodeId ||
+            value.targetResourceId != ticket.resourceId || !matchesInstallation(value)) { return false }
+        settled = notify()
+        return settled
+    }
+
+    func completeUnchanged(before: CjguiInstalledSelectionCompletion,
+        current: CjguiInstalledSelectionCompletion, notify: () -> Bool): Bool {
+        // A no-write terminal may reuse the exact transfer observed before it.
+        // Matching coordinates alone cannot promote an unassociated install.
+        if (decision.reason != CJGUI_RANGE_TEXT_REASON_COMPOSITION_NO_CHANGE || !matchesInstallation(current) ||
+            !cjguiSameSourceChoice(choice, before.sourceSelection) ||
+            !cjguiSameSourceChoice(choice, current.sourceSelection) ||
+            current.windowSession != before.windowSession || current.windowInstanceToken != before.windowInstanceToken ||
+            current.transferId != before.transferId || current.rendererSessionGeneration != before.rendererSessionGeneration ||
+            current.targetBindingEpoch != before.targetBindingEpoch ||
+            current.targetProxyGeneration != before.targetProxyGeneration ||
+            current.targetSelectionRevision != before.targetSelectionRevision ||
+            current.targetNodeId != Int64(origin.node) || current.targetResourceId != origin.resource ||
+            current.targetBindingEpoch != origin.binding) { return false }
+        settled = notify()
+        return settled
+    }
+}
+
 /// Owns one window's composition phases and recovery observations. Text
 /// sessions decide body edits, and the window finishes focus and source handoff.
 class CjguiWindowComposition {
     private var presentationCompositionId: Int64 = -1
     private var presentationLastTerminalId: Int64 = -1
     private var presentationCompositionRange: ?CjguiPreparedSourceRange = None
+    private var pointerPresentationCommit: ?CjguiPointerPresentationCommit = None
+    private var reportedPointerPresentationTerminal: ?CjguiPointerPresentationCommitOrigin = None
     private var textSessionCompositionDecisions: Int64 = 0
     private var textSessionCompositionRefusals: Int64 = 0
     /// 代次不符/身份不符而被框架消费掉的旧组字事件数（从未进入任何会话或 owner）。
@@ -62,6 +173,158 @@ class CjguiWindowComposition {
     func retirePresentation(): Unit {
         presentationCompositionId = -1
         presentationCompositionRange = None
+        retirePointerPresentationCommit()
+    }
+
+    func refusePointerPresentationTerminal(origin: CjguiPointerPresentationCommitOrigin): Unit {
+        // The original route already settled this id. A duplicate must never
+        // cancel an accepted terminal whose native keys still await the pump.
+        if (let Some(reported) <- reportedPointerPresentationTerminal) {
+            if (reported.matches(origin)) { return }
+        }
+        let _ = internalRendererRefusePointerPresentationCommit(origin)
+    }
+
+    func retirePointerPresentationCommit(): Unit {
+        if (let Some(commit) <- pointerPresentationCommit) {
+            pointerPresentationCommit = None
+            let _ = internalRendererRefusePointerPresentationCommit(commit.origin)
+        }
+    }
+
+    func acceptPointerPresentationCommit(origin: CjguiPointerPresentationCommitOrigin, decision: CjguiTextSessionEdit,
+        acknowledged: Bool, beforeVersion: Int64, selected: ?CjguiSourceSelectionSnapshot,
+        semantic: CjguiTextSelectionTicket): Bool {
+        let noChange = decision.reason == CJGUI_RANGE_TEXT_REASON_COMPOSITION_NO_CHANGE
+        let choice = match (selected) {
+            case Some(value) => value
+            case None => let _ = internalRendererRefusePointerPresentationCommit(origin); return false
+        }
+        if (!acknowledged || !decision.accepted || decision.ticket < 0 ||
+            decision.reason == "accepted_caret_unprepared" ||
+            (if (noChange) { decision.versionAfter != beforeVersion } else { decision.versionAfter <= beforeVersion }) ||
+            decision.contextEpoch != semantic.contextEpoch || decision.mirrorRevision != semantic.mirrorRevision ||
+            decision.versionAfter != semantic.contentVersion || decision.versionAfter != semantic.sourceVersion ||
+            choice.documentId.size == 0 || choice.sessionEpoch <= 0 || choice.version != decision.versionAfter ||
+            choice.revision != semantic.selectionRevision || choice.anchorByte < 0 || choice.focusByte < 0) {
+            let _ = internalRendererRefusePointerPresentationCommit(origin)
+            return false
+        }
+        let commit = CjguiPointerPresentationCommit(origin, decision, choice, semantic)
+        // Ordinary TEXT commits lack a held native episode. Keep their original result.
+        if (internalRendererAcceptPointerPresentationCommit(commit) != CJGUI_INTERNAL_RENDERER_OK) {
+            let _ = internalRendererRefusePointerPresentationCommit(origin)
+            return false
+        }
+        reportedPointerPresentationTerminal = Some(origin)
+        pointerPresentationCommit = Some(commit)
+        return true
+    }
+
+    func pointerPresentationRestoreFor(ticket: CjguiAcceptedSelectionTicket,
+        selected: ?CjguiSourceSelectionSnapshot, anchor: Int64, focus: Int64): ?CjguiPointerPresentationCommit {
+        let commit = match (pointerPresentationCommit) { case Some(value) => value; case None => return None }
+        let choice = match (selected) { case Some(value) => value; case None => return None }
+        return if (commit.matchesRestore(ticket, choice, anchor, focus)) { Some(commit) } else { None }
+    }
+
+    private func tracePointerPresentation(tracer: CjguiWindowInputLinkTracer, lifetime: CjguiWindowNativeLifetime,
+        stage: String, details: String): Unit {
+        tracer.trace(stage, details, lifetime.sessionToken)
+    }
+
+    func stagePointerPresentationProjection(candidate: CjguiComposableUiPreparedCandidate,
+        lifetime: CjguiWindowNativeLifetime, instanceToken: Int64, textBinding: CjguiWindowTextBinding,
+        scenes: CjguiWindowScenePublication, projectedFocus: CjguiWindowFocusState,
+        inputLinkTrace: CjguiWindowInputLinkTracer): Unit {
+        let commit = match (this.pendingPointerPresentationCommit()) {
+            case Some(value) => value
+            case None => return
+        }
+        if (!candidate.nativeStaged || candidate.selectionTransfer.isSome() || candidate.modalReturn.isSome() ||
+            candidate.session != lifetime.sessionToken || candidate.bindingEpoch != textBinding.nativeEpoch ||
+            candidate.previousScene.version != scenes.input.version ||
+            candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) ||
+            commit.origin.session != candidate.session || commit.origin.window != UInt64(instanceToken)) { return }
+        let proposed: ?CjguiComposableUiCandidateSelectionProjection = if (let Some(declaration) <- candidate.candidateSelection) {
+            declaration.projection
+        } else { None }
+        let projection = match (proposed) {
+            case Some(value) => value
+            case None =>
+                if (inputLinkTrace.isEnabled()) {
+                    tracePointerPresentation(inputLinkTrace, lifetime, "pointer_presentation_projection", "reason=no_projection " +
+                        "ticket=${commit.decision.ticket} preparation=${candidate.preparationId} scene=${candidate.paintScene.version}")
+                }
+                return
+        }
+        if (!commit.matchesProjection(projection, candidate.bindingEpoch) ||
+            !cjguiCandidateSelectionIsCurrent(projection, textBinding.session)) {
+            if (inputLinkTrace.isEnabled()) {
+                tracePointerPresentation(inputLinkTrace, lifetime, "pointer_presentation_projection", "reason=selection_mismatch " +
+                    "ticket=${commit.decision.ticket} preparation=${candidate.preparationId} scene=${candidate.paintScene.version} " +
+                    "choice=${projection.selection.version}:${projection.selection.revision}:" +
+                    "${projection.selection.anchorByte}:${projection.selection.focusByte} target=${projection.targetNodeId}")
+            }
+            return
+        }
+        let target = candidate.paintScene.nodeForId(projection.targetNodeId)
+        if (target.nodeId != projection.targetNodeId || target.resourceId != projection.targetResourceId ||
+            target.nodeKind != projection.targetNodeKind || target.value != projection.targetBody) { return }
+        let status = internalRendererStagePointerPresentationProjection(commit, candidate.preparationId,
+            UInt64(candidate.previousScene.version), UInt64(candidate.paintScene.version))
+        if (inputLinkTrace.isEnabled()) {
+            tracePointerPresentation(inputLinkTrace, lifetime, "pointer_presentation_projection", "status=${status} ticket=${commit.decision.ticket} " +
+                "terminal_scene=${commit.origin.scene} preparation=${candidate.preparationId} " +
+                "base_scene=${candidate.previousScene.version} scene=${candidate.paintScene.version} target=${target.nodeId}")
+        }
+    }
+    func pendingPointerPresentationCommit(): ?CjguiPointerPresentationCommit { return pointerPresentationCommit }
+
+    func bindPointerPresentationRestore(expected: CjguiPointerPresentationCommit,
+        id: Int64, ticket: CjguiAcceptedSelectionTicket): Unit {
+        if (let Some(commit) <- pointerPresentationCommit) {
+            if (refEq(commit, expected)) {
+                commit.bindRestore(id, ticket)
+                tracePointerPresentationRestore("bound", commit, id, 0u64)
+            }
+        }
+    }
+
+    func finishPointerPresentationRestore(id: Int64): Unit {
+        if (let Some(commit) <- pointerPresentationCommit) {
+            if (commit.ownsRestore(id)) { retirePointerPresentationCommit() }
+        }
+    }
+
+    func completePointerPresentationRestore(value: CjguiInstalledSelectionCompletion): Unit {
+        if (let Some(commit) <- pointerPresentationCommit) {
+            if (commit.completeRestore(value, { => internalRendererCompletePointerPresentationCommit(commit, value) ==
+                CJGUI_INTERNAL_RENDERER_OK })) {
+                pointerPresentationCommit = None
+                tracePointerPresentationRestore("installed", commit, value.requestId, value.transferId)
+            }
+        }
+    }
+
+    func completeUnchangedPointerPresentation(before: CjguiInstalledSelectionCompletion,
+        current: CjguiInstalledSelectionCompletion): Unit {
+        if (let Some(commit) <- pointerPresentationCommit) {
+            if (commit.completeUnchanged(before, current, { =>
+                internalRendererCompletePointerPresentationCommit(commit, current) == CJGUI_INTERNAL_RENDERER_OK })) {
+                pointerPresentationCommit = None
+                tracePointerPresentationRestore("unchanged", commit, current.requestId, current.transferId)
+            }
+        }
+    }
+
+    private func tracePointerPresentationRestore(phase: String, commit: CjguiPointerPresentationCommit,
+        request: Int64, transfer: UInt64): Unit {
+        if (getVariable("CJGUI_TRACE_IME_PUMP") == Some("1")) {
+            getStdOut().writeln("CJGUI_POINTER_PRESENTATION_RESTORE phase=${phase} " +
+                "composition=${commit.origin.composition} ticket=${commit.decision.ticket} " +
+                "version=${commit.decision.versionAfter} request=${request} transfer=${transfer}")
+        }
     }
 
     private func retireTerminal(id: Int64): Unit {
@@ -207,7 +470,9 @@ class CjguiWindowComposition {
     func routePresentation(session: CjguiTextSession, nativeEvent: InternalRendererPumpResult, sessionToken: UInt64,
         nativeInputScene: CjguiComposableUiScene, surface: () -> CjguiWindowCompositionSurfaceFacts,
         mapRange: (CjguiComposableUiLayoutNode, Int64, Int64, Int64) -> CjguiMappedCompositionRange,
-        recordDecision: (CjguiTextSessionEdit) -> Unit, cancelProxy: () -> Unit, restoreProxy: () -> Unit): Bool {
+        recordDecision: (CjguiTextSessionEdit) -> Unit,
+        settleTerminal: (CjguiTextSessionEdit, Bool, Int64, ?CjguiSourceSelectionSnapshot, CjguiTextSelectionTicket) -> Unit,
+        refuseTerminal: () -> Unit, cancelProxy: () -> Unit, restoreProxy: () -> Unit): Bool {
         let phase = nativeEvent.compositionPhase
         let id = Int64(nativeEvent.compositionId)
         // Identity must be checked before scene resolution: an A terminal can
@@ -223,6 +488,8 @@ class CjguiWindowComposition {
             }
             getStdOut().writeln("CJGUI_VISUAL_COMPOSITION_STALE phase=${phase} id=${id} " +
                 "active_id=${presentationCompositionId} reason=${lastTextSessionCompositionReason}")
+            // Settle the original native terminal without changing the live composition.
+            if (phase == 2u32 || phase == 3u32) { refuseTerminal() }
             return false
         }
         let facts = surface()
@@ -346,9 +613,11 @@ class CjguiWindowComposition {
             }
             getStdOut().writeln("CJGUI_VISUAL_COMPOSITION_STALE phase=${phase} id=${id} " +
                 "active_id=${presentationCompositionId} reason=${lastTextSessionCompositionReason}")
+            if (phase == 2u32 || phase == 3u32) { refuseTerminal() }
             return false
         }
         if (phase == 3u32) {
+            refuseTerminal()
             retireTerminal(id)
             // "表面值变化"判据会漏判:组合落在标题片段、外部写落在正文片段时,被组字
             // 片段自己的值不变(visual α 链实测),取消相位就落成普通 cancel,preedit
@@ -377,15 +646,11 @@ class CjguiWindowComposition {
             return false
         }
         if (phase == 2u32) {
+            let beforeVersion = session.mirrorSnapshot().sourceVersion
             if (arbitrated) {
                 // 终态只经 owner 凭据落一笔事务,不再走 prepared.replace 普通写入。
                 let decision = session.commitPresentationComposition(text, id)
-                if (decision.ticket >= 0) {
-                    let _ = session.acknowledge(decision.ticket, decision.contextEpoch)
-                }
-                recordDecision(decision)
-                retireTerminal(id)
-                if (decision.accepted) {
+                if (settlePresentationTerminal(session, decision, beforeVersion, id, recordDecision, settleTerminal)) {
                     lastTextSessionCompositionReason = "accepted"
                     return true
                 }
@@ -396,6 +661,7 @@ class CjguiWindowComposition {
                 case None =>
                     // 终态没有可用凭据：这次组合到此结束，窗口侧状态必须一起退休，
                     // 否则后续组合会在身份门被永久拒绝。
+                    refuseTerminal()
                     retireTerminal(id)
                     return rejectPresentationComposition("visual_range_missing", phase, surface, cancelProxy, restoreProxy)
             }
@@ -403,22 +669,31 @@ class CjguiWindowComposition {
             if (snapshot.sourceVersion != prepared.contentVersion ||
                 session.contextEpochValue() != prepared.contextEpoch ||
                 session.mirrorRevisionValue() != prepared.mirrorRevision) {
+                refuseTerminal()
                 retireTerminal(id)
                 return rejectPresentationComposition("composition_base_stale", phase, surface, cancelProxy, restoreProxy)
             }
             let decision = prepared.replace(text, sourceProxyChanged: false)
-            if (decision.ticket >= 0) {
-                let _ = session.acknowledge(decision.ticket, decision.contextEpoch)
-            }
-            recordDecision(decision)
-            retireTerminal(id)
-            if (decision.accepted) {
+            if (settlePresentationTerminal(session, decision, beforeVersion, id, recordDecision, settleTerminal)) {
                 lastTextSessionCompositionReason = "accepted"
                 return true
             }
             return rejectPresentationComposition(decision.reason, phase, surface, cancelProxy, restoreProxy)
         }
         return rejectPresentationComposition("composition_phase_unknown", phase, surface, cancelProxy, restoreProxy)
+    }
+
+    private func settlePresentationTerminal(session: CjguiTextSession, decision: CjguiTextSessionEdit,
+        beforeVersion: Int64, id: Int64, recordDecision: (CjguiTextSessionEdit) -> Unit,
+        settleTerminal: (CjguiTextSessionEdit, Bool, Int64, ?CjguiSourceSelectionSnapshot, CjguiTextSelectionTicket) -> Unit): Bool {
+        let acknowledged = decision.ticket >= 0 && session.acknowledge(decision.ticket, decision.contextEpoch)
+        let semantic = session.freezeSelectionTicket()
+        let selected = session.sourceSelectionSnapshot()
+        recordDecision(decision)
+        // A reentrant rebind or newer marked sequence owns its own state.
+        if (presentationCompositionId == id) { retireTerminal(id) }
+        settleTerminal(decision, acknowledged, beforeVersion, selected, semantic)
+        return decision.accepted
     }
 
     /// 组字相位的判决结算：与范围意图同规（一意图一票据一判决，票据立即结算），
@@ -457,12 +732,12 @@ class CjguiWindowComposition {
         return (false, acknowledged)
     }
 
-    func armReanchor(sessionToken: UInt64, node: CjguiComposableUiLayoutNode, accepted: CjguiComposableUiScene,
-        surfaceChanged: () -> Bool): Unit {
+    private func armReanchor(sessionToken: UInt64, node: CjguiComposableUiLayoutNode, accepted: CjguiComposableUiScene,
+        binding: CjguiWindowTextBinding): Unit {
         if (reanchorExperimentMode == 0) {
             return
         }
-        if (!surfaceChanged()) {
+        if (!surfaceChanged(sessionToken, node, accepted, binding)) {
             return
         }
         let previous = accepted.nodeForId(node.nodeId)
@@ -479,14 +754,49 @@ class CjguiWindowComposition {
             "previous_bytes=${previous.value.toArray().size}")
     }
 
-    func noteExternalDisruption(surfaceChanged: () -> Bool): Unit {
+    private func noteExternalDisruption(lifetime: CjguiWindowNativeLifetime, node: CjguiComposableUiLayoutNode,
+        accepted: CjguiComposableUiScene, binding: CjguiWindowTextBinding): Unit {
         if (reanchorExperimentMode != 0) {
             return
         }
         // 只在看到变化时置位：后续帧的重复暂存（值已相同）不得抹掉尚未被
         // 取消相位消费的事实。
-        if (surfaceChanged()) {
+        if (surfaceChanged(lifetime.sessionToken, node, accepted, binding)) {
             pendingExternalCompositionDisruption = true
         }
+    }
+
+    private func surfaceChanged(sessionToken: UInt64, node: CjguiComposableUiLayoutNode,
+        accepted: CjguiComposableUiScene, binding: CjguiWindowTextBinding): Bool {
+        if (sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
+        let session = match (binding.session) { case Some(value) => value; case None => return false }
+        if (!session.hasComposition() || !session.compositionArbitrationDeclared() ||
+            session.compositionClaimTokenValue() < 0) { return false }
+        let sourceSurface = binding.surface.matches(node)
+        let presentationSurface = node.nodeId == binding.presentation.nodeId &&
+            node.resourceId == binding.presentation.resourceId && node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT
+        if (!sourceSurface && !presentationSurface) { return false }
+        if (!cjguiEditableTextFocusKind(node.nodeKind) || node.isReadOnly || !node.isEnabled) { return false }
+        let previous = accepted.nodeForId(node.nodeId)
+        return previous.nodeId == node.nodeId && previous.value != node.value
+    }
+
+    func prepareReplacement(node: CjguiComposableUiLayoutNode, lifetime: CjguiWindowNativeLifetime,
+        scenes: CjguiWindowScenePublication, binding: CjguiWindowTextBinding): Unit {
+        noteExternalDisruption(lifetime, node, scenes.input, binding)
+        armReanchor(lifetime.sessionToken, node, scenes.input, binding)
+    }
+
+    func cancelNative(lifetime: CjguiWindowNativeLifetime): Int32 {
+        if (lifetime.sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
+            return CJGUI_INTERNAL_RENDERER_INVALID_SESSION
+        }
+        var hadMarked: Int32 = 0
+        var returned: Int32 = 0
+        var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+        unsafe {
+            status = cjgui_internal_renderer_cancel_composition(lifetime.sessionToken, inout hadMarked, inout returned)
+        }
+        return status
     }
 }

@@ -53,7 +53,7 @@ private func macosReadyPaintIsConsumedAtExistingWaitTailBeforeReturningToCallerB
         }
         @Assert(window.windowProjection().submittedFrameIndex > 0, true)
         let _ = window.setReduceMotionEnabled(true)
-        @Assert(window.testApplyInteractionIntent(43u32, 98201), true)
+        @Assert(window.interactionProbe().testApplyInteractionIntent(43u32, 98201), true)
         unsafe { cjgui_internal_renderer_test_drawable_gate_close() }
         @Assert(window.testRefreshInteractionPaint(), false)
         let entered = MonoTime.now()

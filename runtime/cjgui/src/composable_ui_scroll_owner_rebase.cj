@@ -83,3 +83,45 @@ func cjguiRebaseScrollOriginFromSource(viewport: CjguiComposableUiScrollViewport
     if (!current()) { return None }
     return Some(CjguiComposableUiScrollOriginOwnerRebase(anchor, target, sourceByte, rebased[1], current))
 }
+
+/// Confirms that the same window, bound source and projected focus still own a scroll anchor
+/// before staging its rebased source coordinate on the viewport.
+class CjguiWindowScrollOriginRebase {
+    private let lifetime: CjguiWindowNativeLifetime
+    private let presentSettlement: CjguiWindowPresentSettlement
+    private let textBinding: CjguiWindowTextBinding
+    private let projectedFocus: CjguiWindowFocusState
+    private let instanceToken: Int64
+
+    init(lifetime: CjguiWindowNativeLifetime, presentSettlement: CjguiWindowPresentSettlement,
+        textBinding: CjguiWindowTextBinding, projectedFocus: CjguiWindowFocusState, instanceToken: Int64) {
+        this.lifetime = lifetime
+        this.presentSettlement = presentSettlement
+        this.textBinding = textBinding
+        this.projectedFocus = projectedFocus
+        this.instanceToken = instanceToken
+    }
+
+    func rebaseScrollOriginAnchor(viewport: CjguiComposableUiScrollViewport,
+        anchor: CjguiComposableUiScrollOriginAnchor, sourceByte: Int64,
+        target: CjguiComposableUiScrollOriginBinding): ?CjguiComposableUiScrollOriginOwnerRebase {
+        if (!lifetime.isOpen || presentSettlement.hasPending() || anchor.windowToken != instanceToken) { return None }
+        let session = match (textBinding.session) { case Some(value) => value; case None => return None }
+        let binding = textBinding.sourceEpoch
+        let context = session.contextEpochValue()
+        let focus = (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
+        let current = { => lifetime.isOpen && !lifetime.closeStopsNewOwnerWork() && textBinding.session.isSome() &&
+            textBinding.sourceEpoch == binding && session.contextEpochValue() == context &&
+            projectedFocus.nodeId == focus[0] && projectedFocus.resourceId == focus[1] && projectedFocus.nodeKind == focus[2] }
+        return cjguiRebaseScrollOriginFromSource(viewport, anchor, target, sourceByte, session, binding, current)
+    }
+
+    func stageRebasedScrollOrigin(viewport: CjguiComposableUiScrollViewport,
+        proof: CjguiComposableUiScrollOriginOwnerRebase, targetNodeId: Int64, targetLocalByte: Int64): String {
+        if (!lifetime.isOpen || presentSettlement.hasPending() || proof.anchor.windowToken != instanceToken ||
+            viewport.ownerWindowToken() != instanceToken || !proof.isCurrent()) { return "scroll_origin_anchor_stale" }
+        let target = proof.forTarget(targetNodeId, targetLocalByte)
+        return viewport.stageCoordinateOrigin(proof.targetBinding, anchor: Some(proof.anchor),
+            targetNodeId: targetNodeId, targetLocalByte: targetLocalByte, ownerRebase: Some(target))
+    }
+}

@@ -8,6 +8,100 @@ import std.unittest.testmacro.*
 import std.time.*
 import std.collection.*
 
+@Test
+func pointerPresentationProjectionRequiresExactUnrestoredTextChoice(): Unit {
+    let origin = CjguiPointerPresentationCommitOrigin(20u64, 12u64, 3u64, 7u64, 5u64,
+        107u64, 1, UInt32(CJGUI_COMPOSABLE_UI_TEXT))
+    let decision = CjguiTextSessionEdit(2, 13, true, 2, 8, 4, "")
+    let selected = CjguiSourceSelectionSnapshot(2, 11, 2, 1,
+        documentId: "presented", sessionEpoch: 9, viewGeneration: 4)
+    let semantic = CjguiTextSelectionTicket(4, 8, 2, 2, 11)
+    let commit = CjguiPointerPresentationCommit(origin, decision, selected, semantic)
+    let projection = { choice: CjguiSourceSelectionSnapshot, ticket: CjguiTextSelectionTicket, kind: Int64 =>
+        CjguiComposableUiCandidateSelectionProjection(None, choice, ticket, "source-map", 108, -1, kind,
+            "ABC", 2, 1, 1)
+    }
+    let current = projection(selected, semantic, CJGUI_COMPOSABLE_UI_TEXT)
+    let wrongDocument = CjguiSourceSelectionSnapshot(2, 11, 2, 1,
+        documentId: "different", sessionEpoch: 9, viewGeneration: 4)
+    let reversed = CjguiSourceSelectionSnapshot(2, 11, 1, 2,
+        documentId: "presented", sessionEpoch: 9, viewGeneration: 4)
+    let oldVersion = CjguiTextSelectionTicket(4, 8, 1, 1, 11)
+    @Assert(commit.matchesProjection(current, 7u64), true)
+    @Assert(commit.matchesProjection(current, 8u64), false)
+    @Assert(commit.matchesProjection(projection(wrongDocument, semantic, CJGUI_COMPOSABLE_UI_TEXT), 7u64), false)
+    @Assert(commit.matchesProjection(projection(reversed, semantic, CJGUI_COMPOSABLE_UI_TEXT), 7u64), false)
+    @Assert(commit.matchesProjection(projection(selected, oldVersion, CJGUI_COMPOSABLE_UI_TEXT), 7u64), false)
+    @Assert(commit.matchesProjection(projection(selected, semantic, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT), 7u64), false)
+    let restore = CjguiAcceptedSelectionTicket(7u64, semantic, 6, 108, -1, CJGUI_COMPOSABLE_UI_TEXT, "ABC")
+    commit.bindRestore(9, restore)
+    @Assert(commit.matchesProjection(current, 7u64), false)
+}
+
+@Test
+func pointerPresentationCommitCompletesOnlyItsAdoptedRestoreOnce(): Unit {
+    let origin = CjguiPointerPresentationCommitOrigin(20u64, 12u64, 3u64, 7u64, 5u64,
+        107u64, 1, UInt32(CJGUI_COMPOSABLE_UI_TEXT))
+    let decision = CjguiTextSessionEdit(2, 13, true, 3, 8, 4, "")
+    let choice = CjguiSourceSelectionSnapshot(3, 11, 2, 1,
+        documentId: "presented", sessionEpoch: 9, viewGeneration: 4)
+    let semantic = CjguiTextSelectionTicket(4, 8, 3, 3, 11)
+    let commit = CjguiPointerPresentationCommit(origin, decision, choice, semantic)
+    let ticket = CjguiAcceptedSelectionTicket(7u64, semantic, 6, 107, 1, CJGUI_COMPOSABLE_UI_TEXT, "ABC")
+    let wrongContext = CjguiTextSelectionTicket(5, 8, 3, 3, 11)
+    let wrongTicket = CjguiAcceptedSelectionTicket(7u64, wrongContext, 6, 107, 1, CJGUI_COMPOSABLE_UI_TEXT, "ABC")
+    let wrongDocument = CjguiSourceSelectionSnapshot(3, 11, 2, 1,
+        documentId: "different", sessionEpoch: 9, viewGeneration: 4)
+    @Assert(commit.matchesRestore(wrongTicket, choice, 2, 1), false)
+    @Assert(commit.matchesRestore(ticket, wrongDocument, 2, 1), false)
+    @Assert(commit.matchesRestore(ticket, choice, 1, 2), false)
+    @Assert(commit.matchesRestore(ticket, choice, 2, 1), true)
+    commit.bindRestore(8, ticket)
+    commit.bindRestore(9, ticket)
+
+    let adoptedChoice = CjguiSourceSelectionSnapshot(3, 12, 2, 1,
+        documentId: "presented", sessionEpoch: 9, viewGeneration: 4)
+    let adoptedSemantic = CjguiTextSelectionTicket(4, 8, 3, 3, 12)
+    var candidate = CjguiInternalSelectionTransferCandidate()
+    candidate.transferId = 21u64
+    candidate.sourceWindowInstanceToken = 12u64
+    candidate.sourceRendererSessionGeneration = 6u64
+    candidate.sourceOwnerVersion = 3
+    candidate.sourceContextEpoch = 4u64
+    candidate.sourceMirrorRevision = 8u64
+    candidate.targetNodeId = 107u64
+    candidate.targetResourceId = 1
+    candidate.targetNodeKind = UInt32(CJGUI_COMPOSABLE_UI_TEXT)
+    candidate.targetSceneVersion = 6u64
+    candidate.targetProjectionVersion = 6u64
+    candidate.targetAnchor16 = 2u32
+    candidate.targetFocus16 = 1u32
+    var receipt = CjguiInternalSelectionTransferReceipt()
+    receipt.transferId = 21u64
+    receipt.nodeId = 107u64
+    receipt.resourceId = 1
+    receipt.nodeKind = UInt32(CJGUI_COMPOSABLE_UI_TEXT)
+    receipt.sceneVersion = 6u64
+    receipt.projectionVersion = 6u64
+    receipt.bindingEpoch = 8u64
+    receipt.proxyGeneration = 5u64
+    receipt.selectionRevision = 6u64
+    receipt.selectionStart16 = 1u32
+    receipt.selectionEnd16 = 2u32
+    receipt.firstResponder = 1u8
+    let wrong = CjguiInstalledSelectionCompletion(8, 20u64, adoptedChoice, adoptedSemantic, candidate, receipt, "ABC", "ABC")
+    let unassociated = CjguiInstalledSelectionCompletion(-1, 20u64, adoptedChoice, adoptedSemantic,
+        candidate, receipt, "ABC", "ABC")
+    let matching = CjguiInstalledSelectionCompletion(9, 20u64, adoptedChoice, adoptedSemantic, candidate, receipt, "ABC", "ABC")
+    let notifications = [0]
+    let notify = { => notifications[0] += 1; true }
+    @Assert(commit.completeRestore(wrong, notify), false)
+    @Assert(commit.completeRestore(unassociated, notify), false)
+    @Assert(commit.completeRestore(matching, notify), true)
+    @Assert(commit.completeRestore(matching, notify), false)
+    @Assert(notifications[0], 1)
+}
+
 foreign {
     func cjgui_internal_renderer_test_fault_actual_activation_pair(session: UInt64, fault: UInt32): Int32
     func cjgui_internal_renderer_test_caret_confirmation_pending_once(session: UInt64, command: UInt32): Int32
@@ -114,7 +208,7 @@ private class SourceHandoffController <: CjguiComposableUiController &
         if (holdFirstPresentForLifecycle) {
             if (let Some(host) <- window) {
                 holdFirstPresentForLifecycle = false
-                lifecyclePresentHeld = host.testHoldNextComposablePresent()
+                lifecyclePresentHeld = host.projectionProbe().testHoldNextComposablePresent()
             }
         }
         let root = cjguiComposableVertical(8001, "source-handoff-root",
@@ -179,7 +273,7 @@ private class SourceHandoffController <: CjguiComposableUiController &
         if (event.eventKind == 27 && event.node.nodeId == 8004) {
             declaredActivationCount += 1
             let host = window.getOrThrow()
-            let sourceAdmitted = host.testAdmittedTextCommandSerial() != 0u64
+            let sourceAdmitted = host.commandProbe().testAdmittedTextCommandSerial() != 0u64
             if (sourceAdmitted) { declaredSourceAdmissions += 1 }
             // A trusted controller can explicitly navigate via its public
             // selection API without a declared command. That separate ability
@@ -1022,7 +1116,7 @@ func sourceHandoffCloseHeldTicketKeepsOriginalRestoreAndRefusesNewRequests(): Un
         let request = window.requestTextSelectionRestore(8002, 8802,
             CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT, owner.text(), 2, 2)
         @Assert(request > 0, true)
-        @Assert(window.testHoldNextComposablePresent(), true)
+        @Assert(window.projectionProbe().testHoldNextComposablePresent(), true)
         controller.revision += 1
         @Assert(window.refreshIfNeeded(), false)
         @Assert(window.nativeStatus(), CJGUI_INTERNAL_RENDERER_PRESENT_PENDING)
@@ -1033,12 +1127,12 @@ func sourceHandoffCloseHeldTicketKeepsOriginalRestoreAndRefusesNewRequests(): Un
         @Assert(window.requestAcceptedSelectionRestore(ticket, 2, 2, 2, 2,
             { => controller.previewSelectionCommits += 1 }), -1)
         @Assert(window.selectionRestoreState(request), "pending")
-        @Assert(window.testSelectionRestoreAttemptCount(), 0)
+        @Assert(window.focusProbe().testSelectionRestoreAttemptCount(), 0)
         @Assert(controller.previewSelectionCommits, 0)
         @Assert(owner.ver, 1)
         @Assert(owner.text(), "ABCDE🙂\n")
     } finally {
-        let _ = window.testResolvePendingComposablePresent()
+        let _ = window.projectionProbe().testResolvePendingComposablePresent()
         window.close()
     }
 }
@@ -1113,17 +1207,17 @@ func sourceHandoffCloseHeldTicketDoesNotAdvanceOriginalInstallationAttempt(): Un
         session.setSelection16(2, 2)
         let request = window.requestTextSelectionRestore(8002, 8802,
             CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT, owner.text(), 2, 2)
-        @Assert(window.testHoldNextComposablePresent(), true)
+        @Assert(window.projectionProbe().testHoldNextComposablePresent(), true)
         controller.revision += 1
         @Assert(window.refreshIfNeeded(), false)
         window.close()
-        let attempts = window.testSelectionRestoreAttemptCount()
+        let attempts = window.focusProbe().testSelectionRestoreAttemptCount()
         window.pumpPendingSelectionRestore()
-        @Assert(window.testSelectionRestoreAttemptCount(), attempts)
+        @Assert(window.focusProbe().testSelectionRestoreAttemptCount(), attempts)
         @Assert(window.selectionRestoreState(request), "pending")
         @Assert(window.isOpen(), true)
     } finally {
-        let _ = window.testResolvePendingComposablePresent()
+        let _ = window.projectionProbe().testResolvePendingComposablePresent()
         window.close()
     }
 }
@@ -1140,12 +1234,12 @@ func sourceHandoffCloseResolvedTicketKeepsPaintAndAnimationBehindCloseGate(): Un
             spec: CjguiComposableUiAnimationSpec.tween(durationMs: 1000), atTime: MonoTime.now()), true)
         let alpha = window.animatedNodeOpacity("semantic:source-body").getOrThrow()
         let accepted = window.windowProjection().acceptedSceneVersion
-        @Assert(window.testHoldNextComposablePresent(), true)
+        @Assert(window.projectionProbe().testHoldNextComposablePresent(), true)
         controller.revision += 1
         @Assert(window.refreshIfNeeded(), false)
         window.close()
         @Assert(window.isOpen(), true)
-        @Assert(window.testResolvePendingComposablePresent(), true)
+        @Assert(window.projectionProbe().testResolvePendingComposablePresent(), true)
         @Assert(window.testRefreshInteractionPaint(), false)
         @Assert(window.windowProjection().acceptedSceneVersion, accepted)
         @Assert(window.needsAnimationTick(), false)
@@ -1154,7 +1248,7 @@ func sourceHandoffCloseResolvedTicketKeepsPaintAndAnimationBehindCloseGate(): Un
         window.close()
         @Assert(window.isOpen(), false)
     } finally {
-        let _ = window.testResolvePendingComposablePresent()
+        let _ = window.projectionProbe().testResolvePendingComposablePresent()
         window.close()
     }
 }
@@ -1533,10 +1627,10 @@ private func sourceHandoffDirectionScenario(mode: Int64): Unit {
             "choice=${choice.anchorByte}:${choice.focusByte} updates=${controller.pointerUpdateAdmissions}")
         @Assert(sourceHandoffNativeGesture(window), if (mode >= 4) { 0u64 } else { gesture })
         @Assert(owner.writeCalls, 0)
-        @Assert(window.testHoldNextComposablePresent(), true)
+        @Assert(window.projectionProbe().testHoldNextComposablePresent(), true)
         @Assert(window.refresh(), false)
         @Assert(controller.sourceViewport.acceptedOffset(), if (mode == 3) { forward } else { before })
-        @Assert(window.testResolvePendingComposablePresent(), true)
+        @Assert(window.projectionProbe().testResolvePendingComposablePresent(), true)
         let _ = window.refreshIfNeeded()
         println("SOURCE_DIRECTION_COUNTER mode=${mode} phase=after_original_candidate accepted=${controller.sourceViewport.acceptedOffset()} " +
             "forward=${forward} before=${before} source=${choice.anchorByte}:${choice.focusByte}")
@@ -1551,7 +1645,7 @@ private func sourceHandoffDirectionScenario(mode: Int64): Unit {
             // original point is hit against that accepted viewport.
             @Assert(controller.sourceViewport.acceptedOffset() <= forward, true)
         } else {
-            @Assert(window.pointerCaptureActiveForTest(), false)
+            @Assert(window.pointerProbe().pointerCaptureActiveForTest(), false)
             @Assert(owner.writeCalls, 0)
         }
     } finally { window.close() }
@@ -1609,7 +1703,7 @@ func sourceHandoffRepeatMappedRestoreAfterPassiveOriginKeepsRealBeginGesture(): 
         @Assert(controller.pointerBeginAdmissions, 1)
         @Assert(controller.pointerBeginPublishes, 1)
         @Assert(controller.completionCount > 0, true)
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         @Assert(sourceHandoffNativeGesture(window), gesture)
         let beginReceipt = controller.completion.getOrThrow()
         @Assert(window.installedSelectionCompletion().getOrThrow().transferId, beginReceipt.transferId)
@@ -1640,7 +1734,7 @@ func sourceHandoffRepeatMappedRestoreAfterPassiveOriginKeepsRealBeginGesture(): 
         }
         @Assert(controller.sourceViewport.acceptedCoordinateOrigin().getOrThrow().layoutOrigin, "origin-B")
         @Assert(controller.sourceViewport.pendingOriginAnchor().isNone(), true)
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         @Assert(sourceHandoffNativeGesture(window), gesture)
         @Assert(controller.pointerBeginAdmissions, 1)
         @Assert(controller.pointerUpdateAdmissions, 0)
@@ -1686,7 +1780,7 @@ func sourceHandoffRepeatMappedRestoreAfterPassiveOriginKeepsRealBeginGesture(): 
         // the directed byte endpoints are unchanged.
         @Assert(repeatReceipt.sourceSelection.revision > directedChoice.revision, true)
         @Assert(repeatReceipt.sourceOwnerVersion, beginReceipt.sourceOwnerVersion)
-        @Assert(window.pointerCaptureActiveForTest(), true)
+        @Assert(window.pointerProbe().pointerCaptureActiveForTest(), true)
         @Assert(sourceHandoffNativeGesture(window), gesture)
         @Assert(controller.pointerBeginAdmissions, 1)
         @Assert(controller.pointerUpdateAdmissions, 0)
@@ -1963,9 +2057,9 @@ func initialTextFocusRetainsPreSceneIntentUntilActualInstallReceipt(): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.requestInitialOwnedTextFocusRestore(), true)
-        @Assert(window.testInitialTextFocusIntentPending(), true)
+        @Assert(window.focusProbe().testInitialTextFocusIntentPending(), true)
         @Assert(window.pendingSelectionRestoreId(), -1)
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
@@ -1979,7 +2073,7 @@ func initialTextFocusRetainsPreSceneIntentUntilActualInstallReceipt(): Unit {
         @Assert(controller.completion.getOrThrow().targetNodeId, 8002)
         @Assert(controller.completion.getOrThrow().sourceSelection.version, owner.ver)
         @Assert(window.installedSelectionCompletion().isSome(), true)
-        @Assert(window.testInitialTextFocusIntentPending(), false)
+        @Assert(window.focusProbe().testInitialTextFocusIntentPending(), false)
         @Assert(owner.writeCalls, 0)
     } finally { window.close() }
 }
@@ -1995,13 +2089,13 @@ func initialTextFocusRetiresWhenThePreSceneOwnerIsReplaced(): Unit {
             8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
         controller.attach(window, first)
         @Assert(window.requestInitialOwnedTextFocusRestore(), true)
-        @Assert(window.testInitialTextFocusIntentPending(), true)
+        @Assert(window.focusProbe().testInitialTextFocusIntentPending(), true)
         @Assert(window.pendingSelectionRestoreId(), -1)
 
         let replacement = window.bindRangeTextSession(8002, "initial-focus-rebound", incoming, incoming,
             8803, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
         @Assert(replacement.isBound(), true)
-        @Assert(window.testInitialTextFocusIntentPending(), false)
+        @Assert(window.focusProbe().testInitialTextFocusIntentPending(), false)
         @Assert(window.pendingSelectionRestoreId(), -1)
     } finally { window.close() }
 }
@@ -2018,12 +2112,12 @@ func ownerWriteAdmissionRetainsOriginalFirstInstallationBeforeHistoryPublication
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.requestInitialOwnedTextFocusRestore(), true)
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
         sourceHandoffPump(window)
-        @Assert(window.testInitialTextFocusIntentPending(), true)
+        @Assert(window.focusProbe().testInitialTextFocusIntentPending(), true)
         @Assert(window.installedSelectionCompletion().isNone(), true)
         let original = window.admitTextOwnerWrite(None)
         @Assert(original.isReady, false)
@@ -2034,7 +2128,7 @@ func ownerWriteAdmissionRetainsOriginalFirstInstallationBeforeHistoryPublication
             return (true, 1, 22)
         }), false)
         @Assert(controller.deferredSelectionPublishes, 0)
-        @Assert(window.testInitialTextFocusIntentPending(), true)
+        @Assert(window.focusProbe().testInitialTextFocusIntentPending(), true)
         controller.includeOwnerTextInput = true
         controller.revision += 1
         @Assert(window.refresh(), true)
@@ -2061,7 +2155,7 @@ func ownerWriteAdmissionVersionJumpUsesActualAAndSameBodyB(): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.requestInitialOwnedTextFocusRestore(), true)
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
@@ -2112,7 +2206,7 @@ func ownerWriteAdmissionExpiredActualInstallationCannotBecomeBootstrap(): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.requestInitialOwnedTextFocusRestore(), true)
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
@@ -2147,7 +2241,7 @@ func initialTextFocusWaitsWhileWindowIsInactiveThenUsesSameIntent(): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(false, false, false, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(false, false, false, true, false)
         @Assert(window.requestInitialOwnedTextFocusRestore(), true)
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
@@ -2156,12 +2250,12 @@ func initialTextFocusWaitsWhileWindowIsInactiveThenUsesSameIntent(): Unit {
             sourceHandoffPump(window)
             turn += 1
         }
-        @Assert(window.testInitialTextFocusIntentPending(), true)
+        @Assert(window.focusProbe().testInitialTextFocusIntentPending(), true)
         @Assert(window.pendingSelectionRestoreId(), -1)
-        @Assert(window.testSelectionRestoreAttemptCount(), 0)
+        @Assert(window.focusProbe().testSelectionRestoreAttemptCount(), 0)
         @Assert(controller.completionCount, 0)
         @Assert(window.installedSelectionCompletion().isNone(), true)
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         let deadline = sourceHandoffMonotonicMicros() + 5000000u64
         while (controller.completionCount == 0 && sourceHandoffMonotonicMicros() < deadline) {
             sourceHandoffPump(window)
@@ -2169,7 +2263,7 @@ func initialTextFocusWaitsWhileWindowIsInactiveThenUsesSameIntent(): Unit {
         @Assert(sourceHandoffMonotonicMicros() < deadline, true)
         @Assert(controller.completionCount, 1)
         @Assert(controller.completion.getOrThrow().sourceSelection.version, owner.ver)
-        @Assert(window.testInitialTextFocusIntentPending(), false)
+        @Assert(window.focusProbe().testInitialTextFocusIntentPending(), false)
     } finally { window.close() }
 }
 
@@ -2185,7 +2279,7 @@ func initialTextFocusKeepsOneIntentAcrossMissingAcceptedTarget(): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.requestInitialOwnedTextFocusRestore(), true)
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
@@ -2194,9 +2288,9 @@ func initialTextFocusKeepsOneIntentAcrossMissingAcceptedTarget(): Unit {
             sourceHandoffPump(window)
             turn += 1
         }
-        @Assert(window.testInitialTextFocusIntentPending(), true)
+        @Assert(window.focusProbe().testInitialTextFocusIntentPending(), true)
         @Assert(window.pendingSelectionRestoreId(), -1)
-        @Assert(window.testSelectionRestoreAttemptCount(), 0)
+        @Assert(window.focusProbe().testSelectionRestoreAttemptCount(), 0)
         @Assert(controller.completionCount, 0)
         controller.includeOwnerTextInput = true
         controller.revision += 1
@@ -2208,7 +2302,7 @@ func initialTextFocusKeepsOneIntentAcrossMissingAcceptedTarget(): Unit {
         @Assert(sourceHandoffMonotonicMicros() < deadline, true)
         @Assert(controller.completionCount, 1)
         @Assert(controller.completion.getOrThrow().targetNodeId, 8002)
-        @Assert(window.testInitialTextFocusIntentPending(), false)
+        @Assert(window.focusProbe().testInitialTextFocusIntentPending(), false)
     } finally { window.close() }
 }
 
@@ -2224,14 +2318,14 @@ func initialTextFocusYieldsToNewAcceptedUserFocus(): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(false, false, false, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(false, false, false, true, false)
         @Assert(window.requestInitialOwnedTextFocusRestore(), true)
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
         @Assert(window.focusAcceptedNodeById(8004), true)
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         sourceHandoffPump(window)
-        @Assert(window.testInitialTextFocusIntentPending(), false)
+        @Assert(window.focusProbe().testInitialTextFocusIntentPending(), false)
         @Assert(window.pendingSelectionRestoreId(), -1)
         @Assert(window.windowProjection().focusedControlId, "undo-action")
         @Assert(controller.completionCount, 0)
@@ -2252,11 +2346,11 @@ func initialTextFocusExpiresWithOwnerIdentityAndClose(): Unit {
     @Assert(window.requestInitialOwnedTextFocusRestore(), true)
     owner.data = "replacement".toArray()
     owner.ver += 1
-    window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+    window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
     @Assert(window.start(), true)
     @Assert(window.refresh(), true)
     sourceHandoffPump(window)
-    @Assert(window.testInitialTextFocusIntentPending(), false)
+    @Assert(window.focusProbe().testInitialTextFocusIntentPending(), false)
     @Assert(controller.completionCount, 0)
     @Assert(window.installedSelectionCompletion().isNone(), true)
     window.close()
@@ -2271,7 +2365,7 @@ func initialTextFocusExpiresWithOwnerIdentityAndClose(): Unit {
     closedController.attach(closedWindow, closedSession)
     @Assert(closedWindow.requestInitialOwnedTextFocusRestore(), true)
     closedWindow.close()
-    @Assert(closedWindow.testInitialTextFocusIntentPending(), false)
+    @Assert(closedWindow.focusProbe().testInitialTextFocusIntentPending(), false)
     @Assert(closedController.completionCount, 0)
 }
 
@@ -2289,7 +2383,7 @@ func foregroundOnlyAcceptedVisualOpeningRestoreWaitsForActiveWindow(): Unit {
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
         let ticket = window.freezeAcceptedSelection(8003).getOrThrow()
-        window.testSetInitialTextFocusWindowState(false, false, false, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(false, false, false, true, false)
         let published = SourceHandoffBoolBox()
         let id = window.requestAcceptedSelectionRestore(ticket, 0, 0, 0, 0,
             { => published.value = true }, sourceCoordinatesAreBytes: true, foregroundOnly: true)
@@ -2300,10 +2394,10 @@ func foregroundOnlyAcceptedVisualOpeningRestoreWaitsForActiveWindow(): Unit {
             turn += 1
         }
         @Assert(window.selectionRestoreState(id), "pending")
-        @Assert(window.testSelectionRestoreAttemptCount(), 0)
+        @Assert(window.focusProbe().testSelectionRestoreAttemptCount(), 0)
         @Assert(published.value, false)
         @Assert(window.installedSelectionCompletion().isNone(), true)
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         let deadline = sourceHandoffMonotonicMicros() + 5000000u64
         while (window.selectionRestoreState(id) == "pending" && sourceHandoffMonotonicMicros() < deadline) {
             sourceHandoffPump(window)
@@ -2331,13 +2425,13 @@ func foregroundOnlyAcceptedVisualOpeningRestoreYieldsToNewFocus(): Unit {
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
         let ticket = window.freezeAcceptedSelection(8003).getOrThrow()
-        window.testSetInitialTextFocusWindowState(false, false, false, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(false, false, false, true, false)
         let published = SourceHandoffBoolBox()
         let id = window.requestAcceptedSelectionRestore(ticket, 0, 0, 0, 0,
             { => published.value = true }, sourceCoordinatesAreBytes: true, foregroundOnly: true)
         @Assert(id > 0, true)
         @Assert(window.focusAcceptedNodeById(8004), true)
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         window.pumpPendingSelectionRestore()
         @Assert(window.selectionRestoreState(id), "human_selection_superseded")
         @Assert(published.value, false)
@@ -2370,7 +2464,7 @@ func liveWindowSessionIdentityExistsBeforeAcceptedFrameAndRetiresOnClose(): Unit
         @Assert(window.nativeStatus(), status)
         @Assert(window.windowProjection().acceptedSceneVersion, 0)
         @Assert(owner.writeCalls, 0)
-        @Assert(window.testResolvePendingComposablePresent(), true)
+        @Assert(window.projectionProbe().testResolvePendingComposablePresent(), true)
         window.close()
         @Assert(window.isOpen(), false)
         @Assert(window.liveWindowSessionIdentity().isNone(), true)
@@ -2379,7 +2473,7 @@ func liveWindowSessionIdentityExistsBeforeAcceptedFrameAndRetiresOnClose(): Unit
         @Assert(second != first, true)
         @Assert(owner.writeCalls, 0)
     } finally {
-        let _ = window.testResolvePendingComposablePresent()
+        let _ = window.projectionProbe().testResolvePendingComposablePresent()
         window.close()
     }
     @Assert(window.liveWindowSessionIdentity().isNone(), true)
@@ -2397,7 +2491,7 @@ func ownerWriteAdmissionSameOwnerMirrorExpiryHasOriginalActualReceipt(): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT, materializeLimit: 512)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.requestInitialOwnedTextFocusRestore(), true)
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
@@ -2451,7 +2545,7 @@ func readOnlyPresentationKeepsActualSelectionReceiptAcrossPermissionChange(): Un
     controller.attach(window, session)
     try {
         @Assert(controller.buildUi().children()[1].isReadOnly, true)
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
         let firstTicket = window.freezeAcceptedSelection(8003).getOrThrow()
@@ -2504,7 +2598,7 @@ func readOnlyPresentationActualDisableStillRetiresSelectionReceipt(): Unit {
             8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
         controller.attach(window, session)
         try {
-            window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+            window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
                 @Assert(window.start(), true)
             @Assert(window.refresh(), true)
             let firstTicket = window.freezeAcceptedSelection(8003).getOrThrow()
@@ -2542,7 +2636,7 @@ func readOnlyPresentationFreshMutationsDoNotEnterFinalizingFifo(): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.start(), true)
         let ticket = window.freezeAcceptedSelection(8003).getOrThrow()
         let id = window.requestAcceptedSelectionRestore(ticket, 0, 0, 0, 0, { => },
@@ -2600,7 +2694,7 @@ func readOnlyPresentationActualPointerSelectionRemainsInteractive(): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.start(), true)
         let ticket = window.freezeAcceptedSelection(8003).getOrThrow()
         let id = window.requestAcceptedSelectionRestore(ticket, 0, 0, 0, 0, { => },
@@ -2925,12 +3019,12 @@ private func sourceHandoffDeferredSourceArrow(holdAck: Bool, forward!: Bool = fa
         @Assert(controller.originalArrowSequence > 0u64, true)
         @Assert(window.pendingVisualInputIntent().isSome(), true)
         if (closeBeforeTarget) {
-            @Assert(window.testHoldNextComposablePresent(), true)
+            @Assert(window.projectionProbe().testHoldNextComposablePresent(), true)
             controller.revision += 1
             @Assert(window.refreshIfNeeded(), false)
             window.close()
             @Assert(window.isOpen(), true)
-            let _ = window.testResolvePendingComposablePresent()
+            let _ = window.projectionProbe().testResolvePendingComposablePresent()
             window.close()
             @Assert(window.isOpen(), false)
             @Assert(owner.body.text(), original)
@@ -3144,7 +3238,7 @@ private func sourceHandoffCandidateCarry(mode: String): Unit {
         sourceHandoffPump(window)
         let head = window.pendingVisualInputIntent().getOrThrow()
         @Assert(head.sequence, base.originalArrowSequence)
-        if (mode == "cancel_pending") { @Assert(window.testHoldNextComposablePresent(), true) }
+        if (mode == "cancel_pending") { @Assert(window.projectionProbe().testHoldNextComposablePresent(), true) }
         if (mode == "present_failure") {
             @Assert(unsafe { cjgui_internal_renderer_test_set_composable_present_failures(
                 window.testSessionToken(), 1u32) }, CJGUI_INTERNAL_RENDERER_OK)
@@ -3174,7 +3268,7 @@ private func sourceHandoffCandidateCarry(mode: String): Unit {
             @Assert(window.acknowledgeTextSessionRecoveryDraftOwnership(drafts[0].draftId), true)
             // The original input has been cancelled, so this old proposal must
             // reject. A pending receipt is not permission to install its B.
-            @Assert(window.testResolvePendingComposablePresent(), false)
+            @Assert(window.projectionProbe().testResolvePendingComposablePresent(), false)
             @Assert(base.completion.getOrThrow().transferId, a.transferId)
             let nativeA = sourceHandoffNativeSelection(window)
             @Assert(nativeA[0], CJGUI_INTERNAL_RENDERER_OK)
@@ -3359,7 +3453,7 @@ func sourceHandoffSameGestureUnchangedUpdateReusesActualInstall(): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.start(), true)
         let ticket = window.freezeAcceptedSelection(8003).getOrThrow()
         let id = window.requestAcceptedSelectionRestore(ticket, 0, 0, 0, 0, { => },
@@ -3382,6 +3476,7 @@ func sourceHandoffSameGestureUnchangedUpdateReusesActualInstall(): Unit {
         let completions = controller.completionCount
         let updates = controller.pointerUpdateAdmissions
         let gesture = sourceHandoffNativeGesture(window)
+        let previousDispatch = window.pointerProbe().testCompletedPointerDispatch()
         @Assert(before.anchorByte != before.focusByte, true)
         @Assert(sourceHandoffSendMouse(window, 2u32, finishX + 0.05f32, finishY), 0)
         sourceHandoffPump(window)
@@ -3389,6 +3484,8 @@ func sourceHandoffSameGestureUnchangedUpdateReusesActualInstall(): Unit {
         @Assert(after.anchorByte, before.anchorByte)
         @Assert(after.focusByte, before.focusByte)
         @Assert(controller.pointerUpdateAdmissions, updates + 1)
+        @Assert(window.pointerProbe().testCompletedPointerDispatch() != 0u64, true)
+        @Assert(window.pointerProbe().testCompletedPointerDispatch() != previousDispatch, true)
         @Assert(controller.previewSelectionCommits, callbacks + 1)
         @Assert(sourceHandoffNativeGesture(window), gesture)
         @Assert(after.revision, before.revision)
@@ -3399,6 +3496,7 @@ func sourceHandoffSameGestureUnchangedUpdateReusesActualInstall(): Unit {
         @Assert(resident.proxyGeneration, installed.targetProxyGeneration)
         @Assert(resident.installedSceneVersion, UInt64(installed.targetSceneVersion))
         @Assert(window.freezeAcceptedSelection(8003).getOrThrow().sceneVersion > installed.targetSceneVersion, true)
+        let unchangedDispatch = window.pointerProbe().testCompletedPointerDispatch()
         // An explicit passive projection must also keep the historical install.
         @Assert(window.refresh(), true)
         @Assert(sourceHandoffSendMouse(window, 2u32, finishX + 0.07f32, finishY), 0)
@@ -3406,6 +3504,7 @@ func sourceHandoffSameGestureUnchangedUpdateReusesActualInstall(): Unit {
         @Assert(session.sourceSelectionSnapshot().getOrThrow().revision, before.revision)
         @Assert(controller.previewSelectionCommits, callbacks + 2)
         @Assert(controller.pointerUpdateAdmissions, updates + 2)
+        @Assert(window.pointerProbe().testCompletedPointerDispatch() != unchangedDispatch, true)
         @Assert(controller.completionCount, completions)
         @Assert(window.installedSelectionCompletion().getOrThrow().transferId, installed.transferId)
         // A real changed range still reserves and installs a fresh choice.
@@ -3458,7 +3557,7 @@ func sourceHandoffResidentProjectionFixture(qualified: Bool): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.start(), true)
         @Assert(window.refresh(), true)
         let choice = window.freezeAcceptedSelection(8003).getOrThrow()
@@ -3682,7 +3781,7 @@ private func queuedSourceDragScenario(reverse: Bool): Unit {
         8802, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
     controller.attach(window, session)
     try {
-        window.testSetInitialTextFocusWindowState(true, true, true, true, false)
+        window.focusProbe().testSetInitialTextFocusWindowState(true, true, true, true, false)
         @Assert(window.start(), true)
         let ticket = window.freezeAcceptedSelection(8003).getOrThrow()
         let id = window.requestAcceptedSelectionRestore(ticket, 0, 0, 0, 0, { => },

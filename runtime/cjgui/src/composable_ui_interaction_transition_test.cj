@@ -294,12 +294,12 @@ func windowFirstHoverAndThemeRetargetNeedNoPrewarmOrSecondPointerEvent(): Unit {
     @Assert(window.refresh(), true)
     let nodeId: Int64 = 2
     // The first accepted scene itself establishes the settled normal baseline.
-    let baseline = window.testInteractionColorFor(nodeId) ?? interactionPalette(-1.0, 0.0, 0.0, 1.0)
+    let baseline = window.interactionProbe().testInteractionColorFor(nodeId) ?? interactionPalette(-1.0, 0.0, 0.0, 1.0)
     @Assert(interactionApprox(baseline.background.red, 0.0, 1e-6), true)
     @Assert(window.needsAnimationTick(), false)
-    @Assert(window.testApplyInteractionIntent(43u32, nodeId), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(43u32, nodeId), true)
     @Assert(window.testRefreshInteractionPaint(), true)
-    let entered = window.testInteractionColorFor(nodeId) ?? interactionPalette(-1.0, 0.0, 0.0, 1.0)
+    let entered = window.interactionProbe().testInteractionColorFor(nodeId) ?? interactionPalette(-1.0, 0.0, 0.0, 1.0)
     @Assert(interactionApprox(entered.background.red, 0.0, 1e-6), true)
     let publicTarget = window.interactionPaintTarget("semantic:interaction-button") ??
         interactionPalette(-1.0, 0.0, 0.0, 1.0)
@@ -310,14 +310,14 @@ func windowFirstHoverAndThemeRetargetNeedNoPrewarmOrSecondPointerEvent(): Unit {
     @Assert(window.interactionPaintActive("semantic:interaction-button"), true)
     @Assert(window.hasActiveAnimations(), true)
     let _ = window.testAdvanceAnimationsAtMs(90.0)
-    let mid = window.testInteractionColorFor(nodeId) ?? interactionPalette(-1.0, 0.0, 0.0, 1.0)
+    let mid = window.interactionProbe().testInteractionColorFor(nodeId) ?? interactionPalette(-1.0, 0.0, 0.0, 1.0)
     @Assert(mid.background.red > 0.0 && mid.background.red < 1.0, true)
 
     // Reverse before reaching hover and retarget the normal palette without
     // any further pointer event. Both changes must continue from this value.
-    @Assert(window.testApplyInteractionIntent(44u32, nodeId), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(44u32, nodeId), true)
     @Assert(window.testRefreshInteractionPaint(), true)
-    let left = window.testInteractionColorFor(nodeId) ?? interactionPalette(-1.0, 0.0, 0.0, 1.0)
+    let left = window.interactionProbe().testInteractionColorFor(nodeId) ?? interactionPalette(-1.0, 0.0, 0.0, 1.0)
     @Assert(interactionApprox(left.background.red, mid.background.red, 1e-6), true)
     controller.baseBackgroundRed = 0.6
     controller.bump()
@@ -327,7 +327,7 @@ func windowFirstHoverAndThemeRetargetNeedNoPrewarmOrSecondPointerEvent(): Unit {
     let themeTarget = window.interactionPaintTarget("semantic:interaction-button") ??
         interactionPalette(-1.0, 0.0, 0.0, 1.0)
     @Assert(interactionApprox(themeTarget.background.red, 0.6, 1e-6), true)
-    let themeStart = window.testInteractionColorFor(nodeId) ?? interactionPalette(-1.0, 0.0, 0.0, 1.0)
+    let themeStart = window.interactionProbe().testInteractionColorFor(nodeId) ?? interactionPalette(-1.0, 0.0, 0.0, 1.0)
     @Assert(interactionApprox(themeStart.background.red, mid.background.red, 1e-6), true)
     @Assert(window.hasActiveAnimations(), true)
     let _ = window.testAdvanceAnimationsAtMs(600.0)
@@ -349,7 +349,7 @@ func windowInteractionHoverAndLeaveUseInterruptibleTransition(): Unit {
     // 建立交互投影基线：交互通道以当前（normal）色静止建立，不产生动画。
     @Assert(window.testRefreshInteractionPaint(), true)
     @Assert(window.hasActiveAnimations(), false)
-    let baseline = match (window.testInteractionColorFor(nodeId)) {
+    let baseline = match (window.interactionProbe().testInteractionColorFor(nodeId)) {
         case Some(value) => value
         case None =>
             @Assert(false, true)
@@ -358,19 +358,19 @@ func windowInteractionHoverAndLeaveUseInterruptibleTransition(): Unit {
     @Assert(interactionApprox(baseline.background.red, 0.0, 1e-6), true)
 
     // enter：目标切到 hover 色，但呈现值仍是起点（不是瞬切），通道活动。
-    @Assert(window.testApplyInteractionIntent(43u32, nodeId), true)
-    @Assert(window.testHoveredInteractionNodeId(), nodeId)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(43u32, nodeId), true)
+    @Assert(window.interactionProbe().testHoveredInteractionNodeId(), nodeId)
     @Assert(window.testRefreshInteractionPaint(), true)
-    let hoverTarget = match (window.testInteractionTargetColorFor(nodeId)) {
+    let hoverTarget = match (window.interactionProbe().testInteractionTargetColorFor(nodeId)) {
         case Some(value) => value
         case None =>
             @Assert(false, true)
             return
     }
     @Assert(interactionApprox(hoverTarget.background.red, 1.0, 1e-6), true)
-    @Assert(window.testInteractionTransitionDiagnostic(nodeId).contains("declares=1 bound=1 active=1"), true)
+    @Assert(window.interactionProbe().testInteractionTransitionDiagnostic(nodeId).contains("declares=1 bound=1 active=1"), true)
     @Assert(window.hasActiveAnimations(), true)
-    let hoverPresented = match (window.testInteractionColorFor(nodeId)) {
+    let hoverPresented = match (window.interactionProbe().testInteractionColorFor(nodeId)) {
         case Some(value) => value
         case None =>
             @Assert(false, true)
@@ -380,7 +380,7 @@ func windowInteractionHoverAndLeaveUseInterruptibleTransition(): Unit {
 
     // 推进半个过渡：180ms ease_out 在 90ms 处进度约 0.75，呈现值在起点与终点之间。
     @Assert(window.testAdvanceAnimationsAtMs(90.0), true)
-    let midFlight = match (window.testInteractionColorFor(nodeId)) {
+    let midFlight = match (window.interactionProbe().testInteractionColorFor(nodeId)) {
         case Some(value) => value
         case None =>
             @Assert(false, true)
@@ -390,9 +390,9 @@ func windowInteractionHoverAndLeaveUseInterruptibleTransition(): Unit {
     @Assert(midFlight.background.red < 1.0, true)
 
     // leave（中途反向）：目标回到 normal，从当前视觉值（约 0.75）续接，未瞬切。
-    @Assert(window.testApplyInteractionIntent(44u32, nodeId), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(44u32, nodeId), true)
     @Assert(window.testRefreshInteractionPaint(), true)
-    let leaveTarget = match (window.testInteractionTargetColorFor(nodeId)) {
+    let leaveTarget = match (window.interactionProbe().testInteractionTargetColorFor(nodeId)) {
         case Some(value) => value
         case None =>
             @Assert(false, true)
@@ -401,7 +401,7 @@ func windowInteractionHoverAndLeaveUseInterruptibleTransition(): Unit {
     @Assert(interactionApprox(leaveTarget.background.red, 0.0, 1e-6), true)
     @Assert(window.hasActiveAnimations(), true)
     let _ = window.testAdvanceAnimationsAtMs(500.0)
-    let settled = match (window.testInteractionColorFor(nodeId)) {
+    let settled = match (window.interactionProbe().testInteractionColorFor(nodeId)) {
         case Some(value) => value
         case None =>
             @Assert(false, true)
@@ -421,9 +421,9 @@ func windowInteractionPressUpAndCancelUseSameTransition(): Unit {
     @Assert(window.testRefreshInteractionPaint(), true)
 
     // press-down：目标为 pressed（蓝）。
-    @Assert(window.testApplyInteractionIntent(45u32, nodeId), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(45u32, nodeId), true)
     @Assert(window.testRefreshInteractionPaint(), true)
-    let pressedTarget = match (window.testInteractionTargetColorFor(nodeId)) {
+    let pressedTarget = match (window.interactionProbe().testInteractionTargetColorFor(nodeId)) {
         case Some(value) => value
         case None =>
             @Assert(false, true)
@@ -433,9 +433,9 @@ func windowInteractionPressUpAndCancelUseSameTransition(): Unit {
     @Assert(window.hasActiveAnimations(), true)
 
     // press-up：目标回到 normal。
-    @Assert(window.testApplyInteractionIntent(46u32, nodeId), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(46u32, nodeId), true)
     @Assert(window.testRefreshInteractionPaint(), true)
-    let upTarget = match (window.testInteractionTargetColorFor(nodeId)) {
+    let upTarget = match (window.interactionProbe().testInteractionTargetColorFor(nodeId)) {
         case Some(value) => value
         case None =>
             @Assert(false, true)
@@ -445,11 +445,11 @@ func windowInteractionPressUpAndCancelUseSameTransition(): Unit {
     @Assert(interactionApprox(upTarget.background.blue, 0.0, 1e-6), true)
 
     // cancel 走同一路径：再次按下后 cancel 回到 normal。
-    @Assert(window.testApplyInteractionIntent(45u32, nodeId), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(45u32, nodeId), true)
     @Assert(window.testRefreshInteractionPaint(), true)
-    @Assert(window.testApplyInteractionIntent(47u32, nodeId), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(47u32, nodeId), true)
     @Assert(window.testRefreshInteractionPaint(), true)
-    let cancelTarget = match (window.testInteractionTargetColorFor(nodeId)) {
+    let cancelTarget = match (window.interactionProbe().testInteractionTargetColorFor(nodeId)) {
         case Some(value) => value
         case None =>
             @Assert(false, true)
@@ -469,15 +469,15 @@ func windowInteractionColorRetargetIsNotImmediateSwitch(): Unit {
     @Assert(window.refresh(), true)
     let nodeId: Int64 = 2
     @Assert(window.testRefreshInteractionPaint(), true)
-    @Assert(window.testApplyInteractionIntent(43u32, nodeId), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(43u32, nodeId), true)
     @Assert(window.testRefreshInteractionPaint(), true)
-    let presented = match (window.testInteractionColorFor(nodeId)) {
+    let presented = match (window.interactionProbe().testInteractionColorFor(nodeId)) {
         case Some(value) => value
         case None =>
             @Assert(false, true)
             return
     }
-    let target = match (window.testInteractionTargetColorFor(nodeId)) {
+    let target = match (window.interactionProbe().testInteractionTargetColorFor(nodeId)) {
         case Some(value) => value
         case None =>
             @Assert(false, true)
@@ -527,7 +527,7 @@ func windowFinalAlphaAppliesInteractionAndAnimationExactlyOnce(): Unit {
     @Assert(interactionApprox(baseline.style.textColor.alpha, 0.8, 0.01), true)
 
     // hover：三字段被完整颜色替换（含 alpha），解析后三字段 alpha 均 0.75。
-    @Assert(window.testApplyInteractionIntent(43u32, nodeId), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(43u32, nodeId), true)
     @Assert(window.testRefreshInteractionPaint(), true)
     let interacted = match (interactionFindNode(window, nodeId)) {
         case Some(value) => value
@@ -563,7 +563,7 @@ func windowFinalAlphaAppliesInteractionAndAnimationExactlyOnce(): Unit {
     @Assert(interactionApprox(animated.style.textColor.alpha, 0.1875, 0.01), false)
 
     // 离开 hover：三字段回到未覆盖 base（继承 alpha 0.8），乘 opacity 0.5 = 0.4。
-    @Assert(window.testApplyInteractionIntent(44u32, nodeId), true)
+    @Assert(window.interactionProbe().testApplyInteractionIntent(44u32, nodeId), true)
     @Assert(window.testRefreshInteractionPaint(), true)
     let reverted = match (interactionFindNode(window, nodeId)) {
         case Some(value) => value

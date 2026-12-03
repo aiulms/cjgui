@@ -6,74 +6,28 @@ import std.convert.*
 import std.env.*
 import std.math.*
 
-/// Scoped participants for gesture routing. Scene/focus facts are read at the
-/// existing phase boundaries, including after a synchronous owner callback.
-struct CjguiWindowPointerContext {
-    let session: () -> UInt64
-    let window: Int64
-    let controller: CjguiComposableUiController
-    let capture: CjguiWindowPointerCapture
-    let scroll: CjguiWindowScrollState
-    let restore: CjguiWindowSelectionRestoreState
-    let layerFocus: CjguiWindowLayerFocus
-    let scene: () -> CjguiComposableUiScene
-    let previousScene: () -> CjguiComposableUiScene
-    let root: () -> CjguiComposableUiNode
-    let windowOpen: () -> Bool
-    let textSession: () -> ?CjguiTextSession
-    let presentPending: () -> Bool
-    let captureTraceEnabled: () -> Bool
-    let captureTraceLatched: () -> Bool
-    let ownerVersion: (CjguiComposableUiLayoutNode) -> Int64
-    let bindingEpoch: (CjguiComposableUiLayoutNode) -> UInt64
-    let installedSelection: () -> ?CjguiInstalledSelectionCompletion
-    let requestRefresh: () -> Unit
-    let nodeRect: (Int64) -> ?(Int64, Int64, Int64, Int64)
-    let rememberInteraction: (CjguiComposableUiLayoutNode, Int64, Int64, Int64) -> Unit
-    private let reportLifecycle: (String, String, Bool) -> Unit
-
-    init(session: () -> UInt64, window: Int64, controller: CjguiComposableUiController,
-        capture: CjguiWindowPointerCapture, scroll: CjguiWindowScrollState, restore: CjguiWindowSelectionRestoreState,
-        layerFocus: CjguiWindowLayerFocus, scene: () -> CjguiComposableUiScene,
-        previousScene: () -> CjguiComposableUiScene, root: () -> CjguiComposableUiNode, windowOpen: () -> Bool,
-        textSession: () -> ?CjguiTextSession, presentPending: () -> Bool, captureTraceEnabled: () -> Bool,
-        captureTraceLatched: () -> Bool, ownerVersion: (CjguiComposableUiLayoutNode) -> Int64,
-        bindingEpoch: (CjguiComposableUiLayoutNode) -> UInt64, installedSelection: () -> ?CjguiInstalledSelectionCompletion,
-        requestRefresh: () -> Unit, nodeRect: (Int64) -> ?(Int64, Int64, Int64, Int64),
-        rememberInteraction: (CjguiComposableUiLayoutNode, Int64, Int64, Int64) -> Unit,
-        reportLifecycle: (String, String, Bool) -> Unit) {
-        this.session = session
-        this.window = window
-        this.controller = controller
-        this.capture = capture
-        this.scroll = scroll
-        this.restore = restore
-        this.layerFocus = layerFocus
-        this.scene = scene
-        this.previousScene = previousScene
-        this.root = root
-        this.windowOpen = windowOpen
-        this.textSession = textSession
-        this.presentPending = presentPending
-        this.captureTraceEnabled = captureTraceEnabled
-        this.captureTraceLatched = captureTraceLatched
-        this.ownerVersion = ownerVersion
-        this.bindingEpoch = bindingEpoch
-        this.installedSelection = installedSelection
-        this.requestRefresh = requestRefresh
-        this.nodeRect = nodeRect
-        this.rememberInteraction = rememberInteraction
-        this.reportLifecycle = reportLifecycle
-    }
-
-    func recordLifecycle(stage: String, reason: String, failure!: Bool = false): Unit {
-        reportLifecycle(stage, reason, failure)
-    }
-}
-
 /// Captures one real gesture and keeps its accepted scene proof alive through
 /// pointer update, selection transfer, cancellation and precise drag scrolling.
 class CjguiWindowPointerInput {
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let capture: CjguiWindowPointerCapture
+    private let layerFocus: CjguiWindowLayerFocus
+
+    private let textBinding: CjguiWindowTextBinding
+    private let controller: CjguiComposableUiController
+    private let scenes: CjguiWindowScenePublication
+
+    init(nativeLifetime: CjguiWindowNativeLifetime, capture: CjguiWindowPointerCapture,
+        layerFocus: CjguiWindowLayerFocus, textBinding: CjguiWindowTextBinding,
+        controller: CjguiComposableUiController, scenes: CjguiWindowScenePublication) {
+        this.nativeLifetime = nativeLifetime
+        this.capture = capture
+        this.layerFocus = layerFocus
+        this.textBinding = textBinding
+        this.controller = controller
+        this.scenes = scenes
+    }
+
     private var macTextCapture: ?CjguiMacTextCaptureFacts = None
     private var macDragEdgeAwaitedViewport: ?CjguiMacDragEdgeAwaitedViewport = None
     private var macTextCaptureSourceChoice: ?CjguiSourceSelectionSnapshot = None
@@ -106,8 +60,9 @@ class CjguiWindowPointerInput {
     func selectionPaintHandled(): Unit { pointerUpdateSelectionPaintHandled = true }
     func completeDispatch(identity: UInt64): Unit { macTextPointerCompletedDispatch = identity }
 
-    func settleDragEdgeWheel(event: InternalRendererPumpResult, session: UInt64, scene: Int64,
-        fractionConsumed: Bool): Unit {
+    func settlePumpedDragEdgeWheel(event: InternalRendererPumpResult, fractionConsumed: Bool): Unit {
+        let session = nativeLifetime.sessionToken
+        let scene = scenes.input.version
         let facts = match (macTextCapture) { case Some(value) => value; case None => return }
         let scroll = match (facts.scroll) { case Some(value) => value; case None => return }
         if (facts.revokedReason.size != 0 || event.bindingEpoch != facts.gestureEpoch ||
@@ -716,17 +671,22 @@ class CjguiWindowPointerInput {
         }
         return false
     }
-    func macTextSourceChoiceIsCurrent(context: CjguiWindowPointerContext): Bool {
+    func macTextSourceChoiceIsCurrent(): Bool {
         let expected = match (macTextCaptureSourceChoice) { case Some(value) => value; case None => return true }
-        let session = match (context.textSession()) { case Some(value) => value; case None => return false }
+        let session = match (textBinding.session) { case Some(value) => value; case None => return false }
         let current = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return false }
         return cjguiSameSourceChoice(expected, current)
     }
     private func applyCapturedTextPointerEvent(context: CjguiWindowPointerContext, event: CjguiComposableUiEvent,
         beginCapture!: ?CjguiMacTextCaptureFacts = None,
-        nativeOrigin!: ?InternalRendererPumpResult = None): CjguiComposableUiDispatchResult {
+        nativeOrigin!: ?InternalRendererPumpResult = None,
+        originFifo!: ?CjguiMacSliderPointerFifo = None, originCoordinate!: UInt64 = 0u64): CjguiComposableUiDispatchResult {
         let prior = macTextPointerSelectionDispatch
         macTextPointerSelectionDispatch = None
+        var previousPresentation: ?CjguiWindowPresentedTextEvent = None
+        var presentationSwapped = false
+        var updateAccepted = false
+        try {
         let capture = if (beginCapture.isSome()) { beginCapture } else { macTextCapture }
         let presentation: ?CjguiWindowPresentedTextEvent = if (capture.isSome()) {
             match (nativeOrigin) {
@@ -734,15 +694,17 @@ class CjguiWindowPointerInput {
                 case None => None
             }
         } else { None }
-        let previousPresentation = presentedText.setDispatch(presentation)
+        previousPresentation = presentedText.setDispatch(presentation)
+        presentationSwapped = true
         if (let Some(facts) <- capture) {
             if (facts.revokedReason.size == 0 && macTextPointerDispatchSequence < UInt64.Max &&
                 (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN || context.capture.isActive())) {
                 if (let Some(session) <- context.textSession()) {
                     if (let Some(selected) <- session.sourceSelectionSnapshot()) {
                         macTextPointerDispatchSequence += 1u64
-                        let fifo = internalRendererConsumedPointerFifo(context.session())
-                        let (_, coordinate) = consumedMacTextPointerCoordinate(context)
+                        let fifo = originFifo ?? internalRendererConsumedPointerFifo(context.session())
+                        let coordinate = if (originFifo.isSome()) { originCoordinate }
+                            else { consumedMacTextPointerCoordinate(context)[1] }
                         var nativeIdentity: UInt64 = 0u64
                         if (let Some(original) <- nativeOrigin) {
                             nativeIdentity = internalRendererFreezePointerSelectionDispatch(context.session(),
@@ -755,16 +717,36 @@ class CjguiWindowPointerInput {
                 }
             }
         }
-        try {
             let result = context.controller.applyUiEvent(event)
+            updateAccepted = result.didApply
             if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_END) {
                 this.finishOriginalPointerEndDispatch(context, macTextPointerSelectionDispatch, result.didApply)
             }
             return result
         } finally {
-            presentedText.setDispatch(previousPresentation)
-            macTextPointerSelectionDispatch = prior
+            try {
+                if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE) {
+                    this.finishOriginalPointerUpdateDispatch(context, macTextPointerSelectionDispatch, updateAccepted)
+                }
+            } finally {
+                if (presentationSwapped) { presentedText.setDispatch(previousPresentation) }
+                macTextPointerSelectionDispatch = prior
+            }
         }
+    }
+    private func finishOriginalPointerUpdateDispatch(context: CjguiWindowPointerContext,
+        dispatch: ?CjguiMacTextPointerSelectionDispatch, accepted: Bool): Unit {
+        let original = match (dispatch) { case Some(value) => value; case None => return }
+        let identity = original.nativeIdentity
+        if (identity == 0u64 || identity == macTextPointerCompletedDispatch) { return }
+        if (accepted) {
+            if (let Some(request) <- context.restore.pending()) {
+                if (let Some(retained) <- request.pointerDispatch) {
+                    if (retained.nativeIdentity == identity) { return }
+                }
+            }
+        }
+        let _ = internalRendererRefusePointerSelectionDispatch(context.session(), identity)
     }
     private func finishOriginalPointerEndDispatch(context: CjguiWindowPointerContext, dispatch: ?CjguiMacTextPointerSelectionDispatch,
         accepted: Bool): Unit {
@@ -793,68 +775,68 @@ class CjguiWindowPointerInput {
         }
         let _ = internalRendererRefusePointerSelectionDispatch(context.session(), identity)
     }
-    func rememberMacTextPointerSelection(context: CjguiWindowPointerContext, basis: ?CjguiMacTextPointerSelectionDispatch,
+    func rememberMacTextPointerSelection(basis: ?CjguiMacTextPointerSelectionDispatch,
         completed: CjguiInstalledSelectionCompletion): Unit {
         let origin = match (basis) { case Some(value) => value; case None =>
-            this.traceMacTextContinuation(context, "remember_refused", "missing_dispatch", completed.transferId); return }
+            this.traceMacTextContinuation("remember_refused", "missing_dispatch", completed.transferId); return }
         let live = match (macTextCapture) { case Some(value) => value; case None =>
-            this.traceMacTextContinuation(context, "remember_refused", "missing_capture", completed.transferId); return }
+            this.traceMacTextContinuation("remember_refused", "missing_capture", completed.transferId); return }
         let before = origin.previousChoice
         let chosen = completed.sourceSelection
         let installedCapture = origin.installedCapture ?? origin.capture
         if (live.serial != installedCapture.serial || live.gestureEpoch != origin.capture.gestureEpoch ||
-            origin.sequence != macTextPointerDispatchSequence || !context.windowOpen() ||
-            completed.windowSession != context.session() || completed.rendererSessionGeneration != live.nativeGeneration ||
+            origin.sequence != macTextPointerDispatchSequence || !nativeLifetime.isOpen ||
+            completed.windowSession != nativeLifetime.sessionToken || completed.rendererSessionGeneration != live.nativeGeneration ||
             before.documentId != chosen.documentId || before.sessionEpoch != chosen.sessionEpoch ||
             before.viewGeneration != chosen.viewGeneration || before.version != chosen.version) {
-            this.traceMacTextContinuation(context, "remember_refused", "dispatch_or_source_lifetime", completed.transferId); return
+            this.traceMacTextContinuation("remember_refused", "dispatch_or_source_lifetime", completed.transferId); return
         }
         if (origin.eventKind != CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN || origin.reinstallationSource.isSome()) {
             let expected = match (macTextCaptureSourceChoice) { case Some(value) => value; case None =>
-                this.traceMacTextContinuation(context, "remember_refused", "missing_previous_choice", completed.transferId); return }
-            if (!context.capture.isActive() || !cjguiSameSourceChoice(before, expected) ||
+                this.traceMacTextContinuation("remember_refused", "missing_previous_choice", completed.transferId); return }
+            if (!capture.isActive() || !cjguiSameSourceChoice(before, expected) ||
                 chosen.anchorByte != before.anchorByte) {
-                this.traceMacTextContinuation(context, "remember_refused", "previous_choice_or_anchor", completed.transferId); return
+                this.traceMacTextContinuation("remember_refused", "previous_choice_or_anchor", completed.transferId); return
             }
         }
         if (let Some(predecessor) <- origin.reinstallationSource) {
             let retained = match (macTextPointerContinuation) { case Some(value) => value; case None =>
-                this.traceMacTextContinuation(context, "remember_refused", "reinstall_predecessor_retired", completed.transferId); return }
+                this.traceMacTextContinuation("remember_refused", "reinstall_predecessor_retired", completed.transferId); return }
             if (retained.capture.serial != installedCapture.serial ||
                 retained.completed.transferId != predecessor.transferId ||
                 retained.completed.targetProxyGeneration != predecessor.targetProxyGeneration ||
                 !cjguiSameSourceChoice(before, predecessor.sourceSelection) || chosen.focusByte != before.focusByte) {
-                this.traceMacTextContinuation(context, "remember_refused", "reinstall_choice_or_receipt", completed.transferId); return
+                this.traceMacTextContinuation("remember_refused", "reinstall_choice_or_receipt", completed.transferId); return
             }
         }
         macTextCaptureSourceChoice = Some(chosen)
-        if (context.capture.isActive() || (origin.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN &&
+        if (capture.isActive() || (origin.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN &&
             origin.reinstallationSource.isNone())) {
             // Synchronous BEGIN completion precedes managed admission. Hold
             // this actual receipt provisionally; currentness still requires
             // the accepted BEGIN, and refusal clears the matching capture.
-            let target = context.scene().nodeForId(completed.targetNodeId)
+            let target = scenes.input.nodeForId(completed.targetNodeId)
             macTextPointerContinuation = Some(CjguiMacTextPointerContinuation(origin, completed,
-                context.ownerVersion(target)))
-            this.traceMacTextContinuation(context, "remembered", "installed_receipt", completed.transferId)
+                cjguiPointerCaptureVersion(controller, target)))
+            this.traceMacTextContinuation("remembered", "installed_receipt", completed.transferId)
         }
     }
-    func traceMacTextContinuation(context: CjguiWindowPointerContext, phase: String, reason: String, transfer: UInt64): Unit {
+    func traceMacTextContinuation(phase: String, reason: String, transfer: UInt64): Unit {
         if (getVariable("CJGUI_TRACE_IME_PUMP") != Some("1")) { return }
         println("CJGUI_MAC_TEXT_CONTINUATION phase=${phase} reason=${reason} transfer=${transfer} " +
-            "sequence=${macTextPointerDispatchSequence} scene=${context.scene().version}")
+            "sequence=${macTextPointerDispatchSequence} scene=${scenes.input.version}")
     }
-    func macTextContinuationIsCurrent(context: CjguiWindowPointerContext, value: CjguiMacTextPointerContinuation): Bool {
+    func macTextContinuationIsCurrent(value: CjguiMacTextPointerContinuation): Bool {
         let live = match (macTextCapture) { case Some(result) => result; case None => return false }
         let expected = match (macTextCaptureSourceChoice) { case Some(result) => result; case None => return false }
-        let (generation, coordinate) = internalRendererCoordinateLifetime(context.session())
-        return context.capture.isActive() && context.windowOpen() && live.revokedReason.size == 0 &&
-            live.serial == value.capture.serial && live.gestureEpoch == context.capture.gestureEpoch() &&
-            value.dispatch.sequence == macTextPointerDispatchSequence && context.layerFocus.modalLayerId() == live.modalLayer &&
+        let (generation, coordinate) = internalRendererCoordinateLifetime(nativeLifetime.sessionToken)
+        return capture.isActive() && nativeLifetime.isOpen && live.revokedReason.size == 0 &&
+            live.serial == value.capture.serial && live.gestureEpoch == capture.gestureEpoch() &&
+            value.dispatch.sequence == macTextPointerDispatchSequence && layerFocus.modalLayerId() == live.modalLayer &&
             generation == live.nativeGeneration && coordinate == live.coordinateGeneration &&
-            cjguiSameSourceChoice(expected, value.completed.sourceSelection) && this.macTextSourceChoiceIsCurrent(context)
+            cjguiSameSourceChoice(expected, value.completed.sourceSelection) && this.macTextSourceChoiceIsCurrent()
     }
-    func freezeMacTextRestoreDispatch(context: CjguiWindowPointerContext, ticket: CjguiAcceptedSelectionTicket,
+    func freezeMacTextRestoreDispatch(ticket: CjguiAcceptedSelectionTicket,
         selected: ?CjguiSourceSelectionSnapshot, anchor: Int64, focus: Int64,
         sourceCoordinatesAreBytes: Bool): ?CjguiMacTextPointerSelectionDispatch {
         if (macTextPointerSelectionDispatch.isSome()) { return macTextPointerSelectionDispatch }
@@ -862,7 +844,7 @@ class CjguiWindowPointerInput {
         // same current semantic ticket. Retain the actual predecessor receipt;
         // completion must never reconstruct its input origin from a later mirror.
         let endpoints = if (sourceCoordinatesAreBytes) { Some((anchor, focus)) } else {
-            let session = match (context.textSession()) { case Some(result) => result; case None => return None }
+            let session = match (textBinding.session) { case Some(result) => result; case None => return None }
             if (!session.selectionTicketMatches(ticket.semantic)) { return None }
             session.sourceBytesForSelection16(anchor, focus)
         }
@@ -872,7 +854,7 @@ class CjguiWindowPointerInput {
         let value = match (macTextPointerContinuation) { case Some(result) => result; case None => return None }
         let choice = match (selected) { case Some(result) => result; case None => return None }
         let predecessor = value.completed
-        if (!this.macTextContinuationIsCurrent(context, value) ||
+        if (!this.macTextContinuationIsCurrent(value) ||
             !cjguiSameSourceChoice(choice, predecessor.sourceSelection) ||
             sourceAnchor != choice.anchorByte || sourceFocus != choice.focusByte ||
             ticket.semantic.selectionRevision != predecessor.semantic.selectionRevision ||
@@ -885,12 +867,12 @@ class CjguiWindowPointerInput {
             nativeIdentity: value.dispatch.nativeIdentity, reinstallationSource: Some(predecessor),
             installedCapture: Some(value.capture)))
     }
-    func macTextRestoreSourceReceiptMatches(context: CjguiWindowPointerContext, candidate: CjguiInternalSelectionTransferCandidate,
+    func macTextRestoreSourceReceiptMatches(candidate: CjguiInternalSelectionTransferCandidate,
         sourceBody: String): Bool {
         let origin = match (macTextPointerSelectionDispatch) { case Some(value) => value; case None => return true }
         let predecessor = match (origin.reinstallationSource) { case Some(value) => value; case None => return true }
         let retained = match (macTextPointerContinuation) { case Some(value) => value; case None => return false }
-        let current = this.macTextContinuationIsCurrent(context, retained)
+        let current = this.macTextContinuationIsCurrent(retained)
         let matches = current && origin.sequence == retained.dispatch.sequence &&
             retained.completed.transferId == predecessor.transferId &&
             cjguiSameSourceChoice(origin.previousChoice, predecessor.sourceSelection) &&
@@ -942,8 +924,8 @@ class CjguiWindowPointerInput {
     }
     func offerMacTextCaptureContinuation(context: CjguiWindowPointerContext, scene: CjguiComposableUiScene): Unit {
         let value = match (macTextPointerContinuation) { case Some(result) => result; case None => return }
-        if (!this.macTextContinuationIsCurrent(context, value)) {
-            this.traceMacTextContinuation(context, "offer_refused", "source_choice_or_lifetime", value.completed.transferId)
+        if (!this.macTextContinuationIsCurrent(value)) {
+            this.traceMacTextContinuation("offer_refused", "source_choice_or_lifetime", value.completed.transferId)
             this.discardMacTextCaptureContinuation(context); return
         }
         let capture = value.capture
@@ -989,7 +971,7 @@ class CjguiWindowPointerInput {
             else if (!CjguiComposableUiProjectionComparison.sameRect(scene.viewport, capture.viewport)) { focusMismatch = "window_viewport" }
         }
         if (focusMismatch.size > 0) {
-            this.traceMacTextContinuation(context, "offer_refused", focusMismatch, selected.transferId)
+            this.traceMacTextContinuation("offer_refused", focusMismatch, selected.transferId)
             var textRunMismatch = ""
             if (focusMismatch == "focus_text_runs" && context.captureTraceEnabled() &&
                 !context.captureTraceLatched()) {
@@ -1005,7 +987,7 @@ class CjguiWindowPointerInput {
             this.discardMacTextCaptureContinuation(context)
             let offered = internalRendererOfferTextCaptureContinuation(context.session(), capture, selected, record, oldTarget,
                 context.scene().version, scene.version)
-            this.traceMacTextContinuation(context, "native_offer", "status_${offered}", selected.transferId)
+            this.traceMacTextContinuation("native_offer", "status_${offered}", selected.transferId)
             if (offered != CJGUI_INTERNAL_RENDERER_OK) {
                 context.recordLifecycle("capture_native_offer",
                     "status_${offered}:transfer_${selected.transferId}:" +
@@ -1021,8 +1003,8 @@ class CjguiWindowPointerInput {
     private func completeMacTextCaptureContinuation(context: CjguiWindowPointerContext): Unit {
         let value = match (macTextPointerContinuation) { case Some(result) => result; case None => return }
         if (value.offeredScene != context.scene().version) { return }
-        if (!this.macTextContinuationIsCurrent(context, value)) {
-            this.traceMacTextContinuation(context, "complete_refused", "source_choice_or_lifetime", value.completed.transferId)
+        if (!this.macTextContinuationIsCurrent(value)) {
+            this.traceMacTextContinuation("complete_refused", "source_choice_or_lifetime", value.completed.transferId)
             context.recordLifecycle("capture_complete", "source_choice_or_lifetime", failure: true)
             this.discardMacTextCaptureContinuation(context); return
         }
@@ -1030,20 +1012,20 @@ class CjguiWindowPointerInput {
         let target = context.scene().nodeForId(value.completed.targetNodeId)
         if (target.nodeId < 0 || target.value != value.completed.targetBody ||
             context.ownerVersion(target) != value.targetRevision) {
-            this.traceMacTextContinuation(context, "complete_refused", "accepted_target_basis", value.completed.transferId)
+            this.traceMacTextContinuation("complete_refused", "accepted_target_basis", value.completed.transferId)
             context.recordLifecycle("capture_complete", "accepted_target_basis", failure: true)
             this.discardMacTextCaptureContinuation(context); return
         }
         let successor = match (freezeMacTextCaptureTarget(context, target, original.gestureEpoch,
             original.nativeGeneration, original.coordinateGeneration)) {
             case Some(result) => result; case None =>
-                this.traceMacTextContinuation(context, "complete_refused", "successor_capture_freeze", value.completed.transferId)
+                this.traceMacTextContinuation("complete_refused", "successor_capture_freeze", value.completed.transferId)
                 context.recordLifecycle("capture_complete", "successor_capture_freeze", failure: true)
                 this.discardMacTextCaptureContinuation(context); return
         }
         let completedStatus = internalRendererCompleteTextCaptureContinuation(context.session(), value)
         if (completedStatus != CJGUI_INTERNAL_RENDERER_OK) {
-            this.traceMacTextContinuation(context, "complete_refused", "native_status_${completedStatus}", value.completed.transferId)
+            this.traceMacTextContinuation("complete_refused", "native_status_${completedStatus}", value.completed.transferId)
             context.recordLifecycle("capture_complete", "native_status_${completedStatus}", failure: true)
             this.discardMacTextCaptureContinuation(context); return
         }
@@ -1063,7 +1045,7 @@ class CjguiWindowPointerInput {
     func macTextCaptureMismatch(context: CjguiWindowPointerContext, facts: CjguiMacTextCaptureFacts, compareContent!: Bool = true,
         checkSourceChoice!: Bool = true, publicationLookup!: ?CjguiMacTextBeginLookup = None): String {
         if (facts.revokedReason.size > 0) { return facts.revokedReason }
-        if (checkSourceChoice && !this.macTextSourceChoiceIsCurrent(context)) { return "source_selection_superseded" }
+        if (checkSourceChoice && !this.macTextSourceChoiceIsCurrent()) { return "source_selection_superseded" }
         if (!context.windowOpen() || context.session() != facts.nativeSession) { return "window_lifetime" }
         let (generation, coordinate) = internalRendererCoordinateLifetime(context.session())
         if (generation == 0u64 || generation != facts.nativeGeneration ||
@@ -1355,7 +1337,7 @@ class CjguiWindowPointerInput {
         let target = context.capture.target()
         let notifyOwner = match (macSliderCapture) {
             case Some(facts) => context.ownerVersion(context.scene().nodeForId(target.nodeId)) == facts.base.ownerRevision
-            case None => this.macTextSourceChoiceIsCurrent(context)
+            case None => this.macTextSourceChoiceIsCurrent()
         }
         let x = context.capture.x()
         let y = context.capture.y()
@@ -1390,27 +1372,47 @@ class CjguiWindowPointerInput {
             )
         )
     }
-    func dispatchPumpPointerEvent(context: CjguiWindowPointerContext, event: InternalRendererPumpResult,
-        businessRevision: () -> Int64): (CjguiComposableUiDispatchResult, Bool) {
+    func dispatchPumpPointerEvent(context: CjguiWindowPointerContext, event: InternalRendererPumpResult):
+        (CjguiComposableUiDispatchResult, Bool) {
+        let originFifo = internalRendererConsumedPointerFifo(context.session())
+        let (coordinateGeneration, consumedCoordinate) = consumedMacTextPointerCoordinate(context)
+        let originCoordinate = if (coordinateGeneration == originFifo.generation) { consumedCoordinate } else { 0u64 }
+        try {
         let declarationBefore = context.controller.uiSceneVersion()
-        let ownerBefore = businessRevision()
+        let ownerBefore = cjguiCurrentBusinessOwnerRevision(controller)
         pointerUpdateSelectionPaintHandled = false
-        let dispatch = dispatchPointerEvent(context, event)
+        let dispatch = dispatchPointerEvent(context, event, originFifo: Some(originFifo), originCoordinate: originCoordinate)
         let paintedOnAcceptedLayout = event.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE) &&
             dispatch.didApply && pointerUpdateSelectionPaintHandled &&
-            context.controller.uiSceneVersion() == declarationBefore && businessRevision() == ownerBefore
+            context.controller.uiSceneVersion() == declarationBefore && cjguiCurrentBusinessOwnerRevision(controller) == ownerBefore
         pointerUpdateSelectionPaintHandled = false
         return (dispatch, paintedOnAcceptedLayout)
+        } finally {
+            if (event.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE)) {
+                let _ = internalRendererRefusePointerSelectionUpdateOrigin(context.session(), originFifo, originCoordinate, event)
+            }
+        }
     }
 
-    func dispatchPointerEvent(context: CjguiWindowPointerContext, nativeEvent: InternalRendererPumpResult): CjguiComposableUiDispatchResult {
-        let result = this.dispatchPointerEventWithCapture(context, nativeEvent)
+    func dispatchPointerEvent(context: CjguiWindowPointerContext, nativeEvent: InternalRendererPumpResult,
+        originFifo!: ?CjguiMacSliderPointerFifo = None, originCoordinate!: UInt64 = 0u64): CjguiComposableUiDispatchResult {
+        let fifo = originFifo ?? internalRendererConsumedPointerFifo(context.session())
+        let (coordinateGeneration, consumedCoordinate) = if (originFifo.isSome()) { (fifo.generation, originCoordinate) }
+            else { consumedMacTextPointerCoordinate(context) }
+        let coordinate = if (coordinateGeneration == fifo.generation) { consumedCoordinate } else { 0u64 }
+        let result = try { this.dispatchPointerEventWithCapture(context, nativeEvent, fifo, coordinate) }
+            finally {
+                if (nativeEvent.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE)) {
+                    let _ = internalRendererRefusePointerSelectionUpdateOrigin(context.session(), fifo, coordinate, nativeEvent)
+                }
+            }
         if (nativeEvent.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_END) && !result.didApply) {
             let _ = internalRendererRefusePointerSelectionDispatch(context.session(), 0u64)
         }
         return result
     }
-    private func dispatchPointerEventWithCapture(context: CjguiWindowPointerContext, nativeEvent: InternalRendererPumpResult): CjguiComposableUiDispatchResult {
+    private func dispatchPointerEventWithCapture(context: CjguiWindowPointerContext, nativeEvent: InternalRendererPumpResult,
+        originFifo: CjguiMacSliderPointerFifo, originCoordinate: UInt64): CjguiComposableUiDispatchResult {
         let eventKind = Int64(nativeEvent.eventKind)
         let nodeId = Int64(nativeEvent.nodeId)
         let x = nativeEvent.pointerX
@@ -1582,7 +1584,8 @@ class CjguiWindowPointerInput {
                     pointerGeometryAccepted: nativeEvent.pointerGeometryAccepted,
                     modifierFlags: Int64(nativeEvent.modifierFlags),
                     sliderCaptureIntent: beginSliderIntent
-                ), beginCapture: frozenMac, nativeOrigin: Some(nativeEvent)
+                ), beginCapture: frozenMac, nativeOrigin: Some(nativeEvent),
+                originFifo: Some(originFifo), originCoordinate: originCoordinate
             )
             if (macTarget) {
                 if (let Some(facts) <- frozenMac) {
@@ -1684,8 +1687,17 @@ class CjguiWindowPointerInput {
                 return CjguiComposableUiDispatchResult(false)
             }
         }
-        if (macTextCapture.isSome() && !legacyMacTextCaptureAllowsVersion(context, nativeEvent)) {
-            return cancelPointerCapture(context)
+        if (let Some(originalCapture) <- macTextCapture) {
+            let allowed = legacyMacTextCaptureAllowsVersion(context, nativeEvent)
+            let sameCapture = match (macTextCapture) {
+                case Some(current) => current.serial == originalCapture.serial &&
+                    context.capture.pointerGestureMatches(nativeEvent)
+                case None => false
+            }
+            // The version provider may reenter and admit a later capture.
+            // The old UPDATE cannot cancel or dispatch into that new lease.
+            if (!sameCapture) { return CjguiComposableUiDispatchResult(false) }
+            if (!allowed) { return cancelPointerCapture(context) }
         }
         // 手势键捕获（gestureEpoch != 0）不用 legacy 版本规则：该规则按"无手势代次"定义，
         // 恒假会把鸿蒙触摸捕获的首个 UPDATE 直接取消；手势流的准入由 pointerGestureMatches、
@@ -1798,7 +1810,7 @@ class CjguiWindowPointerInput {
                 pointerGeometryAccepted: nativeEvent.pointerGeometryAccepted,
                 modifierFlags: Int64(nativeEvent.modifierFlags),
                 sliderCaptureIntent: sliderIntent
-            ), nativeOrigin: Some(nativeEvent)
+            ), nativeOrigin: Some(nativeEvent), originFifo: Some(originFifo), originCoordinate: originCoordinate
         )
         if (let Some(facts) <- sliderFacts) {
             let liveSerial = match (macSliderCapture) { case Some(value) => value.base.serial case None => 0u64 }

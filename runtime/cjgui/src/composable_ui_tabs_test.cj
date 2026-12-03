@@ -475,22 +475,22 @@ func switchingBackToAPageRestoresItsValidFocus(): Unit {
     // (measured with the restore disabled), so the assertion below is decided by
     // the page bookmark and not by the continuation rule.
     @Assert(window.focusScopedNode(controller.scope, "basic-input"), true)
-    let afterFocus = window.testPageFocusBookmarkTrace()
+    let afterFocus = window.focusProbe().testPageFocusBookmarkTrace()
     @Assert(afterFocus.contains("page=basic"), true)
     @Assert(afterFocus.contains("node=${firstInput.nodeId}"), true)
     // The person switches to the advanced page.
     @Assert(state.select("advanced"), true)
     controller.bump()
     @Assert(window.refresh(), true)
-    @Assert(window.testPageFocusBookmarkTrace().contains("page=advanced"), true)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("page=advanced"), true)
     // Switching BACK restores the basic page's OWN recorded editor.
     @Assert(state.select("basic"), true)
     controller.bump()
     @Assert(window.refresh(), true)
-    @Assert(window.testPageFocusBookmarkTrace().contains("focused=${firstInput.nodeId}"), true)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("focused=${firstInput.nodeId}"), true)
     // ...and NOT the editor the generic continuation would have chosen.
     @Assert(firstInput.nodeId != secondInput.nodeId, true)
-    @Assert(window.testPageFocusBookmarkTrace().contains("focused=${secondInput.nodeId}"), false)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("focused=${secondInput.nodeId}"), false)
     let restored = tabsAcceptedNode(window, "tabs-page-focus-basic-input")
     @Assert(restored.nodeId, firstInput.nodeId)
     @Assert(restored.canReceiveFocus(), true)
@@ -514,14 +514,14 @@ func aHiddenPageWriteDoesNotMoveFocusAndNeverReplaysAValue(): Unit {
     @Assert(secondInput.nodeId > 0, true)
     @Assert(firstInput.nodeId != secondInput.nodeId, true)
     @Assert(window.focusScopedNode(controller.scope, "basic-input"), true)
-    @Assert(window.testPageFocusBookmarkTrace().contains("page=basic"), true)
-    @Assert(window.testPageFocusBookmarkTrace().contains("node=${firstInput.nodeId}"), true)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("page=basic"), true)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("node=${firstInput.nodeId}"), true)
     @Assert(state.select("advanced"), true)
     controller.bump()
     @Assert(window.refresh(), true)
     let advancedInput = tabsAcceptedNode(window, "tabs-page-focus-advanced-input")
     @Assert(advancedInput.nodeId > 0, true)
-    let focusedBefore = window.testPageFocusBookmarkTrace()
+    let focusedBefore = window.focusProbe().testPageFocusBookmarkTrace()
     @Assert(focusedBefore.contains("focused=${advancedInput.nodeId}"), true)
     // The owner rewrites the OTHER editor of the HIDDEN basic page while the
     // person is on advanced.
@@ -529,15 +529,15 @@ func aHiddenPageWriteDoesNotMoveFocusAndNeverReplaysAValue(): Unit {
     controller.bump()
     @Assert(window.refresh(), true)
     // The write alone changed no page, so the focus did not move.
-    @Assert(window.testPageFocusBookmarkTrace().contains("focused=${advancedInput.nodeId}"), true)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("focused=${advancedInput.nodeId}"), true)
     // Switching back restores the person's OWN editor (the bookmark), not the
     // editor the generic continuation would have chosen, and reads the owner's
     // CURRENT value.
     @Assert(state.select("basic"), true)
     controller.bump()
     @Assert(window.refresh(), true)
-    @Assert(window.testPageFocusBookmarkTrace().contains("focused=${firstInput.nodeId}"), true)
-    @Assert(window.testPageFocusBookmarkTrace().contains("focused=${secondInput.nodeId}"), false)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("focused=${firstInput.nodeId}"), true)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("focused=${secondInput.nodeId}"), false)
     let restoredSecond = tabsAcceptedNode(window, "tabs-page-focus-basic-second")
     @Assert(restoredSecond.nodeId > 0, true)
     @Assert(restoredSecond.value, "外部改写后的值")
@@ -559,8 +559,8 @@ func pageSelectionBookmarkSurvivesRepeatedPageRoundTrips(): Unit {
     // "基本值" is three UTF-16 code units despite occupying nine UTF-8 bytes.
     @Assert(firstInput.value.size, 9)
     @Assert(window.focusScopedNode(controller.scope, "basic-input"), true)
-    @Assert(window.testRememberFocusedSelection(1, 2), true)
-    @Assert(window.testPageFocusBookmarkTrace().contains("focused=${firstInput.nodeId} sel=1-2"), true)
+    @Assert(window.focusProbe().testRememberFocusedSelection(1, 2), true)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("focused=${firstInput.nodeId} sel=1-2"), true)
     // Leave the page and return: the place is presented again.
     @Assert(state.select("advanced"), true)
     controller.bump()
@@ -568,7 +568,7 @@ func pageSelectionBookmarkSurvivesRepeatedPageRoundTrips(): Unit {
     @Assert(state.select("basic"), true)
     controller.bump()
     @Assert(window.refresh(), true)
-    let firstReturn = window.testPageFocusBookmarkTrace()
+    let firstReturn = window.focusProbe().testPageFocusBookmarkTrace()
     @Assert(firstReturn.contains("focused=${firstInput.nodeId} sel=1-2"), true)
     // A SECOND round trip must present the SAME place.
     @Assert(state.select("advanced"), true)
@@ -577,7 +577,7 @@ func pageSelectionBookmarkSurvivesRepeatedPageRoundTrips(): Unit {
     @Assert(state.select("basic"), true)
     controller.bump()
     @Assert(window.refresh(), true)
-    let secondReturn = window.testPageFocusBookmarkTrace()
+    let secondReturn = window.focusProbe().testPageFocusBookmarkTrace()
     @Assert(secondReturn.contains("focused=${firstInput.nodeId} sel=1-2"), true)
     window.close()
 }
@@ -595,7 +595,7 @@ func hiddenOwnerWriteBoundsTheRestoredSelectionToTheCurrentValue(): Unit {
     @Assert(firstInput.nodeId > 0, true)
     @Assert(firstInput.value.size, 9)
     @Assert(window.focusScopedNode(controller.scope, "basic-input"), true)
-    @Assert(window.testRememberFocusedSelection(1, 2), true)
+    @Assert(window.focusProbe().testRememberFocusedSelection(1, 2), true)
     @Assert(state.select("advanced"), true)
     controller.bump()
     @Assert(window.refresh(), true)
@@ -606,14 +606,14 @@ func hiddenOwnerWriteBoundsTheRestoredSelectionToTheCurrentValue(): Unit {
     controller.bump()
     @Assert(window.refresh(), true)
     // The hidden write did not move the person's focus.
-    @Assert(window.testPageFocusBookmarkTrace().contains("focused=${advancedInput.nodeId}"), true)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("focused=${advancedInput.nodeId}"), true)
     // Returning presents the owner's SMALLER value and a position inside it.
     @Assert(state.select("basic"), true)
     controller.bump()
     @Assert(window.refresh(), true)
     let restored = tabsAcceptedNode(window, "tabs-page-focus-basic-input")
     @Assert(restored.value, "新")
-    let trace = window.testPageFocusBookmarkTrace()
+    let trace = window.focusProbe().testPageFocusBookmarkTrace()
     @Assert(trace.contains("focused=${firstInput.nodeId} sel=1-1"), true)
     window.close()
 }
@@ -660,10 +660,10 @@ func nestedPageBookmarkUsesAcceptedAncestorsForAnOuterEditorAfterInnerPage(): Un
     let window = CjguiComposableUiWindow(controller)
     @Assert(window.start(), true)
     @Assert(window.focusScopedNode(controller.innerScope, "editor"), true)
-    let innerTrace = window.testPageFocusBookmarkTrace()
+    let innerTrace = window.focusProbe().testPageFocusBookmarkTrace()
     @Assert(innerTrace.contains("page=inner"), true)
     @Assert(window.focusScopedNode(controller.outerScope, "editor"), true)
-    let outerTrace = window.testPageFocusBookmarkTrace()
+    let outerTrace = window.focusProbe().testPageFocusBookmarkTrace()
     let outerEditor = tabsAcceptedNode(window, "nested-outer-editor")
     @Assert(outerTrace.contains("page=outer"), true)
     @Assert(outerTrace.contains("focused=${outerEditor.nodeId}"), true)
@@ -726,11 +726,11 @@ func tabTitleArrowSkipsDisabledAndKeepsThePage(): Unit {
     @Assert(notesTitle.nodeId > 0, true)
     @Assert(advancedTitle.isEnabled, false)
     // Right from basic skips the disabled advanced title and reaches notes.
-    @Assert(window.testNavigateTabTitle(basicTitle.nodeId, "right"), true)
-    @Assert(window.testPageFocusBookmarkTrace().contains("focused=${notesTitle.nodeId}"), true)
+    @Assert(window.interactionProbe().testNavigateTabTitle(basicTitle.nodeId, "right"), true)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("focused=${notesTitle.nodeId}"), true)
     // Left from notes returns to the start.
-    @Assert(window.testNavigateTabTitle(notesTitle.nodeId, "left"), true)
-    @Assert(window.testPageFocusBookmarkTrace().contains("focused=${basicTitle.nodeId}"), true)
+    @Assert(window.interactionProbe().testNavigateTabTitle(notesTitle.nodeId, "left"), true)
+    @Assert(window.focusProbe().testPageFocusBookmarkTrace().contains("focused=${basicTitle.nodeId}"), true)
     // No arrow ever switched the page.
     @Assert(state.activeKey(), "basic")
     window.close()
@@ -751,15 +751,15 @@ func tabTitleArrowsMoveFocusInsideTheGroupOnly(): Unit {
     @Assert(advancedTitle.nodeId > 0, true)
     @Assert(advancedTitle.isEnabled, false)
     // The disabled title can never receive the keyboard.
-    @Assert(window.testNavigateTabTitle(advancedTitle.nodeId, "right"), false)
-    @Assert(window.testNavigateTabTitle(advancedTitle.nodeId, "left"), false)
+    @Assert(window.interactionProbe().testNavigateTabTitle(advancedTitle.nodeId, "right"), false)
+    @Assert(window.interactionProbe().testNavigateTabTitle(advancedTitle.nodeId, "left"), false)
     // From the only ENABLED title, both ends clamp: nothing moves and no page
     // switches.
-    @Assert(window.testNavigateTabTitle(basicTitle.nodeId, "right"), false)
-    @Assert(window.testNavigateTabTitle(basicTitle.nodeId, "left"), false)
+    @Assert(window.interactionProbe().testNavigateTabTitle(basicTitle.nodeId, "right"), false)
+    @Assert(window.interactionProbe().testNavigateTabTitle(basicTitle.nodeId, "left"), false)
     @Assert(state.activeKey(), "basic")
     // A non-title node is never a navigation target for this rule.
-    @Assert(window.testNavigateTabTitle(-1, "right"), false)
+    @Assert(window.interactionProbe().testNavigateTabTitle(-1, "right"), false)
     window.close()
 }
 
@@ -774,10 +774,10 @@ func tabTitleActivationSwitchesTheAcceptedPage(): Unit {
     let basicTitle = tabsAcceptedNode(window, "tabs-root-tab-basic")
     let advancedTitle = tabsAcceptedNode(window, "tabs-root-tab-advanced")
     // The active title is consumed without a change.
-    @Assert(window.testActivateTabTitle(basicTitle.nodeId), true)
+    @Assert(window.interactionProbe().testActivateTabTitle(basicTitle.nodeId), true)
     @Assert(state.activeKey(), "basic")
     // The other title selects its page...
-    @Assert(window.testActivateTabTitle(advancedTitle.nodeId), true)
+    @Assert(window.interactionProbe().testActivateTabTitle(advancedTitle.nodeId), true)
     @Assert(state.activeKey(), "advanced")
     // ...and the next accepted scene really presents it.
     controller.bump()
@@ -873,7 +873,7 @@ func twinTabGroupsWithSamePageKeysDoNotCrossRoute(): Unit {
     @Assert(leftAdvanced.nodeId != rightAdvanced.nodeId, true)
 
     // Activating the LEFT group's advanced title switches ONLY the left group.
-    @Assert(window.testActivateTabTitle(leftAdvanced.nodeId), true)
+    @Assert(window.interactionProbe().testActivateTabTitle(leftAdvanced.nodeId), true)
     @Assert(leftState.activeKey(), "advanced")
     @Assert(rightState.activeKey(), "basic")
     controller.bump()
@@ -884,7 +884,7 @@ func twinTabGroupsWithSamePageKeysDoNotCrossRoute(): Unit {
     @Assert(tabsAcceptedNode(window, "tabs-twin-right-advanced-line").nodeId, -1)
 
     // Activating the RIGHT group's advanced title switches only the right group.
-    @Assert(window.testActivateTabTitle(rightAdvanced.nodeId), true)
+    @Assert(window.interactionProbe().testActivateTabTitle(rightAdvanced.nodeId), true)
     @Assert(rightState.activeKey(), "advanced")
     @Assert(leftState.activeKey(), "advanced")
     controller.bump()
@@ -896,8 +896,8 @@ func twinTabGroupsWithSamePageKeysDoNotCrossRoute(): Unit {
     // title identity survived the page switches.
     let leftAdvancedNow = tabsAcceptedNode(window, "tabs-twin-left-tab-advanced")
     @Assert(leftAdvancedNow.nodeId, leftAdvanced.nodeId)
-    @Assert(window.testNavigateTabTitle(leftAdvancedNow.nodeId, "left"), true)
-    let trace = window.testPageFocusBookmarkTrace()
+    @Assert(window.interactionProbe().testNavigateTabTitle(leftAdvancedNow.nodeId, "left"), true)
+    let trace = window.focusProbe().testPageFocusBookmarkTrace()
     @Assert(trace.contains("focused=${leftBasic.nodeId}"), true)
     @Assert(trace.contains("focused=${rightBasic.nodeId}"), false)
     window.close()
@@ -922,14 +922,14 @@ func staleTabTitleFailsClosedAfterItsPageIsRemoved(): Unit {
     @Assert(tabsAcceptedNode(window, "tabs-twin-right-tab-advanced").nodeId, -1)
     @Assert(rightState.activeKey(), "basic")
     // The stale identity moves nothing, in either group.
-    @Assert(window.testActivateTabTitle(rightAdvanced.nodeId), false)
+    @Assert(window.interactionProbe().testActivateTabTitle(rightAdvanced.nodeId), false)
     @Assert(rightState.activeKey(), "basic")
     @Assert(leftState.activeKey(), "basic")
-    @Assert(window.testNavigateTabTitle(rightAdvanced.nodeId, "left"), false)
+    @Assert(window.interactionProbe().testNavigateTabTitle(rightAdvanced.nodeId, "left"), false)
     // The surviving group still routes legally.
     let leftAdvanced = tabsAcceptedNode(window, "tabs-twin-left-tab-advanced")
     @Assert(leftAdvanced.nodeId > 0, true)
-    @Assert(window.testActivateTabTitle(leftAdvanced.nodeId), true)
+    @Assert(window.interactionProbe().testActivateTabTitle(leftAdvanced.nodeId), true)
     @Assert(leftState.activeKey(), "advanced")
     @Assert(rightState.activeKey(), "basic")
     window.close()

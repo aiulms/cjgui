@@ -48,11 +48,11 @@ main(args: Array<String>): Int64 {
     let controller = RefreshTimingProbeController()
     let window = CjguiComposableUiWindow(controller)
     if (!window.start()) { window.close(); return 3 }
-    let initial = window.testRefreshTiming()
+    let initial = window.projectionProbe().testRefreshTiming()
     if (!hasMeasuredCoreStages(initial)) { window.close(); return 4 }
     controller.advance()
     if (!window.refresh()) { window.close(); return 5 }
-    let local = window.testRefreshTiming()
+    let local = window.projectionProbe().testRefreshTiming()
     let projection = window.windowProjection()
     let valid = hasMeasuredCoreStages(local) && local.candidateNodeCount == projection.nodes.size &&
         local.sameSceneComparisonNanoseconds >= 0 && local.participantPreparationNanoseconds >= 0

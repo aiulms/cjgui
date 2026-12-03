@@ -549,7 +549,7 @@ private func runHostWorkload(windowA: CjguiComposableUiWindow, windowB: CjguiCom
         let _ = unsafe { cjgui_internal_renderer_test_composable_text_work_stats(
             windowA.testSessionToken(), inout rasterAfter, inout rasterBytesAfter, inout rasterMicrosAfter,
             inout uploadAfter, inout uploadBytesAfter, inout uploadMicrosAfter) }
-        let stageTiming = windowA.testRefreshTiming()
+        let stageTiming = windowA.projectionProbe().testRefreshTiming()
         let aAdvanced = windowA.acceptedSceneNodes().size > 0 &&
             windowA.acceptedSceneNodes()[0].value == heavy.text
         let bStable = windowB.acceptedSceneNodes().size > 0 &&
@@ -743,7 +743,7 @@ private func runScaleTransitionWorkload(windowA: CjguiComposableUiWindow, window
         let rasterDelta = activeRasterCount(windowA) - rasterBefore
         let workload = windowA.diagnosticSnapshot(maximumNodes: 1)
         let workloadReread = windowA.diagnosticSnapshot(maximumNodes: 1)
-        let stageTiming = windowA.testRefreshTiming()
+        let stageTiming = windowA.projectionProbe().testRefreshTiming()
         // The transition must be real: scale and drawable changed. The
         // "legal invalidation is not skipped" rebuild proof is a separate
         // scale-only check after the latency loop.
@@ -852,7 +852,7 @@ private func runLocalRefreshOverlap(windowA: CjguiComposableUiWindow, windowB: C
         let _ = application.pumpOneTurn(turnBudgetMs: 0u32)
         let _ = unsafe { cjgui_internal_renderer_test_monotonic_micros(inout hostEnd) }
         let workload = windowA.diagnosticSnapshot(maximumNodes: 1)
-        let timing = windowA.testRefreshTiming()
+        let timing = windowA.projectionProbe().testRefreshTiming()
         var aStart: UInt64 = 0u64; var aEnd: UInt64 = 0u64; var producerReady: UInt64 = 0u64
         var producerPost: UInt64 = 0u64; var nativeEnqueue: UInt64 = 0u64
         var enqueueStatus: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR

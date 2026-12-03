@@ -2,11 +2,14 @@ package cjgui
 
 import cjgui_shared_operation_core.*
 import std.collection.*
+import std.env.*
 import std.math.*
 
 /// Tracks paint bindings and transform samples for the scene being staged.
 /// The window alone decides when native presentation accepts or rejects them.
 class CjguiWindowInteractionPaint {
+    private let reuseUnchangedScrollPaint = getVariable("CJGUI_SCROLL_UNCHANGED_PAINT_REUSE") != Some("0")
+
     private var acceptedAnimationBindingTable: HashMap<String, CjguiComposableUiAnimationBinding> =
         HashMap<String, CjguiComposableUiAnimationBinding>()
     private var stagedAnimationBindingTable: HashMap<String, CjguiComposableUiAnimationBinding> =
@@ -263,14 +266,14 @@ class CjguiWindowInteractionPaint {
     }
 
     private func stageAnimationBindings(scene: CjguiComposableUiScene, animationDriver: CjguiComposableUiAnimationDriver,
-        candidateBindingEpoch: (CjguiComposableUiLayoutNode, Int64) -> UInt64): Unit {
+        inputFeedback: CjguiWindowInputFeedback): Unit {
         stagedPaintRevision = animationDriver.presentationRevision()
         let candidate = HashMap<String, CjguiComposableUiAnimationBinding>()
         let effectGroups = HashMap<String, CjguiComposableUiAnimationBinding>()
         for (node in scene.nodes()) {
             // The native AX binding and animation token use one semantic epoch.
             // In particular, incarnation-only changes retire the old animation.
-            let epoch = Int64(candidateBindingEpoch(node, scene.version))
+            let epoch = Int64(inputFeedback.candidateBindingEpoch(node, scene.version))
             let binding = CjguiWindowInteractionPaint.animationBindingFor(node,
                 windowInstanceToken: animationDriver.windowInstanceToken(), acceptedBindingEpoch: epoch)
             candidate.add(node.identityKey, binding)
@@ -565,42 +568,37 @@ class CjguiWindowInteractionPaint {
 
     func resolveScene(source: CjguiComposableUiScene, version: Int64,
         animationDriver: CjguiComposableUiAnimationDriver, deliveredPlatformAccentToken: String,
-        reuseUnchangedScrollPaint: Bool, pressLease: ?CjguiComposableUiPressLease,
-        candidateBindingEpoch: (CjguiComposableUiLayoutNode, Int64) -> UInt64,
-        pressLeaseIsContinuous: (CjguiComposableUiPressLease, CjguiComposableUiScene) -> Bool,
-        interactionStateFor: (CjguiComposableUiLayoutNode, Bool) -> Int64): CjguiComposableUiScene {
-        stageAnimationBindings(source, animationDriver, candidateBindingEpoch)
+        inputFeedback: CjguiWindowInputFeedback, candidateModalLayerId: ?String): CjguiComposableUiScene {
+        stageAnimationBindings(source, animationDriver, inputFeedback)
         let effectiveVersion = if (version > 0) { version } else { source.version }
-        var pressPaintAllowed = true
+        let (hasLease, liveLease) = inputFeedback.paintLease()
+        var pressPaintAllowed = !hasLease
         var positionsPrepared = false
-        if (let Some(lease) <- pressLease) {
-            pressPaintAllowed = false
-            if (lease.valid && !lease.ended) {
-                // Resolve each position/rebase exactly once before inspecting
-                // the candidate's final cumulative geometry and clip owners.
-                // Ordinary paints with no live press keep the single-pass path.
-                let geometryNodes = ArrayList<CjguiComposableUiLayoutNode>()
-                for (node in source.nodes()) {
-                    let binding = match (stagedAnimationBindingTable.get(node.identityKey)) {
-                        case Some(value) => value
-                        case None => CjguiWindowInteractionPaint.animationBindingFor(node)
-                    }
-                    let style = if (let Some(sample) <- stagePositionSampleForPaint(node, binding, animationDriver)) {
-                        cjguiComposableUiStyleWithTranslation(node.declaredStyle, sample.value.x, sample.value.y)
-                    } else { node.declaredStyle }
-                    geometryNodes.add(node.withResolvedPaintStyle(style))
+        if (let Some(lease) <- liveLease) {
+            // Resolve each position/rebase exactly once before inspecting
+            // the candidate's final cumulative geometry and clip owners.
+            // Ordinary paints with no live press keep the single-pass path.
+            let geometryNodes = ArrayList<CjguiComposableUiLayoutNode>()
+            for (node in source.nodes()) {
+                let binding = match (stagedAnimationBindingTable.get(node.identityKey)) {
+                    case Some(value) => value
+                    case None => CjguiWindowInteractionPaint.animationBindingFor(node)
                 }
-                positionsPrepared = true
-                let geometryScene = CjguiComposableUiScene(effectiveVersion, source.viewport, geometryNodes,
-                    valid: source.isValid() && originRebaseCandidateFailure == "none")
-                pressPaintAllowed = pressLeaseIsContinuous(lease, geometryScene)
+                let style = if (let Some(sample) <- stagePositionSampleForPaint(node, binding, animationDriver)) {
+                    cjguiComposableUiStyleWithTranslation(node.declaredStyle, sample.value.x, sample.value.y)
+                } else { node.declaredStyle }
+                geometryNodes.add(node.withResolvedPaintStyle(style))
             }
+            positionsPrepared = true
+            let geometryScene = CjguiComposableUiScene(effectiveVersion, source.viewport, geometryNodes,
+                valid: source.isValid() && originRebaseCandidateFailure == "none")
+            pressPaintAllowed = inputFeedback.pressLeaseIsContinuous(lease, geometryScene, candidateModalLayerId)
         }
         let resolved = ArrayList<CjguiComposableUiLayoutNode>()
         var changed = false
         let alphaBound = animationDriver.boundCount() > 0
         for (node in source.nodes()) {
-            let interactionState = interactionStateFor(node, pressPaintAllowed)
+            let interactionState = inputFeedback.interactionStateFor(node, pressedAllowed: pressPaintAllowed)
             var baseStyle = node.interactionStyle.resolve(node.declaredStyle, interactionState)
             // The common control role guarantees a visible keyboard focus
             // even when an author supplied no focused paint. An explicit

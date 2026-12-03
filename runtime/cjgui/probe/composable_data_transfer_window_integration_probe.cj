@@ -479,7 +479,7 @@ private func runPayloadCostChain(): Bool {
         let dropPump = targetWindow.pump(0u32)
         let elapsedNs = (MonoTime.now() - started).toNanoseconds()
         let after = targetWindow.windowProjection()
-        let timing = targetWindow.testRefreshTiming()
+        let timing = targetWindow.projectionProbe().testRefreshTiming()
         let stats = transferStats(targetWindow.testSessionToken())
         let nextContent = if (nearLimitRound) { payload } else { expectedContent + payload }
         // The public range protocol is deliberately bounded. Read the exact

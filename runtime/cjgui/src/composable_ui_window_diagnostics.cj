@@ -69,6 +69,12 @@ class CjguiWindowDiagnostics {
     private var workloadAttemptBaseValid: Bool = false
     private var workloadAttemptBase: CjguiInternalRendererWorkloadAttemptCounts = CjguiInternalRendererWorkloadAttemptCounts()
     private var workloadLastResult: String = "none"
+    // Default-off observations with a bounded number of changed signatures.
+    private let projectionGateTraceSignatures = HashMap<String, String>()
+    private var projectionGateTraceCount: Int64 = 0
+    // Candidate write and tab binding diagnostics share the opt-in switch.
+    private var sceneWritesTraced = false
+    private var tabBindingRows: Int64 = 0
     private var refreshCostRows: Int64 = 0
     private var refreshCostBeginNs: UInt64 = 0u64
     private var refreshCostBeginTurn: UInt64 = UInt64.Max
@@ -79,9 +85,102 @@ class CjguiWindowDiagnostics {
     private var workloadLastImageDecodeStarts: Int64 = -1
     private var lastRefreshTiming: CjguiComposableUiRefreshTiming = CjguiComposableUiRefreshTiming()
     private var timingAttemptActive: Bool = false
+    private var lastLayoutIssue = ""
     private var totalBuildNanoseconds: Int64 = 0
     private var totalLayoutNanoseconds: Int64 = 0
     private var totalNativeStageAndSubmitNanoseconds: Int64 = 0
+
+    func sceneWriteTraceEnabled(): Bool { return sceneWritesTraced }
+
+    func setSceneWriteTrace(enabled: Bool): Unit {
+        sceneWritesTraced = enabled
+        tabBindingRows = 0
+    }
+
+    func disableSceneWriteTrace(): Unit { sceneWritesTraced = false }
+
+    func traceTabsCandidateTree(node: CjguiComposableUiNode): Int64 {
+        if (!sceneWritesTraced) { return tabBindingRows }
+        tabBindingRows = appendTabsCandidateTree(node, tabBindingRows)
+        return tabBindingRows
+    }
+
+    func traceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene,
+        input: CjguiComposableUiScene, press: CjguiWindowPressState,
+        bindings: CjguiWindowSemanticBindings): Unit {
+        tabBindingRows = appendTabsCandidateScene(phase, scene, input, press, bindings, tabBindingRows)
+    }
+
+    func traceTabsPointerEvent(event: InternalRendererPumpResult, input: CjguiComposableUiScene,
+        press: CjguiWindowPressState, bindings: CjguiWindowSemanticBindings): Unit {
+        tabBindingRows = appendTabsPointerEvent(event, input, press, bindings, tabBindingRows)
+    }
+
+    /// Bounded (exactly 256 rows) tabs binding trace over one candidate tree. The
+    /// updated count is returned instead of stored so the walk stays closure-free
+    /// and allocates nothing but the printed line.
+    private func appendTabsCandidateTree(node: CjguiComposableUiNode, traceCount: Int64): Int64 {
+        if (traceCount >= 256) { return traceCount }
+        var count = traceCount
+        if (let Some(state) <- node.tabsState) {
+            count += 1
+            println("CJGUI_TABS_BINDING phase=clone node=${node.nodeId} owner=${state.viewStateIdentity()} " +
+                "page=${node.tabsPageKey} active=${state.activeKey()}")
+        }
+        for (child in node.children()) { count = appendTabsCandidateTree(child, count) }
+        return count
+    }
+
+    /// Bounded tabs binding trace over one projected scene. The candidate epoch is
+    /// derived from the same accepted-binding table and candidate version the
+    /// window publishes, never by promoting the candidate first.
+    private func appendTabsCandidateScene(phase: String, scene: CjguiComposableUiScene,
+        nativeInputScene: CjguiComposableUiScene, pressState: CjguiWindowPressState,
+        acceptedSemanticBindings: CjguiWindowSemanticBindings, traceCount: Int64): Int64 {
+        var count = traceCount
+        for (node in scene.nodes()) {
+            if (count >= 256) { return count }
+            if (node.isTabTitle()) {
+                let owner = if (let Some(state) <- node.tabsState) { state.viewStateIdentity() } else { 0 }
+                let input = nativeInputScene.nodeForId(node.nodeId)
+                let inputOwner = if (let Some(state) <- input.tabsState) { state.viewStateIdentity() } else { 0 }
+                let (leaseEpoch, leaseValid) = pressState.leaseObservation()
+                count += 1
+                println("CJGUI_TABS_BINDING phase=${phase} node=${node.nodeId} owner=${owner} page=${node.tabsPageKey} " +
+                    "input_owner=${inputOwner} current_epoch=${acceptedSemanticBindings.currentEpoch(input)} " +
+                    "candidate_epoch=${acceptedSemanticBindings.candidateEpoch(node, scene.version)} lease_epoch=${leaseEpoch} " +
+                    "lease_valid=${leaseValid} scene=${scene.version} input_scene=${nativeInputScene.version}")
+            }
+        }
+        return count
+    }
+
+    /// Bounded tabs binding trace for one real pointer event. It observes the
+    /// accepted scene only; no input is fetched, replayed or authorized.
+    private func appendTabsPointerEvent(event: InternalRendererPumpResult,
+        nativeInputScene: CjguiComposableUiScene, pressState: CjguiWindowPressState,
+        acceptedSemanticBindings: CjguiWindowSemanticBindings, traceCount: Int64): Int64 {
+        if (traceCount >= 256) { return traceCount }
+        let node = nativeInputScene.nodeForId(Int64(event.nodeId))
+        if (!node.isTabTitle()) { return traceCount }
+        let owner = if (let Some(state) <- node.tabsState) { state.viewStateIdentity() } else { 0 }
+        let (leaseEpoch, leaseValid) = pressState.leaseObservation()
+        println("CJGUI_TABS_POINTER kind=${event.eventKind} node=${node.nodeId} owner=${owner} " +
+            "press_seq=${event.bindingEpoch} event_accepted_epoch=${event.acceptedBindingEpoch} " +
+            "current_epoch=${acceptedSemanticBindings.currentEpoch(node)} lease_epoch=${leaseEpoch} lease_valid=${leaseValid}")
+        return traceCount + 1
+    }
+
+    func hasProjectionGateTraceCapacity(): Bool { return projectionGateTraceCount < 96 }
+
+    /// Check the live signature after the window has sampled the controller.
+    func traceProjectionGateIfChanged(reason: String, state: String): Unit {
+        if ((projectionGateTraceSignatures.get(reason) ?? "") == state) { return }
+        projectionGateTraceSignatures.add(reason, state)
+        projectionGateTraceCount += 1
+        getStdOut().writeln("CJGUI_PROJECTION_GATE ${state}")
+        getStdOut().flush()
+    }
 
     func resetForOpen(): Unit {
         diagnosticOverlayOptions = CjguiComposableUiDiagnosticOverlayOptions(false)
@@ -107,6 +206,24 @@ class CjguiWindowDiagnostics {
     func timingEnabled(): Bool { return timingDiagnosticsEnabled }
     func attemptActive(): Bool { return timingAttemptActive }
     func resetTiming(): Unit { lastRefreshTiming = CjguiComposableUiRefreshTiming() }
+
+    // A refusal before layout cannot report a prior candidate's clip or depth.
+    func beginLayoutCandidate(): Unit {
+        resetTiming()
+        lastLayoutIssue = ""
+    }
+
+    func noteLayoutCandidate(scene: CjguiComposableUiScene): ?String {
+        if (scene.isValid()) {
+            lastLayoutIssue = ""
+            return None
+        }
+        lastLayoutIssue = scene.layoutDiagnostic()
+        return Some(if (scene.layoutError().size > 0) { scene.layoutError() } else { "invalid_scene" })
+    }
+
+    func candidateLayoutIssue(): String { return lastLayoutIssue }
+
     func paintResolutionNanoseconds(): Int64 { return lastRefreshTiming.interactionPaintResolutionNanoseconds }
     func paintComparisonNanoseconds(): Int64 { return lastRefreshTiming.interactionPaintComparisonNanoseconds }
     func testTiming(): CjguiComposableUiRefreshTiming { return lastRefreshTiming }
@@ -203,6 +320,12 @@ class CjguiWindowDiagnostics {
             CjguiComposableUiDiagnosticOverlayOptions(false))
     }
 
+    func configureWorkload(lifetime: CjguiWindowNativeLifetime, turns: CjguiWindowOwnerTurns, enabled: Bool): Bool {
+        let configured = this.setWorkloadDiagnostics(lifetime.sessionToken, lifetime.isOpen, enabled)
+        if (configured) { this.recordEnableTrace(lifetime.sessionToken, turns.ownerTraceTurnIdentity()) }
+        return configured
+    }
+
     func setWorkloadDiagnostics(sessionToken: UInt64, isWindowOpen: Bool, enabled: Bool): Bool {
         if (!isWindowOpen) {
             workloadDiagnosticsStatus = "closed"
@@ -215,6 +338,12 @@ class CjguiWindowDiagnostics {
         workloadDiagnosticsEnabled = enabled
         workloadDiagnosticsStatus = if (enabled) { "enabled" } else { "disabled" }
         return true
+    }
+
+    func configureTiming(lifetime: CjguiWindowNativeLifetime, turns: CjguiWindowOwnerTurns, enabled: Bool): Bool {
+        let configured = this.setTimingDiagnostics(lifetime.sessionToken, lifetime.isOpen, enabled)
+        if (configured) { this.recordEnableTrace(lifetime.sessionToken, turns.ownerTraceTurnIdentity()) }
+        return configured
     }
 
     func setTimingDiagnostics(sessionToken: UInt64, isWindowOpen: Bool, enabled: Bool): Bool {
@@ -307,12 +436,17 @@ class CjguiWindowDiagnostics {
         return readDiagnosticTextLayout(sessionToken, node.nodeId, UInt32(node.sceneIndex), version)
     }
 
-    func commandSnapshot(isWindowOpen: Bool, session: String, acceptedVersion: Int64, publication: Int64,
-        total: Int64, maximumCommands: Int64, startIndex: Int64, expectedPublicationRevision: Int64,
-        acceptedAt: (Int64) -> CjguiComposableUiCommand,
-        resolveTarget: (CjguiComposableUiCommand) -> CjguiComposableUiLayoutNode,
-        commandTargetIsDeclared: (CjguiComposableUiLayoutNode, CjguiComposableUiCommand) -> Bool):
-        CjguiComposableUiCommandDiagnosticSnapshot {
+    func commandSnapshot(lifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        commandsState: CjguiWindowCommandState, maximumCommands: Int64, startIndex: Int64,
+        expectedPublicationRevision: Int64): CjguiComposableUiCommandDiagnosticSnapshot {
+        let isWindowOpen = lifetime.isOpen
+        let session = match (lifetime.liveWindowIdentity()) {
+            case Some(identity) => identity
+            case None => "unavailable"
+        }
+        let acceptedVersion = scenes.input.version
+        let publication = commandsState.publicationRevision()
+        let total = Int64(commandsState.acceptedCount())
         let commands = ArrayList<CjguiComposableUiDiagnosticCommand>()
         if (!isWindowOpen) {
             return CjguiComposableUiCommandDiagnosticSnapshot("closed", session, -1, -1, 0, false,
@@ -326,8 +460,8 @@ class CjguiWindowDiagnostics {
             status = "stale_publication"
         }
         while (index < total && index < first + limit) {
-            let declaration = acceptedAt(index)
-            let target = resolveTarget(declaration)
+            let declaration = commandsState.acceptedAt(index).declaration
+            let target = commandsState.commandTargetForAcceptedScene(scenes.input, declaration)
             let reference = if (let Some(identity) <- declaration.targetReference.scopedIdentity()) {
                 if (identity.isValid()) {
                     "scoped:${identity.canonicalKey()}"
@@ -345,7 +479,7 @@ class CjguiWindowDiagnostics {
             } else if (target.nodeId < 0) {
                 resolution = "unresolved"
                 reason = "accepted_target_missing"
-            } else if (!commandTargetIsDeclared(target, declaration)) {
+            } else if (!cjguiCommandTargetIsDeclared(target, declaration)) {
                 resolution = "rejected"
                 reason = "target_scope_or_action_mismatch"
             } else if (!declaration.isEnabled) {
@@ -362,24 +496,27 @@ class CjguiWindowDiagnostics {
             index < total, first, index, commands)
     }
 
-    func beginWorkloadAttempt(sessionToken: UInt64, isWindowOpen: Bool, turnIdentity: () -> UInt64,
-        recordEnable: () -> Unit, beginPhase: (UInt32) -> UInt64, endPhase: (UInt32, UInt64) -> Unit): Unit {
+    func beginWorkloadAttempt(lifetime: CjguiWindowNativeLifetime, turns: CjguiWindowOwnerTurns,
+        scenes: CjguiWindowScenePublication, passMetrics: CjguiWindowPassMetrics): Unit {
+        if (attemptActive()) { finalizeWorkloadAttempt(lifetime.sessionToken, "cancelled", -1, -1, turns, scenes, passMetrics) }
+        let sessionToken = lifetime.sessionToken
+        let isWindowOpen = lifetime.isOpen
         if (cjguiOrdinaryOwnerCostObservation.enabled) {
             refreshCostBeginNs = unsafe { cjgui_internal_renderer_owner_clock_ns() }
-            refreshCostBeginTurn = turnIdentity()
+            refreshCostBeginTurn = turns.ownerTraceTurnIdentity()
         }
-        recordEnable()
+        recordEnableTrace(lifetime.sessionToken, turns.ownerTraceTurnIdentity())
         timingAttemptActive = true
         if (!workloadDiagnosticsEnabled || !isWindowOpen ||
             sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
             workloadAttemptBaseValid = false
             return
         }
-        let readSpan = beginPhase(66u32)
+        let readSpan = turns.beginOwnerTracePhase(66u32)
         let readResult = readWorkloadAttemptCounts(sessionToken, 0u64)
         let status = readResult.status
         let workload = readResult.counts
-        endPhase(66u32, readSpan)
+        turns.endOwnerTracePhase(66u32, readSpan)
         if (status != CJGUI_INTERNAL_RENDERER_OK) {
             workloadAttemptBaseValid = false
             workloadDiagnosticsStatus = "native_unavailable"
@@ -390,10 +527,9 @@ class CjguiWindowDiagnostics {
     }
 
     func finalizeWorkloadAttempt(sessionToken: UInt64, result: String, acceptedScene: Int64, acceptedFrame: Int64,
-        logFacts: () -> CjguiWindowDiagnosticCostFacts, beginPhase: (UInt32) -> UInt64,
-        endPhase: (UInt32, UInt64) -> Unit): Unit {
+        turns: CjguiWindowOwnerTurns, scenes: CjguiWindowScenePublication, passMetrics: CjguiWindowPassMetrics): Unit {
         let recordCompletedTiming = timingAttemptActive && cjguiOrdinaryOwnerCostObservation.enabled
-        let totalSpan = beginPhase(89u32)
+        let totalSpan = turns.beginOwnerTracePhase(89u32)
         try {
             if (timingAttemptActive) {
                 timingAttemptActive = false
@@ -419,11 +555,11 @@ class CjguiWindowDiagnostics {
             }
             if (!workloadAttemptBaseValid) { return }
             workloadAttemptBaseValid = false
-            let readSpan = beginPhase(67u32)
+            let readSpan = turns.beginOwnerTracePhase(67u32)
             let readResult = readWorkloadAttemptCounts(sessionToken, workloadAttemptBase.sessionGeneration)
             let status = readResult.status
             let workload = readResult.counts
-            endPhase(67u32, readSpan)
+            turns.endOwnerTracePhase(67u32, readSpan)
             if (status != CJGUI_INTERNAL_RENDERER_OK) {
                 workloadDiagnosticsStatus = "native_unavailable"
                 return
@@ -442,7 +578,9 @@ class CjguiWindowDiagnostics {
                 refreshCostRows += 1
                 if (refreshCostRows <= 256) {
                     let t = lastRefreshTiming
-                    let facts = logFacts()
+                    let facts = CjguiWindowDiagnosticCostFacts(turns.ownerTraceTurnIdentity(), scenes.input.version,
+                        passMetrics.lastNativeMeasurementCalls(), passMetrics.lastLayoutReuseHits(),
+                        passMetrics.lastLayoutReuseReplayedNodes())
                     // A retained refresh can span owner turns. Keep its real
                     // start, rather than attributing all layout/preparation
                     // to only the terminal turn printed here.
@@ -464,7 +602,7 @@ class CjguiWindowDiagnostics {
                 }
                 getStdOut().flush()
             }
-            endPhase(89u32, totalSpan)
+            turns.endOwnerTracePhase(89u32, totalSpan)
         }
     }
 
@@ -478,9 +616,28 @@ class CjguiWindowDiagnostics {
         return if (value > UInt64(Int64.Max)) { Int64.Max } else { Int64(value) }
     }
 
-    func snapshot(facts: CjguiWindowDiagnosticSceneFacts, startIndex: Int64, maximumNodes: Int64,
+    func snapshotWindow(lifetime: CjguiWindowNativeLifetime, turns: CjguiWindowOwnerTurns,
+        scenes: CjguiWindowScenePublication, frameObservation: CjguiWindowFrameObservation,
+        displayEffects: CjguiWindowDisplayProgressState, passMetrics: CjguiWindowPassMetrics,
+        inputFeedback: CjguiWindowInputFeedback, startIndex: Int64, maximumNodes: Int64, expectedSessionIdentity: String,
+        expectedAcceptedSceneVersion: Int64, scalarOnly: Bool, includeNonVisible: Bool): CjguiComposableUiDiagnosticSnapshot {
+        this.recordEnableTrace(lifetime.sessionToken, turns.ownerTraceTurnIdentity())
+        if (lifetime.isOpen && scenes.rendered.version > 0 && !scalarOnly) {
+            frameObservation.observeDisplayProgress(153u32)
+        }
+        let display = displayEffects.observation()
+        let facts = CjguiWindowDiagnosticSceneFacts(lifetime.sessionToken, lifetime.isOpen, scenes.rendered,
+            lifetime.windowIdentity,
+            displayEffects.submittedSceneVersion, displayEffects.submittedFrameIndex, display.metalCompletionFrameIndex, display.metalFailureFrameIndex,
+            display.metalGpuDurationMicros, passMetrics.buildPasses(), passMetrics.layoutPasses(),
+            passMetrics.nativeSubmissions(), displayEffects.lastGeometry)
+        return this.snapshot(facts, startIndex, maximumNodes, expectedSessionIdentity, expectedAcceptedSceneVersion,
+            scalarOnly, includeNonVisible, inputFeedback)
+    }
+
+    private func snapshot(facts: CjguiWindowDiagnosticSceneFacts, startIndex: Int64, maximumNodes: Int64,
         expectedSessionIdentity: String, expectedAcceptedSceneVersion: Int64, scalarOnly: Bool,
-        includeNonVisible: Bool, interactionState: (CjguiComposableUiLayoutNode) -> Int64):
+        includeNonVisible: Bool, inputFeedback: CjguiWindowInputFeedback):
         CjguiComposableUiDiagnosticSnapshot {
         let resultNodes = ArrayList<CjguiComposableUiDiagnosticNode>()
         let active = facts.isWindowOpen && facts.renderedScene.version > 0
@@ -545,7 +702,7 @@ class CjguiWindowDiagnostics {
                 if (includeNonVisible || visible.width > 0 && visible.height > 0 || visibleOutput.width > 0 && visibleOutput.height > 0) {
                     let layoutDiagnostic = CjguiComposableUiDiagnosticLayout.fromNode(node,
                         if (parentIndex >= 0) { Some(sceneNodes[parentIndex]) } else { None },
-                        facts.renderedScene.viewport, interactionState(node))
+                        facts.renderedScene.viewport, inputFeedback.interactionStateFor(node))
                     let keyAvailable = node.identityKey.size <= 256
                     let clips = ArrayList<CjguiComposableUiDiagnosticClip>()
                     let originalClips = node.clipConstraints()

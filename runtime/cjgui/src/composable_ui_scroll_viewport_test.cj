@@ -1124,6 +1124,41 @@ func scrollOriginOwnerRebaseRetiresTargetAndRequestProofs(): Unit {
 }
 
 @Test
+func scrollOriginWindowProofRejectsRefocusAndSameNodeRebindWithoutWindow(): Unit {
+    let owner = SourceCoordinatesTestOwner("anchor body")
+    let session = sourceCoordinatesSession(owner)
+    let lifetime = CjguiWindowNativeLifetime()
+    lifetime.publishCreated(CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    let settlement = CjguiWindowPresentSettlement(CjguiWindowNativeOutcome(), CjguiWindowRefreshState(),
+        CjguiWindowStartupProgress(), CjguiWindowDisplayProgressState())
+    let binding = CjguiWindowTextBinding()
+    binding.publishSource(session, 8105, 9, CJGUI_COMPOSABLE_UI_TEXT)
+    let focus = CjguiWindowFocusState()
+    let origin = CjguiWindowScrollOriginRebase(lifetime, settlement, binding, focus, 91)
+    let viewport = CjguiComposableUiScrollViewport()
+    let a = CjguiComposableUiScrollOriginBinding("document", 1, "map-A", "origin-A")
+    let accepted = acceptScrollOriginInitial(viewport, a)
+    viewport.recordAcceptedOriginSource(session, binding.sourceEpoch)
+    let ticket = scrollOriginTicketFromAccepted(viewport, accepted, a)
+    let _ = owner.applyRangeTextEdit(1, 0, 0, "AG")
+    let b = CjguiComposableUiScrollOriginBinding("document", 2, "map-B", "origin-B")
+    let admitted = origin.rebaseScrollOriginAnchor(viewport, ticket, 4, b)
+    @Assert(admitted.isSome(), true)
+    let proof = admitted.getOrThrow()
+    @Assert(proof.isCurrent(), true)
+    let priorFocus = focus.nodeId
+    focus.setFixtureNodeId(8125)
+    @Assert(proof.isCurrent(), false)
+    focus.setFixtureNodeId(priorFocus)
+    @Assert(proof.isCurrent(), true)
+    binding.publishSource(session, 8105, 9, CJGUI_COMPOSABLE_UI_TEXT)
+    @Assert(origin.stageRebasedScrollOrigin(viewport, proof, 8125, 4), "scroll_origin_anchor_stale")
+    @Assert(proof.isCurrent(), false)
+    @Assert(viewport.acceptedCoordinateOrigin().getOrThrow().ownerVersion, 1)
+    @Assert(owner.body.writeCalls, 1)
+}
+
+@Test
 func scrollOriginOwnerRebaseRejectsChangeGapDeletionAndGeometryChange(): Unit {
     let owner = SourceCoordinatesTestOwner("anchor body")
     let session = sourceCoordinatesSession(owner)

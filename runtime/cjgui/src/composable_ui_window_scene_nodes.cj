@@ -5,7 +5,6 @@ import std.env.*
 
 /// Immutable accepted text and focus basis for a candidate's native wire row.
 struct CjguiWindowNodeFacts {
-    let session: () -> UInt64
     let window: Int64
     let acceptedScene: CjguiComposableUiScene
     let focusNode: Int64
@@ -15,10 +14,9 @@ struct CjguiWindowNodeFacts {
     let pendingText: CjguiWindowLocalTextValue
     let textPointerRegions: ?CjguiComposableUiTextPointerRegionProvider
 
-    init(session: () -> UInt64, window: Int64, acceptedScene: CjguiComposableUiScene, focusNode: Int64,
+    init(window: Int64, acceptedScene: CjguiComposableUiScene, focusNode: Int64,
         focusResource: Int64, focusKind: Int64, acceptedOwnerRevision: Int64, pendingText: CjguiWindowLocalTextValue,
         textPointerRegions: ?CjguiComposableUiTextPointerRegionProvider) {
-        this.session = session
         this.window = window
         this.acceptedScene = acceptedScene
         this.focusNode = focusNode
@@ -33,6 +31,72 @@ struct CjguiWindowNodeFacts {
 /// Encodes both paced packet rows and synchronous writes from the same accepted
 /// node facts. The caller retains the actual scene submission and rollback.
 class CjguiWindowSceneNodeWriter {
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let instanceToken: Int64
+    private let scenes: CjguiWindowScenePublication
+    private let projectedFocus: CjguiWindowFocusState
+    private let projectionRevisions: CjguiWindowProjectionRevisions
+    private let localText: CjguiWindowLocalTextState
+    private let controller: CjguiComposableUiController
+    private let textBinding: CjguiWindowTextBinding
+    private let proxyRecovery: CjguiWindowProxyRecovery
+    private let acceptedSemanticBindings: CjguiWindowSemanticBindings
+    private let composition: CjguiWindowComposition
+    private let nativeOutcome: CjguiWindowNativeOutcome
+
+    init(nativeLifetime: CjguiWindowNativeLifetime, instanceToken: Int64, scenes: CjguiWindowScenePublication,
+        projectedFocus: CjguiWindowFocusState, projectionRevisions: CjguiWindowProjectionRevisions,
+        localText: CjguiWindowLocalTextState, controller: CjguiComposableUiController,
+        textBinding: CjguiWindowTextBinding, proxyRecovery: CjguiWindowProxyRecovery,
+        acceptedSemanticBindings: CjguiWindowSemanticBindings, composition: CjguiWindowComposition,
+        nativeOutcome: CjguiWindowNativeOutcome) {
+        this.nativeLifetime = nativeLifetime
+        this.instanceToken = instanceToken
+        this.scenes = scenes
+        this.projectedFocus = projectedFocus
+        this.projectionRevisions = projectionRevisions
+        this.localText = localText
+        this.controller = controller
+        this.textBinding = textBinding
+        this.proxyRecovery = proxyRecovery
+        this.acceptedSemanticBindings = acceptedSemanticBindings
+        this.composition = composition
+        this.nativeOutcome = nativeOutcome
+    }
+
+    func candidateOwnedTextBasis(): CjguiCandidateOwnedTextBasis {
+        let awaitingCalibration = match (textBinding.session) {
+            case Some(session) => session.awaitingCalibration()
+            case None => false
+        }
+        return CjguiCandidateOwnedTextBasis(proxyRecovery, textBinding.surface.nodeId, textBinding.surface.resourceId,
+            textBinding.surface.nodeKind, textBinding.session.isSome(), awaitingCalibration)
+    }
+
+    private func nodeStagingFacts(): CjguiWindowNodeFacts {
+        return CjguiWindowNodeFacts(instanceToken, scenes.input,
+            projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind, projectionRevisions.acceptedOwnerRevision, localText.pending(),
+            controller as CjguiComposableUiTextPointerRegionProvider)
+    }
+
+    func prepareSynchronousNodeText(node: CjguiComposableUiLayoutNode,
+        candidate: CjguiComposableUiPreparedCandidate, hasBusinessOwnerRevisionProvider: Bool): Bool {
+        let preserves = cjguiCandidateSynchronousNodeTextPreserves(node, candidate,
+            hasBusinessOwnerRevisionProvider, projectionRevisions.acceptedOwnerRevision, localText.pending(),
+            projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind, candidateOwnedTextBasis())
+        if (!preserves) {
+            composition.prepareReplacement(node, nativeLifetime, scenes, textBinding)
+        }
+        return preserves
+    }
+
+    func preparedPreserveBasisStillMatches(candidate: CjguiComposableUiPreparedCandidate): Bool {
+        return cjguiCandidatePreparedPreserveBasisStillMatches(candidate,
+            (controller as CjguiComposableUiBusinessOwnerRevisionProvider).isSome(),
+            projectionRevisions.acceptedOwnerRevision, localText.pending(), projectedFocus.nodeId, projectedFocus.resourceId,
+            projectedFocus.nodeKind, candidateOwnedTextBasis())
+    }
+
     @When[os == "Windows"]
     func traceSmallDisplayTransport(stage: String, preparation: UInt64, scene: Int64,
         owner: Int64, node: CjguiComposableUiLayoutNode, value: String, preserve: Bool, instanceToken: Int64, sessionToken: UInt64): Unit {
@@ -56,9 +120,8 @@ class CjguiWindowSceneNodeWriter {
 
 
     func freezePreparedNode(candidate: CjguiComposableUiPreparedCandidate, index: Int64,
-        hasBusinessOwnerRevisionProvider: Bool, resourceCompletionChanged: Bool, facts: CjguiWindowNodeFacts,
-        preserveLocalText: (CjguiComposableUiLayoutNode, Bool, Bool) -> Bool,
-        bindingEpoch: (CjguiComposableUiLayoutNode, Int64) -> UInt64): CjguiComposableUiPreparedNodePacket {
+        hasBusinessOwnerRevisionProvider: Bool, resourceCompletionChanged: Bool): CjguiComposableUiPreparedNodePacket {
+        let facts = nodeStagingFacts()
         let node = candidate.packet.sceneNodes[index]
         let previousNodes = candidate.packet.previousNodes
         let (scope, previousScope) = candidate.packet.scopesForNode(index, node)
@@ -76,11 +139,11 @@ class CjguiWindowSceneNodeWriter {
             hasBusinessOwnerRevisionProvider, facts.pendingText.revision, candidate.businessOwnerRevision) &&
             cjguiSameFocusedTextBinding(candidate.previousScene.nodeForId(node.nodeId), node,
                 facts.focusNode, facts.focusResource, facts.focusKind)
-        let preservesActiveLocalText = preserveLocalText(node,
+        let preservesActiveLocalText = candidateOwnedTextBasis().mayPreserveActiveLocalText(node,
             preservesRecentLocalText, preservesOwnerStableText)
         let nativeNode = encodeNode(node, candidate.paintScene.version, scope, preservesActiveLocalText,
             composableNativeFontWeight(style.fontWeight), facts.textPointerRegions,
-            { => bindingEpoch(node, candidate.paintScene.version) })
+            { => acceptedSemanticBindings.candidateEpoch(node, candidate.paintScene.version) })
         let geometrySource = candidate.paintScene.visualGeometryAt(index)
         let clipCount = geometrySource.clipCount()
         var geometry = CjguiInternalRendererComposableGeometry()
@@ -103,7 +166,7 @@ class CjguiWindowSceneNodeWriter {
         let label = node.label
         let packetValue = internalRendererComposableDisplayValue(node.value, preservesActiveLocalText)
         this.traceSmallDisplayTransport("freeze", candidate.preparationId, candidate.paintScene.version,
-            candidate.businessOwnerRevision, node, packetValue, preservesActiveLocalText, facts.window, facts.session())
+            candidate.businessOwnerRevision, node, packetValue, preservesActiveLocalText, facts.window, nativeLifetime.sessionToken)
         let canReuse = !completionNeedsImageRestage && index < previousNodes.size &&
             CjguiComposableUiProjectionComparison.sameLayoutNode(previousNodes[index], node) && previousScope == scope &&
             !(node.nodeId == facts.focusNode && cjguiEditableTextFocusKind(node.nodeKind)) &&
@@ -219,11 +282,9 @@ class CjguiWindowSceneNodeWriter {
 
     func stageNode(node: CjguiComposableUiLayoutNode, projectionVersion: Int64, index: Int64,
         nativeInputScope: UInt64, candidateBusinessOwnerRevision: Int64, preservesOwnerStableText: Bool,
-        batch: CjguiComposableUiNativeSceneBatch, geometry: CjguiInternalRendererComposableGeometry,
-        hasBusinessOwnerRevisionProvider: Bool, facts: CjguiWindowNodeFacts,
-        preserveLocalText: (CjguiComposableUiLayoutNode, Bool, Bool) -> Bool,
-        bindingEpoch: (CjguiComposableUiLayoutNode, Int64) -> UInt64,
-        prepareReplacement: (CjguiComposableUiLayoutNode) -> Unit, reportStatus: (Int32) -> Unit): Int32 {
+        batch: CjguiComposableUiNativeSceneBatch, geometry: CjguiInternalRendererComposableGeometry): Int32 {
+        let hasBusinessOwnerRevisionProvider = (controller as CjguiComposableUiBusinessOwnerRevisionProvider).isSome()
+        let facts = nodeStagingFacts()
         let style = node.style
         let preservesRecentLocalText = node.nodeId == facts.pendingText.nodeId && node.resourceId ==
             facts.pendingText.resourceId && node.nodeKind == facts.pendingText.nodeKind && cjguiEditableTextFocusKind(
@@ -233,10 +294,10 @@ class CjguiWindowSceneNodeWriter {
             facts.pendingText.revision, candidateBusinessOwnerRevision) &&
             cjguiSameFocusedTextBinding(
             facts.acceptedScene.nodeForId(node.nodeId), node, facts.focusNode, facts.focusResource, facts.focusKind)
-        let preservesActiveLocalText = preserveLocalText(node,
+        let preservesActiveLocalText = candidateOwnedTextBasis().mayPreserveActiveLocalText(node,
             preservesRecentLocalText, preservesOwnerStableText)
         if (!preservesActiveLocalText) {
-            prepareReplacement(node)
+            composition.prepareReplacement(node, nativeLifetime, scenes, textBinding)
         }
         if (node.textStyleRuns.size > 0) {
             var encoded = ""
@@ -248,21 +309,21 @@ class CjguiWindowSceneNodeWriter {
                 encoded += node.textStyleRuns[runIndex].encoded()
                 runIndex += 1
             }
-            let runStatus = internalRendererSetComposableTextRuns(facts.session(), UInt64(node.nodeId), encoded)
+            let runStatus = internalRendererSetComposableTextRuns(nativeLifetime.sessionToken, UInt64(node.nodeId), encoded)
             if (runStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                reportStatus(runStatus)
+                nativeOutcome.recordStatus(runStatus)
             }
         }
         let nativeNode = encodeNode(node, projectionVersion, nativeInputScope, preservesActiveLocalText,
             if (style.fontWeight > 0) { 1u32 } else { 0u32 }, facts.textPointerRegions,
-            { => bindingEpoch(node, projectionVersion) })
+            { => acceptedSemanticBindings.candidateEpoch(node, projectionVersion) })
         // R7: same separation as the ordinary sync path - the native label is
         // only what the widget declares as visible text; the accessible name
         // stays in the semanticLabel metadata channel.
         let visibleLabel = node.label
         let transportValue = internalRendererComposableDisplayValue(node.value, preservesActiveLocalText)
         this.traceSmallDisplayTransport("interaction", 0u64, projectionVersion,
-            candidateBusinessOwnerRevision, node, transportValue, preservesActiveLocalText, facts.window, facts.session())
+            candidateBusinessOwnerRevision, node, transportValue, preservesActiveLocalText, facts.window, nativeLifetime.sessionToken)
         let (metadataStatus, bindingKey, rowKey, parentRowKey, metadataLabel, semanticHelp) =
             cjguiNativeSemanticMetadataFields(node)
         if (metadataStatus != CJGUI_INTERNAL_RENDERER_OK) { return metadataStatus }
@@ -468,10 +529,9 @@ class CjguiWindowCandidateSceneStaging {
     func sendNext(candidate: CjguiComposableUiPreparedCandidate, writer: CjguiWindowSceneNodeWriter,
         chunkNodeLimit: Int64, resourceCompletionChanged: Bool, tracesWrites: Bool,
         instance: Int64, pointerRegions: ?CjguiComposableUiTextPointerRegionProvider,
-        session: () -> UInt64, focusedNode: () -> Int64,
-        preserveText: (CjguiComposableUiLayoutNode) -> Bool,
-        bindingEpoch: (CjguiComposableUiLayoutNode, Int64) -> UInt64,
-        setPhase: (String) -> Unit, setNativeStatus: (Int32) -> Unit): (Int32, String) {
+        lifetime: CjguiWindowNativeLifetime, focus: CjguiWindowFocusState,
+        bindings: CjguiWindowSemanticBindings, startup: CjguiWindowStartupProgress,
+        outcome: CjguiWindowNativeOutcome, hasOwnerRevision: Bool): (Int32, String) {
         let nodes = candidate.packet.sceneNodes
         let paintScene = candidate.paintScene
         let batchIndex = nextIndex
@@ -515,7 +575,7 @@ class CjguiWindowCandidateSceneStaging {
             // transaction explicitly sets or clears that one-shot hint.
             let canReuseStagedNativeNode = !completionNeedsImageRestage && index < previousNativeNodes.size &&
                 CjguiComposableUiProjectionComparison.sameLayoutNode(previousNativeNodes[index], node) && previousNativeInputScope == nativeInputScope &&
-                !(node.nodeId == focusedNode() && cjguiEditableTextFocusKind(node.nodeKind))
+                !(node.nodeId == focus.nodeId && cjguiEditableTextFocusKind(node.nodeKind))
             if (canReuseStagedNativeNode) {
                 if (nativeBatch.chunkNodeFull()) { break }
                 let _ = nativeBatch.addGeometryOnly(nativeGeometry.value)
@@ -561,12 +621,12 @@ class CjguiWindowCandidateSceneStaging {
                     "scope=${previousNativeInputScope}->${nativeInputScope} reuse_candidate=${canReuseStagedNativeNode}")
             }
             let style = node.style
-            let preservesActiveLocalText = preserveText(node)
+            let preservesActiveLocalText = writer.prepareSynchronousNodeText(node, candidate, hasOwnerRevision)
             // Text runs have already been declared for the complete tree.
             let nativeNode = writer.encodeNode(node, paintScene.version, nativeInputScope,
                 preservesActiveLocalText, composableNativeFontWeight(style.fontWeight),
                 pointerRegions,
-                { => bindingEpoch(node, paintScene.version) })
+                { => bindings.candidateEpoch(node, paintScene.version) })
             // R7: the visible label and the accessible name are separate
             // native channels. A hidden label (an external label column
             // draws it) must leave the native label empty - never fall back
@@ -574,10 +634,10 @@ class CjguiWindowCandidateSceneStaging {
             // The accessible name travels in the semanticLabel metadata
             // parameter (`metadataLabel` below), not in the visible label.
             let visibleLabel = node.label
-            setPhase("native_node_${index}")
+            startup.recordPhase("native_node_${index}")
             let transportValue = internalRendererComposableDisplayValue(node.value, preservesActiveLocalText)
             writer.traceSmallDisplayTransport("sync", 0u64, paintScene.version,
-                candidate.businessOwnerRevision, node, transportValue, preservesActiveLocalText, instance, session())
+                candidate.businessOwnerRevision, node, transportValue, preservesActiveLocalText, instance, lifetime.sessionToken)
             let (metadataStatus, bindingKey, rowKey, parentRowKey, metadataLabel, semanticHelp) =
                 cjguiNativeSemanticMetadataFields(node)
             if (metadataStatus != CJGUI_INTERNAL_RENDERER_OK) {
@@ -591,9 +651,9 @@ class CjguiWindowCandidateSceneStaging {
             let nodeStatus = nativeBatch.addStagedNode(nativeNode, nativeGeometry.value, boundedImageVersion,
                 visibleLabel, transportValue, node.imageResourcePath, node.imageResourceId, node.semanticId,
                 bindingKey, rowKey, parentRowKey, metadataLabel, semanticHelp, node.imageTransferOffer)
-            setNativeStatus(nodeStatus)
+            outcome.recordStatus(nodeStatus)
             if (nodeStatus == CJGUI_NATIVE_SCENE_BATCH_CHUNK_FULL) {
-                setNativeStatus(CJGUI_INTERNAL_RENDERER_OK)
+                outcome.recordStatus(CJGUI_INTERNAL_RENDERER_OK)
                 break
             }
             if (nodeStatus != CJGUI_INTERNAL_RENDERER_OK) { return (nodeStatus, "") }
@@ -602,11 +662,21 @@ class CjguiWindowCandidateSceneStaging {
         if (index == chunkFirstIndex) {
             return (CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR, "scene_batch_no_progress")
         }
-        setPhase("native_scene_batch")
-        let status = nativeBatch.flush(session(), paintScene.version, UInt32(chunkFirstIndex), 0u64)
-        setNativeStatus(status)
+        startup.recordPhase("native_scene_batch")
+        let status = nativeBatch.flush(lifetime.sessionToken, paintScene.version, UInt32(chunkFirstIndex), 0u64)
+        outcome.recordStatus(status)
         if (status != CJGUI_INTERNAL_RENDERER_OK) { return (status, "translation_native_stage_failed") }
         nextIndex = index
         return (CJGUI_INTERNAL_RENDERER_OK, "")
     }
+}
+
+func composableNativeFontWeight(fontWeight: Int64): UInt32 {
+    if (fontWeight <= 0) {
+        return 0
+    }
+    if (fontWeight > 1000) {
+        return 1000
+    }
+    return UInt32(fontWeight)
 }

@@ -331,3 +331,78 @@ func acceptedPreviewSelectionCompletionRemainsAvailableForNextScene(): Unit {
         CjguiComposableUiColor(0.4, 0.6, 0.9, 0.5), ranges)
     @Assert(updated.matchesCurrentOwner(retained.getOrThrow(), current, 7), true)
 }
+
+@Test
+func captureReceiptKeepsSourceContextAndAcceptedMirror(): Unit {
+    let (completed, choice, _) = completionFixture(20u64, 5, targetContext: 8, targetMirror: 9)
+    var receipt = CjguiInternalInstalledRangeReceipt()
+    receipt.rendererSessionGeneration = 11u64
+    receipt.windowInstanceToken = 12u64
+    receipt.bindingEpoch = 7u64
+    receipt.contextEpoch = 2u64
+    receipt.acceptedVersion = 3
+    receipt.ownerVersion = 3
+    receipt.mirrorRevision = 9u64
+    receipt.sourceStartByte = 0u64
+    receipt.sourceEndByte = 3u64
+    receipt.installedSceneVersion = 6u64
+    receipt.nodeId = 107u64
+    receipt.resourceId = 1
+    receipt.proxyGeneration = 30u64
+    receipt.selectionRevision = 8u64
+    receipt.actualSelectionStart16 = 1u32
+    receipt.actualSelectionEnd16 = 2u32
+    @Assert(captureContinuityMatchesReceipt(receipt, completed, choice, 1, 2), true)
+    @Assert(captureContinuityMatchesReceipt(receipt, completed, choice, 2, 1), false)
+    receipt.contextEpoch = 8u64
+    @Assert(captureContinuityMatchesReceipt(receipt, completed, choice, 1, 2), false)
+    receipt.contextEpoch = 2u64
+    receipt.mirrorRevision = 3u64
+    @Assert(captureContinuityMatchesReceipt(receipt, completed, choice, 1, 2), false)
+}
+
+@Test
+func staleCurrentAndPublicationClearRetainTheAcceptedMultilineSourceLease(): Unit {
+    let (completed, _, _) = completionFixture(31u64, 5,
+        targetKind: CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    let surface = CjguiOwnedTextSurface(107, 1, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    let publication = CjguiSelectionCompletionPublication()
+    publication.recordInstallation()
+    let _ = publication.rememberNativeSourceLease(completed, surface)
+
+    // The live completion may expire after a legal source choice change. The
+    // separately published native lease still identifies the actual old A.
+    let leaseWithoutCurrent = publication.sourceLeaseFor(None)
+    @Assert(leaseWithoutCurrent.isSome(), true)
+    @Assert(leaseWithoutCurrent.getOrThrow().transferId, completed.transferId)
+    publication.clear()
+    let leaseAfterClear = publication.sourceLeaseFor(None)
+    @Assert(leaseAfterClear.isSome(), true)
+    @Assert(leaseAfterClear.getOrThrow().targetNodeId, completed.targetNodeId)
+    @Assert(publication.installationSeen(), true)
+}
+
+@Test
+func nativeSourceLeaseAndBootstrapInstallationStateRetireIndependently(): Unit {
+    let (completed, _, _) = completionFixture(32u64, 5,
+        targetKind: CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    let surface = CjguiOwnedTextSurface(107, 1, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    let publication = CjguiSelectionCompletionPublication()
+
+    publication.recordInstallation()
+    publication.forgetNativeSourceLease()
+    @Assert(publication.installationSeen(), true)
+
+    let _ = publication.rememberNativeSourceLease(completed,
+        CjguiOwnedTextSurface(107, 2, CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT))
+    @Assert(publication.sourceLeaseFor(None).isNone(), true)
+    let _ = publication.rememberNativeSourceLease(completed,
+        CjguiOwnedTextSurface(107, 1, CJGUI_COMPOSABLE_UI_TEXT))
+    @Assert(publication.sourceLeaseFor(None).isNone(), true)
+    let _ = publication.rememberNativeSourceLease(completed, surface)
+    publication.resetInstallation()
+    @Assert(publication.installationSeen(), false)
+    @Assert(publication.sourceLeaseFor(None).getOrThrow().transferId, completed.transferId)
+    publication.forgetNativeSourceLease()
+    @Assert(publication.sourceLeaseFor(None).isNone(), true)
+}

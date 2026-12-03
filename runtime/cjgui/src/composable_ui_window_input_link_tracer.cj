@@ -9,6 +9,46 @@ private func cjguiOwnerTraceTargetNumber(name: String): UInt64 {
     return 0u64
 }
 
+/// Per-pump batch facts live on the caller's stack. Each nested pump gets a
+/// separate value, even when it shares this window's tracer.
+struct CjguiInputLinkPumpBatch {
+    private let traceActive: Bool
+    private let requestEpochBefore: Int64
+    private let firstOrdinal: UInt64
+    private let lastOrdinal: UInt64
+    private let eventTotal: UInt64
+
+    init(traceActive: Bool, requestEpochBefore: Int64) {
+        this.traceActive = traceActive
+        this.requestEpochBefore = requestEpochBefore
+        this.firstOrdinal = 0u64
+        this.lastOrdinal = 0u64
+        this.eventTotal = 0u64
+    }
+
+    private init(traceActive: Bool, requestEpochBefore: Int64, firstOrdinal: UInt64,
+        lastOrdinal: UInt64, eventTotal: UInt64) {
+        this.traceActive = traceActive
+        this.requestEpochBefore = requestEpochBefore
+        this.firstOrdinal = firstOrdinal
+        this.lastOrdinal = lastOrdinal
+        this.eventTotal = eventTotal
+    }
+
+    func isTraceActive(): Bool { return traceActive }
+    func requestEpochAtStart(): Int64 { return requestEpochBefore }
+    func eventCount(): UInt64 { return eventTotal }
+
+    func recording(ordinal: UInt64): CjguiInputLinkPumpBatch {
+        if (!traceActive || ordinal == 0u64) { return this }
+        let first = if (eventTotal == 0u64) { ordinal } else { firstOrdinal }
+        return CjguiInputLinkPumpBatch(traceActive, requestEpochBefore, first, ordinal, eventTotal + 1u64)
+    }
+
+    func firstEventOrdinal(): UInt64 { return firstOrdinal }
+    func lastEventOrdinal(): UInt64 { return lastOrdinal }
+}
+
 /// Value cursor for 4096 ordinary records and one truncation marker.
 struct CjguiInputLinkTraceRows {
     private static let capacity: UInt64 = 4096u64
@@ -75,6 +115,31 @@ class CjguiWindowInputLinkTracer {
     func isEnabled(): Bool { return inputLinkTraceEnabled }
 
     func isActive(): Bool { return inputLinkTraceEnabled && inputLinkTraceRows.canWriteRecord() }
+
+    func beginPumpBatch(refreshState: CjguiWindowRefreshState): CjguiInputLinkPumpBatch {
+        let active = this.isActive()
+        let requestEpoch = if (active) { refreshState.epoch } else { -1 }
+        return CjguiInputLinkPumpBatch(active, requestEpoch)
+    }
+
+    func tracePumpBatchTail(batch: CjguiInputLinkPumpBatch,
+        refreshState: CjguiWindowRefreshState, sessionToken: UInt64, route: String,
+        projectionRequired!: Bool, interactionPaint!: Bool, refreshNow!: Bool,
+        wheelCount!: Int64, viewportRequestCount!: Int64): Unit {
+        if (!batch.isTraceActive() || !this.isActive() || batch.eventCount() == 0u64) { return }
+        let requestEpochAfter = refreshState.epoch
+        let projectionRequested = projectionRequired && requestEpochAfter > batch.requestEpochAtStart()
+        var details = "first_ordinal=${batch.firstEventOrdinal()} last_ordinal=${batch.lastEventOrdinal()} " +
+            "input_count=${batch.eventCount()} request_before=${batch.requestEpochAtStart()} " +
+            "request_after=${requestEpochAfter} projection_required=${projectionRequired} " +
+            "projection_requested=${projectionRequested} route=${route} " +
+            "interaction_paint=${interactionPaint} refresh_now=${refreshNow} " +
+            "refresh_requested=${refreshState.requested}"
+        if (route == "viewport") {
+            details = details + " wheel_count=${wheelCount} viewport_requests=${viewportRequestCount}"
+        }
+        this.trace("batch_tail", details, sessionToken)
+    }
 
     func trace(stage: String, details: String, sessionToken: UInt64): Unit {
         if (!inputLinkTraceEnabled) { return }

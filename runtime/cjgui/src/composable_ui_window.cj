@@ -1223,11 +1223,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // The input trace follows one native FIFO drain as a local batch. The
         // request epoch is sampled before pumping because projection requests
         // are issued only after this drain completes.
-        let inputLinkBatchTraceActive = inputLinkTrace.isActive()
-        let inputLinkBatchRequestEpochBefore = if (inputLinkBatchTraceActive) { refreshState.epoch } else { -1 }
-        var inputLinkBatchFirstOrdinal: UInt64 = 0u64
-        var inputLinkBatchLastOrdinal: UInt64 = 0u64
-        var inputLinkBatchEventCount: UInt64 = 0u64
+        var inputLinkBatch = inputLinkTrace.beginPumpBatch(refreshState)
         var ownerTraceTargetApplied = false
         // Consume the complete FIFO against its original rendered snapshot,
         // then publish once. Rebuilding after each event used to invalidate
@@ -1262,11 +1258,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             } else if (inputLinkTrace.canRecordPumpTruncation(inputLinkOrdinal)) {
                 inputLinkTrace.recordPumpTruncation(sessionToken)
             }
-            if (inputLinkBatchTraceActive && inputLinkOrdinal != 0u64) {
-                if (inputLinkBatchEventCount == 0u64) { inputLinkBatchFirstOrdinal = inputLinkOrdinal }
-                inputLinkBatchLastOrdinal = inputLinkOrdinal
-                inputLinkBatchEventCount += 1u64
-            }
+            inputLinkBatch = inputLinkBatch.recording(inputLinkOrdinal)
             inputLinkTrace.tryBeginTarget(nativeEvent.traceRawId, nativeEvent.traceReceivedNs, sessionToken)
             if (inputLinkTrace.isEnabled() && nativeEvent.status != CJGUI_INTERNAL_RENDERER_OK) {
                 this.traceInputLink("failure", "kind=pump status=${nativeEvent.status}")
@@ -1522,22 +1514,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             } else {
                 requestRefresh()
             }
-            inputLinkTrace.bindAccepted(ownerTraceTargetApplied, inputLinkBatchEventCount, refreshState.epoch,
-                inputLinkBatchRequestEpochBefore, sessionToken)
-            if (inputLinkBatchTraceActive && inputLinkTrace.isActive() && inputLinkBatchEventCount > 0u64) {
-                let requestEpochAfter = refreshState.epoch
-                let projectionRequestIssued = requestEpochAfter > inputLinkBatchRequestEpochBefore
-                let requestRoute = if (wheelBatch.usesViewportRefresh(requiresInteractionPaint)) {
-                    "viewport"
-                } else { "refresh" }
-                this.traceInputLink("batch_tail", "first_ordinal=${inputLinkBatchFirstOrdinal} " +
-                    "last_ordinal=${inputLinkBatchLastOrdinal} input_count=${inputLinkBatchEventCount} " +
-                    "request_before=${inputLinkBatchRequestEpochBefore} request_after=${requestEpochAfter} " +
-                    "projection_required=true projection_requested=${projectionRequestIssued} route=${requestRoute} " +
-                    "interaction_paint=${requiresInteractionPaint} refresh_now=${refreshNow} " +
-                    "refresh_requested=${refreshState.requested} wheel_count=${wheelBatch.inputCount()} " +
-                    "viewport_requests=${wheelBatch.requestCount()}")
-            }
+            inputLinkTrace.bindAccepted(ownerTraceTargetApplied, inputLinkBatch.eventCount(), refreshState.epoch,
+                inputLinkBatch.requestEpochAtStart(), sessionToken)
+            let requestRoute = if (wheelBatch.usesViewportRefresh(requiresInteractionPaint)) {
+                "viewport"
+            } else { "refresh" }
+            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, sessionToken, requestRoute,
+                projectionRequired: true, interactionPaint: requiresInteractionPaint, refreshNow: refreshNow,
+                wheelCount: wheelBatch.inputCount(), viewportRequestCount: wheelBatch.requestCount())
             if (!refreshNow) {
                 eventSchedule.deferEvents()
             }
@@ -1549,26 +1533,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 if (refreshed) { reconcileContextMenuAfterAcceptedScene() }
             }
         } else if (requiresInteractionPaint) {
-            if (inputLinkBatchTraceActive && inputLinkTrace.isActive() && inputLinkBatchEventCount > 0u64) {
-                let requestEpochAfter = refreshState.epoch
-                this.traceInputLink("batch_tail", "first_ordinal=${inputLinkBatchFirstOrdinal} " +
-                    "last_ordinal=${inputLinkBatchLastOrdinal} input_count=${inputLinkBatchEventCount} " +
-                    "request_before=${inputLinkBatchRequestEpochBefore} request_after=${requestEpochAfter} " +
-                    "projection_required=false projection_requested=false route=interaction_paint " +
-                    "interaction_paint=true refresh_now=${refreshNow} refresh_requested=${refreshState.requested}")
-            }
+            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, sessionToken, "interaction_paint",
+                projectionRequired: false, interactionPaint: true, refreshNow: refreshNow,
+                wheelCount: 0, viewportRequestCount: 0)
             if (refreshNow) {
                 let _ = refreshInteractionPaintIfNeeded()
             } else {
                 eventSchedule.deferPaint()
                 eventSchedule.deferEvents()
             }
-        } else if (inputLinkBatchTraceActive && inputLinkTrace.isActive() && inputLinkBatchEventCount > 0u64) {
-            this.traceInputLink("batch_tail", "first_ordinal=${inputLinkBatchFirstOrdinal} " +
-                "last_ordinal=${inputLinkBatchLastOrdinal} input_count=${inputLinkBatchEventCount} " +
-                "request_before=${inputLinkBatchRequestEpochBefore} request_after=${refreshState.epoch} " +
-                "projection_required=false projection_requested=false route=none interaction_paint=false " +
-                "refresh_now=${refreshNow} refresh_requested=${refreshState.requested}")
+        } else {
+            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, sessionToken, "none",
+                projectionRequired: false, interactionPaint: false, refreshNow: refreshNow,
+                wheelCount: 0, viewportRequestCount: 0)
         }
         // The FIFO is drained for this turn. Only now is it safe to roll a
         // refused range edit's proxy back: every queued delta has been judged

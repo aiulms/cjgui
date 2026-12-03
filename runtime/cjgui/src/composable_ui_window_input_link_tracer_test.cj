@@ -94,3 +94,43 @@ func inputLinkTraceDisabledDoesNotAdvanceOrWrite(): Unit {
     tracer.trace("pump", "unexpected_disabled_record", 0u64)
     @Assert(output.bytes().size, 0)
 }
+
+@Test
+func inputLinkPumpBatchKeepsItsOwnOrdinalRangeAndTailFacts(): Unit {
+    let output = ByteBuffer()
+    let tracer = CjguiWindowInputLinkTracer(enabled: true, output: Some(output))
+    let refresh = CjguiWindowRefreshState()
+    refresh.requestRefresh()
+    var outer = tracer.beginPumpBatch(refresh)
+    outer = outer.recording(2u64).recording(4u64)
+
+    // A nested drain gets a separate stack value and cannot overwrite the
+    // outer drain's first/last ordinals or count.
+    var nested = tracer.beginPumpBatch(refresh)
+    nested = nested.recording(5u64)
+    @Assert(nested.eventCount(), 1u64)
+    @Assert(outer.eventCount(), 2u64)
+    @Assert(outer.firstEventOrdinal(), 2u64)
+    @Assert(outer.lastEventOrdinal(), 4u64)
+
+    refresh.requestRefresh()
+    tracer.tracePumpBatchTail(outer, refresh, 0u64, "refresh",
+        projectionRequired: true, interactionPaint: false, refreshNow: false,
+        wheelCount: 0, viewportRequestCount: 0)
+    let line = String.fromUtf8(output.bytes())
+    @Assert(line.contains("first_ordinal=2 last_ordinal=4 input_count=2"), true)
+    @Assert(line.contains("request_before=1 request_after=2"), true)
+    @Assert(line.contains("projection_required=true projection_requested=true route=refresh"), true)
+}
+
+@Test
+func inputLinkPumpBatchDoesNotEmitWhenTracingIsDisabled(): Unit {
+    let output = ByteBuffer()
+    let tracer = CjguiWindowInputLinkTracer(enabled: false, output: Some(output))
+    let batch = tracer.beginPumpBatch(CjguiWindowRefreshState()).recording(1u64)
+    tracer.tracePumpBatchTail(batch, CjguiWindowRefreshState(), 0u64, "none",
+        projectionRequired: false, interactionPaint: false, refreshNow: false,
+        wheelCount: 0, viewportRequestCount: 0)
+    @Assert(batch.eventCount(), 0u64)
+    @Assert(output.bytes().size, 0)
+}

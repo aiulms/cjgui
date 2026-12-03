@@ -127,6 +127,58 @@ class CjguiWindowPlatformAppearance {
         return deliverPendingAccent(hasPendingPresent, controller)
     }
 
+    func deliverPendingColorScheme(presentSettlement: CjguiWindowPresentSettlement,
+        controller: CjguiComposableUiController, windowBackground: CjguiWindowBackgroundState,
+        refresh: CjguiWindowProjectionRefresh): Bool {
+        if (presentSettlement.hasPending()) {
+            return false
+        }
+        let scheme = match (this.pendingColorScheme()) {
+            case Some(value) => value
+            case None => return false
+        }
+        let token = CjguiComposableUiPlatformStateCodec.colorSchemeToken(scheme)
+        if (token == this.deliveredColorSchemeToken()) {
+            this.clearPendingColorScheme()
+            return false
+        }
+        if (let Some(consumer) <- (controller as CjguiComposableUiPlatformThemeConsumer)) {
+            let _ = consumer.applyPlatformColorScheme(scheme)
+            refresh.request()
+        } else if (windowBackground.acceptedToken() == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
+            // The material host still needs the resolved system appearance
+            // even when this controller has no theme-specific content.
+            refresh.request()
+        }
+        this.finishColorSchemeDelivery(token)
+        return true
+    }
+
+    func observeBeforeProjection(presentSettlement: CjguiWindowPresentSettlement,
+        controller: CjguiComposableUiController, windowBackground: CjguiWindowBackgroundState,
+        refresh: CjguiWindowProjectionRefresh, lifetime: CjguiWindowNativeLifetime): Unit {
+        let _ = this.deliverPendingColorScheme(presentSettlement, controller, windowBackground, refresh)
+        if (this.deliverPendingAccent(presentSettlement.hasPending(), controller)) { refresh.request() }
+        // A reduction request can hide the material immediately in AppKit.
+        // When the preference turns off again, the last drawable may still
+        // have the opaque fallback clear. Route recovery through this window's
+        // ordinary accepted scene transaction so native/Cangjie frame indices
+        // and staged input stay in one owner path. Reads of windowProgress()
+        // remain observational and never schedule work.
+        if (windowBackground.acceptedToken() == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
+            let backgroundEnvironment = internalRendererWindowBackgroundSnapshot(lifetime.sessionToken)
+            if (backgroundEnvironment.status == CJGUI_INTERNAL_RENDERER_OK) {
+                let background = backgroundEnvironment.snapshot
+                let changed = windowBackground.noteEnvironmentRevision(background.environmentRevision)
+                if (changed && background.reduceTransparency == 0u32 && background.actualMode == 2u32 &&
+                    background.fallbackReason == 2u32) {
+                    windowBackground.requestRecovery()
+                    refresh.request()
+                }
+            }
+        }
+    }
+
     func deliverPendingAccent(hasPendingPresent: Bool, controller: CjguiComposableUiController): Bool {
         if (hasPendingPresent) { return false }
         let color = match (pendingPlatformAccentColor) {

@@ -81,6 +81,49 @@ class CjguiWindowProjectionRefresh {
         this.nativeOutcome = nativeOutcome
     }
 
+    func retainedWorkAdmitted(ownerTurns: CjguiWindowOwnerTurns): Bool {
+        if (let Some(candidate) <- preparation.nativeCandidate()) {
+            if ((candidate.packet.operationNonce() != 0u64 || candidate.packet.waitsForOperationCapacity()) &&
+                internalRendererPreparationOperationWaiting(candidate.session)) { return false }
+        }
+        // Only actual retained work competes for preparation admission. Quiet
+        // siblings must reach their unchanged check without queuing each other.
+        if ((layoutPreparation.staticLayout().isSome() || preparation.nativeCandidate().isSome()) &&
+            !ownerTurns.ownerBudgetAdmits(if (layoutPreparation.staticLayout().isSome()) { 5000 } else { 2000 }, "refresh")) {
+            // A retained native preparation advances in bounded 2ms steps, so
+            // it must not be held behind a whole-refresh reserve that a shared
+            // turn can no longer satisfy after sibling event drain.
+            if (let Some(budget) <- ownerTurns.budget) { budget.needsReadyContinuation() }
+            this.traceGate("budget"); return false
+        }
+        return true
+    }
+
+    /// A quiet, refused or budget-limited window can finish the turn here.
+    /// An admitted projection records the exact attempted viewport before the owner builds it.
+    func admitFreshProjection(viewport: InternalRendererViewportResult, declaredVersion: Int64,
+        windowBackground: CjguiWindowBackgroundState, ownerTurns: CjguiWindowOwnerTurns,
+        lifetime: CjguiWindowNativeLifetime, startup: CjguiWindowStartupProgress): ?Bool {
+        if (!refreshState.requested && refreshState.reason != "none" && projectionRevisions.matchesAttempt(declaredVersion, viewport)) {
+            if (let Some(budget) <- ownerTurns.budget) { budget.retireRefreshDemand(lifetime.sessionToken) }
+            this.traceGate("old_failure"); return Some(false)
+        }
+        if (!refreshState.requested && !windowBackground.recoveryRequested() && scenes.rendered.version > 0 &&
+            projectionRevisions.matchesAccepted(declaredVersion, viewport)) {
+            if (let Some(budget) <- ownerTurns.budget) { budget.retireRefreshDemand(lifetime.sessionToken) }
+            this.traceGate("unchanged"); return Some(true)
+        }
+        // The scalar invalidation facts above prove that a new projection is
+        // needed. Admission still precedes all candidate/staging mutations.
+        if (!ownerTurns.ownerBudgetAdmits(12000, "refresh")) {
+            this.traceGate("budget"); return Some(false)
+        }
+        projectionRevisions.recordAttempt(declaredVersion, viewport)
+        startup.recordPhase("scene_sync")
+        this.traceGate("sync_begin")
+        return None
+    }
+
     func request(reason!: String = "request_changed"): Unit {
         if (candidateCancellation.requestRefresh(reason)) {
             this.traceGate("request")

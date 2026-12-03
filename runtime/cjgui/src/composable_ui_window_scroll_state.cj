@@ -218,7 +218,7 @@ class CjguiWindowScrollState {
     }
 
     func rememberWheelEndRefreshBasis(requests: CjguiWindowWheelBatch, refreshRequestEpoch: Int64,
-        declarationVersion: () -> Int64, businessRevision: () -> Int64, textSessionBindingEpoch: UInt64): Unit {
+        controller: CjguiComposableUiController, textSessionBindingEpoch: UInt64): Unit {
         let viewportId = requests.requestAt(0).after.viewport.viewStateIdentity()
         var changed = false
         for (request in requests) {
@@ -226,34 +226,34 @@ class CjguiWindowScrollState {
             changed = changed || request.before.offset != request.after.offset
         }
         if (changed) {
-            wheelEndRefreshBasis = Some((refreshRequestEpoch, declarationVersion(),
-                businessRevision(), textSessionBindingEpoch, requests.requestAt(requests.requestCount() - 1).after))
+            wheelEndRefreshBasis = Some((refreshRequestEpoch, controller.uiSceneVersion(),
+                cjguiCurrentBusinessOwnerRevision(controller), textSessionBindingEpoch, requests.requestAt(requests.requestCount() - 1).after))
         }
     }
 
     func rememberWheelEndInputGate(status: UInt32, refreshRequestEpoch: Int64,
         sessionToken: UInt64, acceptedScene: Int64, ownerTurnBudget: ?CjguiOwnerTurnBudget,
-        traceInputLink: (String, String) -> Unit): Unit {
+        tracer: CjguiWindowInputLinkTracer, lifetime: CjguiWindowNativeLifetime): Unit {
         if (let Some((epoch, _, _, _, _)) <- wheelEndRefreshBasis) {
             if (epoch != refreshRequestEpoch) { return }
             if (let Some(budget) <- ownerTurnBudget) {
                 if (!budget.isActive()) { return }
                 wheelEndInputGate = (budget.turnIdentity(), epoch, sessionToken, acceptedScene)
-                if (wheelEndRefreshTrace) { traceInputLink("wheel_end_refresh_gate", "gate=${status} epoch=${epoch}") }
+                if (wheelEndRefreshTrace) { tracer.trace("wheel_end_refresh_gate", "gate=${status} epoch=${epoch}", lifetime.sessionToken) }
             }
         }
     }
 
     func resumeWheelEndRefresh(requests: CjguiWindowWheelBatch,
-        refreshRequestEpoch: Int64, declarationVersion: () -> Int64, businessRevision: () -> Int64,
+        refreshRequestEpoch: Int64, controller: CjguiComposableUiController,
         textSessionBindingEpoch: UInt64, instanceToken: Int64, sessionToken: UInt64, acceptedScene: Int64,
-        ownerTurnBudget: ?CjguiOwnerTurnBudget, traceInputLink: (String, String) -> Unit): Unit {
+        ownerTurnBudget: ?CjguiOwnerTurnBudget, tracer: CjguiWindowInputLinkTracer, lifetime: CjguiWindowNativeLifetime): Unit {
         let (epoch, declarationRevision, ownerRevision, binding, basis) = match (wheelEndRefreshBasis) {
             case Some(value) => value
             case None => return
         }
-        if (epoch != refreshRequestEpoch || declarationVersion() != declarationRevision ||
-            businessRevision() != ownerRevision || textSessionBindingEpoch != binding) { return }
+        if (epoch != refreshRequestEpoch || controller.uiSceneVersion() != declarationRevision ||
+            cjguiCurrentBusinessOwnerRevision(controller) != ownerRevision || textSessionBindingEpoch != binding) { return }
         let viewport = basis.viewport
         if (viewport.ownerWindowToken() != instanceToken || viewport.requestGeneration() != basis.generation ||
             viewport.offset() != basis.offset || viewport.acceptedOffset() == basis.offset) { return }
@@ -269,8 +269,8 @@ class CjguiWindowScrollState {
             let gate = internalRendererOwnerPumpClaimRefreshDemand(sessionToken, true)
             if (gate == 0u32 || gate == 3u32) { budget.needsReadyContinuation() }
             if (wheelEndRefreshTrace) {
-                traceInputLink("wheel_end_refresh_resume", "gate=${gate} epoch=${epoch} " +
-                    "viewport=${viewport.viewStateIdentity()} request=${basis.generation}")
+                tracer.trace("wheel_end_refresh_resume", "gate=${gate} epoch=${epoch} " +
+                    "viewport=${viewport.viewStateIdentity()} request=${basis.generation}", lifetime.sessionToken)
             }
         }
     }

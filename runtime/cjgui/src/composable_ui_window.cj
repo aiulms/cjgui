@@ -818,26 +818,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             projectionRefresh.traceGate("owner_input"); return false
         }
         let nativeStateSpan = this.beginOwnerTracePhase(2u32)
-        let _ = deliverPendingPlatformColorScheme()
-        let _ = deliverPendingPlatformAccent()
-        // A reduction request can hide the material immediately in AppKit.
-        // When the preference turns off again, the last drawable may still
-        // have the opaque fallback clear. Route recovery through this window's
-        // ordinary accepted scene transaction so native/Cangjie frame indices
-        // and staged input stay in one owner path. Reads of windowProgress()
-        // remain observational and never schedule work.
-        if (windowBackground.acceptedToken() == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
-            let backgroundEnvironment = internalRendererWindowBackgroundSnapshot(sessionToken)
-            if (backgroundEnvironment.status == CJGUI_INTERNAL_RENDERER_OK) {
-                let background = backgroundEnvironment.snapshot
-                let changed = windowBackground.noteEnvironmentRevision(background.environmentRevision)
-                if (changed && background.reduceTransparency == 0u32 && background.actualMode == 2u32 &&
-                    background.fallbackReason == 2u32) {
-                    windowBackground.requestRecovery()
-                    requestRefresh()
-                }
-            }
-        }
+        platformAppearance.observeBeforeProjection(presentSettlement, controller, windowBackground, projectionRefresh,
+            nativeLifetime)
         this.endOwnerTracePhase(2u32, nativeStateSpan)
         startupPhase = "viewport"
         let viewportSpan = this.beginOwnerTracePhase(3u32)
@@ -852,20 +834,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             })
         }
         let declaredVersion = controller.uiSceneVersion()
-        if (let Some(candidate) <- preparation.nativeCandidate()) {
-            if ((candidate.packet.operationNonce() != 0u64 || candidate.packet.waitsForOperationCapacity()) &&
-                internalRendererPreparationOperationWaiting(candidate.session)) { return false }
-        }
-        // Only actual retained work competes for preparation admission. Quiet
-        // siblings must reach their unchanged check without queuing each other.
-        if ((layoutPreparation.staticLayout().isSome() || preparation.nativeCandidate().isSome()) &&
-            !ownerTurns.ownerBudgetAdmits(if (layoutPreparation.staticLayout().isSome()) { 5000 } else { 2000 }, "refresh")) {
-            // A retained native preparation advances in bounded 2ms steps, so
-            // it must not be held behind a whole-refresh reserve that a shared
-            // turn can no longer satisfy after sibling event drain.
-            if (let Some(budget) <- ownerTurnBudget) { budget.needsReadyContinuation() }
-            projectionRefresh.traceGate("budget"); return false
-        }
+        if (!projectionRefresh.retainedWorkAdmitted(ownerTurns)) { return false }
         if (let Some(candidate) <- layoutPreparation.staticLayout()) {
             projectionRefresh.traceGate("static_layout")
             if (!candidateBasis.staticLayoutBasisMatches(candidate, viewport, declaredVersion)) {
@@ -888,23 +857,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 case CjguiWindowPreparedAction.Submit => return submitPreparedCandidate(candidate)
             }
         }
-        if (!refreshState.requested && refreshState.reason != "none" && projectionRevisions.matchesAttempt(declaredVersion, viewport)) {
-            if (let Some(budget) <- ownerTurnBudget) { budget.retireRefreshDemand(sessionToken) }
-            projectionRefresh.traceGate("old_failure"); return false
-        }
-        if (!refreshState.requested && !windowBackground.recoveryRequested() && scenes.rendered.version > 0 &&
-            projectionRevisions.matchesAccepted(declaredVersion, viewport)) {
-            if (let Some(budget) <- ownerTurnBudget) { budget.retireRefreshDemand(sessionToken) }
-            projectionRefresh.traceGate("unchanged"); return true
-        }
-        // The scalar invalidation facts above prove that a new projection is
-        // needed. Admission still precedes all candidate/staging mutations.
-        if (!ownerTurns.ownerBudgetAdmits(12000, "refresh")) {
-            projectionRefresh.traceGate("budget"); return false
-        }
-        projectionRevisions.recordAttempt(declaredVersion, viewport)
-        startupPhase = "scene_sync"
-        projectionRefresh.traceGate("sync_begin")
+        if (let Some(settled) <- projectionRefresh.admitFreshProjection(viewport, declaredVersion,
+            windowBackground, ownerTurns, nativeLifetime, startup)) { return settled }
         let synced = syncProjection(viewport, declaredVersion)
         projectionRefresh.traceGate(if (synced) { "sync_accepted" } else { "sync_pending_or_refused" })
         return synced
@@ -1255,33 +1209,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// to the controller only after that ticket settles.
     public func offerPlatformColorScheme(scheme: CjguiComposableUiColorScheme): Bool {
         if (!platformAppearance.offerColorScheme(scheme)) { return false }
-        return deliverPendingPlatformColorScheme()
+        return platformAppearance.deliverPendingColorScheme(presentSettlement, controller, windowBackground, projectionRefresh)
     }
 
-    private func deliverPendingPlatformColorScheme(): Bool {
-        if (presentSettlement.hasPending()) {
-            return false
-        }
-        let scheme = match (platformAppearance.pendingColorScheme()) {
-            case Some(value) => value
-            case None => return false
-        }
-        let token = CjguiComposableUiPlatformStateCodec.colorSchemeToken(scheme)
-        if (token == platformAppearance.deliveredColorSchemeToken()) {
-            platformAppearance.clearPendingColorScheme()
-            return false
-        }
-        if (let Some(consumer) <- (controller as CjguiComposableUiPlatformThemeConsumer)) {
-            let _ = consumer.applyPlatformColorScheme(scheme)
-            requestRefresh()
-        } else if (windowBackground.acceptedToken() == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
-            // The material host still needs the resolved system appearance
-            // even when this controller has no theme-specific content.
-            requestRefresh()
-        }
-        platformAppearance.finishColorSchemeDelivery(token)
-        return true
-    }
 
     /// The host samples the system on its AppKit turn. The tracker retains the
     /// last successful sRGB8 value if conversion fails; a failed read never
@@ -1306,14 +1236,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return action.changed
     }
 
-    private func deliverPendingPlatformAccent(): Bool {
-        if (platformAppearance.deliverPendingAccent(presentSettlement.hasPending(), controller)) {
-            requestRefresh()
-            return true
-        } else {
-            return false
-        }
-    }
 
     public func platformAccentStatus(): CjguiComposableUiPlatformAccentStatus {
         return platformAppearance.accentStatus()
@@ -2252,13 +2174,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func rememberWheelEndRefreshBasis(requests: CjguiWindowWheelBatch): Unit {
         scrollState.rememberWheelEndRefreshBasis(requests, refreshState.epoch,
-            { => controller.uiSceneVersion() }, { => this.currentBusinessOwnerRevision() }, textBinding.nativeEpoch)
+            controller, textBinding.nativeEpoch)
     }
 
     private func rememberWheelEndInputGate(status: UInt32): Unit {
         if (!refreshState.requested || hasRetainedSceneContinuation() || eventSchedule.isDraining) { return }
         scrollState.rememberWheelEndInputGate(status, refreshState.epoch, sessionToken, scenes.input.version,
-            ownerTurnBudget, { stage, detail => this.traceInputLink(stage, detail) })
+            ownerTurnBudget, inputLinkTrace, nativeLifetime)
     }
 
     private func resumeWheelEndRefresh(requests: CjguiWindowWheelBatch): Unit {
@@ -2266,9 +2188,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             closeRequests.deferred || closeRequests.hostDecisionPending || hasRetainedSceneContinuation() ||
             textSelectionTransfer.installedRangeSettlement().isSome() || eventSchedule.hasPaint) { return }
         scrollState.resumeWheelEndRefresh(requests, refreshState.epoch,
-            { => controller.uiSceneVersion() }, { => this.currentBusinessOwnerRevision() }, textBinding.nativeEpoch,
+            controller, textBinding.nativeEpoch,
             instanceToken, sessionToken, scenes.input.version, ownerTurnBudget,
-            { stage, detail => this.traceInputLink(stage, detail) })
+            inputLinkTrace, nativeLifetime)
     }
 
     private func closeStopsNewOwnerWork(): Bool {

@@ -579,6 +579,10 @@ class CjguiWindowSelectionRestoreLifecycle {
         }
     }
 
+    func abortTransfer(transferId: UInt64): Bool {
+        return transfer.abort(transferId, lifetime.sessionToken, caretInput)
+    }
+
     func prepareTransfer(ticket: CjguiAcceptedSelectionTicket, targetAnchor16: Int64,
         targetFocus16: Int64): ?UInt64 {
         nativeOutcome.recordStatus(CJGUI_INTERNAL_RENDERER_SCENE_STALE)

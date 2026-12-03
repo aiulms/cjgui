@@ -258,6 +258,27 @@ class CjguiComposableUiPendingPresentTransaction {
 
     /// Settle only this ticket. The window's actual publication and rollback
     /// are called once at the terminal, before the first acknowledgement.
+    func fullSceneInputs(): ?(CjguiComposableUiNode, ArrayList<CjguiComposableUiCommand>,
+        ArrayList<CjguiComposableUiDataTransferBinding>, CjguiComposableUiScene) {
+        let rootValue = match (root) {
+            case Some(value) => value
+            case None => return None
+        }
+        let commands = match (candidateCommands) {
+            case Some(value) => value
+            case None => return None
+        }
+        let bindings = match (candidateDataTransferBindings) {
+            case Some(value) => value
+            case None => return None
+        }
+        let previous = match (previouslySubmittedScene) {
+            case Some(value) => value
+            case None => paintScene
+        }
+        return Some((rootValue, commands, bindings, previous))
+    }
+
     func advance(session: UInt64, accept: (UInt64) -> Bool,
         reject: (InternalRendererPresentReceipt) -> Unit): CjguiWindowPresentAdvance {
         if (settled) {

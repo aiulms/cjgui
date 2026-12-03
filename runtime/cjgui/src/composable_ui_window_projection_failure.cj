@@ -43,6 +43,27 @@ class CjguiWindowProjectionFailure {
         this.preparation = preparation
     }
 
+    func rollbackPendingTransaction(tx: CjguiComposableUiPendingPresentTransaction,
+        receipt: InternalRendererPresentReceipt): Bool {
+        if (let Some(intent) <- tx.modalReturn) {
+            selectionRestoration.terminateModalCandidate(intent, "present_settlement_rejected")
+        }
+        let selectionTransferAbortOutcome: ?Bool = match (tx.selectionTransfer) {
+            case Some(value) => Some(selectionRestoration.abortTransfer(value.context.candidate.transferId))
+            case None => None
+        }
+        if (CJGUI_WINDOW_GATE_ROLLBACK_THROW) {
+            CJGUI_WINDOW_GATE_ROLLBACK_THROW = false
+            throw Exception("gate_injected_rollback_exception")
+        }
+        if (tx.kind == 1) {
+            return this.noteInteractionPaintFailure(receipt.terminalStatus)
+        }
+        return this.rejectParticipantCandidate(tx.participant, receipt.terminalStatus,
+            selectionTransfer: tx.selectionTransfer, reason: "present_settlement_rejected",
+            terminalPresentRejected: true, selectionTransferAbortOutcome: selectionTransferAbortOutcome)
+    }
+
     func completeAcceptedScene(modalReturn: ?CjguiCandidateModalReturn, localText: CjguiWindowLocalTextState): Bool {
         if (nativeOutcome.status == CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
             nativeOutcome.recordFailure(nativeStatusReason(nativeOutcome.status))

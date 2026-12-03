@@ -101,6 +101,27 @@ class CjguiWindowTextBinding {
         return false
     }
 
+    func textSessionRecoveryDraft(): ?CjguiTextSessionRecoveryDraft {
+        return match (this.session) {
+            case Some(session) => session.recoveryDraftValue()
+            case None => None
+        }
+    }
+
+    func textSessionRecoveryDrafts(): Array<CjguiTextSessionRecoveryDraft> {
+        return match (this.session) {
+            case Some(session) => session.recoveryDraftsValue()
+            case None => Array<CjguiTextSessionRecoveryDraft>()
+        }
+    }
+
+    func textSessionRecoveryDraftsDisplaced(): Int64 {
+        return match (this.session) {
+            case Some(session) => session.recoveryDraftsDisplacedCount()
+            case None => 0
+        }
+    }
+
     func publishSource(session: CjguiTextSession, nodeId: Int64, resourceId: Int64, nodeKind: Int64): Unit {
         sourceSession = Some(session)
         sourceGeneration += 1u64

@@ -3709,26 +3709,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// 内容）。消费方据此在反馈区告知组字中断并保留可取回草稿;取回走会话的
     /// `consumeRecoveryDraft(draftId)`(明确用户动作),放弃走 `discardRecoveryDraft(draftId)`。
     public func textSessionRecoveryDraft(): ?CjguiTextSessionRecoveryDraft {
-        return match (textBinding.session) {
-            case Some(session) => session.recoveryDraftValue()
-            case None => None
-        }
+        return textBinding.textSessionRecoveryDraft()
     }
 
     /// 全部未处理恢复草稿(新→旧)与防御性挤出计数:多份并存时消费方按身份显示、
     /// 按身份取回/放弃,不把 A 的通知错配到 B 的动作上。
     public func textSessionRecoveryDrafts(): Array<CjguiTextSessionRecoveryDraft> {
-        return match (textBinding.session) {
-            case Some(session) => session.recoveryDraftsValue()
-            case None => Array<CjguiTextSessionRecoveryDraft>()
-        }
+        return textBinding.textSessionRecoveryDrafts()
     }
 
     public func textSessionRecoveryDraftsDisplaced(): Int64 {
-        return match (textBinding.session) {
-            case Some(session) => session.recoveryDraftsDisplacedCount()
-            case None => 0
-        }
+        return textBinding.textSessionRecoveryDraftsDisplaced()
     }
 
     /// Opt in only for the exact installed receiver while its owner is temporarily unavailable.
@@ -3984,6 +3975,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
 
 
+
+
     private func traceOwnerBoundaryDecision(stage: String, changeCalled: Bool): Unit {
         ownerHandoff.traceBoundary(stage, changeCalled)
     }
@@ -4096,9 +4089,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return selectionRestoration.prepareTransfer(ticket, targetAnchor16, targetFocus16)
     }
 
-    private func finishSelectionTransferAbort(transferId: UInt64): Bool {
-        return textSelectionTransfer.abort(transferId, sessionToken, caretInput)
-    }
 
     private func retrySelectionTransferRecovery(): Bool {
         return textSelectionTransfer.retryRecovery(sessionToken, textBinding.session, selectionRestore, caretInput)
@@ -4629,7 +4619,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             lastNativeStatus = CJGUI_INTERNAL_RENDERER_OK
             applyPendingAcceptance(tx, frameIndex)
         }, { receipt =>
-            let _ = rollbackPendingTransaction(tx, receipt)
+            let _ = projectionFailure.rollbackPendingTransaction(tx, receipt)
         })
         if (let Some(blockNewSubmission) <- presentSettlement.recordAdvance(result)) {
             resumeDiscardAfterPresent()
@@ -4656,21 +4646,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 case None => return false
             }
         }
-        let rootValue = match (tx.root) {
+        let (rootValue, commands, bindings, previous) = match (tx.fullSceneInputs()) {
             case Some(value) => value
             case None => return false
-        }
-        let commands = match (tx.candidateCommands) {
-            case Some(value) => value
-            case None => return false
-        }
-        let bindings = match (tx.candidateDataTransferBindings) {
-            case Some(value) => value
-            case None => return false
-        }
-        let previous = match (tx.previouslySubmittedScene) {
-            case Some(value) => value
-            case None => tx.paintScene
         }
         return finishAcceptedScene(root: rootValue, paintScene: tx.paintScene, previouslySubmittedScene: previous,
             participant: tx.participant, candidateCommands: commands, candidateDataTransferBindings: bindings,
@@ -4686,26 +4664,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// A1：按原提交类型回滚原候选一次。完整刷新走 participant/registry 回滚链；
     /// 交互投影只丢弃自己的 staged 事实。
-    private func rollbackPendingTransaction(tx: CjguiComposableUiPendingPresentTransaction,
-        receipt: InternalRendererPresentReceipt): Bool {
-        if (let Some(intent) <- tx.modalReturn) {
-            selectionRestoration.terminateModalCandidate(intent, "present_settlement_rejected")
-        }
-        let selectionTransferAbortOutcome: ?Bool = match (tx.selectionTransfer) {
-            case Some(value) => Some(this.finishSelectionTransferAbort(value.context.candidate.transferId))
-            case None => None
-        }
-        if (CJGUI_WINDOW_GATE_ROLLBACK_THROW) {
-            CJGUI_WINDOW_GATE_ROLLBACK_THROW = false
-            throw Exception("gate_injected_rollback_exception")
-        }
-        if (tx.kind == 1) {
-            return projectionFailure.noteInteractionPaintFailure(receipt.terminalStatus)
-        }
-        return projectionFailure.rejectParticipantCandidate(tx.participant, receipt.terminalStatus,
-            selectionTransfer: tx.selectionTransfer, reason: "present_settlement_rejected",
-            terminalPresentRejected: true, selectionTransferAbortOutcome: selectionTransferAbortOutcome)
-    }
 
 
 

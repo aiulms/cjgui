@@ -41,7 +41,7 @@ func candidateObserverDisabledDoesNotReadControllerWithoutWindow(): Unit {
     let outcome = CjguiWindowNativeOutcome()
     let transfer = CjguiWindowSelectionTransfer()
     let completion = CjguiSelectionCompletionPublication()
-    let caret = CjguiWindowCaretInput(lifetime, 1, binding, transfer, outcome, scenes, completion)
+    let caret = CjguiWindowCaretInput(lifetime, 1, binding, transfer, outcome, scenes, completion, focus)
     let layerFocus = CjguiWindowLayerFocus()
     let reading = CjguiWindowDetachedSourceReading(lifetime, scenes, binding, layerFocus, completion, transfer)
     let handoff = CjguiWindowOwnerHandoff(lifetime, 1, binding, transfer, outcome, caret,

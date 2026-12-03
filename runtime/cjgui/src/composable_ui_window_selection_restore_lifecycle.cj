@@ -68,6 +68,19 @@ class CjguiWindowSelectionRestoreLifecycle {
             cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, lifetime, scenes, projectedFocus))
     }
 
+    func finishInlineDismissalReturnFromReceipt(value: CjguiInstalledSelectionCompletion,
+        commandDeclarationsReady: Bool): Unit {
+        modalReturns.finishInlineRestore(value, commandDeclarationsReady, lifetime.sessionToken,
+            { completion => completionPublication.isCurrentCompletion(completion, textBinding, lifetime, transfer) },
+            { stage, detail => this.traceModalReturn(stage, detail) })
+    }
+
+    func completePointerPresentationRestoreIfCurrent(value: CjguiInstalledSelectionCompletion): Unit {
+        if (completionPublication.isCurrentCompletion(value, textBinding, lifetime, transfer)) {
+            composition.completePointerPresentationRestore(value)
+        }
+    }
+
     func abortCandidateTransfer(id: UInt64): Bool { return transfer.abort(id, lifetime.sessionToken, caretInput) }
 
     func cancelCandidateModal(intent: CjguiCandidateModalReturn, reason: String, nativeCancelled: Bool,

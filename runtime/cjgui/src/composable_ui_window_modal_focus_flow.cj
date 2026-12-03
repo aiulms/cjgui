@@ -100,10 +100,10 @@ func cjguiScopedFocusNodeId(registry: CjguiComposableUiIdentityRegistry,
 
 /// Keep the SAME accepted request for the commit that reveals or materializes
 /// the row. The reveal commit, not the request, owns the actual focus.
-func cjguiRememberScopedFocus(window: CjguiComposableUiWindow, requests: CjguiWindowFocusRequests,
+func cjguiRememberScopedFocus(projectionRefresh: CjguiWindowProjectionRefresh, requests: CjguiWindowFocusRequests,
     scope: CjguiComposableUiIdentityScope, localKey: String, refresh!: Bool = false): Unit {
     requests.rememberScopedFocus(scope, localKey)
-    if (refresh) { window.requestRefresh() }
+    if (refresh) { projectionRefresh.request() }
 }
 
 /// Remember one accepted focus target for the commit that makes it reachable,
@@ -114,14 +114,6 @@ func cjguiRememberDeferredFocus(projectionRefresh: CjguiWindowProjectionRefresh,
     requests.rememberSemanticFocus(node, bindingEpoch, fresh: fresh)
     requests.clearScopedFocus()
     projectionRefresh.request()
-}
-
-/// Satisfy a scoped focus request whose row was not in the accepted scene yet.
-func cjguiFlushPendingScopedFocus(window: CjguiComposableUiWindow,
-    requests: CjguiWindowFocusRequests): Unit {
-    if (let Some((scope, key)) <- requests.takeScopedFocus()) {
-        let _ = window.focusScopedNode(scope, key)
-    }
 }
 
 /// Validate one accepted node's visible geometry for the native focus entry.

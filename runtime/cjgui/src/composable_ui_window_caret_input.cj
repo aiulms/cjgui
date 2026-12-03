@@ -35,10 +35,13 @@ class CjguiWindowCaretInput {
     private let nativeOutcome: CjguiWindowNativeOutcome
     private let scenes: CjguiWindowScenePublication
     private let completionPublication: CjguiSelectionCompletionPublication
+    private let projectedFocus: CjguiWindowFocusState
+    private var residentInstalledSelectionSource: ?CjguiResidentInstalledSelectionSource = None
 
     init(lifetime: CjguiWindowNativeLifetime, instanceToken: Int64, textBinding: CjguiWindowTextBinding,
         transfer: CjguiWindowSelectionTransfer, nativeOutcome: CjguiWindowNativeOutcome,
-        scenes: CjguiWindowScenePublication, completionPublication: CjguiSelectionCompletionPublication) {
+        scenes: CjguiWindowScenePublication, completionPublication: CjguiSelectionCompletionPublication,
+        projectedFocus: CjguiWindowFocusState) {
         this.lifetime = lifetime
         this.instanceToken = instanceToken
         this.textBinding = textBinding
@@ -46,6 +49,7 @@ class CjguiWindowCaretInput {
         this.nativeOutcome = nativeOutcome
         this.scenes = scenes
         this.completionPublication = completionPublication
+        this.projectedFocus = projectedFocus
     }
 
     func beginDispatch(event: InternalRendererPumpResult, owner: CjguiTextSession): Unit {
@@ -353,6 +357,96 @@ class CjguiWindowCaretInput {
 
     private func currentSourceChoice(): ?CjguiSourceSelectionSnapshot {
         return match (textBinding.session) { case Some(owner) => owner.sourceSelectionSnapshot(); case None => None }
+    }
+
+    func publishResidentTextSource(source: ?CjguiResidentInstalledSelectionSource): Unit {
+        residentInstalledSelectionSource = source
+    }
+
+    func retireResidentTextSource(): Unit {
+        residentInstalledSelectionSource = None
+    }
+
+    private func residentInstalledSelectionSourceIsCurrent(): Bool {
+        let resident = match (residentInstalledSelectionSource) { case Some(value) => value; case None => return false }
+        let completion = this.installedCompletion()
+        return cjguiResidentInstalledSelectionSourceIsCurrent(resident, completion, textBinding.nativeEpoch,
+            projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind, instanceToken)
+    }
+
+    func residentSourceForCandidate(candidate: CjguiComposableUiPreparedCandidate,
+        ownerHandoff: CjguiWindowOwnerHandoff, scrollState: CjguiWindowScrollState):
+        ?CjguiResidentInstalledSelectionSource {
+        if (!internalRendererResidentTextSourceSupported() ||
+            candidate.bindingEpoch != textBinding.nativeEpoch || ownerHandoff.current().isSome() || this.editApplied()) {
+            return None
+        }
+        let completed = match (this.installedCompletion()) { case Some(value) => value; case None => return None }
+        let proof = match (transfer.active()) { case Some(value) => value; case None => return None }
+        if (!proof.active || completed.transferId != proof.candidate.transferId ||
+            completed.targetNodeKind != CJGUI_COMPOSABLE_UI_TEXT ||
+            completed.targetNodeId != projectedFocus.nodeId || completed.targetResourceId != projectedFocus.resourceId ||
+            completed.targetNodeKind != projectedFocus.nodeKind || completed.targetBindingEpoch != candidate.bindingEpoch ||
+            completed.targetProxyGeneration != proof.receipt.proxyGeneration ||
+            completed.targetSelectionRevision != proof.receipt.selectionRevision ||
+            candidate.paintScene.nodeForId(completed.targetNodeId).nodeId >= 0) { return None }
+        let oldResident: ?CjguiResidentInstalledSelectionSource = if (this.residentInstalledSelectionSourceIsCurrent()) {
+            residentInstalledSelectionSource
+        } else { None }
+        return cjguiResolveResidentSourceLayout(candidate, completed, oldResident, instanceToken, scrollState)
+    }
+
+    func residentSourceCandidateStillCurrent(candidate: CjguiComposableUiPreparedCandidate): Bool {
+        let resident = match (candidate.residentSource) { case Some(value) => value; case None => return true }
+        return cjguiResidentSourceCandidateStillCurrent(resident, this.installedCompletion(),
+            candidate.bindingEpoch, candidate.residentSourceGeneration, projectedFocus.nodeId, projectedFocus.resourceId,
+            projectedFocus.nodeKind)
+    }
+
+    func hasParkedOwnerTextFocus(ownerHandoff: CjguiWindowOwnerHandoff): Bool {
+        // Presentation fragments legitimately carry resourceId=-1. The native
+        // query checks the exact installed identity and actual first responder;
+        // a numeric resource sign is not an input ownership test.
+        if (projectedFocus.nodeId <= 0 || projectedFocus.nodeKind < 0 ||
+            (!this.editApplied() && ownerHandoff.current().isNone() &&
+                !this.residentInstalledSelectionSourceIsCurrent())) { return false }
+        let session = match (textBinding.session) { case Some(value) => value; case None => return false }
+        if (!session.isBound() || session.boundNode() != textBinding.surface.nodeId) { return false }
+        return internalRendererHasParkedTextFocus(lifetime.sessionToken, instanceToken, session.contextEpochValue(),
+            projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
+    }
+
+    func captureResidentTextIntent(event: InternalRendererPumpResult): ?CjguiInstalledTextIntentProof {
+        if (!this.residentInstalledSelectionSourceIsCurrent()) { return None }
+        let completed = residentInstalledSelectionSource.getOrThrow().completed
+        let input = match (this.prefix()) { case Some(v) => v; case None => return None }
+        let owner = match (textBinding.session) { case Some(v) => v; case None => return None }
+        let selected = match (owner.sourceSelectionSnapshot()) { case Some(v) => v; case None => return None }
+        let context = match (transfer.active()) { case Some(v) => v; case None => return None }
+        let (status, meta, body) = internalRendererResidentCaretSource(lifetime.sessionToken, input, completed.targetBody.size)
+        if (status != CJGUI_INTERNAL_RENDERER_OK || !context.active ||
+            !cjguiSameSourceChoice(selected, completed.sourceSelection) ||
+            completed.targetBindingEpoch != textBinding.nativeEpoch ||
+            !owner.selectionTicketMatches(completed.semantic) ||
+            context.candidate.transferId != completed.transferId ||
+            context.receipt.proxyGeneration != completed.targetProxyGeneration ||
+            context.receipt.selectionRevision != completed.targetSelectionRevision ||
+            body != completed.targetBody || body != context.currentTargetBody ||
+            UInt64(meta[0]) != input.sessionGeneration || UInt64(meta[1]) != input.sequence ||
+            UInt64(meta[2]) != input.previousSequence || UInt64(meta[3]) != completed.transferId ||
+            UInt64(meta[4]) != completed.targetProxyGeneration ||
+            UInt64(meta[5]) != completed.windowInstanceToken || meta[6] != completed.semantic.contextEpoch ||
+            UInt64(meta[7]) != completed.targetBindingEpoch || UInt64(meta[8]) != completed.targetSelectionRevision ||
+            meta[9] != selected.version || meta[11] != completed.targetSceneVersion ||
+            meta[12] != completed.targetNodeId || meta[13] != completed.targetResourceId ||
+            meta[14] != completed.targetNodeKind || meta[15] != completed.targetSelectionStart16 ||
+            meta[16] != completed.targetSelectionEnd16 ||
+            Int64(event.nodeId) != completed.targetNodeId || event.resourceId != completed.targetResourceId ||
+            Int64(event.nodeKind) != completed.targetNodeKind || Int64(event.projectionVersion) != completed.targetSceneVersion) {
+            return None
+        }
+        return Some(CjguiInstalledTextIntentProof(completed, input,
+            internalRendererFormEventText(lifetime.sessionToken), Int64(event.modifierFlags), meta))
     }
 
     func residentTextIntentIsCurrent(proof: CjguiInstalledTextIntentProof): Bool {

@@ -26,9 +26,8 @@ class CjguiWindowFocusRequests {
     }
 
     func flushPendingSemanticFocus(nativeInputScene: CjguiComposableUiScene,
-        bindingEpoch: (CjguiComposableUiLayoutNode) -> UInt64, reveal: (Int64) -> Bool,
-        focus: (Int64) -> Bool, nativeFailure: () -> String, reportFailure: (String) -> Unit,
-        requestRefresh: () -> Unit): Unit {
+        bindings: CjguiWindowSemanticBindings, navigation: CjguiWindowFocusNavigation,
+        nativeOutcome: CjguiWindowNativeOutcome, projectionRefresh: CjguiWindowProjectionRefresh): Unit {
         if (let Some(prior) <- pendingSemanticFocusNode) {
             let current = nativeInputScene.nodeForId(prior.nodeId)
             if (current.nodeId == prior.nodeId && current.semanticId == prior.semanticId &&
@@ -38,45 +37,45 @@ class CjguiWindowFocusRequests {
                 current.operationActionName == prior.operationActionName &&
                 current.operationResourceId == prior.operationResourceId &&
                 cjguiFocusBindingEpochMatches(pendingSemanticFocusBindingEpoch,
-                    bindingEpoch(current)) &&
+                    bindings.currentEpoch(current)) &&
                 current.canReceiveFocus()) {
-                if (reveal(current.nodeId)) {
+                if (navigation.revealAcceptedNodeIfNeeded(current.nodeId)) {
                     pendingSemanticFocusAttempts = cjguiFocusNextAttemptCount(pendingSemanticFocusAttempts, false)
                     if (cjguiFocusRetryAllowed(pendingSemanticFocusAttempts, false)) {
                         pendingSemanticFocusNode = Some(current)
-                        pendingSemanticFocusBindingEpoch = bindingEpoch(current)
-                        requestRefresh()
+                        pendingSemanticFocusBindingEpoch = bindings.currentEpoch(current)
+                        projectionRefresh.request()
                     } else {
                         pendingSemanticFocusNode = None
                         pendingSemanticFocusAttempts = 0
-                        reportFailure("focus_reveal_retry_exhausted")
+                        nativeOutcome.recordFailure("focus_reveal_retry_exhausted")
                     }
                     return
                 }
-                if (focus(current.nodeId)) {
+                if (navigation.focusProjectedNode(current.nodeId)) {
                     pendingSemanticFocusNode = None
                     pendingSemanticFocusAttempts = cjguiFocusNextAttemptCount(pendingSemanticFocusAttempts, true)
                     return
                 }
                 pendingSemanticFocusAttempts = cjguiFocusNextAttemptCount(pendingSemanticFocusAttempts, false)
-                if (nativeFailure() == "focus_native_unavailable" &&
+                if (nativeOutcome.failure == "focus_native_unavailable" &&
                     cjguiFocusRetryAllowed(pendingSemanticFocusAttempts, false)) {
                     pendingSemanticFocusNode = Some(current)
-                    pendingSemanticFocusBindingEpoch = bindingEpoch(current)
-                    requestRefresh()
+                    pendingSemanticFocusBindingEpoch = bindings.currentEpoch(current)
+                    projectionRefresh.request()
                 } else {
                     pendingSemanticFocusNode = None
                     pendingSemanticFocusAttempts = 0
-                    if (nativeFailure() == "focus_target_fully_clipped") {
-                        reportFailure("focus_reveal_did_not_expose_target")
-                    } else if (nativeFailure() == "focus_native_unavailable") {
-                        reportFailure("focus_native_retry_exhausted")
+                    if (nativeOutcome.failure == "focus_target_fully_clipped") {
+                        nativeOutcome.recordFailure("focus_reveal_did_not_expose_target")
+                    } else if (nativeOutcome.failure == "focus_native_unavailable") {
+                        nativeOutcome.recordFailure("focus_native_retry_exhausted")
                     }
                 }
             } else {
                 pendingSemanticFocusNode = None
                 pendingSemanticFocusAttempts = 0
-                reportFailure("focus_binding_replaced")
+                nativeOutcome.recordFailure("focus_binding_replaced")
             }
         }
     }

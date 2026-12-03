@@ -313,10 +313,9 @@ class CjguiWindowSelectionReceipts {
     private let pointerInput: CjguiWindowPointerInput
     private let scrollState: CjguiWindowScrollState
     private let controller: CjguiComposableUiController
-    private let ownerTurns: CjguiWindowOwnerTurns
-    private let preparationCorrelation: CjguiWindowPreparationCorrelation
+    private let candidateObserver: CjguiWindowCandidateObserver
+    private let selectionRestoration: CjguiWindowSelectionRestoreLifecycle
     private let detachedSourceReading: CjguiWindowDetachedSourceReading
-    private let composition: CjguiWindowComposition
     private let projectionRefresh: CjguiWindowProjectionRefresh
     private let displayEffects: CjguiWindowDisplayProgressState
     private let selectionPaintState: CjguiWindowSelectionPaintState
@@ -326,9 +325,6 @@ class CjguiWindowSelectionReceipts {
     private let commandState: CjguiWindowCommandState
     private let textPositions: CjguiWindowTextPositions
     private let focusPublication: CjguiWindowFocusPublication
-    private let projectedFocus: CjguiWindowFocusState
-    private let layerFocus: CjguiWindowLayerFocus
-    private let modalReturns: CjguiWindowModalReturn
     private let ownerHandoff: CjguiWindowOwnerHandoff
     private let caretInput: CjguiWindowCaretInput
 
@@ -336,16 +332,14 @@ class CjguiWindowSelectionReceipts {
         textBinding: CjguiWindowTextBinding, nativeLifetime: CjguiWindowNativeLifetime,
         nativeOutcome: CjguiWindowNativeOutcome, scenes: CjguiWindowScenePublication,
         pointerInput: CjguiWindowPointerInput, scrollState: CjguiWindowScrollState,
-        controller: CjguiComposableUiController, ownerTurns: CjguiWindowOwnerTurns,
-        preparationCorrelation: CjguiWindowPreparationCorrelation, detachedSourceReading: CjguiWindowDetachedSourceReading,
-        composition: CjguiWindowComposition,
+        controller: CjguiComposableUiController, candidateObserver: CjguiWindowCandidateObserver,
+        detachedSourceReading: CjguiWindowDetachedSourceReading, selectionRestoration: CjguiWindowSelectionRestoreLifecycle,
         projectionRefresh: CjguiWindowProjectionRefresh, displayEffects: CjguiWindowDisplayProgressState,
         selectionPaintState: CjguiWindowSelectionPaintState,
         candidateSelectionState: CjguiWindowCandidateSelectionState, frameObservation: CjguiWindowFrameObservation,
         inputLinkTrace: CjguiWindowInputLinkTracer, commandState: CjguiWindowCommandState,
         textPositions: CjguiWindowTextPositions, focusPublication: CjguiWindowFocusPublication,
-        projectedFocus: CjguiWindowFocusState, layerFocus: CjguiWindowLayerFocus,
-        modalReturns: CjguiWindowModalReturn, ownerHandoff: CjguiWindowOwnerHandoff,
+        ownerHandoff: CjguiWindowOwnerHandoff,
         caretInput: CjguiWindowCaretInput) {
         this.selectionCompletionPublication = selectionCompletionPublication
         this.textSelectionTransfer = textSelectionTransfer
@@ -356,10 +350,9 @@ class CjguiWindowSelectionReceipts {
         this.pointerInput = pointerInput
         this.scrollState = scrollState
         this.controller = controller
-        this.ownerTurns = ownerTurns
-        this.preparationCorrelation = preparationCorrelation
+        this.candidateObserver = candidateObserver
+        this.selectionRestoration = selectionRestoration
         this.detachedSourceReading = detachedSourceReading
-        this.composition = composition
         this.projectionRefresh = projectionRefresh
         this.displayEffects = displayEffects
         this.selectionPaintState = selectionPaintState
@@ -369,9 +362,6 @@ class CjguiWindowSelectionReceipts {
         this.commandState = commandState
         this.textPositions = textPositions
         this.focusPublication = focusPublication
-        this.projectedFocus = projectedFocus
-        this.layerFocus = layerFocus
-        this.modalReturns = modalReturns
         this.ownerHandoff = ownerHandoff
         this.caretInput = caretInput
     }
@@ -385,23 +375,10 @@ class CjguiWindowSelectionReceipts {
             textBinding, nativeLifetime, nativeOutcome)
         let completed = match (receipt) { case Some(value) => value; case None => return None }
         let selected = completed.sourceSelection
-        // Diagnostic arming consumes only this actual common completion. It
-        // never requests a choice or supplies authority to the input path.
-        if (preparationCorrelation.shouldArmSelection() && pointerInput.activeTextCapture().isSome() &&
-            selected.anchorByte != selected.focusByte) {
-            preparationCorrelation.armSelection(completed.transferId, completed.targetNodeId)
-            ownerTurns.recordPreparationCorrelation("selection:${completed.transferId}",
-                "turn=${ownerTurns.ownerTraceTurnIdentity()} phase=selection_installed transfer=${completed.transferId} " +
-                    "owner_version=${selected.version} owner_revision=${selected.revision} " +
-                    "source=${selected.anchorByte}:${selected.focusByte} target=${completed.targetNodeId} " +
-                    "scene=${completed.targetSceneVersion} binding=${completed.targetBindingEpoch}")
-        }
+        candidateObserver.recordSelectionInstallation(completed, selected)
         if (!selectionCompletionPublication.confirmInstalledSource(completed, session,
             textBinding, scenes, scrollState, nativeOutcome)) { return None }
-        if (getVariable("CJGUI_OWNER_RETURN_SOURCE_TRACE") == Some("1")) {
-            cjguiTraceSelectionOwnerReturn(ownerTurns.ownerTraceTurnIdentity(), nativeLifetime.sessionToken, completed, selected)
-        }
-        cjguiTraceInstalledSelectionReceipt(completed, selected)
+        candidateObserver.traceSelectionInstallation(completed, selected)
         selectionCompletionPublication.completeInstalledPointerDispatch(completed, context.pointerDispatch,
             pointerInput, nativeLifetime, nativeOutcome)
         pointerInput.rememberMacTextPointerSelection(context.pointerDispatch, completed)
@@ -421,22 +398,21 @@ class CjguiWindowSelectionReceipts {
         if (let Some(provider) <- (controller as CjguiComposableUiSelectionCompletionProvider)) {
             provider.selectionInstallationCompleted(value)
         }
-        if (selectionCompletionPublication.isCurrentCompletion(value, textBinding, nativeLifetime, textSelectionTransfer)) { composition.completePointerPresentationRestore(value) }
+        selectionRestoration.completePointerPresentationRestoreIfCurrent(value)
     }
 
     private func selectionCompletionStillCurrent(value: CjguiInstalledSelectionCompletion): Bool {
         return selectionCompletionPublication.isCurrentCompletion(value, textBinding, nativeLifetime, textSelectionTransfer)
     }
 
-    private func traceModalReturn(stage: String, details: String): Unit {
-        cjguiCandidateTraceModalReturn(stage, details,
-            cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, nativeLifetime, scenes, projectedFocus))
-    }
-
-    private func finishInlineDismissalReturnFromReceipt(value: CjguiInstalledSelectionCompletion,
-        commandDeclarationsReady: Bool): Unit {
-        modalReturns.finishInlineRestore(value, commandDeclarationsReady, nativeLifetime.sessionToken,
-            { completion => this.selectionCompletionStillCurrent(completion) }, { stage, detail => this.traceModalReturn(stage, detail) })
+    func recordOrdinaryRestorePaint(instanceToken: Int64, request: CjguiPendingSelectionRestore,
+        session: CjguiTextSession, native: ?CjguiSelectionPaintNativeRestore,
+        ownerSelection: ?CjguiSourceSelectionSnapshot): Unit {
+        if (!selectionPaintState.freezeOrdinaryRestore(nativeLifetime, scenes, textBinding, instanceToken,
+            request, session, native, ownerSelection) &&
+            internalRendererSupportsStagedPreviewSelectionPaint() && request.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
+            selectionPaintState.invalidateOrdinaryRestore(nativeLifetime)
+        }
     }
 
     private func stageCommittedSelectionPaint(value: CjguiInstalledSelectionCompletion,
@@ -509,11 +485,7 @@ class CjguiWindowSelectionReceipts {
         // target to the window before the next scene: a restore may
         // have started from a toolbar button, whose old focus would
         // otherwise clear the just-installed source caret on refresh.
-        focusPublication.recordProjectedFocus(scenes.input.nodeForId(ticket.nodeId),
-            rememberBookmark: false, installedRange: Some((proxyStart16, proxyEnd16)))
-        projectedFocus.recordSelection(proxyStart16, proxyEnd16)
-        focusPublication.refreshPageFocusBookmark(scenes.input.nodeForId(ticket.nodeId))
-        focusPublication.recordInteraction()
+        focusPublication.recordExplicitSelection(ticket.nodeId, proxyStart16, proxyEnd16)
         textPositions.commit(ticket.nodeId, candidate)
         // Capture the actual installed receipt and adopted owner choice
         // while they still belong to this commit. Pending lifetime is
@@ -536,7 +508,7 @@ class CjguiWindowSelectionReceipts {
         publish()
         this.notifyInstalledSelectionCompletion(completed)
         if (let Some(value) <- completed) {
-            this.finishInlineDismissalReturnFromReceipt(value, commandDeclarationsReady)
+            selectionRestoration.finishInlineDismissalReturnFromReceipt(value, commandDeclarationsReady)
         }
         // Only this actual common terminal publishes paint. Pending
         // lifetime and later mirror/scene readback are irrelevant.

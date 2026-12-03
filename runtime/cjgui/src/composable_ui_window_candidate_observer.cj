@@ -1,5 +1,7 @@
 package cjgui
 
+import std.env.*
+
 /// Candidate diagnostic streams read the live transaction only when enabled.
 class CjguiWindowCandidateObserver {
     private let controller: CjguiComposableUiController
@@ -45,6 +47,29 @@ class CjguiWindowCandidateObserver {
             return provider.uiBusinessOwnerRevision()
         }
         return -1
+    }
+
+    func recordSelectionInstallation(completed: CjguiInstalledSelectionCompletion,
+        selected: CjguiSourceSelectionSnapshot): Unit {
+        // Diagnostic arming consumes only this actual common completion. It
+        // never requests a choice or supplies authority to the input path.
+        if (preparationCorrelation.shouldArmSelection() && pointerInput.activeTextCapture().isSome() &&
+            selected.anchorByte != selected.focusByte) {
+            preparationCorrelation.armSelection(completed.transferId, completed.targetNodeId)
+            ownerTurns.recordPreparationCorrelation("selection:${completed.transferId}",
+                "turn=${ownerTurns.ownerTraceTurnIdentity()} phase=selection_installed transfer=${completed.transferId} " +
+                    "owner_version=${selected.version} owner_revision=${selected.revision} " +
+                    "source=${selected.anchorByte}:${selected.focusByte} target=${completed.targetNodeId} " +
+                    "scene=${completed.targetSceneVersion} binding=${completed.targetBindingEpoch}")
+        }
+    }
+
+    func traceSelectionInstallation(completed: CjguiInstalledSelectionCompletion,
+        selected: CjguiSourceSelectionSnapshot): Unit {
+        if (getVariable("CJGUI_OWNER_RETURN_SOURCE_TRACE") == Some("1")) {
+            cjguiTraceSelectionOwnerReturn(ownerTurns.ownerTraceTurnIdentity(), nativeLifetime.sessionToken, completed, selected)
+        }
+        cjguiTraceInstalledSelectionReceipt(completed, selected)
     }
 
     func finishPreparationCorrelation(scene: CjguiComposableUiScene, frame: Int64): Unit {

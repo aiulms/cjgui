@@ -335,6 +335,9 @@ class CjguiWindowFocusNavigation {
     private let focusPublication: CjguiWindowFocusPublication
     private let focusRegistration: CjguiWindowFocusRegistration
     private let focusRequests: CjguiWindowFocusRequests
+    private let scrollState: CjguiWindowScrollState
+    private let acceptedSemanticBindings: CjguiWindowSemanticBindings
+    private let identityRegistry: CjguiComposableUiIdentityRegistry
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let nativeOutcome: CjguiWindowNativeOutcome
     private let pageFocus: CjguiWindowPageFocus
@@ -344,10 +347,15 @@ class CjguiWindowFocusNavigation {
     init(focusPublication: CjguiWindowFocusPublication, focusRegistration: CjguiWindowFocusRegistration,
         nativeLifetime: CjguiWindowNativeLifetime, nativeOutcome: CjguiWindowNativeOutcome,
         pageFocus: CjguiWindowPageFocus, projectedFocus: CjguiWindowFocusState,
-        scenes: CjguiWindowScenePublication, focusRequests: CjguiWindowFocusRequests) {
+        scenes: CjguiWindowScenePublication, focusRequests: CjguiWindowFocusRequests,
+        scrollState: CjguiWindowScrollState, acceptedSemanticBindings: CjguiWindowSemanticBindings,
+        identityRegistry: CjguiComposableUiIdentityRegistry) {
         this.focusPublication = focusPublication
         this.focusRegistration = focusRegistration
         this.focusRequests = focusRequests
+        this.scrollState = scrollState
+        this.acceptedSemanticBindings = acceptedSemanticBindings
+        this.identityRegistry = identityRegistry
         this.nativeLifetime = nativeLifetime
         this.nativeOutcome = nativeOutcome
         this.pageFocus = pageFocus
@@ -434,9 +442,12 @@ class CjguiWindowFocusNavigation {
         focusPublication.recordInteraction()
     }
 
+    func revealAcceptedNodeIfNeeded(nodeId: Int64): Bool {
+        return scrollState.revealAcceptedNodeIfNeeded(scenes.input, nodeId)
+    }
+
     func focusAcceptedNodeById(nodeId: Int64, ownerTurns: CjguiWindowOwnerTurns,
-        candidateCancellation: CjguiWindowCandidateCancellation, scrollState: CjguiWindowScrollState,
-        acceptedSemanticBindings: CjguiWindowSemanticBindings, projectionRefresh: CjguiWindowProjectionRefresh): Bool {
+        candidateCancellation: CjguiWindowCandidateCancellation, projectionRefresh: CjguiWindowProjectionRefresh): Bool {
         let phaseStarted = ownerTurns.ownerPhaseStarted()
         try {
         focusRequests.clearSemanticTarget()
@@ -450,7 +461,7 @@ class CjguiWindowFocusNavigation {
             return false
         }
         candidateCancellation.cancel("accepted_focus")
-        if (scrollState.revealAcceptedNodeIfNeeded(scenes.input, target.node.nodeId)) {
+        if (this.revealAcceptedNodeIfNeeded(target.node.nodeId)) {
             cjguiRememberDeferredFocus(projectionRefresh, focusRequests, target.node,
                 acceptedSemanticBindings.currentEpoch(target.node))
             return true
@@ -459,5 +470,79 @@ class CjguiWindowFocusNavigation {
         } finally {
             ownerTurns.traceOwnerPhase("focus_accepted", phaseStarted)
         }
+    }
+
+    func focusScopedNode(scope: CjguiComposableUiIdentityScope, localKey: String, projectionRefresh: CjguiWindowProjectionRefresh): Bool {
+        focusRequests.clearSemanticTarget()
+        let nodeId = cjguiScopedFocusNodeId(identityRegistry, scope, localKey)
+        if (nodeId >= 0 && this.revealAcceptedNodeIfNeeded(nodeId)) {
+            // The reveal commit satisfies this SAME request; keyboard navigation
+            // must reach an editor below the fold instead of silently doing nothing.
+            cjguiRememberScopedFocus(projectionRefresh, focusRequests, scope, localKey, refresh: true)
+            return false
+        }
+        if (nodeId < 0) {
+            // The row may only exist once the scene that materializes it has
+            // been accepted, so retry right after the next commit.
+            cjguiRememberScopedFocus(projectionRefresh, focusRequests, scope, localKey)
+            return false
+        }
+        focusRequests.clearScopedFocus()
+        return this.focusProjectedNode(nodeId)
+    }
+
+    func focusAcceptedSemanticNode(semanticId: String, projectionRefresh: CjguiWindowProjectionRefresh): Bool {
+        focusRequests.resetSemanticFocus()
+        if (!nativeLifetime.isOpen || semanticId.size == 0) {
+            nativeOutcome.recordFailure("focus_request_invalid")
+            return false
+        }
+        let found = cjguiSemanticFocusTarget(scenes.input, semanticId)
+        if (found.isNone()) {
+            nativeOutcome.recordFailure("focus_semantic_target_missing")
+            return false
+        }
+        let target = found.getOrThrow()
+        focusRequests.clearScopedFocus()
+        if (this.revealAcceptedNodeIfNeeded(target.nodeId)) {
+            focusRequests.rememberSemanticFocus(target, acceptedSemanticBindings.currentEpoch(target))
+            projectionRefresh.request()
+            return true
+        }
+        if (this.focusProjectedNode(target.nodeId)) {
+            return true
+        }
+        if (nativeOutcome.failure == "focus_native_unavailable" &&
+            focusRequests.semanticRetryAllowed()) {
+            focusRequests.rememberSemanticFocus(target, acceptedSemanticBindings.currentEpoch(target))
+            projectionRefresh.request()
+        }
+        return false
+    }
+
+    func focusLayerInitialNode(nodeId: Int64, projectionRefresh: CjguiWindowProjectionRefresh): Bool {
+        let target = cjguiFocusTargetPlan(scenes.input, nodeId, missingFailure: "focus_target_unavailable")
+        if (target.failure.size > 0) {
+            nativeOutcome.recordFailure(target.failure)
+            return false
+        }
+        if (this.revealAcceptedNodeIfNeeded(nodeId)) {
+            cjguiRememberDeferredFocus(projectionRefresh, focusRequests, target.node,
+                acceptedSemanticBindings.currentEpoch(target.node), fresh: true)
+            return true
+        }
+        return this.focusProjectedNode(nodeId)
+    }
+
+    /// Satisfy a scoped focus request whose row was not in the accepted scene yet.
+    func flushPendingScopedFocus(projectionRefresh: CjguiWindowProjectionRefresh): Unit {
+        if (let Some((scope, key)) <- focusRequests.takeScopedFocus()) {
+            let _ = this.focusScopedNode(scope, key, projectionRefresh)
+        }
+    }
+
+    func flushPendingSemanticFocus(projectionRefresh: CjguiWindowProjectionRefresh): Unit {
+        if (!focusRequests.hasPendingSemanticFocus()) { return }
+        focusRequests.flushPendingSemanticFocus(scenes.input, acceptedSemanticBindings, this, nativeOutcome, projectionRefresh)
     }
 }

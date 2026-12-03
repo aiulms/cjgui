@@ -1,5 +1,6 @@
 package cjgui
 
+import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -129,3 +130,20 @@ func modalReturnQueryKeepsDifferentAndRefusedTargetsTerminal(): Unit {
     @Assert(failure[2], "target_changed")
 }
 
+
+@Test
+func scopedFocusUsesAcceptedIdentityAfterMaterializationWithoutWindow(): Unit {
+    let window = CjguiComposableUiWindow(OrdinaryReturnController())
+    let scope = CjguiComposableUiIdentityScope("scoped-return")
+    let statuses = ArrayList<Int32>([CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD, CJGUI_INTERNAL_RENDERER_OK])
+    window.setFocusNativeStatusesForTest(statuses)
+
+    @Assert(window.focusScopedNode(scope, "field"), false)
+    @Assert(window.focusNativeCallsForTest(), 0)
+    @Assert(window.testScopedFocusReturnCandidate(false), "")
+    @Assert(window.focusScopedNode(scope, "field"), false)
+    @Assert(window.focusNativeCallsForTest(), 1)
+    @Assert(window.focusScopedNode(scope, "field"), true)
+    @Assert(window.focusNativeCallsForTest(), 2)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}

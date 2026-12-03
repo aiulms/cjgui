@@ -102,6 +102,20 @@ class CjguiWindowFocusPublication {
         return cjguiModalBookmarkMatches(nativeLifetime.windowIdentity, bookmark, node)
     }
 
+    func recordExplicitSelection(nodeId: Int64, start16: Int64, end16: Int64): Unit {
+        this.recordProjectedFocus(scenes.input.nodeForId(nodeId),
+            rememberBookmark: false, installedRange: Some((start16, end16)))
+        projectedFocus.recordSelection(start16, end16)
+        this.refreshPageFocusBookmark(scenes.input.nodeForId(nodeId))
+        this.recordInteraction()
+    }
+
+    func recordRestoredSelection(node: CjguiComposableUiLayoutNode, start16: Int64, end16: Int64): Unit {
+        projectedFocus.recordSelection(start16, end16)
+        this.refreshPageFocusBookmark(node)
+        this.recordInteraction()
+    }
+
     func recordProjectedFocus(node: CjguiComposableUiLayoutNode, rememberBookmark!: Bool = true,
         installedRange!: ?(Int64, Int64) = None): Unit {
         if (layerFocus.modalLayerId().size == 0 && node.inputScopeId.isEmpty()) {

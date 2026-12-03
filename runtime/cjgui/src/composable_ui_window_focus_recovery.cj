@@ -428,6 +428,34 @@ class CjguiWindowFocusRegistration {
         return installedSource.finishInstallation(nativeLifetime.sessionToken, session, basis, scene, node, resource)
     }
 
+    func prepareOrdinaryRestoreBasis(session: CjguiTextSession, request: CjguiPendingSelectionRestore,
+        installScene: Int64): (?CjguiInstalledRangeBasis, String) {
+        let basis = installedSource.basisForRestore(nativeLifetime.sessionToken, session, request.id, installScene,
+            instanceToken, textBinding.nativeEpoch)
+        return (basis, cjguiSelectionRestoreArmBasis(basis, nativeLifetime.sessionToken, request, installScene))
+    }
+
+    func finishOrdinaryRestoreBasis(session: CjguiTextSession, basis: CjguiInstalledRangeBasis,
+        installScene: Int64, nodeId: Int64, resourceId: Int64): Bool {
+        if (!this.finishInstalledRangeBasis(session, basis, installScene, nodeId, resourceId)) {
+            internalRendererCancelInstalledRange(nativeLifetime.sessionToken, basis.nonce)
+            installedSource.discardRestoreBasis()
+            return false
+        }
+        installedSource.clearRestoreCandidate()
+        return true
+    }
+
+    func adoptExplicitSelectionBinding(ticket: CjguiAcceptedSelectionTicket,
+        receipt: CjguiInternalSelectionTransferReceipt, rendererGeneration: UInt64): Unit {
+        // An installed source proxy stays on the owned MULTILINE surface.
+        let presentation = if (ticket.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
+            CjguiPresentationTextSurface(ticket.nodeId, ticket.resourceId, ticket.sceneVersion)
+        } else { CjguiPresentationTextSurface.absent() }
+        textBinding.adoptSelectionReceipt(receipt.bindingEpoch, presentation)
+        installedSource.adoptGeneration(rendererGeneration)
+    }
+
     private func pendingRestoreId(): Int64 {
         return match (selectionRestore.pending()) { case Some(request) => request.id; case None => -1 }
     }

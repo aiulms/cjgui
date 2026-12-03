@@ -13,21 +13,13 @@ class CjguiWindowSelectionInstallation {
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let nativeOutcome: CjguiWindowNativeOutcome
     private let ownerTurns: CjguiWindowOwnerTurns
-    private let activationPrefixGate: CjguiMacActivationPrefixGate
     private let scenes: CjguiWindowScenePublication
-    private let pressState: CjguiWindowPressState
-    private let acceptedSemanticBindings: CjguiWindowSemanticBindings
     private let focusRegistration: CjguiWindowFocusRegistration
     private let focusNavigation: CjguiWindowFocusNavigation
     private let focusPublication: CjguiWindowFocusPublication
-    private let projectedFocus: CjguiWindowFocusState
     private let projectionRefresh: CjguiWindowProjectionRefresh
-    private let projectionRevisions: CjguiWindowProjectionRevisions
     private let candidateCancellation: CjguiWindowCandidateCancellation
     private let caretInput: CjguiWindowCaretInput
-    private let scrollState: CjguiWindowScrollState
-    private let installedSource: CjguiWindowInstalledSource
-    private let selectionPaintState: CjguiWindowSelectionPaintState
     private let textPositions: CjguiWindowTextPositions
     private let instanceToken: Int64
 
@@ -35,14 +27,12 @@ class CjguiWindowSelectionInstallation {
         selectionReceipts: CjguiWindowSelectionReceipts, textSelectionTransfer: CjguiWindowSelectionTransfer,
         textBinding: CjguiWindowTextBinding, nativeLifetime: CjguiWindowNativeLifetime,
         nativeOutcome: CjguiWindowNativeOutcome, ownerTurns: CjguiWindowOwnerTurns,
-        activationPrefixGate: CjguiMacActivationPrefixGate, scenes: CjguiWindowScenePublication,
-        pressState: CjguiWindowPressState, acceptedSemanticBindings: CjguiWindowSemanticBindings,
+        scenes: CjguiWindowScenePublication,
         focusRegistration: CjguiWindowFocusRegistration, focusNavigation: CjguiWindowFocusNavigation,
-        focusPublication: CjguiWindowFocusPublication, projectedFocus: CjguiWindowFocusState,
-        projectionRefresh: CjguiWindowProjectionRefresh, projectionRevisions: CjguiWindowProjectionRevisions,
+        focusPublication: CjguiWindowFocusPublication,
+        projectionRefresh: CjguiWindowProjectionRefresh,
         candidateCancellation: CjguiWindowCandidateCancellation, caretInput: CjguiWindowCaretInput,
-        scrollState: CjguiWindowScrollState, installedSource: CjguiWindowInstalledSource,
-        selectionPaintState: CjguiWindowSelectionPaintState, textPositions: CjguiWindowTextPositions,
+        textPositions: CjguiWindowTextPositions,
         instanceToken: Int64) {
         this.selectionRestoration = selectionRestoration
         this.selectionRestore = selectionRestore
@@ -52,28 +42,15 @@ class CjguiWindowSelectionInstallation {
         this.nativeLifetime = nativeLifetime
         this.nativeOutcome = nativeOutcome
         this.ownerTurns = ownerTurns
-        this.activationPrefixGate = activationPrefixGate
         this.scenes = scenes
-        this.pressState = pressState
-        this.acceptedSemanticBindings = acceptedSemanticBindings
         this.focusRegistration = focusRegistration
         this.focusNavigation = focusNavigation
         this.focusPublication = focusPublication
-        this.projectedFocus = projectedFocus
         this.projectionRefresh = projectionRefresh
-        this.projectionRevisions = projectionRevisions
         this.candidateCancellation = candidateCancellation
         this.caretInput = caretInput
-        this.scrollState = scrollState
-        this.installedSource = installedSource
-        this.selectionPaintState = selectionPaintState
         this.textPositions = textPositions
         this.instanceToken = instanceToken
-    }
-
-    func pumpPendingSelectionRestore(): Unit {
-        selectionRestoration.pump(this, activationPrefixGate, pressState, acceptedSemanticBindings,
-            projectionRevisions, projectionRefresh)
     }
 
     func installOrdinary(request: CjguiPendingSelectionRestore, session: CjguiTextSession,
@@ -91,14 +68,13 @@ class CjguiWindowSelectionInstallation {
         let (carriesInstalledSource, sourceInstall) = cjguiSelectionRestoreInstallDecision(request,
             internalRendererSourceRangeSupported(), textBinding.rangeDeltaDeliveryEnabled,
             textBinding.surface.nodeId, textBinding.surface.resourceId, ownerTurns.budget.isSome())
-        if (sourceInstall && scrollState.revealAcceptedNodeIfNeeded(scenes.input, request.nodeId)) {
+        if (sourceInstall && focusNavigation.revealAcceptedNodeIfNeeded(request.nodeId)) {
             projectionRefresh.request()
             return
         }
         candidateCancellation.cancel("selection_install")
         selectionRestore.recordAttempt()
-        if (!sourceInstall && !focusNavigation.focusAcceptedNodeById(request.nodeId, ownerTurns, candidateCancellation,
-            scrollState, acceptedSemanticBindings, projectionRefresh)) {
+        if (!sourceInstall && !focusNavigation.focusAcceptedNodeById(request.nodeId, ownerTurns, candidateCancellation, projectionRefresh)) {
             selectionRestoration.traceWait(request.id, "focus:${nativeOutcome.failure}")
             return
         }
@@ -110,9 +86,8 @@ class CjguiWindowSelectionInstallation {
         let ordinaryPaintNative = CjguiSelectionPaintNativeRestoreBox()
         var sourceBasis: ?CjguiInstalledRangeBasis = None
         if (carriesInstalledSource) {
-            sourceBasis = installedSource.basisForRestore(nativeLifetime.sessionToken, session, request.id, installScene,
-                instanceToken, textBinding.nativeEpoch)
-            let armDelay = cjguiSelectionRestoreArmBasis(sourceBasis, nativeLifetime.sessionToken, request, installScene)
+            let (basis, armDelay) = focusRegistration.prepareOrdinaryRestoreBasis(session, request, installScene)
+            sourceBasis = basis
             if (armDelay != "") { selectionRestoration.traceWait(request.id, armDelay); return }
         }
         let install = { =>
@@ -145,14 +120,11 @@ class CjguiWindowSelectionInstallation {
             return
         }
         if (let Some(basis) <- sourceBasis) {
-            if (!focusRegistration.finishInstalledRangeBasis(session, basis, installScene, request.nodeId, request.resourceId)) {
-                internalRendererCancelInstalledRange(nativeLifetime.sessionToken, basis.nonce)
-                installedSource.discardRestoreBasis()
+            if (!focusRegistration.finishOrdinaryRestoreBasis(session, basis, installScene, request.nodeId, request.resourceId)) {
                 textSelectionTransfer.endInstall()
                 selectionRestoration.traceWait(request.id, "installed_source_receipt_stale")
                 return
             }
-            installedSource.clearRestoreCandidate()
         }
         if (cjguiSelectionRestoreConfirmRefused(request, session)) {
             selectionRestoration.traceWait(request.id, "session_confirm:${session.lastRejectReason()}")
@@ -171,15 +143,9 @@ class CjguiWindowSelectionInstallation {
             }
         }
         this.publishSelectionSurface(request.nodeId, request.resourceId, request.nodeKind)
-        if (!selectionPaintState.freezeOrdinaryRestore(nativeLifetime, scenes, textBinding, instanceToken,
-            request, session, ordinaryPaintNative.value, ownerSelection) &&
-            internalRendererSupportsStagedPreviewSelectionPaint() && request.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
-            selectionPaintState.invalidateOrdinaryRestore(nativeLifetime)
-        }
+        selectionReceipts.recordOrdinaryRestorePaint(instanceToken, request, session, ordinaryPaintNative.value, ownerSelection)
         let result = (Int64(CJGUI_INTERNAL_RENDERER_OK), request.anchor16, request.focus16)
-        projectedFocus.recordSelection(result[1], result[2])
-        focusPublication.refreshPageFocusBookmark(node)
-        focusPublication.recordInteraction()
+        focusPublication.recordRestoredSelection(node, result[1], result[2])
         textPositions.invalidatePlainAffinity()
         request.publish()
         ownerTurns.traceOwnerPhase("selection_publish", publishStarted)
@@ -244,21 +210,11 @@ class CjguiWindowSelectionInstallation {
             { => textSelectionTransfer.acceptedSelectionTicketRefusal(textBinding, scenes, ticket).size == 0 },
             { anchor, focus => selectionRestoration.prepareTransfer(ticket, anchor, focus) },
             { focus => textPositions.candidateForSelection(textBinding.session, ticket, focus) },
-            { receipt, generation => this.adoptExplicitSelectionBinding(ticket, receipt, generation) },
+            { receipt, generation => focusRegistration.adoptExplicitSelectionBinding(ticket, receipt, generation) },
             { session, candidate => selectionReceipts.publishExplicitSelection(ticket, proxyStart16, proxyEnd16, restoreRequestId,
                 session, candidate, publish, proxyOnlyPaint) },
             { => projectionRefresh.request() }, { => focusRegistration.preparePendingSourceHandoff() }, { reason => nativeOutcome.recordFailure(reason) },
             { phase, transfer => ownerTurns.beginOwnerTracePhase(phase, request: transfer) },
             { phase, started, transfer => ownerTurns.endOwnerTracePhase(phase, started, request: transfer) })
-    }
-
-    private func adoptExplicitSelectionBinding(ticket: CjguiAcceptedSelectionTicket,
-        receipt: CjguiInternalSelectionTransferReceipt, rendererGeneration: UInt64): Unit {
-        // An installed source proxy stays on the owned MULTILINE surface.
-        let presentation = if (ticket.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
-            CjguiPresentationTextSurface(ticket.nodeId, ticket.resourceId, ticket.sceneVersion)
-        } else { CjguiPresentationTextSurface.absent() }
-        textBinding.adoptSelectionReceipt(receipt.bindingEpoch, presentation)
-        installedSource.adoptGeneration(rendererGeneration)
     }
 }

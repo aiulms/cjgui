@@ -109,6 +109,35 @@ func candidateNativeConfigurationRejectsInvalidSessionWithoutWindow(): Unit {
     @Assert(drawableStatus != CJGUI_INTERNAL_RENDERER_OK, true)
     @Assert(drawableReady, false)
     @Assert(lifetime.isOpen, false)
+
+    // A synthetic identity tests only in-memory owner admission; no window or native session is created.
+    let preparation = CjguiWindowPreparationState()
+    let direct = preparation.retainCandidateForOwnerTurn(candidate, turns, lifetime, observer, refresh)
+    @Assert(match (direct) { case CjguiCandidateOwnerAdmission.Direct => true; case _ => false }, true)
+    let budget = CjguiOwnerTurnBudget()
+    turns.attachExplicit(budget)
+    @Assert(budget.begin(), true)
+    let refused = preparation.retainCandidateForOwnerTurn(candidate, turns, lifetime, observer, refresh)
+    @Assert(match (refused) { case CjguiCandidateOwnerAdmission.CapacityRefused => true; case _ => false }, true)
+    lifetime.publishCreated(42u64)
+    let retained = CjguiComposableUiPreparedCandidate(None, root, scene, scenes.input, 1, 0,
+        InternalRendererViewportResult(CJGUI_INTERNAL_RENDERER_OK, 100u32, 30u32, 0u64, 0u64),
+        ArrayList<CjguiComposableUiCommand>(), ArrayList<CjguiComposableUiDataTransferBinding>(), "opaque", 0u32,
+        0, 42u64, 0u64, (-1, -1, -1), nodes, nodes,
+        CjguiComposableUiNativeInputScopeTable(), None, ArrayList<CjguiStaticLayoutViewportBasis>())
+    refresh.requestRefresh()
+    let epoch = refresh.epoch
+    let admitted = preparation.retainCandidateForOwnerTurn(retained, turns, lifetime, observer, refresh)
+    @Assert(match (admitted) { case CjguiCandidateOwnerAdmission.Retained => true; case _ => false }, true)
+    @Assert(refEq(preparation.nativeCandidate().getOrThrow(), retained), true)
+    @Assert(refresh.epoch, epoch)
+    @Assert(refresh.reason, "refresh_preparing_resources")
+    preparation.retainPending(retained, turns, lifetime, refresh, observer, "refresh_preparing_drawable", "drawable_resource_preparation")
+    @Assert(refresh.epoch, epoch)
+    @Assert(refresh.requested, true)
+    @Assert(refresh.reason, "refresh_preparing_drawable")
+    budget.end()
+    lifetime.retireNativeIdentity()
 }
 
 private class CandidateCommandParticipant <: CjguiComposableUiSceneRefreshParticipant {

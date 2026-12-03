@@ -4154,22 +4154,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         reason: intent.refusal, selectionTransfer: candidate.selectionTransfer)
                 }
             }
-            if (let Some(budget) <- ownerTurnBudget) {
-                if (budget.isActive()) {
-                    if (!budget.retainPreparedOwner(sessionToken)) {
-                        return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                            reason: "owner_preparation_capacity")
-                    }
-                    candidate.preparedTurn = budget.turnIdentity()
-                    preparation.retainNativeCandidate(candidate)
-                    budget.needsReadyContinuation()
-                    candidateObserver.recordCandidateLifecycle("create", "native_preparation")
-                    refreshState.recordReason("refresh_preparing_resources")
-                    // Preparation is demand for a later legal turn, not a failed
-                    // present and not permission to freeze the accepted FIFO.
-                    refreshState.retain()
-                    return false
-                }
+            match (preparation.retainCandidateForOwnerTurn(candidate, ownerTurns, nativeLifetime,
+                candidateObserver, refreshState)) {
+                case CjguiCandidateOwnerAdmission.Direct => ()
+                case CjguiCandidateOwnerAdmission.Retained => return false
+                case CjguiCandidateOwnerAdmission.CapacityRefused =>
+                    return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
+                        reason: "owner_preparation_capacity")
             }
             return submitPreparedCandidate(candidate)
         } catch (e: Exception) {
@@ -4317,10 +4308,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         reason: refusal)
                 }
                 if (candidate.staging.needsNodes(nodes.size)) {
-                    preparation.retainNativeCandidate(candidate)
-                    if (let Some(budget) <- ownerTurnBudget) { let _ = budget.retainPreparedOwner(sessionToken) }
-                    refreshState.retainFor("refresh_preparing_scene_batch")
-                    candidateObserver.recordCandidateLifecycle("retain", "scene_batch_progress")
+                    preparation.retainPending(candidate, ownerTurns, nativeLifetime, refreshState, candidateObserver,
+                        "refresh_preparing_scene_batch", "scene_batch_progress")
                     return false
                 }
             }
@@ -4338,12 +4327,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     selectionTransfer: candidate.selectionTransfer, reason: "candidate_selection_superseded")
             }
             if (selectionProgress == 0) {
-                preparation.retainNativeCandidate(candidate)
-                if (let Some(budget) <- ownerTurnBudget) {
-                    let _ = budget.retainPreparedOwner(sessionToken)
-                }
-                refreshState.retainFor("refresh_preparing_selection_target")
-                candidateObserver.recordCandidateLifecycle("retain", "selection_target_preparation")
+                preparation.retainPending(candidate, ownerTurns, nativeLifetime, refreshState, candidateObserver,
+                    "refresh_preparing_selection_target", "selection_target_preparation")
                 return false
             }
             // Selection preparation can retain this already-promoted packet
@@ -4405,12 +4390,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     selectionTransfer: candidate.selectionTransfer, reason: "drawable_preparation_failed")
             }
             if (!drawableReady) {
-                preparation.retainNativeCandidate(candidate)
-                if (let Some(budget) <- ownerTurnBudget) {
-                    let _ = budget.retainPreparedOwner(sessionToken)
-                }
-                refreshState.retainFor("refresh_preparing_drawable")
-                candidateObserver.recordCandidateLifecycle("retain", "drawable_resource_preparation")
+                preparation.retainPending(candidate, ownerTurns, nativeLifetime, refreshState, candidateObserver,
+                    "refresh_preparing_drawable", "drawable_resource_preparation")
                 return false
             }
             let paintPublication: ?CjguiInstalledSelectionCompletion = if (candidate.selectionTransfer.isNone()) {

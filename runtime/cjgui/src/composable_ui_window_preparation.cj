@@ -8,7 +8,42 @@ import std.sync.*
 // sibling while native preparation is pending. This private reservation is
 // separate from accepted ownership and is released by the existing candidate
 // ownership cleanup on accept/reject/cancel/close.
+enum CjguiCandidateOwnerAdmission {
+    | Direct
+    | Retained
+    | CapacityRefused
+}
+
 class CjguiWindowPreparationState {
+    func retainCandidateForOwnerTurn(candidate: CjguiComposableUiPreparedCandidate,
+        turns: CjguiWindowOwnerTurns, lifetime: CjguiWindowNativeLifetime,
+        observer: CjguiWindowCandidateObserver, refresh: CjguiWindowRefreshState): CjguiCandidateOwnerAdmission {
+        if (let Some(budget) <- turns.budget) {
+            if (budget.isActive()) {
+                if (!budget.retainPreparedOwner(lifetime.sessionToken)) {
+                    return CjguiCandidateOwnerAdmission.CapacityRefused
+                }
+                candidate.preparedTurn = budget.turnIdentity()
+                this.retainNativeCandidate(candidate)
+                budget.needsReadyContinuation()
+                observer.recordCandidateLifecycle("create", "native_preparation")
+                refresh.recordReason("refresh_preparing_resources")
+                refresh.retain()
+                return CjguiCandidateOwnerAdmission.Retained
+            }
+        }
+        return CjguiCandidateOwnerAdmission.Direct
+    }
+
+    func retainPending(candidate: CjguiComposableUiPreparedCandidate, turns: CjguiWindowOwnerTurns,
+        lifetime: CjguiWindowNativeLifetime, refresh: CjguiWindowRefreshState,
+        observer: CjguiWindowCandidateObserver, refreshReason: String, traceReason: String): Unit {
+        this.retainNativeCandidate(candidate)
+        if (let Some(budget) <- turns.budget) { let _ = budget.retainPreparedOwner(lifetime.sessionToken) }
+        refresh.retainFor(refreshReason)
+        observer.recordCandidateLifecycle("retain", traceReason)
+    }
+
     private var candidate: ?CjguiComposableUiPreparedCandidate = None
 
     func nativeCandidate(): ?CjguiComposableUiPreparedCandidate { return candidate }

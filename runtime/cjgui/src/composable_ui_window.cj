@@ -886,18 +886,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var projectionGateTraceCount: Int64 = 0
     // Package-only test seam for the post-stage/pre-present rollback path.
     private var testPositionPresentFailuresRemaining: Int64 = 0
-    private var pendingPlatformColorScheme: ?CjguiComposableUiColorScheme = None
-    private var deliveredPlatformColorSchemeToken: String = ""
-    private let platformAccentTracker = CjguiComposableUiPlatformAccentTracker()
-    private var accentPreference = CjguiComposableUiAccentPreference.systemFollow()
-    private var pendingPlatformAccentColor: ?CjguiComposableUiColor = None
-    private var pendingPlatformAccentSource: String = ""
-    private var deliveredPlatformAccentToken: String = ""
-    private var deliveredPlatformAccentSource: String = ""
-    private var adoptedPlatformAccentToken: String = ""
-    private var adoptedPlatformAccentSource: String = "unconsumed"
-    private var adoptedPlatformAccentSceneVersion: Int64 = 0
-    private var platformAccentDeliveryFailure: String = ""
+    private let platformAppearance = CjguiWindowPlatformAppearance()
     // 显式动效时间的零点。公共 API 接收 MonoTime，窗口把差值转成毫秒标量，
     // 让推进既可用真实单调时钟，也可在测试中被确定的显式序列替代。
     private let animationEpoch: MonoTime
@@ -2341,136 +2330,53 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// keeps its original controller projection; the new palette is delivered
     /// to the controller only after that ticket settles.
     public func offerPlatformColorScheme(scheme: CjguiComposableUiColorScheme): Bool {
-        let token = CjguiComposableUiPlatformStateCodec.colorSchemeToken(scheme)
-        if (token == deliveredPlatformColorSchemeToken && pendingPlatformColorScheme.isNone()) {
-            return false
-        }
-        pendingPlatformColorScheme = Some(scheme)
-        return deliverPendingPlatformColorScheme()
+        let outcome = platformAppearance.offerColorScheme(scheme, presentSettlement.hasPending(), controller,
+            acceptedWindowBackgroundToken)
+        if (outcome.needsRefresh) { requestRefresh() }
+        return outcome.delivered
     }
 
     private func deliverPendingPlatformColorScheme(): Bool {
-        if (presentSettlement.hasPending()) {
-            return false
-        }
-        let scheme = match (pendingPlatformColorScheme) {
-            case Some(value) => value
-            case None => return false
-        }
-        let token = CjguiComposableUiPlatformStateCodec.colorSchemeToken(scheme)
-        if (token == deliveredPlatformColorSchemeToken) {
-            pendingPlatformColorScheme = None
-            return false
-        }
-        if (let Some(consumer) <- (controller as CjguiComposableUiPlatformThemeConsumer)) {
-            let _ = consumer.applyPlatformColorScheme(scheme)
-            requestRefresh()
-        } else if (acceptedWindowBackgroundToken == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
-            // The material host still needs the resolved system appearance
-            // even when this controller has no theme-specific content.
-            requestRefresh()
-        }
-        deliveredPlatformColorSchemeToken = token
-        pendingPlatformColorScheme = None
-        return true
+        let outcome = platformAppearance.deliverPendingColorScheme(presentSettlement.hasPending(), controller,
+            acceptedWindowBackgroundToken)
+        if (outcome.needsRefresh) { requestRefresh() }
+        return outcome.delivered
     }
 
     /// The host samples the system on its AppKit turn. The tracker retains the
     /// last successful sRGB8 value if conversion fails; a failed read never
     /// pushes an invented color into application paint.
     public func observeSystemAccent(): Bool {
-        let changed = platformAccentTracker.observeSystem()
-        if (changed) { let _ = offerEffectiveAccent() }
-        return changed
+        let action = platformAppearance.observeSystemAccent(presentSettlement.hasPending(), controller)
+        if (action.needsRefresh) { requestRefresh() }
+        return action.changed
     }
 
     /// Deterministic platform-source seam for controlled tests and alternate
     /// hosts. Native reports -1 for unavailable and 0x1000000|RRGGBB otherwise.
     public func observeAccentPacked(packed: Int64): Bool {
-        let changed = platformAccentTracker.observePacked(packed)
-        if (changed) { let _ = offerEffectiveAccent() }
-        return changed
+        let action = platformAppearance.observeAccentPacked(packed, presentSettlement.hasPending(), controller)
+        if (action.needsRefresh) { requestRefresh() }
+        return action.changed
     }
 
     public func selectAccentPreference(token: String): Bool {
-        let choice = match (CjguiComposableUiAccentPreference.fromToken(token)) {
-            case Some(value) => value
-            case None => return false
-        }
-        let oldFixed = match (accentPreference.fixedColor) {
-            case Some(value) => cjguiComposableUiColorToken(value)
-            case None => ""
-        }
-        let newFixed = match (choice.fixedColor) {
-            case Some(value) => cjguiComposableUiColorToken(value)
-            case None => ""
-        }
-        if (choice.source == accentPreference.source && newFixed == oldFixed) {
-            return false
-        }
-        accentPreference = choice
-        let _ = offerEffectiveAccent()
-        return true
-    }
-
-    private func offerEffectiveAccent(): Bool {
-        let color = match (accentPreference.effectiveColor(platformAccentTracker)) {
-            case Some(value) => value
-            case None => return false
-        }
-        let token = cjguiComposableUiColorToken(color)
-        let source = accentPreference.effectiveSource(platformAccentTracker)
-        if (token == deliveredPlatformAccentToken && source == deliveredPlatformAccentSource &&
-            pendingPlatformAccentColor.isNone()) { return false }
-        pendingPlatformAccentColor = Some(color)
-        pendingPlatformAccentSource = source
-        platformAccentDeliveryFailure = ""
-        return deliverPendingPlatformAccent()
+        let action = platformAppearance.selectAccentPreference(token, presentSettlement.hasPending(), controller)
+        if (action.needsRefresh) { requestRefresh() }
+        return action.changed
     }
 
     private func deliverPendingPlatformAccent(): Bool {
-        if (presentSettlement.hasPending()) { return false }
-        let color = match (pendingPlatformAccentColor) {
-            case Some(value) => value
-            case None => return false
-        }
-        let token = cjguiComposableUiColorToken(color)
-        let source = pendingPlatformAccentSource
-        pendingPlatformAccentColor = None
-        pendingPlatformAccentSource = ""
-        if (token == deliveredPlatformAccentToken && source == deliveredPlatformAccentSource) { return false }
-        if (let Some(consumer) <- (controller as CjguiComposableUiPlatformAccentConsumer)) {
-            if (!consumer.applyPlatformAccentColor(color, source)) {
-                platformAccentDeliveryFailure = "consumer_rejected"
-                return false
-            }
-            deliveredPlatformAccentToken = token
-            deliveredPlatformAccentSource = source
+        if (platformAppearance.deliverPendingAccent(presentSettlement.hasPending(), controller)) {
             requestRefresh()
             return true
-        }
-        platformAccentDeliveryFailure = "no_consumer"
-        return false
-    }
-
-    private func promoteAcceptedAccent(): Unit {
-        if (deliveredPlatformAccentToken.size > 0) {
-            adoptedPlatformAccentToken = deliveredPlatformAccentToken
-            adoptedPlatformAccentSource = deliveredPlatformAccentSource
-            adoptedPlatformAccentSceneVersion = acceptedSceneVersion
+        } else {
+            return false
         }
     }
 
     public func platformAccentStatus(): CjguiComposableUiPlatformAccentStatus {
-        let requested = match (accentPreference.effectiveColor(platformAccentTracker)) {
-            case Some(value) => cjguiComposableUiColorToken(value)
-            case None => "unavailable"
-        }
-        return CjguiComposableUiPlatformAccentStatus(CJGUI_COMPOSABLE_UI_PLATFORM_SYSTEM_ACCENT_COLOR,
-            platformAccentTracker.readStatus(), platformAccentTracker.colorToken(),
-            platformAccentTracker.observationRevision(), accentPreference.source, requested,
-            adoptedPlatformAccentToken, adoptedPlatformAccentSource, adoptedPlatformAccentSceneVersion,
-            deliveryFailure: platformAccentDeliveryFailure)
+        return platformAppearance.accentStatus()
     }
 
     private func animationNowMs(now: MonoTime): Float64 {
@@ -7162,7 +7068,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // The host offered its effective scheme before this scene was
             // built. Freeze it with the candidate so a later host change
             // cannot restyle a pending native ticket.
-            let candidateWindowBackgroundColorScheme = if (deliveredPlatformColorSchemeToken ==
+            let candidateWindowBackgroundColorScheme = if (platformAppearance.deliveredColorSchemeToken() ==
                 CJGUI_COMPOSABLE_UI_PLATFORM_COLOR_SCHEME_LIGHT) { 1u32 } else { 2u32 }
             let candidateVersion = if (nextProjectionVersion <= 0) {
                 1
@@ -7477,7 +7383,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 reconcileScrollActivitiesAfterAcceptance()
                 acceptedSceneVersion = renderedScene.version
                 syncDiagnosticOverlayAfterAcceptance()
-                promoteAcceptedAccent()
+                platformAppearance.promoteAcceptedAccent(acceptedSceneVersion)
                 reconcileAnimationBindingsAfterAcceptedChange()
                 // 2026-09-26(B2):随 accept 一起发布三个几何版本 —— 此前三者恒为 1,
                 // 使 declareTextInteraction 的 stale_layout 守卫永不触发;写入后守卫才真正生效
@@ -10423,7 +10329,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func sceneWithResolvedInteractionPaint(source: CjguiComposableUiScene, version!: Int64 = -1,
         candidateModalLayerId!: ?String = None): CjguiComposableUiScene {
-        return interactionPaint.resolveScene(source, version, animationDriver, deliveredPlatformAccentToken,
+        return interactionPaint.resolveScene(source, version, animationDriver,
+            platformAppearance.deliveredAccentToken(),
             reuseUnchangedScrollPaint, pressLease, { node, sceneVersion => candidateBindingEpoch(node, sceneVersion) },
             { lease, scene =>
                 let node = scene.nodeForId(lease.node.nodeId)
@@ -15941,7 +15848,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // here, where `nativeInputScene` is the scene just accepted.
         restorePageFocusAfterAcceptedScene(allowRestore: !authorFocusSuperseded)
         acceptedSceneVersion = paintScene.version
-        promoteAcceptedAccent()
+        platformAppearance.promoteAcceptedAccent(acceptedSceneVersion)
         acceptedWindowBackgroundToken = windowBackgroundToken
         acceptedWindowBackgroundColorScheme = windowBackgroundColorScheme
         windowBackgroundRecoveryRequested = false

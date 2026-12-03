@@ -24,12 +24,29 @@ enum CjguiPumpDataTransferAdmission {
     | NotifyRejection(String)
 }
 
+/// Result of one transfer event. The event owner performs receipt/claim/drop
+/// work; the host only decides whether to continue, close, or project.
+struct CjguiPumpDataTransferOutcome {
+    let continuePump: Bool
+    let requiresProjection: Bool
+    let dispatch: ?CjguiComposableUiDispatchResult
+    let nativeStatus: ?Int32
+
+    init(continuePump!: Bool = false, requiresProjection!: Bool = false,
+        dispatch!: ?CjguiComposableUiDispatchResult = None, nativeStatus!: ?Int32 = None) {
+        this.continuePump = continuePump
+        this.requiresProjection = requiresProjection
+        this.dispatch = dispatch
+        this.nativeStatus = nativeStatus
+    }
+}
+
 /// Match the receiver's accepted incarnation rather than the global scene
 /// version: unrelated redraws do not revoke it, while disable/rebind/re-add
 /// invalidates an older FIFO item.
 func cjguiPumpDataTransferBinding(nativeEvent: InternalRendererPumpResult, nodeId: Int64,
-    dataTransferState: CjguiWindowDataTransferState, sessionToken: UInt64): CjguiPumpDataTransferBinding {
-    let nativeFormat = internalRendererDataTransferEventFormat(sessionToken)
+    dataTransferState: CjguiWindowDataTransferState, lifetime: CjguiWindowNativeLifetime): CjguiPumpDataTransferBinding {
+    let nativeFormat = internalRendererDataTransferEventFormat(lifetime.sessionToken)
     var resolved = CjguiComposableUiLayoutNode.missing()
     var receiptFormat = nativeFormat
     let wantedRole = if (nativeEvent.eventKind == 48u32) { "SOURCE" } else { "TARGET" }
@@ -53,27 +70,26 @@ func cjguiPumpDataTransferReceipt(nativeEvent: InternalRendererPumpResult,
     transferLedger: CjguiComposableUiTransferLedger, resolved: CjguiComposableUiLayoutNode,
     receiptFormat: String, eventKind: Int64, eventId: UInt64, dropCompletion: UInt64,
     sourceKind: String, capturedOwnerVersion: Int64, deliveryOrdinal: UInt64,
-    sessionToken: UInt64, eventSessionIdentity: String, windowSessionIdentity: String,
-    isWindowOpen: Bool): CjguiPumpDataTransferAdmission {
+    lifetime: CjguiWindowNativeLifetime, eventSessionIdentity: String): CjguiPumpDataTransferAdmission {
     var receiptAdmission = "copy"
     if (eventKind != CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY) {
         let originKind = if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_FILE_TRANSFER_BEGIN ||
             eventKind == CJGUI_COMPOSABLE_UI_EVENT_FILE_TRANSFER_REJECTED) {
             Int64(nativeEvent.recordIndex)
         } else { eventKind }
-        receiptAdmission = transferLedger.beginTransferReceipt(windowSessionIdentity, eventSessionIdentity,
+        receiptAdmission = transferLedger.beginTransferReceipt(lifetime.windowIdentity, eventSessionIdentity,
             eventId, deliveryOrdinal, originKind, resolved, nativeEvent.bindingEpoch,
             sourceKind, capturedOwnerVersion,
             if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_FILE_TRANSFER_BEGIN) {
                 "reading"
             } else { "queued" }, format: receiptFormat)
         if (receiptAdmission == "capacity_rejected") {
-            internalRendererFinishDrop(sessionToken, dropCompletion, false)
+            internalRendererFinishDrop(lifetime.sessionToken, dropCompletion, false)
             return CjguiPumpDataTransferAdmission.NotifyRejection("receipt_capacity_exceeded")
         }
         if (receiptAdmission == "replayed" || receiptAdmission == "invalid_delivery" ||
             receiptAdmission == "capacity_unobservable") {
-            internalRendererFinishDrop(sessionToken, dropCompletion, false)
+            internalRendererFinishDrop(lifetime.sessionToken, dropCompletion, false)
             return CjguiPumpDataTransferAdmission.Consumed
         }
     }
@@ -87,23 +103,23 @@ func cjguiPumpDataTransferReceipt(nativeEvent: InternalRendererPumpResult,
                 return CjguiPumpDataTransferAdmission.Consumed
             }
         }
-        let reason = internalRendererFormEventText(sessionToken)
-        transferLedger.settleTransferReceipt(windowSessionIdentity, isWindowOpen, eventSessionIdentity, eventId,
+        let reason = internalRendererFormEventText(lifetime.sessionToken)
+        transferLedger.settleTransferReceipt(lifetime.windowIdentity, lifetime.isOpen, eventSessionIdentity, eventId,
             "rejected", reason, "", None)
         return CjguiPumpDataTransferAdmission.NotifyRejection(reason)
     }
     let existingReceipt = transferLedger.transferReceipt(eventSessionIdentity, eventId)
     if (let Some(prior) <- existingReceipt.receipt) {
         if (prior.state == "owner_accepted" || CjguiComposableUiTransferLedger.isFinal(prior)) {
-            internalRendererFinishDrop(sessionToken, dropCompletion, false)
+            internalRendererFinishDrop(lifetime.sessionToken, dropCompletion, false)
             return CjguiPumpDataTransferAdmission.Consumed
         }
     }
     if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_DROP &&
-        !internalRendererDropCanDispatch(sessionToken, eventId, sourceKind)) {
-        transferLedger.settleTransferReceipt(windowSessionIdentity, isWindowOpen, eventSessionIdentity, eventId,
+        !internalRendererDropCanDispatch(lifetime.sessionToken, eventId, sourceKind)) {
+        transferLedger.settleTransferReceipt(lifetime.windowIdentity, lifetime.isOpen, eventSessionIdentity, eventId,
             "cancelled", "drop_retired", "", None)
-        internalRendererFinishDrop(sessionToken, dropCompletion, false)
+        internalRendererFinishDrop(lifetime.sessionToken, dropCompletion, false)
         return CjguiPumpDataTransferAdmission.Consumed
     }
     if (eventKind != CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY &&
@@ -118,10 +134,9 @@ func cjguiPumpDataTransferReceipt(nativeEvent: InternalRendererPumpResult,
 /// the owner's rejection path.
 func cjguiPumpDataTransferStaleDelivery(nativeEvent: InternalRendererPumpResult, nodeId: Int64,
     dataTransferState: CjguiWindowDataTransferState, transferLedger: CjguiComposableUiTransferLedger,
-    deliveryOrdinal: UInt64, sessionToken: UInt64, eventSessionIdentity: String,
-    windowSessionIdentity: String, isWindowOpen: Bool): Bool {
+    deliveryOrdinal: UInt64, lifetime: CjguiWindowNativeLifetime, eventSessionIdentity: String): Bool {
     let eventId = nativeEvent.dataTransferEventId
-    internalRendererFinishDrop(sessionToken, eventId, false)
+    internalRendererFinishDrop(lifetime.sessionToken, eventId, false)
     var staleAdmission = "unbound"
     for (captured in dataTransferState.bindingHistory()) {
         if (captured.bindingEpoch == nativeEvent.bindingEpoch &&
@@ -132,11 +147,11 @@ func cjguiPumpDataTransferStaleDelivery(nativeEvent: InternalRendererPumpResult,
                 nativeEvent.eventKind == 54u32) {
                 Int64(nativeEvent.recordIndex)
             } else { Int64(nativeEvent.eventKind) }
-            staleAdmission = transferLedger.beginTransferReceipt(windowSessionIdentity, eventSessionIdentity,
+            staleAdmission = transferLedger.beginTransferReceipt(lifetime.windowIdentity, eventSessionIdentity,
                 eventId, deliveryOrdinal, originKind, captured.node,
                 nativeEvent.bindingEpoch,
-                internalRendererDataTransferEventSourceKind(sessionToken),
-                internalRendererDataTransferEventExpectedOwnerVersion(sessionToken),
+                internalRendererDataTransferEventSourceKind(lifetime.sessionToken),
+                internalRendererDataTransferEventExpectedOwnerVersion(lifetime.sessionToken),
                 "queued", format: captured.declaration.format.identifier)
             break
         }
@@ -151,7 +166,7 @@ func cjguiPumpDataTransferStaleDelivery(nativeEvent: InternalRendererPumpResult,
             if (CjguiComposableUiTransferLedger.isFinal(value)) { return true }
         }
     }
-    transferLedger.settleTransferReceipt(windowSessionIdentity, isWindowOpen, eventSessionIdentity, eventId,
+    transferLedger.settleTransferReceipt(lifetime.windowIdentity, lifetime.isOpen, eventSessionIdentity, eventId,
         "cancelled", "stale_target", "", None)
     return false
 }

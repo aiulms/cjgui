@@ -487,6 +487,97 @@ class CjguiWindowDataTransferState {
         return (controller.rejectUiEvent(eventKind, node.nodeId), CJGUI_INTERNAL_RENDERER_OK)
     }
 
+    /// Own the complete native transfer-event decision and receipt lifecycle.
+    /// The host passes the already-polled event by reference; all callback and
+    /// FFI reads still happen here at their original points in the sequence.
+    func dispatchPumpEvent(nativeEvent: InternalRendererPumpResult,
+        lifetime: CjguiWindowNativeLifetime, controller: CjguiComposableUiController,
+        transferLedger: CjguiComposableUiTransferLedger): CjguiPumpDataTransferOutcome {
+        let eventSessionIdentity = lifetime.windowIdentity
+        let deliveryOrdinal = internalRendererDataTransferEventDeliveryOrdinal(lifetime.sessionToken)
+        let nodeId = Int64(nativeEvent.nodeId)
+        let binding = cjguiPumpDataTransferBinding(nativeEvent, nodeId, this, lifetime)
+        if (binding.node.nodeId == nodeId) {
+            let eventKind = Int64(nativeEvent.eventKind)
+            let eventId = nativeEvent.dataTransferEventId
+            let dropCompletion = if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_DROP ||
+                (eventKind == CJGUI_COMPOSABLE_UI_EVENT_FILE_TRANSFER_BEGIN &&
+                 Int64(nativeEvent.recordIndex) == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_DROP)) {
+                eventId
+            } else { 0u64 }
+            let sourceKind = internalRendererDataTransferEventSourceKind(lifetime.sessionToken)
+            let capturedOwnerVersion = internalRendererDataTransferEventExpectedOwnerVersion(lifetime.sessionToken)
+            let admission = cjguiPumpDataTransferReceipt(nativeEvent, transferLedger, binding.node,
+                binding.receiptFormat, eventKind, eventId, dropCompletion, sourceKind,
+                capturedOwnerVersion, deliveryOrdinal, lifetime, eventSessionIdentity)
+            match (admission) {
+                case Consumed =>
+                    return CjguiPumpDataTransferOutcome(continuePump: true)
+                case NotifyRejection(reason) =>
+                    if (let Some(provider) <- dataTransferProvider(controller)) {
+                        let _ = provider.rejectDataTransfer(nodeId, eventKind, reason)
+                    }
+                    return CjguiPumpDataTransferOutcome(continuePump: true, requiresProjection: true)
+                case Dispatch => ()
+            }
+            let binaryBytes: ?Array<Byte> = if ((binding.nativeFormat == "image/png" ||
+                binding.nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT) && eventKind !=
+                CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY) {
+                internalRendererDataTransferEventBinary(lifetime.sessionToken, eventId,
+                    maximumBytes: if (binding.nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT) {
+                        UInt32(CJGUI_LOCAL_IMAGE_BATCH_MAX_BYTES)
+                    } else { 512u32 * 1024u32 })
+            } else { None }
+            let dropOffset = if (binding.nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT &&
+                eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_DROP &&
+                nativeEvent.selectionStart != UInt32.Max) { Int64(nativeEvent.selectionStart) } else { -1 }
+            let (dispatch, finishStatus) = try {
+                this.dispatch(lifetime, controller, binding.node, eventKind,
+                    internalRendererFormEventText(lifetime.sessionToken), binaryBytes, binding.nativeFormat,
+                    sourceKind, internalRendererDataTransferEventSourceIdentity(lifetime.sessionToken),
+                    internalRendererDataTransferEventSourceId(lifetime.sessionToken),
+                    Int64(nativeEvent.projectionVersion), nativeEvent.bindingEpoch,
+                    capturedOwnerVersion, eventId, dropOffset)
+            } catch (error: Exception) {
+                transferLedger.finishDispatch(eventSessionIdentity, eventId)
+                transferLedger.settleTransferReceipt(lifetime.windowIdentity, lifetime.isOpen,
+                    eventSessionIdentity, eventId, "rejected", "provider_exception", "", None)
+                internalRendererFinishDrop(lifetime.sessionToken, dropCompletion, false)
+                throw error
+            }
+            if (eventKind != CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY) {
+                transferLedger.finishDispatch(eventSessionIdentity, eventId)
+                let digest = lastOfferDigest()
+                if (let Some(result) <- dispatch.transferResult) {
+                    transferLedger.settleTransferReceipt(lifetime.windowIdentity, lifetime.isOpen,
+                        eventSessionIdentity, eventId,
+                        if (result.applied) { "owner_accepted" } else { "rejected" },
+                        result.reason, digest, Some(result))
+                } else {
+                    transferLedger.settleTransferReceipt(lifetime.windowIdentity, lifetime.isOpen,
+                        eventSessionIdentity, eventId, if (dispatch.didApply) {
+                            "owner_result_unavailable"
+                        } else { "rejected" }, if (dispatch.didApply) {
+                            "owner_result_unavailable"
+                        } else if (lastRejectionReason().size > 0) {
+                            lastRejectionReason()
+                        } else { "provider_rejected" }, digest, None)
+                }
+                let accepted = if (let Some(result) <- dispatch.transferResult) { result.applied } else { false }
+                internalRendererFinishDrop(lifetime.sessionToken, dropCompletion, accepted)
+            }
+            return CjguiPumpDataTransferOutcome(requiresProjection: true, dispatch: Some(dispatch),
+                nativeStatus: Some(finishStatus))
+        }
+        if (nativeEvent.eventKind >= 49u32 && nativeEvent.eventKind <= 54u32 &&
+            cjguiPumpDataTransferStaleDelivery(nativeEvent, nodeId, this, transferLedger,
+                deliveryOrdinal, lifetime, eventSessionIdentity)) {
+            return CjguiPumpDataTransferOutcome(continuePump: true)
+        }
+        return CjguiPumpDataTransferOutcome(requiresProjection: true,
+            dispatch: Some(controller.rejectUiEvent(Int64(nativeEvent.eventKind), nodeId)))
+    }
+
     func resetDispatchOutcome(): Unit {
         lastTransferOfferDigest = ""
         lastTransferRejectionReason = ""

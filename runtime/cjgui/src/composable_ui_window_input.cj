@@ -873,10 +873,13 @@ class CjguiWindowLocalTextState {
 
     func rememberHumanValueFromController(node: CjguiComposableUiLayoutNode, value: String,
         controller: CjguiComposableUiController): Unit {
-        let businessRevision = cjguiCurrentBusinessOwnerRevision(controller)
-        let declarationVersion = controller.uiSceneVersion()
-        pendingValue = CjguiWindowLocalTextValue(node.nodeId, node.resourceId, node.nodeKind, value, businessRevision)
-        continuationValue = CjguiWindowLocalTextValue(node.nodeId, node.resourceId, node.nodeKind, value, declarationVersion)
+        pendingValue = CjguiWindowLocalTextValue(node.nodeId, node.resourceId, node.nodeKind, value,
+            cjguiCurrentBusinessOwnerRevision(controller))
+        // The declaration callback can reenter scene staging and read the
+        // new pending value. The prior continuation remains in force until
+        // that callback has completed.
+        continuationValue = CjguiWindowLocalTextValue(node.nodeId, node.resourceId, node.nodeKind, value,
+            controller.uiSceneVersion())
     }
 
     func resolveContinuation(eventKind: Int64, nodeId: Int64, resourceId: Int64, nodeKind: Int64,

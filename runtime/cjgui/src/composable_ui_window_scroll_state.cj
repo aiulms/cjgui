@@ -440,7 +440,7 @@ class CjguiWindowScrollState {
 
     func consumeWheelLifecycle(event: InternalRendererPumpResult, target: CjguiComposableUiLayoutNode,
         payload: CjguiWindowWheelPayload, wantsWheelDelta: Bool, requests: CjguiWindowWheelBatch,
-        refreshRequestEpoch: Int64, traceInputLink: (String, String) -> Unit): Bool {
+        refreshRequestEpoch: Int64, inputLinkTrace: CjguiWindowInputLinkTracer, lifetime: CjguiWindowNativeLifetime): Bool {
         // Zero-y lifecycle packets are observable only by an opted-in
         // consumer. They cannot activate the legacy next/previous step.
         if (!payload.isWheel || target.nodeId != Int64(event.nodeId) || payload.text.size != 0 || wantsWheelDelta) {
@@ -451,9 +451,9 @@ class CjguiWindowScrollState {
         if (payload.ordinary) {
             if (let Some(viewport) <- target.scrollViewport) {
                 if (requests.recordLifecycle(viewport, event, wheel) && wheelEndRefreshTrace) {
-                    traceInputLink("wheel_end", "raw=${event.traceRawId} " +
+                    inputLinkTrace.trace("wheel_end", "raw=${event.traceRawId} " +
                         "epoch=${refreshRequestEpoch} viewport=${viewport.viewStateIdentity()} " +
-                        "phase=${wheel.phase} momentum=${wheel.momentumPhase}")
+                        "phase=${wheel.phase} momentum=${wheel.momentumPhase}", lifetime.sessionToken)
                 }
             }
         }

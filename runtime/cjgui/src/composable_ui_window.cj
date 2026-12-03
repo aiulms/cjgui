@@ -1438,48 +1438,22 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 // without activating the underlying node on the same press.
             } else if ((nativeEvent.eventKind >= 27u32 && nativeEvent.eventKind <= 31u32) || nativeEvent.eventKind ==
                 36u32 || nativeEvent.eventKind == 51u32) {
-                let nodeId = Int64(nativeEvent.nodeId)
                 let wheel = CjguiWindowWheelPayload(nativeEvent, internalRendererFormEventText(sessionToken))
-                let eventText = wheel.text
-                cjguiPumpNodeContextMenuEscape(contextMenu, nativeEvent.eventKind, eventText)
-                var resolved = cjguiPumpResolveNodeEventTarget(nativeEvent, wheel, scenes.input, scrollState,
-                    diagnostics.sceneWriteTraceEnabled())
-                var continuation = if (resolved.nodeId == nodeId || wheel.ordinary) {
-                    resolved
-                } else {
-                    resolveLocalTextContinuation(Int64(nativeEvent.eventKind), nodeId, nativeEvent.resourceId,
-                        Int64(nativeEvent.nodeKind), eventText, Int64(nativeEvent.projectionVersion))
-                }
-                let gate = nodeInput.admit(nativeEvent, nodeId, continuation, wheel, layerFocus)
-                continuation = gate.target
-                let isPressActivation = gate.isPressActivation
-                let gestureBindingReady = gate.gestureBindingReady
-                let wantsWheelDelta = gate.wantsWheelDelta
+                let gate = nodeInput.admitConsumedNode(nativeEvent, wheel, contextMenu, diagnostics)
                 if (wheel.malformed()) {
-                    let refusal = controller.rejectUiEvent(30, nodeId)
+                    let refusal = controller.rejectUiEvent(30, Int64(nativeEvent.nodeId))
                     didApply = didApply || refusal.didApply
                     if (refusal.shouldClose) { close(); return result(isWindowOpen, didApply) }
                     continue
                 }
-                if (wheel.isWheel && scrollState.consumeWheelLifecycle(nativeEvent, continuation, wheel,
-                    wantsWheelDelta, wheelBatch, refreshState.epoch, { stage, detail => this.traceInputLink(stage, detail) })) {
-                    continue
+                let wheelDispatch = match (nodeInput.beginAdmittedWheel(nativeEvent, gate, wheel, wheelBatch)) {
+                    case Some(value) => value
+                    case None => continue
                 }
-                let wheelDispatch = scrollState.beginWheelDispatch(nativeEvent, scenes.input, scenes.root,
-                    continuation, wheel, gestureBindingReady, wantsWheelDelta, wheelBatch)
+                // An exception or an early result below still owes this acquired drag-edge receipt.
                 dragEdgeFractionConsumed = wheelDispatch.dragEdgeFractionConsumed
-                // Tab can land on a legal control that is currently clipped out of
-                // its viewport. Reveal it and let this commit present the new
-                // offset: the focused identity does not change, so the keyboard
-                // reaches an editor below the fold without a coordinate guess.
-                let focusRevealCandidate = gestureBindingReady && nativeEvent.eventKind == 31u32 &&
-                    continuation.nodeId == nodeId
-                if (focusRevealCandidate && activationPrefixPending()) { focusRequests.deferPairedReveal(continuation.nodeId) }
-                let viewportFocusRevealed = focusRevealCandidate && !activationPrefixPending() &&
-                    revealAcceptedNodeIfNeeded(continuation.nodeId)
-                let routed = nodeInput.dispatchAdmitted(nativeEvent, nodeId, continuation, eventText, wheel,
-                    wheelDispatch, wheelBatch, gestureBindingReady, isPressActivation, wantsWheelDelta,
-                    prefixMember, inputLinkOrdinal, viewportFocusRevealed)
+                let routed = nodeInput.dispatchAfterWheel(nativeEvent, gate, wheel, wheelDispatch, wheelBatch,
+                    prefixMember, inputLinkOrdinal, focusRequests)
                 didApply = didApply || routed.didApply
                 requiresProjection = requiresProjection || routed.requiresProjection
                 requiresInteractionPaint = requiresInteractionPaint || routed.requiresInteractionPaint
@@ -3355,18 +3329,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func supportsStagedPreviewSelectionPaint(): Bool {
         return internalRendererSupportsStagedPreviewSelectionPaint()
     }
-
-    /// Admit only the single-generation continuation that was produced by
-    /// the live focused text adapter while its accepted successor scene was
-    /// being assembled.  The current owner value must still be exactly the
-    /// preceding local value; an external write, disable, delete or resource
-    /// replacement fails one of these checks and remains rejectable.
-    private func resolveLocalTextContinuation(eventKind: Int64, nodeId: Int64, resourceId: Int64, nodeKind: Int64,
-        eventText: String, projectionVersion: Int64): CjguiComposableUiLayoutNode {
-        return localText.resolveContinuation(eventKind, nodeId, resourceId, nodeKind, eventText, projectionVersion,
-            scenes.input, projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind, { => controller.uiSceneVersion() })
-    }
-
 
     /// Roll back the speculative proxy to the committed node value and adopt
     /// the exact selection native confirms for that scene.

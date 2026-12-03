@@ -6,12 +6,9 @@ import std.env.*
 /// Planning, validation and dispatch helpers for the generic node-intent kinds
 /// (`27..31`, `36`, `51`) that `pumpWithRefreshPolicy` routes to one owner.
 ///
-/// These functions own no window state. Every fact they read arrives as an
-/// argument, and the window keeps the decisions that need its private parser
-/// (`resolveLocalTextContinuation`, `consumePressActivation`, `close`) plus the
-/// final `didApply`/`requiresProjection` bookkeeping. Nothing here allocates a
-/// closure, so a drain turn stays allocation-free apart from the event it must
-/// hand to the owner.
+/// These helpers operate on the accepted inputs supplied by the node router.
+/// The router coordinates input and wheel admission with the owners of those
+/// facts, and the drain handles projection requests and window closure.
 
 /// An Escape key while a context menu is open dismisses through the menu's own
 /// reason path, so the presentation and its owner read one classification.

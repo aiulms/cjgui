@@ -302,3 +302,82 @@ func consumedControlSignalsKeepCloseQuitAndInvalidationDistinctWithoutWindow(): 
     @Assert(window.testConsumedControlSignalWithoutWindow(routingEvent(52u32, node, 1u64)).isNone(), true)
     @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
 }
+
+private class LocalTextContinuationController <: CjguiComposableUiController {
+    let textState: CjguiWindowLocalTextState
+    var reads: Int64 = 0
+    var clearDuringRead = false
+
+    init(textState: CjguiWindowLocalTextState) { this.textState = textState }
+
+    public func uiSceneVersion(): Int64 {
+        reads += 1
+        if (clearDuringRead) { textState.clearContinuation() }
+        return 3
+    }
+
+    public func buildUi(): CjguiComposableUiNode {
+        return cjguiComposableTextInput(453, "local", "Local", "current", 90, CjguiComposableUiStyle())
+    }
+
+    public func applyUiEvent(event: CjguiComposableUiEvent): CjguiComposableUiDispatchResult {
+        return CjguiComposableUiDispatchResult(false)
+    }
+
+    public func rejectUiEvent(kind: Int64, nodeId: Int64): CjguiComposableUiDispatchResult {
+        return CjguiComposableUiDispatchResult(false)
+    }
+
+    public func requestWindowClose(): CjguiComposableUiDispatchResult { return CjguiComposableUiDispatchResult(false) }
+}
+
+@Test
+func localTextContinuationObservesItsOwnerOnlyAfterAdmissionWithoutWindow(): Unit {
+    let textState = CjguiWindowLocalTextState()
+    let owner = LocalTextContinuationController(textState)
+    let box = CjguiComposableUiRect(0, 0, 50, 50)
+    let node = CjguiComposableUiLayoutNode(owner.buildUi(), box, box)
+    let scene = CjguiComposableUiScene(2, box, ArrayList<CjguiComposableUiLayoutNode>([node]))
+    textState.rememberHumanValueFromController(node, node.value, owner)
+    owner.reads = 0
+    let stale = textState.resolveContinuation(28, node.nodeId, node.resourceId, node.nodeKind, "next",
+        1, scene, node.nodeId + 1, node.resourceId, node.nodeKind, owner)
+    @Assert(stale.nodeId, -1)
+    @Assert(owner.reads, 0)
+    let current = textState.resolveContinuation(28, node.nodeId, node.resourceId, node.nodeKind, "next",
+        1, scene, node.nodeId, node.resourceId, node.nodeKind, owner)
+    @Assert(current.nodeId, 453)
+    @Assert(owner.reads, 1)
+    owner.clearDuringRead = true
+    let replaced = textState.resolveContinuation(28, node.nodeId, node.resourceId, node.nodeKind, "next",
+        1, scene, node.nodeId, node.resourceId, node.nodeKind, owner)
+    @Assert(replaced.nodeId, -1)
+    @Assert(owner.reads, 2)
+    @Assert(textState.continuation().nodeId, -1)
+}
+
+@Test
+func nativeWheelTerminalRetainsItsViewportWithoutOwnerWrite(): Unit {
+    let scroll = CjguiWindowScrollState()
+    let lifetime = CjguiWindowNativeLifetime()
+    let trace = CjguiWindowInputLinkTracer(enabled: false)
+    let box = CjguiComposableUiRect(0, 0, 50, 50)
+    let viewport = CjguiComposableUiScrollViewport()
+    let target = CjguiComposableUiLayoutNode(cjguiComposableScrollArea(455, "wheel-terminal", viewport,
+        CjguiComposableUiStyle()), box, box)
+    let event = routingEvent(30u32, target, 17u64)
+    let terminal = CjguiWindowWheelPayload(event, "cjgui-wheel-v1|0|0|1|8|0")
+    let batch = CjguiWindowWheelBatch((8, 3, lifetime.sessionToken, 17))
+    let generation = viewport.requestGeneration()
+    batch.recordInput(event)
+    @Assert(scroll.consumeWheelLifecycle(event, target, terminal, true, batch, 3, trace, lifetime), false)
+    @Assert(batch.requestCount(), 0)
+    @Assert(scroll.consumeWheelLifecycle(event, target, terminal, false, batch, 3, trace, lifetime), true)
+    @Assert(batch.requestCount(), 1)
+    @Assert(batch.usesViewportRefresh(false), true)
+    @Assert(batch.mayResumeWheelEnd(false, false), false)
+    batch.reachedInputBoundary()
+    @Assert(batch.mayResumeWheelEnd(false, false), true)
+    @Assert(viewport.requestGeneration(), generation)
+    @Assert(lifetime.sessionToken, CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}

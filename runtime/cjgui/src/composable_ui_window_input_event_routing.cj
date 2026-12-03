@@ -407,6 +407,43 @@ class CjguiWindowNodeInput {
         this.localText = localText
     }
 
+    func admitConsumedNode(event: InternalRendererPumpResult, wheel: CjguiWindowWheelPayload,
+        contextMenu: CjguiWindowContextMenu, diagnostics: CjguiWindowDiagnostics): CjguiNodeInputGate {
+        let nodeId = Int64(event.nodeId)
+        cjguiPumpNodeContextMenuEscape(contextMenu, event.eventKind, wheel.text)
+        let resolved = cjguiPumpResolveNodeEventTarget(event, wheel, scenes.input, scrollState,
+            diagnostics.sceneWriteTraceEnabled())
+        let continuation = if (resolved.nodeId == nodeId || wheel.ordinary) {
+            resolved
+        } else {
+            localText.resolveContinuation(Int64(event.eventKind), nodeId, event.resourceId, Int64(event.nodeKind),
+                wheel.text, Int64(event.projectionVersion), scenes.input, projectedFocus.nodeId, projectedFocus.resourceId,
+                projectedFocus.nodeKind, controller)
+        }
+        return this.admit(event, nodeId, continuation, wheel, layerFocus)
+    }
+
+    func beginAdmittedWheel(event: InternalRendererPumpResult, gate: CjguiNodeInputGate,
+        wheel: CjguiWindowWheelPayload, wheelBatch: CjguiWindowWheelBatch): ?CjguiWindowWheelDispatch {
+        if (wheel.isWheel && scrollState.consumeWheelLifecycle(event, gate.target, wheel, gate.wantsWheelDelta,
+            wheelBatch, refreshState.epoch, inputLinkTrace, nativeLifetime)) {
+            return None
+        }
+        return Some(scrollState.beginWheelDispatch(event, scenes.input, scenes.root, gate.target, wheel,
+            gate.gestureBindingReady, gate.wantsWheelDelta, wheelBatch))
+    }
+
+    func dispatchAfterWheel(event: InternalRendererPumpResult, gate: CjguiNodeInputGate,
+        wheel: CjguiWindowWheelPayload, wheelDispatch: CjguiWindowWheelDispatch, wheelBatch: CjguiWindowWheelBatch,
+        prefixMember: Int64, inputLinkOrdinal: UInt64, focusRequests: CjguiWindowFocusRequests): CjguiNodeEventDispatchOutcome {
+        let nodeId = Int64(event.nodeId)
+        let viewportFocusRevealed = inputFeedback.revealPumpedNodeFocus(event.eventKind, nodeId,
+            gate.target, gate.gestureBindingReady, activationPrefixGate, focusRequests)
+        return this.dispatchAdmitted(event, nodeId, gate.target, wheel.text, wheel, wheelDispatch, wheelBatch,
+            gate.gestureBindingReady, gate.isPressActivation, gate.wantsWheelDelta, prefixMember, inputLinkOrdinal,
+            viewportFocusRevealed)
+    }
+
     func admit(event: InternalRendererPumpResult, nodeId: Int64,
         continuation: CjguiComposableUiLayoutNode, wheel: CjguiWindowWheelPayload,
         layerFocus: CjguiWindowLayerFocus): CjguiNodeInputGate {

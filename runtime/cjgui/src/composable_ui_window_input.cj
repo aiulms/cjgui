@@ -882,10 +882,12 @@ class CjguiWindowLocalTextState {
             controller.uiSceneVersion())
     }
 
+    /// Continue at most one generation of the prior accepted local text value.
+    /// No new input may borrow it after the owner has replaced the value.
     func resolveContinuation(eventKind: Int64, nodeId: Int64, resourceId: Int64, nodeKind: Int64,
         eventText: String, projectionVersion: Int64, scene: CjguiComposableUiScene,
         focusedNodeId: Int64, focusedResourceId: Int64, focusedNodeKind: Int64,
-        ownerSceneVersion: () -> Int64): CjguiComposableUiLayoutNode {
+        controller: CjguiComposableUiController): CjguiComposableUiLayoutNode {
         if (eventKind != 28 || !cjguiEditableTextFocusKind(nodeKind) || projectionVersion + 1 != scene.version ||
             nodeId != continuation().nodeId || resourceId != continuation().resourceId || nodeKind !=
             continuation().nodeKind || nodeId != focusedNodeId || resourceId != focusedResourceId || nodeKind !=
@@ -898,7 +900,7 @@ class CjguiWindowLocalTextState {
         // declared revision.  Admit this one callback only while the durable
         // owner still reports exactly the revision that accepted its first
         // local character.
-        if (ownerSceneVersion() != continuation().revision) {
+        if (controller.uiSceneVersion() != continuation().revision) {
             return CjguiComposableUiLayoutNode.missing()
         }
         let current = scene.nodeForId(nodeId)
@@ -988,6 +990,17 @@ class CjguiWindowInputFeedback {
         // before the product can be notified or start another interaction.
         let needsPaint = pressState.discardRefusedPress()
         return (controller.rejectUiEvent(11, 0), needsPaint)
+    }
+
+    /// A clipped focused control needs a document reveal after its own
+    /// admission. A paired activation must keep its original viewport until
+    /// the prefix settles.
+    func revealPumpedNodeFocus(kind: UInt32, nodeId: Int64, target: CjguiComposableUiLayoutNode,
+        gestureBindingReady: Bool, activationPrefix: CjguiMacActivationPrefixGate,
+        focusRequests: CjguiWindowFocusRequests): Bool {
+        let candidate = gestureBindingReady && kind == 31u32 && target.nodeId == nodeId
+        if (candidate && activationPrefix.pending()) { focusRequests.deferPairedReveal(target.nodeId) }
+        return candidate && !activationPrefix.pending() && focusNavigation.revealAcceptedNodeIfNeeded(target.nodeId)
     }
 
     func applyInteractionIntent(eventKind: UInt32, nodeIdValue: UInt64, resourceId: Int64, nodeKind: UInt32,

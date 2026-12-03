@@ -329,3 +329,106 @@ func cjguiInstallRegisterTraceLine(origin: String, pendingRestoreId: Int64, tran
     proxyGeneration: UInt64, legacyVersion: Int64, bindingEpoch: UInt64, nodeId: Int64): String {
     return "CJGUI_INSTALL_REGISTER caller=${origin} pending=${pendingRestoreId} transfer=${transferId} proxy=${proxyGeneration} legacy_version=${legacyVersion} binding=${bindingEpoch} node=${nodeId}"
 }
+
+/// Installs logical focus into the live native scene and restores an accepted page selection.
+class CjguiWindowFocusNavigation {
+    private let focusPublication: CjguiWindowFocusPublication
+    private let focusRegistration: CjguiWindowFocusRegistration
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let nativeOutcome: CjguiWindowNativeOutcome
+    private let pageFocus: CjguiWindowPageFocus
+    private let projectedFocus: CjguiWindowFocusState
+    private let scenes: CjguiWindowScenePublication
+
+    init(focusPublication: CjguiWindowFocusPublication, focusRegistration: CjguiWindowFocusRegistration,
+        nativeLifetime: CjguiWindowNativeLifetime, nativeOutcome: CjguiWindowNativeOutcome,
+        pageFocus: CjguiWindowPageFocus, projectedFocus: CjguiWindowFocusState,
+        scenes: CjguiWindowScenePublication) {
+        this.focusPublication = focusPublication
+        this.focusRegistration = focusRegistration
+        this.nativeLifetime = nativeLifetime
+        this.nativeOutcome = nativeOutcome
+        this.pageFocus = pageFocus
+        this.projectedFocus = projectedFocus
+        this.scenes = scenes
+    }
+
+    func focusProjectedNode(nodeId: Int64, rememberBookmark!: Bool = true): Bool {
+        let node = scenes.input.nodeForId(nodeId)
+        if (node.nodeId != nodeId || !node.canReceiveFocus()) {
+            nativeOutcome.recordFailure("focus_target_unavailable")
+            return false
+        }
+        nativeOutcome.recordFailure("focus_target_geometry_unavailable")
+        let geometryFailure = cjguiProjectedFocusGeometryFailure(scenes.input, node)
+        if (!geometryFailure.isEmpty()) {
+            nativeOutcome.recordFailure(geometryFailure)
+            return false
+        }
+        let status = focusRegistration.focusNativeStatus(nodeId)
+        nativeOutcome.recordStatus(status)
+        if (status != CJGUI_INTERNAL_RENDERER_OK) {
+            nativeOutcome.recordFailure(cjguiFocusNativeFailureName(status))
+            return false
+        }
+        nativeOutcome.recordFailure("none")
+        focusPublication.recordProjectedFocus(node, rememberBookmark: rememberBookmark)
+        return true
+    }
+
+    /// Runs on every accepted scene. A tab container whose ACTIVE page changed in
+    /// THIS scene is a real page switch (pointer, keyboard, AX or a public
+    /// `select`), and only then does that page restore its bookmark. A background
+    /// business write cannot change the active page, so it can never steal focus.
+    func restorePageFocusAfterAcceptedScene(allowRestore!: Bool = true): Unit {
+        let switched = pageFocus.publishActivePages(scenes.input)
+        if (!allowRestore) { return }
+        for (entry in switched) {
+            restorePageFocusFor(entry[0], entry[1])
+        }
+    }
+
+    /// Applies the bookmark of the page a person just switched TO. It validates the
+    /// recorded identity against the ACCEPTED scene and bounds the stale selection
+    /// against the value the OWNER has now. An identity that was rebound, disabled
+    /// or removed keeps the title focus instead, which is the legal fallback.
+    private func restorePageFocusFor(groupIdentity: Int64, pageKey: String): Unit {
+        let record = pageFocus.bookmarkFor(groupIdentity, pageKey)
+        if (record.isNone()) {
+            return
+        }
+        let bookmark = record.getOrThrow()
+        let current = scenes.input.nodeForId(bookmark.nodeId)
+        if (current.nodeId != bookmark.nodeId || current.resourceId != bookmark.resourceId || current.nodeKind != bookmark
+            .nodeKind || !current.canReceiveFocus()) {
+            return
+        }
+        let context = cjguiPageContextForNode(scenes.input, scenes.root, current)
+        if (context.isNone()) {
+            return
+        }
+        let resolved = context.getOrThrow()
+        if (resolved[0] != groupIdentity || resolved[1] != pageKey) {
+            return
+        }
+        if (!focusProjectedNode(current.nodeId, rememberBookmark: false)) {
+            return
+        }
+        // The position is bounded by the value the owner has NOW; the value itself
+        // is never replayed from the bookmark.
+        let bounded = cjguiBoundedBookmarkSelection(bookmark, current.value)
+        let start = bounded[0]
+        let end = bounded[1]
+        let nativeSelection = internalRendererRestoreComposableSelection(nativeLifetime.sessionToken, current.nodeId,
+            current.resourceId, current.nodeKind, scenes.input.version, current.value, start, end,
+            preserveViewport: current.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+        nativeOutcome.recordStatus(nativeSelection[0])
+        if (nativeSelection[0] != CJGUI_INTERNAL_RENDERER_OK) {
+            return
+        }
+        projectedFocus.recordSelection(nativeSelection[1], nativeSelection[2])
+        // Publish only the selection actually accepted by the native input proxy.
+        focusPublication.refreshPageFocusBookmark(current)
+        focusPublication.recordInteraction()
+    }
+}

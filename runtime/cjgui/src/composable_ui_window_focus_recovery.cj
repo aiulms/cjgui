@@ -279,3 +279,152 @@ func cjguiFindFocusFallbackCandidate(previousScene: CjguiComposableUiScene, next
     }
     return None
 }
+
+/// Registers a source or presentation surface before the native responder is changed.
+class CjguiWindowFocusRegistration {
+    private let activationPrefixGate: CjguiMacActivationPrefixGate
+    private let focusRequests: CjguiWindowFocusRequests
+    private let installedSource: CjguiWindowInstalledSource
+    private let instanceToken: Int64
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let nativeOutcome: CjguiWindowNativeOutcome
+    private let scenes: CjguiWindowScenePublication
+    private let selectionCompletionPublication: CjguiSelectionCompletionPublication
+    private let selectionRestore: CjguiWindowSelectionRestoreState
+    private let textBinding: CjguiWindowTextBinding
+    private let textSelectionTransfer: CjguiWindowSelectionTransfer
+
+    init(activationPrefixGate: CjguiMacActivationPrefixGate, focusRequests: CjguiWindowFocusRequests,
+        installedSource: CjguiWindowInstalledSource, instanceToken: Int64,
+        nativeLifetime: CjguiWindowNativeLifetime, nativeOutcome: CjguiWindowNativeOutcome,
+        scenes: CjguiWindowScenePublication,
+        selectionCompletionPublication: CjguiSelectionCompletionPublication,
+        selectionRestore: CjguiWindowSelectionRestoreState, textBinding: CjguiWindowTextBinding,
+        textSelectionTransfer: CjguiWindowSelectionTransfer) {
+        this.activationPrefixGate = activationPrefixGate
+        this.focusRequests = focusRequests
+        this.installedSource = installedSource
+        this.instanceToken = instanceToken
+        this.nativeLifetime = nativeLifetime
+        this.nativeOutcome = nativeOutcome
+        this.scenes = scenes
+        this.selectionCompletionPublication = selectionCompletionPublication
+        this.selectionRestore = selectionRestore
+        this.textBinding = textBinding
+        this.textSelectionTransfer = textSelectionTransfer
+    }
+
+    // A committed common installation owns its native adapter. Legacy chain
+    // absence cannot authorize replacing it. A stale common proof waits for
+    // the common recovery path; it never falls through to first-focus arm.
+    func jointSourceRegistrationStatus(node: CjguiComposableUiLayoutNode): ?Int32 {
+        if (!internalRendererInstalledRangeSupported()) { return None }
+        let context = match (textSelectionTransfer.active()) {
+            case Some(value) => value; case None => return None
+        }
+        let completed = match (selectionCompletionPublication.installedSelectionCompletion(textBinding, nativeLifetime, textSelectionTransfer)) {
+            case Some(value) => value; case None => return Some(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
+        }
+        if (!context.active || completed.transferId != context.candidate.transferId ||
+            context.receipt.transferId != completed.transferId ||
+            completed.windowSession != nativeLifetime.sessionToken || completed.windowInstanceToken != UInt64(instanceToken) ||
+            completed.rendererSessionGeneration != installedSource.generation() ||
+            completed.targetBindingEpoch != textBinding.nativeEpoch ||
+            completed.targetNodeId != node.nodeId || completed.targetResourceId != node.resourceId ||
+            completed.targetNodeKind != node.nodeKind || completed.targetBody != node.value ||
+            completed.targetSceneVersion != scenes.input.version ||
+            completed.targetProxyGeneration != context.receipt.proxyGeneration ||
+            completed.targetSelectionRevision != context.receipt.selectionRevision) {
+            return Some(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
+        }
+        let actual = match (internalRendererActiveInstalledRangeReceipt(nativeLifetime.sessionToken, completed.transferId)) {
+            case Some(value) => value; case None => return Some(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
+        }
+        // This existing query verifies the actual adapter, body, unconsumed
+        // inputs and ACK boundary; it never arms, focuses or issues a receipt.
+        if (actual.nonce != completed.transferId ||
+            actual.rendererSessionGeneration != completed.rendererSessionGeneration ||
+            actual.windowInstanceToken != completed.windowInstanceToken ||
+            actual.bindingEpoch != completed.targetBindingEpoch ||
+            actual.contextEpoch != UInt64(completed.semantic.contextEpoch) ||
+            actual.ownerVersion != completed.sourceSelection.version ||
+            actual.acceptedVersion != completed.sourceSelection.version ||
+            actual.installedSceneVersion != UInt64(completed.targetSceneVersion) ||
+            actual.nodeId != UInt64(completed.targetNodeId) || actual.resourceId != completed.targetResourceId ||
+            actual.proxyGeneration != completed.targetProxyGeneration ||
+            actual.selectionRevision != completed.targetSelectionRevision ||
+            Int64(actual.actualSelectionStart16) != completed.targetSelectionStart16 ||
+            Int64(actual.actualSelectionEnd16) != completed.targetSelectionEnd16) {
+            return Some(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
+        }
+        return Some(CJGUI_INTERNAL_RENDERER_OK)
+    }
+
+    func focusNativeStatus(nodeId: Int64): Int32 {
+        if (let Some(status) <- focusRequests.nextNativeTestStatus()) { return status }
+        let node = scenes.input.nodeForId(nodeId)
+        let sourceOwned = internalRendererSourceRangeSupported() && textBinding.rangeDeltaDeliveryEnabled &&
+            nodeId == textBinding.surface.nodeId && node.resourceId == textBinding.surface.resourceId &&
+            node.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT
+        if (!sourceOwned) { return internalRendererFocusComposableNode(nativeLifetime.sessionToken, nodeId) }
+        let session = match (textBinding.session) { case Some(s) => s; case None => return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND }
+        // 跨选择 source-handoff 仍是 macOS-only 能力；Windows 走直接安装路径。
+        if (textBinding.presentation.nodeId >= 0 && internalRendererInstalledRangeSupported()) {
+            if (!installedSource.hasPendingHandoff() && !this.preparePendingSourceHandoff()) {
+                return CJGUI_INTERNAL_RENDERER_SCENE_STALE
+            }
+            let status = internalRendererFocusComposableNode(nativeLifetime.sessionToken, nodeId)
+            if (status != CJGUI_INTERNAL_RENDERER_OK) { return status }
+            this.finishPendingSourceHandoffIfAllowed(activationPrefixGate.pending())
+            // The native focus itself succeeded; a paired action or missing
+            // actual receipt keeps the source input gate closed for now.
+            return status
+        }
+        if (let Some(status) <- this.jointSourceRegistrationStatus(node)) { return status }
+        let basisNonce = installedSource.nextNonce()
+        let basis = match (session.freezeInstalledRangeBasis(basisNonce,
+                UInt64(instanceToken), textBinding.nativeEpoch)) {
+            case Some(b) => b
+            case None => return CJGUI_INTERNAL_RENDERER_SCENE_STALE
+        }
+        if (basis.text != node.value || internalRendererArmInstalledRange(nativeLifetime.sessionToken, basis,
+            UInt64(scenes.input.version), UInt64(nodeId), node.resourceId) != CJGUI_INTERNAL_RENDERER_OK) {
+            return CJGUI_INTERNAL_RENDERER_SCENE_STALE
+        }
+        let status = internalRendererFocusComposableNode(nativeLifetime.sessionToken, nodeId)
+        if (status != CJGUI_INTERNAL_RENDERER_OK ||
+            !this.finishInstalledRangeBasis(session, basis, scenes.input.version, nodeId, node.resourceId)) {
+            internalRendererCancelInstalledRange(nativeLifetime.sessionToken, basis.nonce)
+            return if (status != CJGUI_INTERNAL_RENDERER_OK) { status } else { CJGUI_INTERNAL_RENDERER_SCENE_STALE }
+        }
+        return status
+    }
+
+    func installedSourceFacts(): CjguiInstalledSourceFacts {
+        return CjguiInstalledSourceFacts(nativeLifetime.sessionToken, instanceToken, scenes.input, textBinding.nativeEpoch,
+            textBinding.session, textBinding.surface.nodeId, textBinding.surface.resourceId, textBinding.surface.nodeKind,
+            textBinding.presentation.nodeId, textBinding.presentation.resourceId, nativeLifetime.isOpen,
+            textBinding.rangeDeltaDeliveryEnabled)
+    }
+
+    func clearPendingSourceHandoff(): Unit {
+        installedSource.clearPendingSourceHandoff(nativeLifetime.sessionToken, textBinding.session)
+    }
+
+    func preparePendingSourceHandoff(): Bool {
+        return installedSource.preparePendingSourceHandoff(installedSourceFacts(), selectionRestore.pending().isSome())
+    }
+
+    // Called once after the FIFO drain and pair-prefix settlement. It never
+    // manufactures a receipt: only the candidate captured by native at the
+    // actual source proxy installation can cross this boundary.
+    func finishPendingSourceHandoffIfAllowed(pairPrefixPending: Bool): Unit {
+        installedSource.finishPendingSourceHandoff(pairPrefixPending, installedSourceFacts(),
+            selectionRestore.pending().isSome(), textBinding, { => textBinding.declareNative(nativeLifetime, nativeOutcome) })
+    }
+
+    func finishInstalledRangeBasis(session: CjguiTextSession, basis: CjguiInstalledRangeBasis,
+        scene: Int64, node: Int64, resource: Int64): Bool {
+        return installedSource.finishInstallation(nativeLifetime.sessionToken, session, basis, scene, node, resource)
+    }
+}

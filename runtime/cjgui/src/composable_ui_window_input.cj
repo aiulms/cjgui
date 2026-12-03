@@ -898,3 +898,140 @@ class CjguiWindowLocalTextState {
         return current
     }
 }
+
+/// Routes pointer feedback and tab navigation through the accepted scene and its interaction states.
+class CjguiWindowInputFeedback {
+    private let acceptedSemanticBindings: CjguiWindowSemanticBindings
+    private let controller: CjguiComposableUiController
+    private let displayEffects: CjguiWindowDisplayProgressState
+    private let focusNavigation: CjguiWindowFocusNavigation
+    private let focusPublication: CjguiWindowFocusPublication
+    private let hoverState: CjguiWindowHoverState
+    private let layerFocus: CjguiWindowLayerFocus
+    private let pressState: CjguiWindowPressState
+    private let projectedFocus: CjguiWindowFocusState
+    private let scenes: CjguiWindowScenePublication
+
+    init(acceptedSemanticBindings: CjguiWindowSemanticBindings, controller: CjguiComposableUiController,
+        displayEffects: CjguiWindowDisplayProgressState, focusNavigation: CjguiWindowFocusNavigation,
+        focusPublication: CjguiWindowFocusPublication, hoverState: CjguiWindowHoverState,
+        layerFocus: CjguiWindowLayerFocus, pressState: CjguiWindowPressState,
+        projectedFocus: CjguiWindowFocusState, scenes: CjguiWindowScenePublication) {
+        this.acceptedSemanticBindings = acceptedSemanticBindings
+        this.controller = controller
+        this.displayEffects = displayEffects
+        this.focusNavigation = focusNavigation
+        this.focusPublication = focusPublication
+        this.hoverState = hoverState
+        this.layerFocus = layerFocus
+        this.pressState = pressState
+        this.projectedFocus = projectedFocus
+        this.scenes = scenes
+    }
+
+    /// 处理一个真实指针交互意图（43 hover / 44 leave / 45 press-down / 46 press-up /
+    /// 47 cancel）。它与真实事件循环使用同一决策；返回真表示需要一次交互绘制投影。
+    /// 抽成独立函数是为了让该状态机能被确定性地驱动（probe 使用同一条路径），
+    /// 而不是为测试另开一条输入路由。
+    func applyInteractionIntent(eventKind: UInt32, nodeIdValue: UInt64, resourceId: Int64, nodeKind: UInt32,
+        projectionVersion: UInt64, pressSequence!: UInt64 = 0, pointX!: Float64 = 0.0,
+        pointY!: Float64 = 0.0): Bool {
+        let nodeId = Int64(nodeIdValue)
+        if (getVariable("CJGUI_PRESS_LEASE_TRACE").isSome() &&
+            eventKind >= 45u32 && eventKind <= 47u32) {
+            println("CJGUI_PRESS_INPUT kind=${eventKind} node=${nodeId} sequence=${pressSequence} " +
+                "event_scene=${projectionVersion} accepted_scene=${scenes.input.version} " +
+                "point=${pointX}:${pointY} lease=${pressState.hasLease()}")
+        }
+        // Terminating an old admitted press is independent from authorizing
+        // its action. It can clear only its own visual press, never a newer
+        // sequence, even when its original scene is no longer current.
+        if ((eventKind == 46u32 || eventKind == 47u32) && pressSequence != 0u64) {
+            return pressState.finishLease(eventKind: eventKind, sequence: pressSequence,
+                target: (nodeId, resourceId, Int64(nodeKind)), point: (pointX, pointY),
+                scene: scenes.input, layerFocus: layerFocus, bindings: acceptedSemanticBindings)
+        }
+        let resolved = cjguiResolveInteractionTarget(scenes.input, nodeIdValue, resourceId, nodeKind,
+            projectionVersion)
+        if (resolved.nodeId != nodeId) {
+            return false
+        }
+        if (eventKind == 43u32) {
+            if (hoverState.enter(resolved)) {
+                let dispatch = controller.applyUiEvent(CjguiComposableUiEvent(resolved,
+                    CJGUI_COMPOSABLE_UI_EVENT_HOVER_ENTER, "", 0, 0, displayEffects.acceptedSceneVersion))
+                if (dispatch.didApply) { hoverState.noteAppliedHelp() }
+            }
+        } else if (eventKind == 44u32) {
+            let (notifyHelp, leaving) = hoverState.leave(resolved)
+            if (notifyHelp) {
+                let dispatch = controller.applyUiEvent(CjguiComposableUiEvent(leaving,
+                    CJGUI_COMPOSABLE_UI_EVENT_HOVER_LEAVE, "", 0, 0, displayEffects.acceptedSceneVersion))
+                if (dispatch.didApply) { hoverState.noteAppliedHelp() }
+            }
+        } else if (eventKind == 45u32) {
+            if (!pressState.beginPress(resolved, sequence: pressSequence, pointX: pointX, pointY: pointY,
+                scene: scenes.input, layerFocus: layerFocus, bindings: acceptedSemanticBindings)) { return false }
+            focusPublication.recordProjectedFocus(resolved)
+        } else if (eventKind == 46u32 || eventKind == 47u32) {
+            pressState.releaseUnsequencedPress(resolved, cancelled: eventKind == 47u32)
+        } else {
+            return false
+        }
+        return true
+    }
+
+    /// ONE tab view intent, shared by pointer activation and the keyboard: a
+    /// title whose container bound shared tab view state is owned by the
+    /// framework, so switching a page never invents a business write and never
+    /// depends on which author built the container. Returns true when the active
+    /// page moved and the caller must present a new projection.
+    func applyTabsActivationStep(node: CjguiComposableUiLayoutNode): Bool {
+        if (!node.isTabTitle() || !node.isEnabled) {
+            return false
+        }
+        if (let Some(state) <- node.tabsState) {
+            // The page being LEFT keeps the person's place: the accepted scene is
+            // still presenting it, so this is the moment the bookmark is exact.
+            if (projectedFocus.nodeId >= 0) {
+                let focused = scenes.input.nodeForId(projectedFocus.nodeId)
+                if (focused.nodeId == projectedFocus.nodeId) {
+                    focusPublication.refreshPageFocusBookmark(focused)
+                }
+            }
+            if (state.select(node.tabsPageKey)) {
+                // The focus/selection restore is driven by the commit that really
+                // presents the new page (see restorePageFocusAfterAcceptedScene).
+                return true
+            }
+            // The page is already active: the intent is consumed (the title is
+            // framework-owned) even though nothing has to be re-presented.
+            return true
+        }
+        return false
+    }
+
+    /// Moves the TITLE focus inside ONE accepted tab group. Left/Right only move
+    /// the title focus; selecting a page stays the ordinary ACTIVATE interaction,
+    /// so an arrow can never switch a page by itself. Disabled titles are skipped
+    /// and both ends clamp, which keeps the rule deterministic for a person and
+    /// for a program (a press at the end is simply consumed).
+    func applyTabsTitleNavigation(node: CjguiComposableUiLayoutNode, direction: String): Bool {
+        let next = cjguiTabsTitleNavigationTarget(scenes.input, node, direction)
+        if (next < 0) {
+            return false
+        }
+        return focusNavigation.focusProjectedNode(next)
+    }
+
+    /// The keyboard size rule for a state-bound divider: the same ±8 nudge the
+    /// handwritten split uses, bounded by the framework's ONE rule against the
+    /// track the ACCEPTED scene really solved. Returns true when the size moved.
+    func applySplitStateKeyboardStep(node: CjguiComposableUiLayoutNode, text: String): Bool {
+        return cjguiApplySplitStateKeyboardStep(node, text)
+    }
+
+    func isSplitSizeNavigation(text: String): Bool {
+        return cjguiIsSplitSizeNavigation(text)
+    }
+}

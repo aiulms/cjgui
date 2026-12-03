@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#import <AppKit/AppKit.h>
 #import <simd/simd.h>
 
 static BOOL CjguiComposableVectorFiniteUnit(double value) {
@@ -464,4 +465,11 @@ CJGUI_MACOS_NATIVE_PRIVATE CJGuiInternalVectorAsset *CjguiUploadComposableVector
     if (!buffer) return nil;
     return [[CJGuiInternalVectorAsset alloc] initWithGeometry:asset.geometry triangles:prepared
         vertexBuffer:buffer vertexCount:vertexCount];
+}
+
+CJGUI_MACOS_NATIVE_PRIVATE vector_float4 CjguiMetalColorFromNSColor(NSColor *color) {
+    NSColor *srgb = [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    if (!srgb) return (vector_float4){ 0, 0, 0, 0 };
+    return (vector_float4){ (float)srgb.redComponent, (float)srgb.greenComponent,
+                             (float)srgb.blueComponent, (float)srgb.alphaComponent };
 }

@@ -174,6 +174,7 @@ cjgui_macos_renderer_inputs() {
       cjgui_macos_scene_geometry.m
       cjgui_macos_presented_scene.m
       cjgui_macos_renderer_records.m
+      cjgui_macos_text_geometry.m
       cjgui_macos_text_style_wire.m
       cjgui_macos_text_tiles.m
       cjgui_macos_textkit_layout.m
@@ -208,6 +209,7 @@ cjgui_macos_renderer_inputs() {
       cjgui_macos_scene_geometry.h
       cjgui_macos_presented_scene.h
       cjgui_macos_renderer_records.h
+      cjgui_macos_text_geometry.h
       cjgui_macos_text_style_wire.h
       cjgui_macos_text_tiles.h
       cjgui_macos_textkit_layout.h

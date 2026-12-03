@@ -80,6 +80,7 @@ static uint64_t CjguiDragEdgeScrollPeriodMicros(void) {
 
 #import "cjgui_macos_vector_geometry.h"
 #import "cjgui_macos_scene_geometry.h"
+#import "cjgui_macos_text_geometry.h"
 #import "cjgui_macos_text_style_wire.h"
 #import "cjgui_macos_window_placement.h"
 #import "cjgui_macos_pasteboard.h"
@@ -101,6 +102,7 @@ static uint64_t CjguiDragEdgeScrollPeriodMicros(void) {
 #ifndef CJGUI_MACOS_SEPARATE_NATIVE_MODULES
 #import "cjgui_macos_vector_geometry.m"
 #import "cjgui_macos_scene_geometry.m"
+#import "cjgui_macos_text_geometry.m"
 #import "cjgui_macos_text_style_wire.m"
 #import "cjgui_macos_window_placement.m"
 #import "cjgui_macos_pasteboard.m"
@@ -3095,13 +3097,6 @@ static void CjguiAppendMetalTextDecoration(NSMutableData *batch, CGFloat pointWi
                           CjguiComposableMetalRotation(node));
 }
 
-static vector_float4 CjguiMetalColorFromNSColor(NSColor *color) {
-    NSColor *srgb = [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-    if (!srgb) return (vector_float4){ 0, 0, 0, 0 };
-    return (vector_float4){ (float)srgb.redComponent, (float)srgb.greenComponent,
-                             (float)srgb.blueComponent, (float)srgb.alphaComponent };
-}
-
 #include "cjgui_macos_frame_pipelines.inc"
 
 static BOOL CjguiEncodeMetalVectorShape(id<MTLRenderCommandEncoder> encoder,
@@ -3257,25 +3252,6 @@ static BOOL CjguiComposableNodeHasGpuText(uint32_t kind) {
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_INTEGER_INPUT ||
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT ||
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BOOLEAN_INPUT;
-}
-
-// Bound an ordinary composable text candidate before full TextKit shaping,
-// focused layout or raster preparation. A range-backed editor normally sends
-// a smaller viewport, but direct consumers must receive the same refusal.
-enum { CjguiComposableLayoutMaxUtf8Bytes = 262144, CjguiComposableLayoutMaxParagraphBytes = 131072 };
-static BOOL CjguiComposableTextWithinLayoutBudget(const char *value) {
-    if (!value) return YES;
-    size_t length = strnlen(value, CjguiComposableLayoutMaxUtf8Bytes + 1u);
-    if (length > CjguiComposableLayoutMaxUtf8Bytes) return NO;
-    size_t paragraphBytes = 0;
-    for (size_t index = 0; index < length; index++) {
-        if (value[index] == '\n' || value[index] == '\r') {
-            paragraphBytes = 0;
-        } else if (++paragraphBytes > CjguiComposableLayoutMaxParagraphBytes) {
-            return NO;
-        }
-    }
-    return YES;
 }
 
 // A plain text label and a tab page title draw their own single line inside the
@@ -3481,25 +3457,6 @@ static NSString *CjguiComposableTextTextureKey(CJGuiInternalComposableSceneNode 
     return key;
 }
 
-static BOOL CjguiAttributedTextRasterAttributesEqual(NSAttributedString *left,
-                                                       NSAttributedString *right) {
-    if (!left || !right || left.length != right.length || ![left.string isEqualToString:right.string]) return NO;
-    NSUInteger cursor = 0;
-    while (cursor < left.length) {
-        NSRange leftRange = NSMakeRange(0, 0), rightRange = NSMakeRange(0, 0);
-        NSDictionary *leftAttributes = [left attributesAtIndex:cursor effectiveRange:&leftRange];
-        NSDictionary *rightAttributes = [right attributesAtIndex:cursor effectiveRange:&rightRange];
-        if (![leftAttributes isEqualToDictionary:rightAttributes]) return NO;
-        NSUInteger next = MIN(NSMaxRange(leftRange), NSMaxRange(rightRange));
-        if (next <= cursor) return NO;
-        // Attribute values alone are insufficient: the drawing source also
-        // records the effective run boundaries, including NSOriginalFont.
-        if (NSMaxRange(leftRange) != NSMaxRange(rightRange)) return NO;
-        cursor = next;
-    }
-    return YES;
-}
-
 // Work in integer logical points so adjacent tiles share an exact edge at
 // both supported display scales. The last tile may be smaller. Each returned
 // rect is independently admitted by the old 8 MiB allocation check; the sum
@@ -3588,11 +3545,6 @@ static uint64_t CjguiComposableFreshTextTileBytes(CJGuiInternalComposableSceneNo
     CjguiTextWorkFinish(preparation.textWork, NO);
     return CJGUI_INTERNAL_RENDERER_OK;
 }
-
-// Forward declaration: the UTF-8 byte -> UTF-16 offset helper is defined below
-// its first use in the accepted-caret query, so it must be declared before that
-// caller (C99 forbids implicit function declarations).
-static NSUInteger CjguiComposableUtf16OffsetForByte(const char *utf8, NSUInteger utf8Length, NSUInteger byteOffset);
 
 // Accepted caret geometry is resolved by text_position_v1 below, using the
 // same canonical stop records as hit and visual navigation.
@@ -3783,27 +3735,6 @@ static BOOL CjguiKeepMultilineSourcePaintLayout(CJGuiInternalSession *ctx,
 // CjguiPrepareTextNodeLayout, which takes sizeof of the complete struct; a
 // forward declaration alone left it incomplete at the use site.
 
-// Build the attributed string for a node: base attributes plus every run. With
-// runCount == 0 this yields exactly the base attributes the single-style path
-// uses, which is what makes the "one run covering the whole text" comparison a
-// real equivalence check rather than a tautology.
-// The product speaks UTF-8 byte offsets (that is what the SourceMap is built
-// on), but NSRange is measured in UTF-16 code units. Treating bytes as units
-// shifted every run after the first non-ASCII character, so a link or an inline
-// code span was coloured in the wrong place (or not visibly at all).
-static NSUInteger CjguiComposableUtf16OffsetForByte(const char *utf8, NSUInteger utf8Length,
-                                                    NSUInteger byteOffset) {
-    if (!utf8) return 0;
-    NSUInteger clamped = MIN(byteOffset, utf8Length);
-    while (clamped > 0) {
-        NSString *prefix = [[NSString alloc] initWithBytes:utf8 length:clamped encoding:NSUTF8StringEncoding];
-        if (prefix) return prefix.length;
-        // A mid-scalar offset cannot be honoured: walk back to a boundary.
-        clamped--;
-    }
-    return 0;
-}
-
 static NSAttributedString *CjguiComposableAttributedText(CJGuiInternalComposableSceneNode *node,
                                                          NSString *displayText,
                                                          NSDictionary *baseAttributes,
@@ -3974,17 +3905,6 @@ static BOOL CjguiSelectionDecorationNilTraceHasCapacity(void) {
             &current, current + 1, memory_order_relaxed, memory_order_relaxed)) return YES;
     }
     return NO;
-}
-static inline NSRect CjguiPreparedTextDecorationLine(CjguiPreparedTextNodeLayout *prepared,
-    NSRange lineGlyphs, NSRect line) {
-    return CjguiTextSelectionLineRect(prepared.storage, prepared.layoutManager, lineGlyphs, line);
-}
-
-static inline CjguiSelectionPaintGeometry *CjguiPreparedSelectionPaintGeometry(
-    CjguiPreparedTextNodeLayout *prepared, NSRange characters, NSRect textRect,
-    NSRect visible, BOOL alignToTextLine) {
-    return CjguiTextSelectionGeometry(prepared.storage, prepared.layoutManager,
-        prepared.container, characters, textRect, visible, alignToTextLine);
 }
 
 static NSArray<NSValue *> *CjguiPreparedSelectionPaintRects(
@@ -5602,21 +5522,6 @@ static NSFont *CjguiComposableFont(CJGuiInternalComposableSceneNode *node) {
 }
 
 #ifdef CJGUI_INTERNAL_TESTING
-static CGRect CjguiMapMultilineDiagnosticRect(CGRect rect, CGAffineTransform transform) {
-    CGPoint corners[4] = {
-        CGPointApplyAffineTransform(CGPointMake(CGRectGetMinX(rect), CGRectGetMinY(rect)), transform),
-        CGPointApplyAffineTransform(CGPointMake(CGRectGetMaxX(rect), CGRectGetMinY(rect)), transform),
-        CGPointApplyAffineTransform(CGPointMake(CGRectGetMinX(rect), CGRectGetMaxY(rect)), transform),
-        CGPointApplyAffineTransform(CGPointMake(CGRectGetMaxX(rect), CGRectGetMaxY(rect)), transform),
-    };
-    CGFloat minX = corners[0].x, maxX = corners[0].x, minY = corners[0].y, maxY = corners[0].y;
-    for (NSUInteger index = 1; index < 4; index++) {
-        minX = MIN(minX, corners[index].x); maxX = MAX(maxX, corners[index].x);
-        minY = MIN(minY, corners[index].y); maxY = MAX(maxY, corners[index].y);
-    }
-    return CGRectMake(minX, minY, maxX - minX, maxY - minY);
-}
-
 static void CjguiLogMultilineGlyphDrawingState(uint64_t nodeId, NSLayoutManager *layoutManager,
                                                 NSTextContainer *container, NSRange visibleGlyphs,
                                                 NSPoint origin, NSString *value) {
@@ -7301,18 +7206,6 @@ static BOOL CjguiSelectionGeometryReject(CJGuiInternalSession *ctx, const char *
     return NO;
 }
 
-static uint64_t CjguiSelectionGeometryTextHash(NSString *text) {
-    NSData *bytes = [(text ?: @"") dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
-    if (!bytes) return 0;
-    uint64_t hash = UINT64_C(1469598103934665603);
-    const uint8_t *cursor = bytes.bytes;
-    for (NSUInteger index = 0; index < bytes.length; index++) {
-        hash ^= cursor[index];
-        hash *= UINT64_C(1099511628211);
-    }
-    return hash;
-}
-
 static void CjguiLogSelectionGeometryBodyMismatch(CJGuiInternalComposableSceneNode *node,
     CjguiPreparedTextNodeLayout *prepared, NSTextView *proxy) {
     const char *trace = getenv("CJGUI_TEXT_PREPARE_TRACE");
@@ -8231,29 +8124,6 @@ typedef struct {
     NSUInteger utf8Start;
     NSUInteger utf8End;
 } CjguiAcceptedTextVisibility;
-
-static BOOL CjguiAcceptedTextVisibilityUtf8Offset(NSString *body, NSUInteger utf16Offset,
-                                                  NSUInteger *outUtf8Offset) {
-    if (!body || !outUtf8Offset || utf16Offset > body.length) return NO;
-    NSUInteger index = 0;
-    NSUInteger bytes = 0;
-    while (index < utf16Offset) {
-        unichar first = [body characterAtIndex:index];
-        if (first >= 0xD800 && first <= 0xDBFF) {
-            if (index + 1 >= body.length || index + 1 >= utf16Offset) return NO;
-            unichar second = [body characterAtIndex:index + 1];
-            if (second < 0xDC00 || second > 0xDFFF) return NO;
-            bytes += 4;
-            index += 2;
-            continue;
-        }
-        if (first >= 0xDC00 && first <= 0xDFFF) return NO;
-        bytes += first <= 0x7F ? 1 : (first <= 0x7FF ? 2 : 3);
-        index++;
-    }
-    *outUtf8Offset = bytes;
-    return YES;
-}
 
 static BOOL CjguiAcceptedTextVisibilityExtentMemoMatches(
     CJGuiInternalComposableSceneNode *node, NSString *body) {
@@ -13985,11 +13855,6 @@ cjgui_internal_renderer_test_composable_scroll_owner_at_point(uint64_t session, 
 //    (NSTextView 同源):首行从选区起点到行尾、中间行整行、末行从行首到选区
 //    终点,bidi 一行多矩形由平台给出;旧实现行内右端取 lastInLine,选区终点
 //    从未参与右边界。
-static BOOL CjguiStrictUtf8Boundary(const char *utf8, NSUInteger utf8Length, NSUInteger byteOffset) {
-    if (byteOffset > utf8Length) return NO;
-    if (byteOffset == 0 || byteOffset == utf8Length) return YES;
-    return (utf8[byteOffset] & 0xC0) != 0x80; // continuation byte ⇒ 标量内部
-}
 
 static int32_t CjguiTextLineRectsCore(uint64_t session, uint64_t nodeId, int64_t startByte,
                                       int64_t endByte, int32_t maxRects,
@@ -14152,18 +14017,6 @@ int32_t cjgui_internal_renderer_text_geometry_caret(uint64_t session, uint64_t n
 // 右移=簇首（上游、affinity 0）——与 NSTextView「箭头按视觉邻位、停在簇边界」
 // 一致，由下方 NSTextView 对照测试核。邻位与原字节相同 ⇒ 已证实的可视边界。
 // 身份：单次查询内验 expectedSceneVersion（0=兼容旧调用）。
-// UTF-16 char index → UTF-8 byte offset，严格边界（越界/负 ⇒ NSNotFound 语义）。
-// 对 text.UTF8String 前缀线性累积，与既有 caret 路径同一换算事实。
-static NSUInteger CjguiByteOffsetForUtf16Index(NSString *text, const char *utf8,
-                                               NSUInteger utf8Length, NSUInteger charIndex) {
-    if (charIndex == 0) return 0;
-    if (charIndex > text.length) return NSNotFound;
-    NSString *prefix = [text substringToIndex:charIndex];
-    NSUInteger byte = [prefix lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    if (byte == 0 && charIndex > 0) return NSNotFound;
-    (void)utf8; (void)utf8Length;
-    return byte;
-}
 
 CjguiInternalRendererStatus
 cjgui_internal_renderer_text_visual_neighbor(uint64_t session, uint64_t nodeId,
@@ -15112,18 +14965,6 @@ cjgui_internal_renderer_set_shared_form_status(uint64_t session, const char *sta
     if (!ctx.sharedEditingFormOverlay) return CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED;
     [ctx.sharedEditingFormOverlay setStatus:(statusText ? [NSString stringWithUTF8String:statusText] : @"")];
     return CJGUI_INTERNAL_RENDERER_OK;
-}
-
-// Cangjie converts the returned CString after a cross-thread foreign call
-// returns. NSString.UTF8String is not a suitable borrowed ABI value across
-// that boundary, so retain a NUL-terminated byte copy on the session instead.
-static NSData *CjguiStableUtf8CString(NSString *text) {
-    NSData *encoded = [(text ?: @"") dataUsingEncoding:NSUTF8StringEncoding];
-    NSMutableData *stable = [NSMutableData dataWithCapacity:encoded.length + 1];
-    [stable appendData:encoded];
-    const uint8_t terminator = 0;
-    [stable appendBytes:&terminator length:1];
-    return [stable copy];
 }
 
 const char *cjgui_internal_renderer_form_event_text(uint64_t session) {

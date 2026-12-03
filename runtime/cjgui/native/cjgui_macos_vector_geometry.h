@@ -5,6 +5,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <math.h>
+#include <simd/simd.h>
 
 enum { CJGUI_INTERNAL_COMPOSABLE_VECTOR_MAX_POINTS = 12 };
 
@@ -111,6 +112,12 @@ static inline BOOL CjguiComposableVectorLineIntersection(CjguiInternalComposable
 // Decode and triangulate a bounded, copied declaration for the native scene.
 CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiParseComposableVectorGeometry(NSString *payload,
     CjguiInternalComposableVectorGeometry *outGeometry);
+
+@class NSColor;
+
+// Paint-only conversion into the shared Metal vertex colour space. The caller
+// keeps ownership of the AppKit colour value.
+CJGUI_MACOS_NATIVE_PRIVATE vector_float4 CjguiMetalColorFromNSColor(NSColor *color);
 
 
 // An immutable geometry generation. Paint, layout, clip and view ownership

@@ -71,6 +71,17 @@ class CjguiWindowPresentSettlement {
             selectionTransfer: selectionTransfer, candidateSelection: candidateSelection, selectionObservation: selectionObservation, residentSource: residentSource, modalReturn: modalReturn)
     }
 
+    func retainFullCandidate(candidate: CjguiComposableUiPreparedCandidate, ticketId: UInt64): Bool {
+        return this.retainFull(participant: candidate.participant, root: candidate.root, paintScene: candidate.paintScene,
+            previouslySubmittedScene: candidate.previousScene, declaredVersion: candidate.declaredVersion,
+            candidateBusinessOwnerRevision: candidate.businessOwnerRevision, viewport: candidate.viewport,
+            candidateCommands: candidate.commands, candidateDataTransferBindings: candidate.transfers, ticketId: ticketId,
+            windowBackgroundToken: candidate.backgroundToken, windowBackgroundColorScheme: candidate.backgroundColorScheme,
+            consumedRequestEpoch: candidate.requestEpoch, selectionTransfer: candidate.selectionTransfer,
+            candidateSelection: candidate.candidateSelection, selectionObservation: candidate.selectionObservation,
+            residentSource: candidate.residentSource, modalReturn: candidate.modalReturn)
+    }
+
     /// A1：把一次 PENDING 的交互投影收进事务。
     func retainInteraction(paintScene!: CjguiComposableUiScene,
         dataTransferBindings!: ArrayList<CjguiComposableUiDataTransferBinding>, ticketId!: UInt64,

@@ -47,4 +47,30 @@ class CjguiWindowNativeCandidateConstruction {
         }
         return candidate
     }
+    /// Completes modal ownership and retains only this candidate if the turn yields.
+    func admit(candidate: CjguiComposableUiPreparedCandidate, modalFocus: CjguiWindowModalFocus,
+        modalReturns: CjguiWindowModalReturn, failure: CjguiWindowProjectionFailure,
+        preparation: CjguiWindowPreparationState, turns: CjguiWindowOwnerTurns,
+        observer: CjguiWindowCandidateObserver): Bool {
+        candidate.modalReturn = modalFocus.prepareCandidateModalReturn(candidate.root, candidate.paintScene, candidate.preparationId)
+        if (candidate.modalReturn.isNone() && modalReturns.pendingExit() != 0u64 &&
+            cjguiTopModalFocusLayer(candidate.root).isNone()) {
+            modalReturns.terminateExit("modal_exit_return_unavailable", lifetime.sessionToken)
+        }
+        if (let Some(intent) <- candidate.modalReturn) {
+            if (intent.refusal.size > 0) {
+                restoration.terminateModalCandidate(intent, intent.refusal)
+                return failure.rejectParticipantCandidate(candidate.participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE,
+                    reason: intent.refusal, selectionTransfer: candidate.selectionTransfer)
+            }
+        }
+        match (preparation.retainCandidateForOwnerTurn(candidate, turns, lifetime, observer, refresh)) {
+            case CjguiCandidateOwnerAdmission.Direct => return true
+            case CjguiCandidateOwnerAdmission.Retained => return false
+            case CjguiCandidateOwnerAdmission.CapacityRefused =>
+                return failure.rejectParticipantCandidate(candidate.participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
+                    reason: "owner_preparation_capacity")
+        }
+    }
+
 }

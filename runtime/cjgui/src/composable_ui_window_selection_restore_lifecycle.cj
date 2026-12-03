@@ -1040,4 +1040,25 @@ class CjguiWindowSelectionRestoreLifecycle {
             case None => return true
         }
     }
+
+    /// Prepares the candidate's selection before any drawable is reserved.
+    func prepareCandidateForSubmit(candidate: CjguiComposableUiPreparedCandidate,
+        selectionState: CjguiWindowCandidateSelectionState, receipts: CjguiWindowSelectionReceipts,
+        submission: CjguiWindowSelectionSubmission, preparation: CjguiWindowPreparationState,
+        refresh: CjguiWindowRefreshState, failure: CjguiWindowProjectionFailure): Bool {
+        let progress = this.prepareCandidateSelection(candidate, selectionState, receipts, submission)
+        candidateObserver.traceFallbackCandidate(14u32, Int32(progress), candidate, 0u64)
+        if (progress == 3) { candidateObserver.traceFallbackCandidate(15u32, nativeOutcome.status, candidate, 0u64) }
+        if (progress == 3) {
+            return failure.rejectParticipantCandidate(candidate.participant, nativeOutcome.status,
+                selectionTransfer: candidate.selectionTransfer, reason: "candidate_selection_superseded")
+        }
+        if (progress == 0) {
+            preparation.retainPending(candidate, turns, lifetime, refresh, candidateObserver,
+                "refresh_preparing_selection_target", "selection_target_preparation")
+            return false
+        }
+        return true
+    }
+
 }

@@ -147,4 +147,49 @@ class CjguiWindowSceneBatchPreparation {
         return true
     }
 
+
+    func beginCandidateStage(candidate: CjguiComposableUiPreparedCandidate, views: CjguiWindowViewState,
+        revisions: CjguiWindowProjectionRevisions, failure: CjguiWindowProjectionFailure): Bool {
+        if (!views.canCommitStagedSceneViewports()) {
+            if (candidate.packet.ownedProtocolUsed || candidate.packet.nativeBegun) {
+                candidate.packet.cancelNativeWithOutcome(candidate, outcome)
+            }
+            return failure.rejectParticipantCandidate(candidate.participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE,
+                selectionTransfer: candidate.selectionTransfer, reason: "scroll_origin_anchor_superseded")
+        }
+        revisions.recordIssuedVersion(candidate.paintScene.version)
+        return true
+    }
+
+    func preparePresentation(candidate: CjguiComposableUiPreparedCandidate, caret: CjguiWindowCaretInput,
+        views: CjguiWindowViewState, failure: CjguiWindowProjectionFailure): Bool {
+        let paintPublication: ?CjguiInstalledSelectionCompletion = if (candidate.selectionTransfer.isNone()) {
+            candidate.selectionPaint
+        } else { None }
+        if (let Some(publication) <- paintPublication) {
+            outcome.recordStatus(internalRendererStageSelectionPaint(publication, UInt64(candidate.paintScene.version)))
+            if (outcome.status != CJGUI_INTERNAL_RENDERER_OK) {
+                return failure.rejectParticipantCandidate(candidate.participant, outcome.status,
+                    selectionTransfer: candidate.selectionTransfer, reason: "selection_paint_publication_superseded")
+            }
+        }
+        if (candidate.packet.syncFallback || !candidate.packet.nativeBegun) {
+            outcome.recordStatus(cjguiCandidateStageCandidateCaret(candidate, 0u64, instanceToken))
+            if (outcome.status != CJGUI_INTERNAL_RENDERER_OK) {
+                return failure.rejectParticipantCandidate(candidate.participant, outcome.status,
+                    selectionTransfer: candidate.selectionTransfer, reason: "candidate_caret_stale")
+            }
+        }
+        startup.recordPhase("native_present")
+        if (!caret.residentSourceCandidateStillCurrent(candidate)) {
+            return failure.rejectParticipantCandidate(candidate.participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE,
+                selectionTransfer: candidate.selectionTransfer, reason: "resident_source_superseded")
+        }
+        if (!views.canCommitStagedSceneViewports()) {
+            return failure.rejectParticipantCandidate(candidate.participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE,
+                selectionTransfer: candidate.selectionTransfer, reason: "scroll_origin_anchor_superseded")
+        }
+        return true
+    }
+
 }

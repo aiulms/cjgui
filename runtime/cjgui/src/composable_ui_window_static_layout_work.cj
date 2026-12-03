@@ -47,6 +47,19 @@ class CjguiWindowLayoutSliceWork {
         return elapsed
     }
 
+    /// Completes one synchronous measurement using the same live measurer at both old read points.
+    func measure(root: CjguiComposableUiNode, viewport: InternalRendererViewportResult,
+        candidateVersion: Int64, layout: CjguiWindowLayoutPreparation,
+        registry: CjguiComposableUiIdentityRegistry, scrollLayout: ?(Int64, Int64),
+        startup: CjguiWindowStartupProgress): CjguiComposableUiLayoutResult {
+        let (started, span) = this.beginMeasurement()
+        startup.recordPhase("layout")
+        measurerState.current.beginMeasurementPass()
+        let result = layout.measureScene(root, viewport, candidateVersion, measurerState.current, registry, scrollLayout)
+        this.endMeasurement(started, span)
+        return result
+    }
+
     func reportPrepared(elapsed: Int64, attempt: UInt64, pins: UInt64, keyBytes: UInt64): Unit {
         diagnostics.recordLayoutNanoseconds(elapsed)
         let _ = cjguiOwnerTraceRecord(21u32, lifetime.sessionToken, turns.ownerTraceTurnIdentity(), attempt,

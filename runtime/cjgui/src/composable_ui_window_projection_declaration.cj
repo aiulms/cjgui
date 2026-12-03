@@ -1,6 +1,7 @@
 package cjgui
 
 import std.time.*
+import std.collection.*
 
 enum CjguiProjectionBeginResult {
     | Ready
@@ -150,6 +151,40 @@ class CjguiWindowProjectionDeclaration {
             return None
         }
         return Some((ownerRevision, paint, declaredRoot, selection))
+    }
+
+
+    func prepareLayoutBasis(root: CjguiComposableUiNode, participant: ?CjguiComposableUiSceneRefreshParticipant,
+        layout: CjguiWindowLayoutPreparation, paint: CjguiWindowInteractionPaint, failure: CjguiWindowProjectionFailure,
+        appearance: CjguiWindowPlatformAppearance, revisions: CjguiWindowProjectionRevisions):
+        ?(String, UInt32, Int64, ?(Int64, Int64)) {
+        let emittedMinimum = ArrayList<Int64>([0])
+        layout.collectKnownEmittedNodeMinimum(root, 0, emittedMinimum)
+        if (emittedMinimum[0] > 1024) {
+            startup.recordPhase("scene_node_capacity")
+            let _ = failure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
+                reason: "scene_node_count_invalid")
+            return None
+        }
+        paint.closeRebaseCandidate()
+        var background = CjguiWindowBackgroundPolicy.OPAQUE
+        if (let Some(provider) <- (controller as CjguiComposableUiWindowBackgroundProvider)) {
+            background = provider.candidateWindowBackground()
+        }
+        if (!CjguiWindowBackgroundPolicy.isValidToken(background)) {
+            let _ = failure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
+                reason: "window_background_invalid")
+            return None
+        }
+        let scheme = if (appearance.deliveredColorSchemeToken() == CJGUI_COMPOSABLE_UI_PLATFORM_COLOR_SCHEME_LIGHT) {
+            1u32
+        } else { 2u32 }
+        let version = revisions.candidateVersion()
+        let scrollLayout: ?(Int64, Int64) = match (participant) {
+            case Some(value) => value.candidateScrollContentLayout()
+            case None => None
+        }
+        return Some((background, scheme, version, scrollLayout))
     }
 
 }

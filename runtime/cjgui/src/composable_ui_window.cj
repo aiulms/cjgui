@@ -2405,6 +2405,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // native session is absent. This keeps the controller callback and its
     // normal close decision in the same route used by the event pump.
     // Package-local test entry for the real semantic publisher; never opens a session.
+    // Package-local projection probe; no native session may exist.
+    func testProjectionLayoutBasisClosedWithoutWindow(root: CjguiComposableUiNode,
+        participant: CjguiComposableUiSceneRefreshParticipant): ?(String, UInt32, Int64, ?(Int64, Int64)) {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return None }
+        return projectionDeclaration.prepareLayoutBasis(root, Some(participant), layoutPreparation, interactionPaint,
+            projectionFailure, platformAppearance, projectionRevisions)
+    }
+
     func testSemanticPublicationClosedWithoutWindow(root: CjguiComposableUiNode, scene: CjguiComposableUiScene,
         participant: CjguiComposableUiSceneRefreshParticipant, commands: ArrayList<CjguiComposableUiCommand>): Bool {
         if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
@@ -2701,35 +2709,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
             }
             let preparedRoot = (ownerRevisionBeforeBuild, selectionPaint, root, candidateSelection, selectionObservation)
-            let emittedMinimum = ArrayList<Int64>([0])
-            layoutPreparation.collectKnownEmittedNodeMinimum(root, 0, emittedMinimum)
-            if (emittedMinimum[0] > 1024) {
-                // Reject this already impossible candidate at the common
-                // participant/registry rollback seam, before any cold layout.
-                // The final actual scene/paint node ceiling remains unchanged.
-                startupPhase = "scene_node_capacity"
-                return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                    reason: "scene_node_count_invalid")
-            }
-            interactionPaint.closeRebaseCandidate()
-            var candidateWindowBackgroundToken = CjguiWindowBackgroundPolicy.OPAQUE
-            if (let Some(backgroundProvider) <- (controller as CjguiComposableUiWindowBackgroundProvider)) {
-                candidateWindowBackgroundToken = backgroundProvider.candidateWindowBackground()
-            }
-            if (!CjguiWindowBackgroundPolicy.isValidToken(candidateWindowBackgroundToken)) {
-                return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                    reason: "window_background_invalid")
-            }
-            // The host offered its effective scheme before this scene was
-            // built. Freeze it with the candidate so a later host change
-            // cannot restyle a pending native ticket.
-            let candidateWindowBackgroundColorScheme = if (platformAppearance.deliveredColorSchemeToken() ==
-                CJGUI_COMPOSABLE_UI_PLATFORM_COLOR_SCHEME_LIGHT) { 1u32 } else { 2u32 }
-            let candidateVersion = projectionRevisions.candidateVersion()
-            let scrollLayout: ?(Int64, Int64) = match (participant) {
-                case Some(value) => value.candidateScrollContentLayout()
-                case None => None
-            }
+            let (candidateWindowBackgroundToken, candidateWindowBackgroundColorScheme, candidateVersion, scrollLayout) =
+                match (projectionDeclaration.prepareLayoutBasis(root, participant, layoutPreparation, interactionPaint,
+                    projectionFailure, platformAppearance, projectionRevisions)) {
+                    case Some(value) => value
+                    case None => return false
+                }
             if (let Some(budget) <- ownerTurnBudget) {
                 if (budget.isActive() && layoutPreparation.canPrepare(root, instanceToken, textBinding.session, candidateBasis, ownerTurns)) {
                     match (staticCandidateBuilder.prepare(preparedRoot, frozenBasis, participant, viewport,
@@ -2746,16 +2731,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     }
                 }
             }
-            let layoutStarted = diagnosticTimerStart()
-            let layoutSpan = this.beginOwnerTracePhase(63u32)
-            startupPhase = "layout"
-            textMeasurer.beginMeasurementPass()
-            // S1（Astra P4 顺序）：run 安装移到 configure 之后、stage 之前——
-            // 「configure 之前预装给下一候选」与「候选期间声明」在 native 接缝
-            // 上不可区分，是跨候选泄漏的根源。安装仍在本帧 raster 之前。
-            let layoutResult = layoutPreparation.measureScene(root, viewport, candidateVersion,
-                textMeasurer, identityRegistry, scrollLayout)
-            layoutSliceWork.endMeasurement(layoutStarted, layoutSpan)
+            let layoutResult = layoutSliceWork.measure(root, viewport, candidateVersion, layoutPreparation,
+                identityRegistry, scrollLayout, startup)
             return finishProjectionLayout(root, layoutResult, participant, viewport, declaredVersion,
                 ownerRevisionBeforeBuild, candidateVersion, candidateWindowBackgroundToken,
                 candidateWindowBackgroundColorScheme, selectionPaint: selectionPaint,
@@ -2869,25 +2846,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 (declaredVersion, candidateBusinessOwnerRevision, preparationDependency), candidateCommands,
                 candidateDataTransferBindings, (candidateWindowBackgroundToken, candidateWindowBackgroundColorScheme),
                 nodes, inputScopes, (selectionPaint, candidateSelection, selectionObservation))
-            candidate.modalReturn = modalFocus.prepareCandidateModalReturn(root, paintScene, candidate.preparationId)
-            if (candidate.modalReturn.isNone() && modalReturns.pendingExit() != 0u64 && cjguiTopModalFocusLayer(root).isNone()) {
-                this.terminatePendingModalExit("modal_exit_return_unavailable")
-            }
-            if (let Some(intent) <- candidate.modalReturn) {
-                if (intent.refusal.size > 0) {
-                    selectionRestoration.terminateModalCandidate(intent, intent.refusal)
-                    return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE,
-                        reason: intent.refusal, selectionTransfer: candidate.selectionTransfer)
-                }
-            }
-            match (preparation.retainCandidateForOwnerTurn(candidate, ownerTurns, nativeLifetime,
-                candidateObserver, refreshState)) {
-                case CjguiCandidateOwnerAdmission.Direct => ()
-                case CjguiCandidateOwnerAdmission.Retained => return false
-                case CjguiCandidateOwnerAdmission.CapacityRefused =>
-                    return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                        reason: "owner_preparation_capacity")
-            }
+            if (!nativeCandidateConstruction.admit(candidate, modalFocus, modalReturns, projectionFailure,
+                preparation, ownerTurns, candidateObserver)) { return false }
             return submitPreparedCandidate(candidate)
         } catch (e: Exception) {
             let _ = e
@@ -2932,14 +2892,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
 
 
-    private func prepareCandidateSelection(candidate: CjguiComposableUiPreparedCandidate): Int64 {
-        return selectionRestoration.prepareCandidateSelection(candidate, candidateSelectionState, selectionReceipts, selectionSubmission)
-    }
 
 
-    private func stageCandidateCaret(candidate: CjguiComposableUiPreparedCandidate, preparationId: UInt64): Int32 {
-        return cjguiCandidateStageCandidateCaret(candidate, preparationId, instanceToken)
-    }
 
 
     private func finishAcceptedPreparedCandidate(candidate: CjguiComposableUiPreparedCandidate,
@@ -2960,44 +2914,22 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func submitPreparedCandidate(candidate: CjguiComposableUiPreparedCandidate): Bool {
         let submitSpan = this.beginOwnerTracePhase(78u32, request: candidate.preparationId)
         let participant = candidate.participant
-        let root = candidate.root
         let paintScene = candidate.paintScene
-        let previouslySubmittedScene = candidate.previousScene
         let nodes = candidate.packet.sceneNodes
-        let declaredVersion = candidate.declaredVersion
-        let candidateBusinessOwnerRevision = candidate.businessOwnerRevision
         let viewport = candidate.viewport
-        let candidateCommands = candidate.commands
-        let candidateDataTransferBindings = candidate.transfers
-        let candidateWindowBackgroundToken = candidate.backgroundToken
-        let candidateWindowBackgroundColorScheme = candidate.backgroundColorScheme
         let resourceCompletionChanged = viewport.resourceCompletionVersion != projectionRevisions.acceptedResourceCompletion
         var acceptedCandidate = false
         try {
-            if (!viewState.canCommitStagedSceneViewports()) {
-                if (candidate.packet.ownedProtocolUsed || candidate.packet.nativeBegun) { cancelNativePreparation(candidate) }
-                return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE, selectionTransfer: candidate.selectionTransfer,
-                    reason: "scroll_origin_anchor_superseded")
-            }
-            projectionRevisions.recordIssuedVersion(paintScene.version)
+            if (!sceneBatchPreparation.beginCandidateStage(candidate, viewState, projectionRevisions,
+                projectionFailure)) { return false }
             let stageAndSubmitStarted = diagnosticTimerStart()
             if (!sceneBatchPreparation.stage(candidate, nodes, resourceCompletionChanged, stageAndSubmitStarted,
                 candidateConfiguration, candidateCancellation, projectionFailure, preparation, ownerTurns, refreshState,
                 candidateObserver, dataTransferState)) {
                 return false
             }
-            let selectionProgress = prepareCandidateSelection(candidate)
-            candidateObserver.traceFallbackCandidate(14u32, Int32(selectionProgress), candidate, 0u64)
-            if (selectionProgress == 3) { candidateObserver.traceFallbackCandidate(15u32, lastNativeStatus, candidate, 0u64) }
-            if (selectionProgress == 3) {
-                return projectionFailure.rejectParticipantCandidate(participant, lastNativeStatus,
-                    selectionTransfer: candidate.selectionTransfer, reason: "candidate_selection_superseded")
-            }
-            if (selectionProgress == 0) {
-                preparation.retainPending(candidate, ownerTurns, nativeLifetime, refreshState, candidateObserver,
-                    "refresh_preparing_selection_target", "selection_target_preparation")
-                return false
-            }
+            if (!selectionRestoration.prepareCandidateForSubmit(candidate, candidateSelectionState, selectionReceipts,
+                selectionSubmission, preparation, refreshState, projectionFailure)) { return false }
             // Selection preparation can retain this already-promoted packet
             // over several turns. Acquire only after it is Ready, so A paint
             // keeps its display opportunities while B is still being built.
@@ -3007,33 +2939,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (!sceneBatchPreparation.prepareMenuAndDrawable(candidate, ownerTurns, preparation, refreshState,
                 candidateObserver, nativePreparation, commandState, candidateConfiguration, candidateCancellation,
                 projectionFailure)) { return false }
-            let paintPublication: ?CjguiInstalledSelectionCompletion = if (candidate.selectionTransfer.isNone()) {
-                candidate.selectionPaint
-            } else {
-                None
-            }
-            if (let Some(publication) <- paintPublication) {
-                lastNativeStatus = internalRendererStageSelectionPaint(publication, UInt64(paintScene.version))
-                if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                    return projectionFailure.rejectParticipantCandidate(participant, lastNativeStatus,
-                        selectionTransfer: candidate.selectionTransfer, reason: "selection_paint_publication_superseded")
-                }
-            }
-            if (candidate.packet.syncFallback || !candidate.packet.nativeBegun) {
-                lastNativeStatus = stageCandidateCaret(candidate, 0u64)
-                if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                    return projectionFailure.rejectParticipantCandidate(participant, lastNativeStatus,
-                        selectionTransfer: candidate.selectionTransfer, reason: "candidate_caret_stale")
-                }
-            }
-            startupPhase = "native_present"
-            if (!caretInput.residentSourceCandidateStillCurrent(candidate)) {
-                return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE,
-                    selectionTransfer: candidate.selectionTransfer, reason: "resident_source_superseded")
-            }
-            if (!viewState.canCommitStagedSceneViewports()) {
-                return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_SCENE_STALE,
-                    selectionTransfer: candidate.selectionTransfer, reason: "scroll_origin_anchor_superseded")
+            if (!sceneBatchPreparation.preparePresentation(candidate, caretInput, viewState, projectionFailure)) {
+                return false
             }
             if (candidate.selectionTransfer.isNone()) {
                 pointerInput.offerMacTextCaptureContinuation(pointerContext(), paintScene)
@@ -3079,15 +2986,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 // 提交未定：不得回滚候选，也不得声称拒绝。把本次提交的原事实
                 // 收进事务，等 native 票据的终态由前置结算门一次性接受或回滚。
                 // 不再由下一次 present“顺便结算”。
-                return presentSettlement.retainFull(participant: participant, root: root, paintScene: paintScene,
-                    previouslySubmittedScene: previouslySubmittedScene, declaredVersion: declaredVersion,
-                    candidateBusinessOwnerRevision: candidateBusinessOwnerRevision, viewport: viewport,
-                    candidateCommands: candidateCommands, candidateDataTransferBindings: candidateDataTransferBindings,
-                    ticketId: frame.ticketId, windowBackgroundToken: candidateWindowBackgroundToken,
-                    windowBackgroundColorScheme: candidateWindowBackgroundColorScheme,
-                    consumedRequestEpoch: candidate.requestEpoch, selectionTransfer: candidate.selectionTransfer,
-                    candidateSelection: candidate.candidateSelection, selectionObservation: candidate.selectionObservation,
-                    residentSource: candidate.residentSource, modalReturn: candidate.modalReturn)
+                return presentSettlement.retainFullCandidate(candidate, frame.ticketId)
             }
             if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK && lastNativeStatus !=
                 CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {

@@ -83,6 +83,15 @@ class CjguiWindowInputLinkTracer {
 
     // Scalar pump admission: only an enabled nonzero event takes an ordinal,
     // and the ordinal keeps advancing after the row stream is truncated.
+    func traceConsumedTextPointer(ownerTurns: CjguiWindowOwnerTurns, lifetime: CjguiWindowNativeLifetime,
+        ordinal: UInt64, kind: UInt32, node: UInt64, scene: UInt64): Unit {
+        let inputKey = ownerTurns.consumedPointerTraceIdentity(Int64(kind))
+        if (inputKey.size > 0) {
+            this.trace("pointer_consumed", "ordinal=${ordinal} kind=${kind} node=${node} scene=${scene} input_key=${inputKey}",
+                lifetime.sessionToken)
+        }
+    }
+
     func nextPumpOrdinal(eventKind: UInt32): UInt64 {
         if (!inputLinkTraceEnabled || eventKind == 0u32) { return 0u64 }
         inputLinkEventOrdinal += 1u64

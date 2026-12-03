@@ -1372,19 +1372,19 @@ class CjguiWindowPointerInput {
             )
         )
     }
-    func dispatchPumpPointerEvent(context: CjguiWindowPointerContext, event: InternalRendererPumpResult,
-        businessRevision: () -> Int64): (CjguiComposableUiDispatchResult, Bool) {
+    func dispatchPumpPointerEvent(context: CjguiWindowPointerContext, event: InternalRendererPumpResult):
+        (CjguiComposableUiDispatchResult, Bool) {
         let originFifo = internalRendererConsumedPointerFifo(context.session())
         let (coordinateGeneration, consumedCoordinate) = consumedMacTextPointerCoordinate(context)
         let originCoordinate = if (coordinateGeneration == originFifo.generation) { consumedCoordinate } else { 0u64 }
         try {
         let declarationBefore = context.controller.uiSceneVersion()
-        let ownerBefore = businessRevision()
+        let ownerBefore = cjguiCurrentBusinessOwnerRevision(controller)
         pointerUpdateSelectionPaintHandled = false
         let dispatch = dispatchPointerEvent(context, event, originFifo: Some(originFifo), originCoordinate: originCoordinate)
         let paintedOnAcceptedLayout = event.eventKind == UInt32(CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE) &&
             dispatch.didApply && pointerUpdateSelectionPaintHandled &&
-            context.controller.uiSceneVersion() == declarationBefore && businessRevision() == ownerBefore
+            context.controller.uiSceneVersion() == declarationBefore && cjguiCurrentBusinessOwnerRevision(controller) == ownerBefore
         pointerUpdateSelectionPaintHandled = false
         return (dispatch, paintedOnAcceptedLayout)
         } finally {

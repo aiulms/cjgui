@@ -1302,7 +1302,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let (prefixTarget, prefixMember) = activationPrefixGate.admitPumpedInput(nativeEvent, scenes, textBinding, ownerTurns)
             if (prefixMember < 0) {
                 if (nativeEvent.eventKind == 47u32 && nativeEvent.bindingEpoch != 0u64) {
-                    requiresInteractionPaint = inputFeedback.settleRejectedPrefixPress(nativeEvent) || requiresInteractionPaint
+                    requiresInteractionPaint = inputFeedback.dispatchPumpedInteraction(nativeEvent,
+                        consumeHelpRefresh: false)[0] || requiresInteractionPaint
                     continue
                 }
                 let rejection = controller.rejectUiEvent(Int64(nativeEvent.eventKind), Int64(nativeEvent.nodeId))
@@ -1352,50 +1353,24 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 requiresProjection = true
                 continue
             }
-            if (nativeEvent.eventKind == 42u32) {
-                // The native AppKit delegate already returned immediately
-                // with NSTerminateCancel.  Keep this request outside the
-                // controller's event vocabulary so a document cannot turn a
-                // process-close decision into an ordinary content action.
-                retainApplicationExitRequest()
-            } else if (nativeEvent.eventKind == 11u32) {
-                let _ = this.collectCaretInputRecovery()
-                // A refused terminal cannot leave an admitted press visually
-                // held or invent an activation after the FIFO has drained.
-                if (pressState.discardRefusedPress()) { requiresInteractionPaint = true }
-                // Native refused a new interaction only after preserving the
-                // accepted FIFO.  It is never a successful edit; give the
-                // consumer an explicit retry-visible outcome.
-                let rejection = controller.rejectUiEvent(11, 0)
-                didApply = didApply || rejection.didApply
-                if (rejection.shouldClose) {
-                    close();
-                    return result(isWindowOpen, didApply)
-                }
-                requiresProjection = true
-            } else if (nativeEvent.eventKind == 24u32) {
-                if (closeRequests.hostDefersDecision) {
-                    closeRequests.requestHostDecision()
-                } else {
-                    let closeResult = controller.requestWindowClose()
-                    didApply = didApply || closeResult.didApply
-                    if (closeResult.shouldClose) {
-                        closeRequests.rememberCurrentDecision()
-                        close();
-                        return result(isWindowOpen, didApply)
-                    }
+            if (nativeEvent.eventKind == 24u32 || nativeEvent.eventKind == 42u32) {
+                if (let Some(decision) <- closeRequests.routeConsumedCloseIntent(nativeEvent.eventKind)) {
+                    didApply = didApply || decision.didApply
+                    if (decision.shouldClose) { close(); return result(isWindowOpen, didApply) }
                     requiresProjection = true
                 }
+            } else if (nativeEvent.eventKind == 11u32) {
+                let (rejection, needsPaint) = inputFeedback.rejectRefusedInput(caretInput)
+                requiresInteractionPaint = requiresInteractionPaint || needsPaint
+                didApply = didApply || rejection.didApply
+                if (rejection.shouldClose) { close(); return result(isWindowOpen, didApply) }
+                requiresProjection = true
             } else if (nativeEvent.eventKind >= 37u32 && nativeEvent.eventKind <= 40u32) {
                 if (inputLinkTrace.isEnabled() && nativeEvent.nodeKind == UInt32(CJGUI_COMPOSABLE_UI_TEXT)) {
-                    let inputKey = this.consumedPointerTraceIdentity(Int64(nativeEvent.eventKind))
-                    if (inputKey.size > 0) {
-                        this.traceInputLink("pointer_consumed", "ordinal=${inputLinkOrdinal} kind=${nativeEvent.eventKind} " +
-                            "node=${nativeEvent.nodeId} scene=${nativeEvent.projectionVersion} input_key=${inputKey}")
-                    }
+                    inputLinkTrace.traceConsumedTextPointer(ownerTurns, nativeLifetime, inputLinkOrdinal,
+                        nativeEvent.eventKind, nativeEvent.nodeId, nativeEvent.projectionVersion)
                 }
-                let (dispatch, paintedOnAcceptedLayout) = pointerInput.dispatchPumpPointerEvent(pointerContext(),
-                    nativeEvent, { => this.currentBusinessOwnerRevision() })
+                let (dispatch, paintedOnAcceptedLayout) = pointerInput.dispatchPumpPointerEvent(pointerContext(), nativeEvent)
                 didApply = didApply || dispatch.didApply
                 if (dispatch.shouldClose) {
                     close()
@@ -1406,22 +1381,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 // ordinary projection path, including a refused paint batch.
                 requiresProjection = requiresProjection || !paintedOnAcceptedLayout
             } else if (nativeEvent.eventKind >= 43u32 && nativeEvent.eventKind <= 47u32) {
-                // Interaction-only intents are resolved against the exact
-                // native input snapshot that produced them. They never enter
-                // the controller/business event path; the framework owns
-                // hover, press and focus projection locally.
-                if (inputFeedback.applyInteractionIntent(nativeEvent.eventKind, nativeEvent.nodeId, nativeEvent.resourceId,
-                    nativeEvent.nodeKind, nativeEvent.projectionVersion,
-                    pressSequence: nativeEvent.bindingEpoch,
-                    pointX: if (nativeEvent.pointerGeometryAccepted) { nativeEvent.pointerVisualX } else {
-                        Float64(nativeEvent.pointerX) },
-                    pointY: if (nativeEvent.pointerGeometryAccepted) { nativeEvent.pointerVisualY } else {
-                        Float64(nativeEvent.pointerY) })) {
-                    requiresInteractionPaint = true
-                }
-                if (hoverState.takeHelpRefresh()) {
-                    requiresProjection = true
-                }
+                let (needsPaint, needsHelpProjection) = inputFeedback.dispatchPumpedInteraction(nativeEvent)
+                requiresInteractionPaint = requiresInteractionPaint || needsPaint
+                requiresProjection = requiresProjection || needsHelpProjection
             } else if ((nativeEvent.eventKind >= 48u32 && nativeEvent.eventKind <= 50u32) ||
                 nativeEvent.eventKind == 53u32 || nativeEvent.eventKind == 54u32) {
                 let transfer = dataTransferState.dispatchPumpEvent(nativeEvent, nativeLifetime,
@@ -3879,10 +3841,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         candidate.residentSourceGeneration = resident.viewport.requestGeneration()
         return internalRendererStageResidentTextSource(candidate.session, candidate.preparationId,
             resident.completed, resident.container.nodeId, resident.container.resourceId)
-    }
-
-    private func collectCaretInputRecovery(): Bool {
-        return caretInput.collectRecovery()
     }
 
     /// Freeze the original input prefix and retain its complete refused drafts

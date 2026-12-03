@@ -967,13 +967,24 @@ class CjguiWindowInputFeedback {
 
     func reconcileHoverAfterProjection(): Unit { hoverState.reconcileAcceptedScene(scenes.input) }
 
-    // A rejected prefix still owes cleanup to the matching retained press.
-    func settleRejectedPrefixPress(nativeEvent: InternalRendererPumpResult): Bool {
-        return this.applyInteractionIntent(47u32, nativeEvent.nodeId,
-            nativeEvent.resourceId, nativeEvent.nodeKind, nativeEvent.projectionVersion,
-            pressSequence: nativeEvent.bindingEpoch,
-            pointX: if (nativeEvent.pointerGeometryAccepted) { nativeEvent.pointerVisualX } else { Float64(nativeEvent.pointerX) },
-            pointY: if (nativeEvent.pointerGeometryAccepted) { nativeEvent.pointerVisualY } else { Float64(nativeEvent.pointerY) })
+    /// Hover and press feedback only affects the current accepted interaction.
+    /// A rejected prefix may finish its old press without consuming help owed
+    /// by a different dequeued input.
+    func dispatchPumpedInteraction(event: InternalRendererPumpResult,
+        consumeHelpRefresh!: Bool = true): (Bool, Bool) {
+        let needsPaint = this.applyInteractionIntent(event.eventKind, event.nodeId, event.resourceId, event.nodeKind,
+            event.projectionVersion, pressSequence: event.bindingEpoch,
+            pointX: if (event.pointerGeometryAccepted) { event.pointerVisualX } else { Float64(event.pointerX) },
+            pointY: if (event.pointerGeometryAccepted) { event.pointerVisualY } else { Float64(event.pointerY) })
+        return (needsPaint, consumeHelpRefresh && hoverState.takeHelpRefresh())
+    }
+
+    func rejectRefusedInput(caretInput: CjguiWindowCaretInput): (CjguiComposableUiDispatchResult, Bool) {
+        let _ = caretInput.collectRecovery()
+        // A native refusal owes cleanup of the previously admitted press
+        // before the product can be notified or start another interaction.
+        let needsPaint = pressState.discardRefusedPress()
+        return (controller.rejectUiEvent(11, 0), needsPaint)
     }
 
     func applyInteractionIntent(eventKind: UInt32, nodeIdValue: UInt64, resourceId: Int64, nodeKind: UInt32,

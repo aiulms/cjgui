@@ -140,6 +140,22 @@ class CjguiWindowCloseRequests {
         return CjguiWindowCloseCommit.Retire
     }
 
+    func routeConsumedCloseIntent(kind: UInt32): ?CjguiComposableUiDispatchResult {
+        if (kind == 42u32) {
+            // The native AppKit delegate already returned NSTerminateCancel.
+            // Quit stays an application-level intent, outside content routing.
+            this.retainApplicationExitRequest()
+            return None
+        }
+        if (hostDeferredCloseDecisionEnabled) {
+            this.requestHostDecision()
+            return None
+        }
+        let decision = controller.requestWindowClose()
+        if (decision.shouldClose) { this.rememberCurrentDecision() }
+        return Some(decision)
+    }
+
     func requestFromApplication(): CjguiWindowCloseDecision {
         if (!nativeLifetime.isOpen) {
             return CjguiWindowCloseDecision.Refused

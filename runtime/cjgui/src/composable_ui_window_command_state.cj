@@ -582,4 +582,113 @@ class CjguiWindowCommandState {
         }
         return true
     }
+
+    func admitActivatedTextCommand(nativeEvent: InternalRendererPumpResult,
+        continuation: CjguiComposableUiLayoutNode, commandSequence: UInt64): UInt64 {
+        // The caller is the ordinary generic ACTIVATE branch, after the real
+        // physical lease or the actual AX FOCUS/ACTIVATE terminal has passed.
+        // Neither source can borrow the other's scalar identity.
+        let traceOrigin = getVariable("CJGUI_COMMAND_ORIGIN_TRACE").isSome() && nativeEvent.inputSequence <= 64u64
+        if (traceOrigin) { println("CJGUI_ACTIVATE_ADMISSION phase=entry seq=${nativeEvent.inputSequence} action=${commandSequence} target=${continuation.nodeId} binding=${textBinding.nativeEpoch}") }
+        if (nativeEvent.eventKind != 27u32 || commandSequence == 0u64 ||
+            continuation.nodeId < 0 || continuation.nodeKind < 0) { return 0u64 }
+        let source = match (internalRendererOwnerConsumedCommandSource(nativeLifetime.sessionToken)) {
+            case Some(value) => value
+            case None =>
+                if (traceOrigin) { println("CJGUI_ACTIVATE_ADMISSION phase=getter_invalid seq=${nativeEvent.inputSequence}") }
+                return 0u64
+        }
+        if (traceOrigin) { println("CJGUI_ACTIVATE_ADMISSION phase=source seq=${nativeEvent.inputSequence} serial=${source.originSerial} token=${source.declarationToken} valid=${source.isValid} kind=${source.originEventKind} scene=${source.capturedScene}:${nativeEvent.projectionVersion} target=${source.targetNodeId}:${source.targetResourceId}:${source.targetNodeKind} expected_target=${continuation.nodeId}:${continuation.resourceId}:${continuation.nodeKind} binding=${source.bindingEpoch}:${textBinding.nativeEpoch} generation=${source.sessionGeneration}:${nativeEvent.inputSessionGeneration} focus=${source.focusedNodeId}:${source.focusedResourceId}:${source.focusedNodeKind} owner=${source.ownerVersion}") }
+        if (source.isValid != 1u32 || source.originEventKind != 27u32 || source.originSerial == 0u64 ||
+            source.declarationToken == 0u64 || source.capturedScene != nativeEvent.projectionVersion ||
+            source.targetNodeId != UInt64(continuation.nodeId) ||
+            source.targetResourceId != continuation.resourceId ||
+            source.targetNodeKind != UInt32(continuation.nodeKind) ||
+            source.bindingEpoch != textBinding.nativeEpoch ||
+            (nativeEvent.bindingEpoch == 0u64 &&
+                (nativeEvent.activationPrefix.nonce != commandSequence ||
+                    nativeEvent.activationPrefix.sessionGeneration != source.sessionGeneration)) ||
+            (nativeEvent.inputSessionGeneration != 0u64 &&
+                nativeEvent.inputSessionGeneration != source.sessionGeneration)) { return 0u64 }
+
+        // A scoped declaration must still be in the scope of the focus that
+        // existed before DOWN. The button receiving focus on activation is an
+        // expected platform effect and is not substituted for that origin.
+        var focusedScope = ""
+        if (source.focusedNodeId != 0u64) {
+            if (source.focusedNodeId > UInt64(Int64.Max)) { return 0u64 }
+            let originFocus = scenes.input.nodeForId(Int64(source.focusedNodeId))
+            if (originFocus.nodeId != Int64(source.focusedNodeId) ||
+                originFocus.resourceId != source.focusedResourceId ||
+                originFocus.nodeKind != Int64(source.focusedNodeKind)) { return 0u64 }
+            focusedScope = originFocus.inputScopeId
+        }
+        if (traceOrigin) { println("CJGUI_ACTIVATE_ADMISSION phase=focus seq=${nativeEvent.inputSequence} scope=[${focusedScope}] bindings=${this.acceptedCount()}") }
+        for (commandIndex in 0..this.acceptedCount()) {
+            let binding = this.acceptedAt(commandIndex)
+
+            let declaration = binding.declaration
+            if (traceOrigin && binding.originToken == source.declarationToken) {
+                println("CJGUI_ACTIVATE_ADMISSION phase=declaration seq=${nativeEvent.inputSequence} token=${binding.originToken} identity=${binding.identity.isSome()} enabled=${declaration.isEnabled} scope=[${declaration.focusScopeId}]:[${focusedScope}]")
+                if (let Some(identity) <- binding.identity) {
+                    println("CJGUI_ACTIVATE_ADMISSION phase=identity seq=${nativeEvent.inputSequence} binding=${identity.textSessionBindingEpoch}:${textBinding.nativeEpoch}:${source.bindingEpoch} business=${identity.businessOwnerRevision}:${cjguiCurrentBusinessOwnerRevision(controller)} target=${identity.targetNodeId}:${identity.targetResourceId}:${identity.targetNodeKind}")
+                }
+            }
+            if (binding.originToken != source.declarationToken || binding.identity.isNone() ||
+                !declaration.isEnabled || declaration.focusScopeId != focusedScope) { continue }
+            let identity = binding.identity.getOrThrow()
+            if (identity.textSessionBindingEpoch != textBinding.nativeEpoch) { continue }
+            // Re-resolve the complete current target while pinning the owner
+            // revision to the declaration. A real owner change is authorized
+            // only by the separately validated selection handoff below.
+            let currentIdentity = this.commandOriginIdentityFor(declaration, scenes.input, false,
+                identity.businessOwnerRevision, textBinding.nativeEpoch)
+            if (traceOrigin) { println("CJGUI_ACTIVATE_ADMISSION phase=current_identity seq=${nativeEvent.inputSequence} exists=${currentIdentity.isSome()} same=${currentIdentity.isSome() && identity.sameAs(currentIdentity.getOrThrow())}") }
+            if (currentIdentity.isNone() || !identity.sameAs(currentIdentity.getOrThrow())) { continue }
+            let target = this.commandTargetForAcceptedScene(scenes.input, declaration)
+            if (target.nodeId != continuation.nodeId || target.resourceId != continuation.resourceId ||
+                target.nodeKind != continuation.nodeKind ||
+                !this.commandTargetIsLive(target, declaration, focusedScope)) { continue }
+
+            let session = match (textBinding.session) { case Some(value) => value; case None => return 0u64 }
+            var ownerHandoffId = 0u64
+            var admittedOwnerVersion = source.ownerVersion
+            if (ownerHandoff.current().isSome()) {
+                ownerHandoff.validate()
+                let handoff = match (ownerHandoff.current()) { case Some(value) => value; case None => return 0u64 }
+                let targetSelection = match (handoff.target) { case Some(value) => value; case None => return 0u64 }
+                let actualSelection = match (session.sourceSelectionSnapshot()) {
+                    case Some(value) => value
+                    case None => return 0u64
+                }
+                if (handoff.identity == 0u64 || handoff.before.version != source.ownerVersion ||
+                    handoff.context != session.contextEpochValue() ||
+                    targetSelection.documentId != handoff.before.documentId ||
+                    targetSelection.sessionEpoch != handoff.before.sessionEpoch ||
+                    actualSelection.documentId != targetSelection.documentId ||
+                    actualSelection.sessionEpoch != targetSelection.sessionEpoch ||
+                    actualSelection.version != targetSelection.version ||
+                    actualSelection.revision != targetSelection.revision ||
+                    actualSelection.anchorByte != targetSelection.anchorByte ||
+                    actualSelection.focusByte != targetSelection.focusByte ||
+                    session.contentVersion() != targetSelection.version) { return 0u64 }
+                ownerHandoffId = handoff.identity
+                admittedOwnerVersion = targetSelection.version
+            } else if (identity.businessOwnerRevision != cjguiCurrentBusinessOwnerRevision(controller) ||
+                session.contentVersion() != source.ownerVersion) {
+                return 0u64
+            }
+            let status = internalRendererAdmitCommandTextContext(nativeLifetime.sessionToken, source.originSerial,
+                source.declarationToken, commandSequence, source.targetNodeId,
+                source.targetResourceId, source.targetNodeKind, textBinding.nativeEpoch,
+                admittedOwnerVersion, ownerHandoffId)
+            if (traceOrigin) { println("CJGUI_ACTIVATE_ADMISSION phase=native_admit seq=${nativeEvent.inputSequence} serial=${source.originSerial} status=${status} owner=${admittedOwnerVersion} handoff=${ownerHandoffId}") }
+            if (status == CJGUI_INTERNAL_RENDERER_OK) {
+                return source.originSerial
+            }
+            return 0u64
+        }
+        return 0u64
+    }
+
 }

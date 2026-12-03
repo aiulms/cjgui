@@ -1,0 +1,133 @@
+package cjgui
+
+import std.collection.*
+import std.unittest.*
+import std.unittest.testmacro.*
+
+private class InputEventRoutingController <: CjguiComposableUiController {
+    var applied = 0
+    var lastKind: Int64 = -1
+    var lastStart: Int64 = -1
+    var lastEnd: Int64 = -1
+
+    public func uiSceneVersion(): Int64 { return 1 }
+    public func buildUi(): CjguiComposableUiNode {
+        return cjguiComposableVertical(9900, "input-routing-test", CjguiComposableUiStyle())
+    }
+    public func applyUiEvent(event: CjguiComposableUiEvent): CjguiComposableUiDispatchResult {
+        applied += 1
+        lastKind = event.eventKind
+        lastStart = event.selectionStart
+        lastEnd = event.selectionEnd
+        return CjguiComposableUiDispatchResult(true)
+    }
+    public func rejectUiEvent(eventKind: Int64, nodeId: Int64): CjguiComposableUiDispatchResult {
+        return CjguiComposableUiDispatchResult(false)
+    }
+    public func requestWindowClose(): CjguiComposableUiDispatchResult {
+        return CjguiComposableUiDispatchResult(false)
+    }
+}
+
+private func routingTextNode(): CjguiComposableUiLayoutNode {
+    let bounds = CjguiComposableUiRect(0, 0, 180, 28)
+    let field = cjguiComposableTextInput(9901, "routing-field", "Text", "abc", 9902,
+        CjguiComposableUiStyle(fixedWidth: 180, fixedHeight: 28))
+    return CjguiComposableUiLayoutNode(field, bounds, bounds)
+}
+
+private func routingBooleanNode(): CjguiComposableUiLayoutNode {
+    let bounds = CjguiComposableUiRect(0, 0, 180, 28)
+    let declaration = CjguiComposableUiNode(9911, "routing-flag", CJGUI_COMPOSABLE_UI_BOOLEAN_INPUT,
+        "Flag", "false", "toggle", 9912, CjguiComposableUiStyle(fixedWidth: 180, fixedHeight: 28),
+        fieldId: "flag", operationActionName: "WRITE_BOOLEAN", operationResourceId: 9913,
+        semanticKey: "routing-flag", semanticIncarnation: 1)
+    return CjguiComposableUiLayoutNode(declaration, bounds, bounds)
+}
+
+private func routingScene(node: CjguiComposableUiLayoutNode): CjguiComposableUiScene {
+    return CjguiComposableUiScene(17, CjguiComposableUiRect(0, 0, 200, 80),
+        ArrayList<CjguiComposableUiLayoutNode>([node]))
+}
+
+private func routingEvent(kind: UInt32, node: CjguiComposableUiLayoutNode,
+    sceneVersion: UInt64, bindingEpoch!: UInt64 = 0u64, gestureEpoch!: UInt64 = 0u64,
+    acceptedBindingEpoch!: UInt64 = 0u64): InternalRendererPumpResult {
+    return InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK, kind, 0u32, 1u32, 2u32,
+        UInt64(node.nodeId), sceneVersion, node.resourceId, UInt32(node.nodeKind), 10, 10,
+        10.0, 10.0, 0.0, 0.0, false, 0, 0u32, -1, 0, -1, 0, 0u64,
+        bindingEpoch, 0u64, 11u64, 12u64, 13u64, 4, gestureEpoch, acceptedBindingEpoch)
+}
+
+@Test
+func selectionInputOwnerDispatchesAcceptedSelectionWithoutNativeWindow(): Unit {
+    let controller = InputEventRoutingController()
+    let window = CjguiComposableUiWindow(controller)
+    let node = routingTextNode()
+    let result = window.testRouteSelectionInputWithoutWindow(routingScene(node),
+        routingEvent(33u32, node, 17u64))
+
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(result.didApply, true)
+    @Assert(result.shouldClose, false)
+    @Assert(result.acceptedOriginalSourceChoice, false)
+    @Assert(controller.applied, 1)
+    @Assert(controller.lastKind, 33)
+    @Assert(controller.lastStart, 1)
+    @Assert(controller.lastEnd, 2)
+}
+
+@Test
+func nodeInputOwnerRejectsStaleGestureBindingAndConsumesPairedPressOnce(): Unit {
+    let node = routingBooleanNode()
+    let scene = routingScene(node)
+    let scenes = CjguiWindowScenePublication()
+    scenes.setFixtureInput(scene)
+    let bindings = CjguiWindowSemanticBindings()
+    bindings.publishAccepted(scene)
+    let press = CjguiWindowPressState()
+    let controller = InputEventRoutingController()
+    let input = CjguiWindowNodeInput(scenes, bindings, press, controller)
+    let layerFocus = CjguiWindowLayerFocus()
+
+    let stale = input.admit(routingEvent(30u32, node, 17u64,
+        gestureEpoch: 4u64, acceptedBindingEpoch: 999u64), node.nodeId, node,
+        CjguiWindowWheelPayload(routingEvent(30u32, node, 17u64), ""), layerFocus)
+    @Assert(stale.target.nodeId, node.nodeId)
+    @Assert(stale.gestureBindingReady, false)
+    @Assert(stale.wantsWheelDelta, false)
+
+    @Assert(press.beginPress(node, sequence: 51u64, pointX: 10.0, pointY: 10.0,
+        scene: scene, layerFocus: layerFocus, bindings: bindings), true)
+    @Assert(press.finishLease(eventKind: 46u32, sequence: 51u64,
+        target: (node.nodeId, node.resourceId, node.nodeKind), point: (10.0, 10.0),
+        scene: scene, layerFocus: layerFocus, bindings: bindings), true)
+    let activationEvent = routingEvent(29u32, node, 17u64, bindingEpoch: 51u64)
+    let paired = input.admit(activationEvent, node.nodeId, node,
+        CjguiWindowWheelPayload(activationEvent, "true"), layerFocus)
+    @Assert(paired.isPressActivation, true)
+    @Assert(paired.target.nodeId, node.nodeId)
+    @Assert(controller.applied, 0)
+}
+
+@Test
+func keyInputOwnerResolvesEventThirtyFiveAgainstAcceptedSceneWithoutWindow(): Unit {
+    let node = routingTextNode()
+    let scenes = CjguiWindowScenePublication()
+    scenes.setFixtureInput(routingScene(node))
+    let lifetime = CjguiWindowNativeLifetime()
+    let input = CjguiWindowKeyInput(scenes, lifetime, CjguiWindowTextBinding(),
+        CjguiWindowTextSessionCounters(), CjguiWindowComposition())
+
+    let result = input.routePrefix(routingEvent(35u32, node, 17u64))
+    let isPlain = match (result.kind) {
+        case CjguiKeyPrefixKind.ContinuePlainKey => true
+        case _ => false
+    }
+    @Assert(lifetime.sessionToken, CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(isPlain, true)
+    @Assert(result.resolved.nodeId, node.nodeId)
+    @Assert(result.resolvedNavigate.nodeId, node.nodeId)
+    @Assert(result.selectionStart, 1)
+    @Assert(result.selectionEnd, 2)
+}

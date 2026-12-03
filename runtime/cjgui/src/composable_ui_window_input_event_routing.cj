@@ -1,0 +1,270 @@
+// Stateful event-routing owners called from the window's FIFO pump.
+package cjgui
+
+struct CjguiSelectionInputOutcome {
+    let didApply: Bool
+    let shouldClose: Bool
+    let acceptedOriginalSourceChoice: Bool
+    init(didApply: Bool, shouldClose: Bool, acceptedOriginalSourceChoice: Bool) {
+        this.didApply = didApply
+        this.shouldClose = shouldClose
+        this.acceptedOriginalSourceChoice = acceptedOriginalSourceChoice
+    }
+}
+
+/// Selection event 33: the actual read/commit/dispatch transaction. Only pump
+/// close/return and the outer catch/finally stay with the window.
+class CjguiWindowSelectionInput {
+    private let textBinding: CjguiWindowTextBinding
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let turns: CjguiWindowOwnerTurns
+    private let restoration: CjguiWindowSelectionRestoreLifecycle
+    private let focusRegistration: CjguiWindowFocusRegistration
+    private let projectionRefresh: CjguiWindowProjectionRefresh
+    private let completion: CjguiSelectionCompletionPublication
+    private let textSelectionTransfer: CjguiWindowSelectionTransfer
+    private let ownerHandoff: CjguiWindowOwnerHandoff
+    private let initialTextFocus: CjguiWindowInitialTextFocus
+    private let focusPublication: CjguiWindowFocusPublication
+    private let controller: CjguiComposableUiController
+    private let selectionGeometry: CjguiWindowSelectionGeometryState
+    private let textPositions: CjguiWindowTextPositions
+    private let instanceToken: Int64
+    private var staleOwnedSelectionEvents: Int64 = 0
+
+    init(textBinding: CjguiWindowTextBinding, nativeLifetime: CjguiWindowNativeLifetime,
+        scenes: CjguiWindowScenePublication, turns: CjguiWindowOwnerTurns,
+        restoration: CjguiWindowSelectionRestoreLifecycle, focusRegistration: CjguiWindowFocusRegistration,
+        projectionRefresh: CjguiWindowProjectionRefresh, completion: CjguiSelectionCompletionPublication,
+        textSelectionTransfer: CjguiWindowSelectionTransfer, ownerHandoff: CjguiWindowOwnerHandoff,
+        initialTextFocus: CjguiWindowInitialTextFocus, focusPublication: CjguiWindowFocusPublication,
+        controller: CjguiComposableUiController, selectionGeometry: CjguiWindowSelectionGeometryState,
+        textPositions: CjguiWindowTextPositions, instanceToken: Int64) {
+        this.textBinding = textBinding
+        this.nativeLifetime = nativeLifetime
+        this.scenes = scenes
+        this.turns = turns
+        this.restoration = restoration
+        this.focusRegistration = focusRegistration
+        this.projectionRefresh = projectionRefresh
+        this.completion = completion
+        this.textSelectionTransfer = textSelectionTransfer
+        this.ownerHandoff = ownerHandoff
+        this.initialTextFocus = initialTextFocus
+        this.focusPublication = focusPublication
+        this.controller = controller
+        this.selectionGeometry = selectionGeometry
+        this.textPositions = textPositions
+        this.instanceToken = instanceToken
+    }
+
+    func resetForOpen(): Unit { staleOwnedSelectionEvents = 0 }
+    func staleCount(): Int64 { return staleOwnedSelectionEvents }
+
+    func route(event: InternalRendererPumpResult): CjguiSelectionInputOutcome {
+        var didApply = false
+        var acceptedOriginalSourceChoice = false
+        let nodeId = Int64(event.nodeId)
+        let resolved = if (event.nodeId == 0u64) {
+            CjguiComposableUiLayoutNode.missing()
+        } else {
+            scenes.input.resolveSelection(nodeId, event.resourceId, Int64(event.nodeKind),
+                Int64(event.projectionVersion))
+        }
+        if (resolved.nodeId == nodeId) {
+            var acceptSelection = true
+            if (resolved.nodeId == textBinding.surface.nodeId &&
+                resolved.resourceId == textBinding.surface.resourceId) {
+                if (let Some(session) <- textBinding.session) {
+                    // Budget is read at the original adoption point, after target
+                    // resolution. Do not cache it before native/session callbacks.
+                    let adoption = cjguiAdoptNativeSelection(event, session, resolved, scenes.input,
+                        nativeLifetime.sessionToken, turns.budget.isSome())
+                    acceptSelection = adoption.accepted
+                    if (adoption.needsPacedCommit) {
+                        let semantic = session.freezeSelectionTicket()
+                        let start16 = Int64(event.selectionStart)
+                        let end16 = Int64(event.selectionEnd)
+                        let reversed = adoption.humanSourceSelection && this.nativeSourceDragIsReversed(event)
+                        let anchor16 = if (reversed) { end16 } else { start16 }
+                        let focus16 = if (reversed) { start16 } else { end16 }
+                        // Keep the real native readback inside the existing ticket
+                        // commit guard; callback reentry is checked against live scene.
+                        acceptSelection = session.commitSelectionTicket(semantic, anchor16, focus16, { =>
+                            let current = internalRendererReadComposableSelection(nativeLifetime.sessionToken,
+                                resolved.nodeId, resolved.resourceId, resolved.nodeKind,
+                                scenes.input.version, resolved.value)
+                            return current[0] == CJGUI_INTERNAL_RENDERER_OK &&
+                                current[1] == Int64(event.selectionStart) &&
+                                current[2] == Int64(event.selectionEnd)
+                        })
+                        if (acceptSelection && adoption.humanSourceSelection) {
+                            let pending = restoration.pendingId()
+                            if (pending >= 0) { restoration.finish(pending, "human_selection_superseded") }
+                            textPositions.invalidatePlainAffinity()
+                        }
+                    }
+                    if (!acceptSelection) { staleOwnedSelectionEvents += 1 }
+                }
+            }
+            if (acceptSelection) {
+                acceptedOriginalSourceChoice = resolved.nodeId == textBinding.surface.nodeId &&
+                    resolved.resourceId == textBinding.surface.resourceId && textBinding.session.isSome()
+                focusPublication.rememberInteraction(resolved, 33,
+                    Int64(event.selectionStart), Int64(event.selectionEnd))
+                focusRegistration.registerInstalledRangeForNativeFocus(projectionRefresh, resolved,
+                    acceptedSourceSelection: true, selectionStart16: Int64(event.selectionStart),
+                    selectionEnd16: Int64(event.selectionEnd), traceOrigin: "native_selection")
+                let selectionBindingEpoch = textBinding.nativeEpoch
+                let selection = controller.applyUiEvent(CjguiComposableUiEvent(resolved, 33, "",
+                    Int64(event.selectionStart), Int64(event.selectionEnd), Int64(event.projectionVersion)))
+                didApply = didApply || selection.didApply
+                if (selection.shouldClose) {
+                    return CjguiSelectionInputOutcome(didApply, true, acceptedOriginalSourceChoice)
+                }
+                if (acceptedOriginalSourceChoice &&
+                    resolved.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
+                    textBinding.nativeEpoch == selectionBindingEpoch &&
+                    resolved.nodeId == textBinding.surface.nodeId &&
+                    resolved.resourceId == textBinding.surface.resourceId &&
+                    textSelectionTransfer.active().isSome() &&
+                    !ownerHandoff.installationPending(initialTextFocus) &&
+                    completion.installedSelectionCompletion(textBinding, nativeLifetime, textSelectionTransfer).isNone()) {
+                    let _ = restoration.enqueueOwned(false, traceOrigin: "native_source_choice")
+                }
+            }
+        }
+        return CjguiSelectionInputOutcome(didApply, false, acceptedOriginalSourceChoice)
+    }
+
+    @When[os == "macOS"]
+    private func nativeSourceDragIsReversed(event: InternalRendererPumpResult): Bool {
+        return event.selectionStart < event.selectionEnd &&
+            internalRendererFormEventText(nativeLifetime.sessionToken) == "native_source_drag_reverse"
+    }
+    @When[os != "macOS"]
+    private func nativeSourceDragIsReversed(_: InternalRendererPumpResult): Bool { false }
+
+}
+
+enum CjguiKeyPrefixKind {
+    | ContinuePlainKey
+    | SourceMirrorClick
+    | SourceReadingClick
+    | SelectionInstallPending
+}
+
+/// Immediate key prefix. Source-click decisions go back to the window because
+/// their concrete product/installed-source actions still live there; no scene
+/// snapshot crosses that single synchronous action.
+struct CjguiKeyPrefix {
+    let kind: CjguiKeyPrefixKind
+    let resolved: CjguiComposableUiLayoutNode
+    let resolvedNavigate: CjguiComposableUiLayoutNode
+    let text: String
+    let nodeId: Int64
+    let selectionStart: Int64
+    let selectionEnd: Int64
+    init(kind: CjguiKeyPrefixKind, resolved: CjguiComposableUiLayoutNode,
+        resolvedNavigate: CjguiComposableUiLayoutNode, text: String, nodeId: Int64,
+        selectionStart: Int64, selectionEnd: Int64) {
+        this.kind = kind
+        this.resolved = resolved
+        this.resolvedNavigate = resolvedNavigate
+        this.text = text
+        this.nodeId = nodeId
+        this.selectionStart = selectionStart
+        this.selectionEnd = selectionEnd
+    }
+}
+
+class CjguiWindowKeyInput {
+    private let scenes: CjguiWindowScenePublication
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let textBinding: CjguiWindowTextBinding
+    private let textSessionCounters: CjguiWindowTextSessionCounters
+    private let composition: CjguiWindowComposition
+
+    init(scenes: CjguiWindowScenePublication, nativeLifetime: CjguiWindowNativeLifetime,
+        textBinding: CjguiWindowTextBinding, textSessionCounters: CjguiWindowTextSessionCounters,
+        composition: CjguiWindowComposition) {
+        this.scenes = scenes
+        this.nativeLifetime = nativeLifetime
+        this.textBinding = textBinding
+        this.textSessionCounters = textSessionCounters
+        this.composition = composition
+    }
+
+    func routePrefix(event: InternalRendererPumpResult): CjguiKeyPrefix {
+        let nodeId = Int64(event.nodeId)
+        let resolved = cjguiPumpKeyNavigationTarget(scenes.input, event)
+        let resolvedNavigate = cjguiPumpKeyNavigateOwnedTarget(scenes.input, event, resolved)
+        let text = internalRendererFormEventText(nativeLifetime.sessionToken)
+        let kind = match (cjguiPumpKeyTextRoute(text)) {
+            case CjguiPumpKeyTextRoute.SourceMirrorClick => CjguiKeyPrefixKind.SourceMirrorClick
+            case CjguiPumpKeyTextRoute.SourceReadingClick => CjguiKeyPrefixKind.SourceReadingClick
+            case CjguiPumpKeyTextRoute.SelectionInstallPending =>
+                textSessionCounters.recordRefusedDecision()
+                composition.noteReason("selection_install_pending")
+                cjguiPumpKeyTraceSelectionInstallPending(event)
+                CjguiKeyPrefixKind.SelectionInstallPending
+            case CjguiPumpKeyTextRoute.Plain => CjguiKeyPrefixKind.ContinuePlainKey
+        }
+        return CjguiKeyPrefix(kind, resolved, resolvedNavigate, text, nodeId,
+            Int64(event.selectionStart), Int64(event.selectionEnd))
+    }
+}
+
+/// The owner-resolved part of node routing. The two-stage boundary is required
+/// because the window's existing `resolveLocalTextContinuation` reads its
+/// callback-local event text; the owner receives that live result, not a saved
+/// pointer/binding/scene context. It then owns press pairing and the admission
+/// gate before the host enters wheel lifecycle / dispatch.
+struct CjguiNodeInputGate {
+    let target: CjguiComposableUiLayoutNode
+    let isPressActivation: Bool
+    let gestureBindingReady: Bool
+    let wantsWheelDelta: Bool
+    init(target: CjguiComposableUiLayoutNode, isPressActivation: Bool,
+        gestureBindingReady: Bool, wantsWheelDelta: Bool) {
+        this.target = target
+        this.isPressActivation = isPressActivation
+        this.gestureBindingReady = gestureBindingReady
+        this.wantsWheelDelta = wantsWheelDelta
+    }
+}
+
+class CjguiWindowNodeInput {
+    private let scenes: CjguiWindowScenePublication
+    private let acceptedSemanticBindings: CjguiWindowSemanticBindings
+    private let pressState: CjguiWindowPressState
+    private let controller: CjguiComposableUiController
+
+    init(scenes: CjguiWindowScenePublication, acceptedSemanticBindings: CjguiWindowSemanticBindings,
+        pressState: CjguiWindowPressState, controller: CjguiComposableUiController) {
+        this.scenes = scenes
+        this.acceptedSemanticBindings = acceptedSemanticBindings
+        this.pressState = pressState
+        this.controller = controller
+    }
+
+    func admit(event: InternalRendererPumpResult, nodeId: Int64,
+        continuation: CjguiComposableUiLayoutNode, wheel: CjguiWindowWheelPayload,
+        layerFocus: CjguiWindowLayerFocus): CjguiNodeInputGate {
+        let isPressActivation = cjguiPumpIsPressActivation(event)
+        var target = continuation
+        if (isPressActivation) {
+            target = pressState.consumeActivation(event.bindingEpoch,
+                target: (nodeId, event.resourceId, Int64(event.nodeKind)),
+                eventKind: Int64(event.eventKind), text: wheel.text,
+                point: (cjguiPumpEventPointX(event), cjguiPumpEventPointY(event)),
+                scene: scenes.input, layerFocus: layerFocus, bindings: acceptedSemanticBindings)
+        }
+        let gestureBindingReady = event.gestureEpoch == 0u64 ||
+            cjguiPumpGestureIdentityComplete(event) &&
+            acceptedSemanticBindings.currentEpoch(target) == event.acceptedBindingEpoch
+        let wantsWheelDelta = cjguiPumpWantsWheelDelta(wheel, controller, target)
+        return CjguiNodeInputGate(target, isPressActivation, gestureBindingReady, wantsWheelDelta)
+    }
+}

@@ -30,14 +30,12 @@ struct CjguiPumpDataTransferOutcome {
     let continuePump: Bool
     let requiresProjection: Bool
     let dispatch: ?CjguiComposableUiDispatchResult
-    let nativeStatus: ?Int32
 
     init(continuePump!: Bool = false, requiresProjection!: Bool = false,
-        dispatch!: ?CjguiComposableUiDispatchResult = None, nativeStatus!: ?Int32 = None) {
+        dispatch!: ?CjguiComposableUiDispatchResult = None) {
         this.continuePump = continuePump
         this.requiresProjection = requiresProjection
         this.dispatch = dispatch
-        this.nativeStatus = nativeStatus
     }
 }
 

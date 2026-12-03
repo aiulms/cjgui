@@ -491,7 +491,8 @@ class CjguiWindowDataTransferState {
     /// The host passes the already-polled event by reference; all callback and
     /// FFI reads still happen here at their original points in the sequence.
     func dispatchPumpEvent(nativeEvent: InternalRendererPumpResult,
-        lifetime: CjguiWindowNativeLifetime, controller: CjguiComposableUiController,
+        lifetime: CjguiWindowNativeLifetime, nativeOutcome: CjguiWindowNativeOutcome,
+        controller: CjguiComposableUiController,
         transferLedger: CjguiComposableUiTransferLedger): CjguiPumpDataTransferOutcome {
         let eventSessionIdentity = lifetime.windowIdentity
         let deliveryOrdinal = internalRendererDataTransferEventDeliveryOrdinal(lifetime.sessionToken)
@@ -545,6 +546,7 @@ class CjguiWindowDataTransferState {
                 internalRendererFinishDrop(lifetime.sessionToken, dropCompletion, false)
                 throw error
             }
+            if (finishStatus != CJGUI_INTERNAL_RENDERER_OK) { nativeOutcome.recordStatus(finishStatus) }
             if (eventKind != CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY) {
                 transferLedger.finishDispatch(eventSessionIdentity, eventId)
                 let digest = lastOfferDigest()
@@ -566,8 +568,7 @@ class CjguiWindowDataTransferState {
                 let accepted = if (let Some(result) <- dispatch.transferResult) { result.applied } else { false }
                 internalRendererFinishDrop(lifetime.sessionToken, dropCompletion, accepted)
             }
-            return CjguiPumpDataTransferOutcome(requiresProjection: true, dispatch: Some(dispatch),
-                nativeStatus: Some(finishStatus))
+            return CjguiPumpDataTransferOutcome(requiresProjection: true, dispatch: Some(dispatch))
         }
         if (nativeEvent.eventKind >= 49u32 && nativeEvent.eventKind <= 54u32 &&
             cjguiPumpDataTransferStaleDelivery(nativeEvent, nodeId, this, transferLedger,

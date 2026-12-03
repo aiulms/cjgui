@@ -2156,10 +2156,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             } else if ((nativeEvent.eventKind >= 48u32 && nativeEvent.eventKind <= 50u32) ||
                 nativeEvent.eventKind == 53u32 || nativeEvent.eventKind == 54u32) {
                 let transfer = dataTransferState.dispatchPumpEvent(nativeEvent, nativeLifetime,
-                    controller, transferLedger)
-                if (let Some(status) <- transfer.nativeStatus) {
-                    if (status != CJGUI_INTERNAL_RENDERER_OK) { lastNativeStatus = status }
-                }
+                    nativeOutcome, controller, transferLedger)
                 requiresProjection = requiresProjection || transfer.requiresProjection
                 if (let Some(dispatch) <- transfer.dispatch) {
                     didApply = didApply || dispatch.didApply

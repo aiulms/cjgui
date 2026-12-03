@@ -293,4 +293,10 @@ class CjguiSelectionCompletionPublication {
             }
         }
     }
+
+    func isCurrentCompletion(value: CjguiInstalledSelectionCompletion, textBinding: CjguiWindowTextBinding,
+        lifetime: CjguiWindowNativeLifetime, textSelectionTransfer: CjguiWindowSelectionTransfer): Bool {
+        return cjguiCandidateSelectionCompletionStillCurrent(value,
+            this.installedSelectionCompletion(textBinding, lifetime, textSelectionTransfer))
+    }
 }

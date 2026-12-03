@@ -3904,59 +3904,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func restageAcceptedPreviewSelectionDecoration(): Unit {
         let publication = match (selectionPaintState.current()) { case Some(value) => value; case None => return }
         match (publication) {
-            case CjguiPreviewSelectionPaintPublication.Clear =>
-                if (internalRendererClearPreviewSelectionDecoration(sessionToken) == CJGUI_INTERNAL_RENDERER_OK) {
-                    selectionPaintState.retire()
-                }
-                return
             case CjguiPreviewSelectionPaintPublication.Restore(basis, clearPending) =>
                 this.restageOrdinaryRestoreSelectionPaint(basis, clearPending)
-                return
-            case _ => ()
-        }
-        let completion = match (publication) {
-            case CjguiPreviewSelectionPaintPublication.Transfer(value) => value
-            case _ => return
-        }
-        let session = match (textBinding.session) {
-            case Some(value) => value
-            case None => selectionPaintState.retire(); return
-        }
-        if (!session.isBound() || completion.windowSession != sessionToken ||
-            completion.targetBindingEpoch != textBinding.nativeEpoch ||
-            completion.targetNodeKind != CJGUI_COMPOSABLE_UI_TEXT) {
-            selectionPaintState.retire()
-            return
-        }
-        let selected = match (session.sourceSelectionSnapshot()) {
-            case Some(value) => value
-            case None => selectionPaintState.retire(); return
-        }
-        let original = completion.sourceSelection
-        if (selected.documentId != original.documentId ||
-            selected.sessionEpoch != original.sessionEpoch ||
-            selected.viewGeneration != original.viewGeneration ||
-            selected.version < completion.sourceOwnerVersion ||
-            selected.version != session.contentVersion() ||
-            selected.revision != session.selectionRevisionValue()) {
-            selectionPaintState.retire()
-            return
-        }
-        let provider = match (controller as CjguiComposableUiSelectionDecorationProvider) {
-            case Some(value) => value
-            case None => selectionPaintState.retire(); return
-        }
-        let decoration = match (provider.acceptedSelectionDecoration(completion)) {
-            case Some(value) => value
-            case None => selectionPaintState.retire(); return
-        }
-        let result = internalRendererStagePreviewSelectionDecorationForCurrentOwner(sessionToken,
-            completion, selected, decoration, displayEffects.acceptedSceneVersion, this.acceptedSceneNodes())
-        if (result != CJGUI_INTERNAL_RENDERER_OK) {
-            // This scene already carries its application-authored selection runs.
-            // Retire the stale fast path; a later accepted owner selection may stage
-            // a fresh batch against its own mapping.
-            selectionPaintState.retire()
+            case _ => selectionPaintState.restageTransferredPreviewPaint(nativeLifetime, scenes, textBinding,
+                controller, displayEffects, publication)
         }
     }
 
@@ -3967,81 +3918,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // Only an identity change retires it; a normal scene is not an ACK.
     private func restageOrdinaryRestoreSelectionPaint(basis: CjguiAcceptedSelectionPaintBasis,
         clearPending: Bool): Unit {
-        if (textSelectionTransfer.installInProgress()) { return }
-        if (clearPending) {
-            let status = internalRendererClearPreviewSelectionDecoration(sessionToken)
-            if (status != CJGUI_INTERNAL_RENDERER_OK) {
-                lastNativeFailure = "selection_paint_clear_retained:${status}"
-                return
-            }
-            selectionPaintState.retainRestore(basis, status)
-        }
-        let session = match (textBinding.session) {
-            case Some(value) => value
-            case None => this.invalidateOrdinaryRestoreSelectionPaint(); return
-        }
-        let selected = match (session.sourceSelectionSnapshot()) {
-            case Some(value) => value
-            case None => this.invalidateOrdinaryRestoreSelectionPaint(); return
-        }
-        if (this.closeStopsNewOwnerWork() || !session.isBound() ||
-            !basis.matches(selected, sessionToken, textBinding.nativeEpoch) ||
-            selected.version != session.contentVersion() || selected.revision != session.selectionRevisionValue()) {
-            this.invalidateOrdinaryRestoreSelectionPaint(); return
-        }
-        let provider = match (controller as CjguiComposableUiSelectionPaintProvider) {
-            case Some(value) => value
-            case None => return
-        }
-        let decoration = provider.acceptedSelectionPaint(basis)
-        // A provider is an external callback too. Never rewrite the frozen
-        // basis with whatever choice/body/binding it may have installed.
-        let after = session.sourceSelectionSnapshot()
-        if (this.closeStopsNewOwnerWork() || after.isNone() ||
-            !basis.matches(after.getOrThrow(), sessionToken, textBinding.nativeEpoch) ||
-            after.getOrThrow().version != session.contentVersion() ||
-            after.getOrThrow().revision != session.selectionRevisionValue()) {
-            this.invalidateOrdinaryRestoreSelectionPaint(); return
-        }
-        if (let Some(value) <- decoration) {
-            let status = internalRendererStagePreviewSelectionPaint(sessionToken, basis, value,
-                displayEffects.acceptedSceneVersion, this.acceptedSceneNodes())
-            if (status != CJGUI_INTERNAL_RENDERER_OK) {
-                lastNativeFailure = "selection_paint_retained:${status}"
-            }
-        }
+        selectionPaintState.restageOrdinaryRestore(nativeLifetime, scenes, textBinding, textSelectionTransfer,
+            controller, displayEffects, nativeOutcome, basis, clearPending)
     }
 
     private func invalidateOrdinaryRestoreSelectionPaint(): Unit {
-        selectionPaintState.finishInvalidation(internalRendererClearPreviewSelectionDecoration(sessionToken))
+        selectionPaintState.invalidateOrdinaryRestore(nativeLifetime)
     }
 
     private func freezeOrdinaryRestoreSelectionPaint(request: CjguiPendingSelectionRestore,
         session: CjguiTextSession, native: ?CjguiSelectionPaintNativeRestore,
         before: ?CjguiSourceSelectionSnapshot): Bool {
-        let actual = match (native) { case Some(value) => value; case None => return false }
-        let selected = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return false }
-        let original = match (before) { case Some(value) => value; case None => return false }
-        if (!internalRendererSupportsStagedPreviewSelectionPaint() || request.nodeKind != CJGUI_COMPOSABLE_UI_TEXT ||
-            actual.requestId != request.id || actual.commandId == 0u64 || actual.rendererGeneration == 0u64 ||
-            actual.bindingEpoch != request.bindingEpoch || actual.sceneVersion != scenes.input.version ||
-            actual.nodeId != request.nodeId || actual.resourceId != request.resourceId || actual.nodeKind != request.nodeKind ||
-            actual.start16 != request.anchor16 || actual.end16 != request.focus16 ||
-            selected.documentId != original.documentId || selected.sessionEpoch != original.sessionEpoch ||
-            selected.viewGeneration != original.viewGeneration || selected.version != request.semantic.contentVersion ||
-            selected.version != session.contentVersion() || selected.revision != session.selectionRevisionValue() ||
-            (request.commitSourceSelection && request.sourceCoordinatesAreBytes &&
-                (selected.anchorByte != request.sourceAnchor16 || selected.focusByte != request.sourceFocus16))) { return false }
-        let node = scenes.input.nodeForId(request.nodeId)
-        if (node.nodeId != request.nodeId || node.resourceId != request.resourceId ||
-            node.nodeKind != request.nodeKind || node.value != request.value) { return false }
-        let basis = selectionPaintState.reserveRestoreBasis(sessionToken,
-            UInt64(instanceToken), actual, textBinding.nativeEpoch, request.value, selected)
-        // A new accepted choice invalidates the previous native range even
-        // while its new accepted mapping is temporarily unavailable.
-        let clearStatus = internalRendererClearPreviewSelectionDecoration(sessionToken)
-        selectionPaintState.retainRestore(basis, clearStatus)
-        return true
+        return selectionPaintState.freezeOrdinaryRestore(nativeLifetime, scenes, textBinding, instanceToken,
+            request, session, native, before)
     }
 
     /// R3补轮（2026-10-02）：当前 owned 范围文本会话绑定的节点号；-1 = 无会话。
@@ -5995,56 +5884,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func selectionCompletionStillCurrent(value: CjguiInstalledSelectionCompletion): Bool {
-        return cjguiCandidateSelectionCompletionStillCurrent(value, this.installedSelectionCompletion())
+        return selectionCompletionPublication.isCurrentCompletion(value, textBinding, nativeLifetime, textSelectionTransfer)
     }
 
     private func publishAcceptedSelectionDecoration(completion: CjguiInstalledSelectionCompletion): Bool {
-        if (!this.selectionCompletionStillCurrent(completion)) { return false }
-        let prior = match (candidateSelectionState.current()) {
-            case Some(value) => match (value.projection) { case Some(p) => p; case None =>
-                this.traceSelectionDecoration(completion, "no_accepted_projection", -1)
-                return false }
-            case None =>
-                this.traceSelectionDecoration(completion, "no_accepted_candidate", -1)
-                return false
-        }
-        let provider = match (controller as CjguiComposableUiSelectionDecorationProvider) {
-            case Some(value) => value; case None => return false
-        }
-        let decoration = match (provider.acceptedSelectionDecoration(completion)) {
-            case Some(value) => value
-            case None =>
-                this.traceSelectionDecoration(completion, "provider_declined", -1)
-                return false
-        }
-        if (!this.selectionCompletionStillCurrent(completion)) { return false }
-        let nodes = this.acceptedSceneNodes()
-        if (getVariable("CJGUI_SELECTION_DECORATION_TRACE").isSome() && inputLinkTrace.isEnabled()) {
-            for (fragment in decoration.fragments) {
-                let node = scenes.rendered.nodeForId(fragment.nodeId)
-                if (node.nodeId != fragment.nodeId || node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT ||
-                    node.value != fragment.body) {
-                    this.traceInputLink("selection_decoration_fragment", "transfer=${completion.transferId} " +
-                        "expected_node=${fragment.nodeId} actual_node=${node.nodeId} kind=${node.nodeKind} " +
-                        "expected_bytes=${fragment.body.size} actual_bytes=${node.value.size}")
-                    break
-                }
-            }
-        }
-        let status = internalRendererStageAcceptedSelectionDecoration(sessionToken, completion, decoration,
-            scenes.input.version, prior.mappingIdentity, nodes)
-        this.traceSelectionDecoration(completion,
-            if (decoration.mappingIdentity == prior.mappingIdentity) { "stage" } else { "mapping_changed" }, status)
-        return status == CJGUI_INTERNAL_RENDERER_OK
+        return selectionPaintState.publishAcceptedDecoration(nativeLifetime, scenes, textBinding,
+            textSelectionTransfer, selectionCompletionPublication, candidateSelectionState, controller, inputLinkTrace, completion)
     }
 
     private func traceSelectionDecoration(completion: CjguiInstalledSelectionCompletion, phase: String,
         status: Int32): Unit {
-        if (getVariable("CJGUI_SELECTION_DECORATION_TRACE").isSome() && inputLinkTrace.isEnabled()) {
-            this.traceInputLink("selection_decoration", "phase=${phase} status=${status} " +
-                "transfer=${completion.transferId} owner_revision=${completion.sourceSelection.revision} " +
-                "scene=${scenes.input.version} node=${completion.targetNodeId}")
-        }
+        selectionPaintState.traceSelectionDecoration(nativeLifetime, scenes, inputLinkTrace, completion, phase, status)
     }
 
     private func candidateCaretInstalledOrigin(candidate: CjguiComposableUiPreparedCandidate,

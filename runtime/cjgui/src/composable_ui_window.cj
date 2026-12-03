@@ -402,12 +402,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // without a continuation.
     private var previousNativeInputScene: CjguiComposableUiScene
     private var acceptedSemanticBindings: HashMap<Int64, (String, UInt64)>
-    private var acceptedWindowBackgroundToken: String = CjguiWindowBackgroundPolicy.OPAQUE
-    // The native material appearance belongs to the accepted scene, rather
-    // than the latest host offer while a present ticket is unresolved.
-    private var acceptedWindowBackgroundColorScheme: UInt32 = 2u32
-    private var observedWindowBackgroundEnvironmentRevision: UInt64 = 0u64
-    private var windowBackgroundRecoveryRequested: Bool = false
+    // 窗口背景/材质事实归 CjguiWindowBackgroundState：accepted token 与外观属于
+    // 已接受 scene（而非 present 票据未决时的最新 offer），环境修订与恢复请求
+    // 随窗口会话重置。
+    private let windowBackground = CjguiWindowBackgroundState()
     private var nextProjectionVersion: Int64
     // `refreshIfNeeded` consults this Cangjie-owned UI revision plus the
     // native resize revision before it asks the controller to build/layout.
@@ -478,9 +476,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // 上面这些是窗口自身的提交/完成事实，仍留在窗口。
     private let displayEffects = CjguiWindowEffectObservationState()
     private let diagnostics = CjguiWindowDiagnostics()
-    private var buildPassCount: Int64
-    private var layoutPassCount: Int64
-    private var nativeSubmissionCount: Int64
     // Test-only: the FIRST reason this window stopped being open, so a bounded
     // scheduler probe can report why an instance retired instead of only that it
     // did. It records no business state and changes no close path.
@@ -496,18 +491,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var tabsBindingTraceCount: Int64 = 0
     /// The most recent successful native submission, on the monotonic clock.
     private var lastNativeSubmissionSnapshotValue: ?CjguiComposableUiNativeSubmissionSnapshot
-    /// Most-recent projection timings are diagnostics of the real normal
-    /// window path. They do not describe domain latency or pixel visibility.
-    private var lastBuildElapsedMs: Int64
-    private var lastLayoutElapsedMs: Int64
-    private var lastNativeMeasurementElapsedMs: Int64
-    private var lastNativeStageAndSubmitElapsedMs: Int64
-    private var lastNativeMeasurementCallCount: Int64
-    private var lastLayoutReuseHitCount: Int64
-    private var lastLayoutReuseMissCount: Int64
-    private var lastLayoutReuseRevalidationNodeCount: Int64
-    private var lastLayoutReuseReplayedNodeCount: Int64
-    private var lastLayoutReuseEntryCount: Int64
+    /// 通过计数、投影耗时与布局复用事实归 CjguiWindowPassMetrics。它们只是真
+    /// 实正常窗口路径的诊断观察，不描述领域延迟或像素可见性。
+    private let passMetrics = CjguiWindowPassMetrics()
     private var focusedNodeId: Int64
     private var focusedResourceId: Int64
     private var focusedNodeKind: Int64
@@ -878,24 +864,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.observedMetalGpuDurationMicros = -1
         this.overlayDrawnSceneVersion = -1
         this.displayEffects.reset()
-        this.buildPassCount = 0
-        this.layoutPassCount = 0
-        this.nativeSubmissionCount = 0
         testCloseReason = ""
         testCloseEventKind = -1
         testCloseNativeStatus = 0
         sceneWriteTraceEnabled = false
         lastNativeSubmissionSnapshotValue = None
-        this.lastBuildElapsedMs = 0
-        this.lastLayoutElapsedMs = 0
-        this.lastNativeMeasurementElapsedMs = 0
-        this.lastNativeStageAndSubmitElapsedMs = 0
-        this.lastNativeMeasurementCallCount = 0
-        this.lastLayoutReuseHitCount = 0
-        this.lastLayoutReuseMissCount = 0
-        this.lastLayoutReuseRevalidationNodeCount = 0
-        this.lastLayoutReuseReplayedNodeCount = 0
-        this.lastLayoutReuseEntryCount = 0
+        this.passMetrics.reset()
         this.focusedNodeId = -1
         this.focusedResourceId = -1
         this.focusedNodeKind = -1
@@ -1045,10 +1019,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         firstStartupFailure = "none"
         startupPhase = "viewport"
         acceptedSceneVersion = 0
-        acceptedWindowBackgroundToken = CjguiWindowBackgroundPolicy.OPAQUE
-        acceptedWindowBackgroundColorScheme = 2u32
-        observedWindowBackgroundEnvironmentRevision = 0u64
-        windowBackgroundRecoveryRequested = false
+        windowBackground.reset()
         submittedSceneVersion = -1
         lastRefusedEffectPathValue = ""
         submittedFrameIndex = -1
@@ -1058,26 +1029,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         overlayDrawnSceneVersion = -1
         displayEffects.reset()
         diagnostics.resetForOpen()
-        buildPassCount = 0
-        layoutPassCount = 0
-        nativeSubmissionCount = 0
         testCloseReason = ""
         testCloseEventKind = -1
         testCloseNativeStatus = 0
         windowCloseLifecycleFailure = ""
         sceneWriteTraceEnabled = false
         lastNativeSubmissionSnapshotValue = None
-        lastBuildElapsedMs = 0
-        lastLayoutElapsedMs = 0
-        lastNativeMeasurementElapsedMs = 0
-        lastNativeStageAndSubmitElapsedMs = 0
-        lastNativeMeasurementCallCount = 0
+        passMetrics.reset()
         layoutPreparation.resetWorkerStartCount()
-        lastLayoutReuseHitCount = 0
-        lastLayoutReuseMissCount = 0
-        lastLayoutReuseRevalidationNodeCount = 0
-        lastLayoutReuseReplayedNodeCount = 0
-        lastLayoutReuseEntryCount = 0
         lastControllerSceneVersion = -1
         lastAcceptedBusinessOwnerRevision = -1
         lastViewportResizeVersion = 0u64
@@ -1405,7 +1364,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // decides and records demand in one ticket lock, so a completion
         // published during this gate cannot be notified twice.
         let ownerInputGate = internalRendererOwnerPumpClaimRefreshDemand(sessionToken,
-            refreshRequested || windowBackgroundRecoveryRequested || deferredEventWork ||
+            refreshRequested || windowBackground.recoveryRequested() || deferredEventWork ||
             deferredInteractionPaint || hasRetainedSceneContinuation())
         if (ownerInputGate == 1u32 || ownerInputGate == 2u32) {
             rememberWheelEndInputGate(ownerInputGate)
@@ -1420,15 +1379,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // ordinary accepted scene transaction so native/Cangjie frame indices
         // and staged input stay in one owner path. Reads of windowProgress()
         // remain observational and never schedule work.
-        if (acceptedWindowBackgroundToken == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
+        if (windowBackground.acceptedToken() == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
             let backgroundEnvironment = internalRendererWindowBackgroundSnapshot(sessionToken)
             if (backgroundEnvironment.status == CJGUI_INTERNAL_RENDERER_OK) {
                 let background = backgroundEnvironment.snapshot
-                let changed = background.environmentRevision != observedWindowBackgroundEnvironmentRevision
-                observedWindowBackgroundEnvironmentRevision = background.environmentRevision
+                let changed = windowBackground.noteEnvironmentRevision(background.environmentRevision)
                 if (changed && background.reduceTransparency == 0u32 && background.actualMode == 2u32 &&
                     background.fallbackReason == 2u32) {
-                    windowBackgroundRecoveryRequested = true
+                    windowBackground.requestRecovery()
                     requestRefresh()
                 }
             }
@@ -1548,7 +1506,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (let Some(budget) <- ownerTurnBudget) { budget.retireRefreshDemand(sessionToken) }
             this.traceProjectionGate("old_failure"); return false
         }
-        if (!refreshRequested && !windowBackgroundRecoveryRequested && renderedScene.version > 0 &&
+        if (!refreshRequested && !windowBackground.recoveryRequested() && renderedScene.version > 0 &&
             declaredVersion == lastControllerSceneVersion &&
             viewport.resizeVersion == lastViewportResizeVersion && viewport.resourceCompletionVersion ==
             lastResourceCompletionVersion) {
@@ -2083,14 +2041,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// to the controller only after that ticket settles.
     public func offerPlatformColorScheme(scheme: CjguiComposableUiColorScheme): Bool {
         let outcome = platformAppearance.offerColorScheme(scheme, presentSettlement.hasPending(), controller,
-            acceptedWindowBackgroundToken)
+            windowBackground.acceptedToken())
         if (outcome.needsRefresh) { requestRefresh() }
         return outcome.delivered
     }
 
     private func deliverPendingPlatformColorScheme(): Bool {
         let outcome = platformAppearance.deliverPendingColorScheme(presentSettlement.hasPending(), controller,
-            acceptedWindowBackgroundToken)
+            windowBackground.acceptedToken())
         if (outcome.needsRefresh) { requestRefresh() }
         return outcome.delivered
     }
@@ -4405,7 +4363,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         acceptedFrame!: Int64 = -1): Unit {
         diagnostics.finalizeWorkloadAttempt(sessionToken, result, acceptedScene, acceptedFrame,
             { => CjguiWindowDiagnosticCostFacts(ownerTraceTurnIdentity(), nativeInputScene.version,
-                lastNativeMeasurementCallCount, lastLayoutReuseHitCount, lastLayoutReuseReplayedNodeCount) },
+                passMetrics.lastNativeMeasurementCalls(), passMetrics.lastLayoutReuseHits(),
+                passMetrics.lastLayoutReuseReplayedNodes()) },
             { phase => beginOwnerTracePhase(phase) }, { phase, span => endOwnerTracePhase(phase, span) })
     }
 
@@ -4477,8 +4436,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         let facts = CjguiWindowDiagnosticSceneFacts(sessionToken, isWindowOpen, renderedScene, windowSessionIdentity,
             submittedSceneVersion, submittedFrameIndex, observedMetalCompletionFrameIndex, observedMetalFailureFrameIndex,
-            observedMetalGpuDurationMicros, buildPassCount, layoutPassCount, nativeSubmissionCount,
-            displayEffects.lastGeometry)
+            observedMetalGpuDurationMicros, passMetrics.buildPasses(), passMetrics.layoutPasses(),
+            passMetrics.nativeSubmissions(), displayEffects.lastGeometry)
         return diagnostics.snapshot(facts, startIndex, maximumNodes, expectedSessionIdentity, expectedAcceptedSceneVersion,
             scalarOnly, includeNonVisible, { node => interactionStateFor(node) })
     }
@@ -5468,7 +5427,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return diagnostics.testTiming()
     }
     func testNativeMeasurementCallCount(): Int64 {
-        return lastNativeMeasurementCallCount
+        return passMetrics.lastNativeMeasurementCalls()
     }
     func testStaticLayoutPreparing(): Bool {
         return layoutPreparation.staticLayout().isSome()
@@ -5633,52 +5592,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             return CjguiSharedOperationWindowProjection.inactive()
         }
         observeDisplayProgress(154u32)
-        let focused = renderedScene.nodeForId(focusedNodeId)
-        let hasLiveFocusedIdentity = focused.nodeId == focusedNodeId && focused.resourceId == focusedResourceId &&
-            focused.nodeKind == focusedNodeKind
-        return CjguiComposableUiWindowProjectionBuilder.fromScene(
-            renderedRoot,
-            renderedScene,
-            focusedNodeId: if (hasLiveFocusedIdentity) {
-                focusedNodeId
-            } else {
-                -1
-            },
-            selectionStart: if (hasLiveFocusedIdentity) {
-                focusedSelectionStart
-            } else {
-                0
-            },
-            selectionEnd: if (hasLiveFocusedIdentity) {
-                focusedSelectionEnd
-            } else {
-                0
-            },
-            nativeSubmissionVersion: submittedSceneVersion,
-            sessionIdentity: windowSessionIdentity,
-            acceptedSceneVersion: acceptedSceneVersion,
-            submittedSceneVersion: submittedSceneVersion,
-            submittedFrameIndex: submittedFrameIndex,
-            observedMetalCompletionFrameIndex: observedMetalCompletionFrameIndex,
-            observedMetalFailureFrameIndex: observedMetalFailureFrameIndex,
-            observedMetalGpuDurationMicros: observedMetalGpuDurationMicros,
-            overlayDrawnSceneVersion: overlayDrawnSceneVersion,
-            pendingRefreshReason: pendingRefreshReason,
-            lastNativeFailure: lastNativeFailure,
-            buildPassCount: buildPassCount,
-            layoutPassCount: layoutPassCount,
-            nativeSubmissionCount: nativeSubmissionCount,
-            lastBuildElapsedMs: lastBuildElapsedMs,
-            lastLayoutElapsedMs: lastLayoutElapsedMs,
-            lastNativeMeasurementElapsedMs: lastNativeMeasurementElapsedMs,
-            lastNativeStageAndSubmitElapsedMs: lastNativeStageAndSubmitElapsedMs,
-            lastNativeMeasurementCallCount: lastNativeMeasurementCallCount,
-            layoutReuseHitCount: lastLayoutReuseHitCount,
-            layoutReuseMissCount: lastLayoutReuseMissCount,
-            layoutReuseRevalidationNodeCount: lastLayoutReuseRevalidationNodeCount,
-            layoutReuseReplayedNodeCount: lastLayoutReuseReplayedNodeCount,
-            layoutReuseEntryCount: lastLayoutReuseEntryCount
-        )
+        // 投影主体归 CjguiWindowPassMetrics：指标只从同一对象读取，因此投影里
+        // 报出的计数不可能与产生它的通过不一致。
+        return passMetrics.buildWindowProjection(renderedRoot, renderedScene, focusedNodeId, focusedResourceId,
+            focusedNodeKind, focusedSelectionStart, focusedSelectionEnd, submittedSceneVersion,
+            windowSessionIdentity, acceptedSceneVersion, submittedFrameIndex,
+            observedMetalCompletionFrameIndex, observedMetalFailureFrameIndex, observedMetalGpuDurationMicros,
+            overlayDrawnSceneVersion, pendingRefreshReason, lastNativeFailure)
     }
 
     /// Compact observation path: it observes only already-published native
@@ -5696,7 +5616,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             observedMetalFailureFrameIndex, observedMetalGpuDurationMicros, overlayDrawnSceneVersion,
             pendingRefreshReason, lastNativeFailure, interactionVersion, focusedNodeId, focusedResourceId,
             focusedNodeKind, focusedSelectionStart, focusedSelectionEnd, layerFocus.topNonInlineLayer(),
-            acceptedWindowBackgroundToken, displayEffects, diagnostics.progressWorkload(sessionToken))
+            windowBackground.acceptedToken(), displayEffects, diagnostics.progressWorkload(sessionToken))
     }
 
     private func observeDisplayProgress(caller: UInt32) {
@@ -5730,20 +5650,21 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func recordLayoutMeasurementSlice(layoutStarted: ?MonoTime, layoutSpan: UInt64): Int64 {
         let layoutElapsed = diagnosticElapsedNanoseconds(layoutStarted)
-        lastLayoutElapsedMs = if (layoutElapsed >= 0) { layoutElapsed / 1000000 } else { -1 }
         diagnostics.recordLayoutNanoseconds(layoutElapsed)
-        lastNativeMeasurementElapsedMs = textMeasurer.measurementPassNativeElapsedMs()
-        lastNativeMeasurementCallCount = textMeasurer.measurementPassNativeCallCount()
+        passMetrics.recordLayoutMeasurementSlice(if (layoutElapsed >= 0) { layoutElapsed / 1000000 } else { -1 },
+            textMeasurer.measurementPassNativeElapsedMs(), textMeasurer.measurementPassNativeCallCount())
         this.endOwnerTracePhase(63u32, layoutSpan)
         // Scalar markers carry observed values in span, never an owner
         // request or window-generation identity. Unknown stays Max.
+        let nativeMeasurementCalls = passMetrics.lastNativeMeasurementCalls()
+        let nativeMeasurementMs = passMetrics.lastNativeMeasurementMs()
         let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTraceTurnIdentity(), 0u64,
-            0u64, UInt64.Max, 69u32, if (lastNativeMeasurementCallCount >= 0) {
-                UInt64(lastNativeMeasurementCallCount)
+            0u64, UInt64.Max, 69u32, if (nativeMeasurementCalls >= 0) {
+                UInt64(nativeMeasurementCalls)
             } else { UInt64.Max })
         let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTraceTurnIdentity(), 0u64,
-            0u64, UInt64.Max, 70u32, if (lastNativeMeasurementElapsedMs >= 0) {
-                UInt64(lastNativeMeasurementElapsedMs)
+            0u64, UInt64.Max, 70u32, if (nativeMeasurementMs >= 0) {
+                UInt64(nativeMeasurementMs)
             } else { UInt64.Max })
         let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTraceTurnIdentity(), 0u64,
             0u64, UInt64.Max, 91u32, UInt64(textMeasurer.measurementPassCacheHitCount()))
@@ -5933,10 +5854,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let (root, result) = candidate.readyLayout()
             let issue = identityRegistry.replaceCandidateRoot(root)
             if (issue.size > 0) { throw CjguiLayoutPreparationFailure(issue) }
-            lastLayoutElapsedMs = if (candidate.totalLayoutNanoseconds() >= 0) { candidate.totalLayoutNanoseconds() / 1000000 } else { -1 }
+            passMetrics.recordLayoutPass(
+                if (candidate.totalLayoutNanoseconds() >= 0) { candidate.totalLayoutNanoseconds() / 1000000 } else { -1 },
+                candidate.totalNativeMeasurementMs(), candidate.totalNativeCallCount())
             diagnostics.recordLayoutNanoseconds(candidate.totalLayoutNanoseconds())
-            lastNativeMeasurementCallCount = candidate.totalNativeCallCount()
-            lastNativeMeasurementElapsedMs = candidate.totalNativeMeasurementMs()
             // Transfer once to the existing complete-layout/native path.
             // That path owns commit/rollback from this point onward.
             // Text measurements are scalar geometry for this exact font
@@ -6037,9 +5958,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             this.endOwnerTracePhase(60u32, buildSpan)
             let buildTimingSpan = this.beginOwnerTracePhase(86u32)
             let buildElapsed = diagnosticElapsedNanoseconds(buildStarted)
-            lastBuildElapsedMs = if (buildElapsed >= 0) { buildElapsed / 1000000 } else { -1 }
             diagnostics.recordBuildNanoseconds(buildElapsed)
-            buildPassCount += 1
+            passMetrics.recordBuildPass(if (buildElapsed >= 0) { buildElapsed / 1000000 } else { -1 })
             this.endOwnerTracePhase(86u32, buildTimingSpan)
             // 手写非法效果：与生成侧一致，在接受 scene 前拒绝整个候选（具名
             // reason + 声明路径），而不是静默丢弃效果后接受一个被改写的样式。
@@ -6245,13 +6165,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // Candidate viewport facts belong to THIS attempt until the scene is
             // accepted (or rejected) below.
             viewState.stageLayoutFacts(layoutResult.viewports, layoutResult.splitTracks)
-            lastLayoutReuseHitCount = layoutResult.metrics.subtreeReuseHitCount
-            lastLayoutReuseMissCount = layoutResult.metrics.subtreeReuseMissCount
-            lastLayoutReuseRevalidationNodeCount = layoutResult.metrics.subtreeReuseRevalidationNodeCount
-            lastLayoutReuseReplayedNodeCount = layoutResult.metrics.subtreeReuseReplayedNodeCount
-            lastLayoutReuseEntryCount = layoutResult.metrics.subtreeReuseEntryCount
-            lastNativeStageAndSubmitElapsedMs = 0
-            layoutPassCount += 1
+            passMetrics.recordLayoutReuse(layoutResult.metrics.subtreeReuseHitCount,
+                layoutResult.metrics.subtreeReuseMissCount,
+                layoutResult.metrics.subtreeReuseRevalidationNodeCount,
+                layoutResult.metrics.subtreeReuseReplayedNodeCount,
+                layoutResult.metrics.subtreeReuseEntryCount, 0)
+            passMetrics.incrementLayoutPassCount()
             if (!scene.isValid()) {
                 lastCandidateLayoutDiagnosticValue = scene.layoutDiagnostic()
                 return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
@@ -6397,14 +6316,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     installedSource.generation() == proof.candidate.sourceRendererSessionGeneration
                 case None => false
             }
-            if (!resourceCompletionChanged && !geometryChanged && !windowBackgroundRecoveryRequested &&
+            if (!resourceCompletionChanged && !geometryChanged && !windowBackground.recoveryRequested() &&
                 interactionPaint.rebaseCount() == 0 &&
                 !viewState.stagedScrollOriginHandoffPending() &&
                 matchesRenderedScene && candidateSelectionMatchesAccepted && !ownerRevisionRequiresNativeTextReconcile &&
                 !focusedTextBindingRequiresNativeReconcile && !selectionRequiresNativePublication &&
                 scrollState.candidateWheelBindingsMatchAccepted(paintScene) &&
-                candidateWindowBackgroundToken == acceptedWindowBackgroundToken &&
-                candidateWindowBackgroundColorScheme == acceptedWindowBackgroundColorScheme &&
+                candidateWindowBackgroundToken == windowBackground.acceptedToken() &&
+                candidateWindowBackgroundColorScheme == windowBackground.acceptedColorScheme() &&
                 interactionPaint.stagedInteractionTargetsMatchAccepted(animationDriver) &&
                 dataTransferState.matchesAcceptedBindings(candidateDataTransferBindings)) {
                 // Transparent non-interactive grouping nodes can change only their
@@ -7263,11 +7182,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 traceFallbackCandidate(9u32, frame.status, candidate, 0u64)
             }
             let nativeStageAndSubmitElapsed = diagnosticElapsedNanoseconds(stageAndSubmitStarted)
-            lastNativeStageAndSubmitElapsedMs = if (nativeStageAndSubmitElapsed >= 0) {
+            passMetrics.setLastStageAndSubmitElapsedMs(if (nativeStageAndSubmitElapsed >= 0) {
                 nativeStageAndSubmitElapsed / 1000000
             } else {
                 -1
-            }
+            })
             diagnostics.recordNativeStageAndSubmitNanoseconds(nativeStageAndSubmitElapsed)
             lastNativeStatus = frame.status
             if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING) {
@@ -8929,11 +8848,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             return noteInteractionPaintFailure(lastNativeStatus)
         }
         lastNativeStatus = internalRendererStageWindowBackground(sessionToken, UInt64(candidateVersion),
-            if (acceptedWindowBackgroundToken == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
+            if (windowBackground.acceptedToken() == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
                 1u32
             } else {
                 0u32
-            }, acceptedWindowBackgroundColorScheme)
+            }, windowBackground.acceptedColorScheme())
         if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
             diagnostics.recordNativeStageAndSubmitNanoseconds(elapsedNanoseconds(stageStarted))
             return noteInteractionPaintFailure(lastNativeStatus)
@@ -8945,7 +8864,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let selectionObservation = selectionObservationForInteraction()
         let frame = internalRendererPresentComposableScene(sessionToken)
         let elapsed = MonoTime.now() - stageStarted
-        lastNativeStageAndSubmitElapsedMs = elapsed.toMilliseconds()
+        passMetrics.setLastStageAndSubmitElapsedMs(elapsed.toMilliseconds())
         diagnostics.recordNativeStageAndSubmitNanoseconds(elapsed.toNanoseconds())
         lastNativeStatus = frame.status
         if (lastNativeStatus == CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING) {
@@ -8991,7 +8910,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 "base_scene=${previousNativeInputScene.version} scene=${paintScene.version} " +
                 "frame=${frame.frameIndex} kind=interaction")
         }
-        nativeSubmissionCount += 1
+        passMetrics.incrementNativeSubmissionCount()
         if (frame.readbackCompleted != 0u8) {
             observedMetalCompletionFrameIndex = Int64(frame.frameIndex)
         }
@@ -13256,15 +13175,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         restorePageFocusAfterAcceptedScene(allowRestore: !authorFocusSuperseded)
         acceptedSceneVersion = paintScene.version
         platformAppearance.promoteAcceptedAccent(acceptedSceneVersion)
-        acceptedWindowBackgroundToken = windowBackgroundToken
-        acceptedWindowBackgroundColorScheme = windowBackgroundColorScheme
-        windowBackgroundRecoveryRequested = false
+        windowBackground.adoptAccepted(windowBackgroundToken, windowBackgroundColorScheme)
         submittedSceneVersion = paintScene.version
         submittedFrameIndex = frameIndex
-        nativeSubmissionCount += 1
+        passMetrics.incrementNativeSubmissionCount()
         lastNativeSubmissionSnapshotValue = Some(
             CjguiComposableUiNativeSubmissionSnapshot(MonoTime.now(), acceptedSceneVersion, submittedSceneVersion,
-                nativeSubmissionCount))
+                passMetrics.nativeSubmissions()))
         if (readbackCompleted != 0u8) {
             observedMetalCompletionFrameIndex = frameIndex
         }
@@ -13416,7 +13333,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 "base_scene=${previousNativeInputScene.version} scene=${paintScene.version} " +
                 "frame=${frameIndex} kind=interaction")
         }
-        nativeSubmissionCount += 1
+        passMetrics.incrementNativeSubmissionCount()
         if (readbackCompleted != 0u8) {
             observedMetalCompletionFrameIndex = frameIndex
         }

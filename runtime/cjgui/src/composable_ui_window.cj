@@ -84,7 +84,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let _ = cjguiOwnerTraceRecord(4u32, sessionToken, ownerTraceTurnIdentity(), prefix.nonce,
             0u64, prefix.sessionGeneration, phase, span)
     }
-    private let detachedSourceReading = CjguiWindowDetachedSourceReading()
+    private let detachedSourceReading: CjguiWindowDetachedSourceReading
     private let composition = CjguiWindowComposition()
     private var staleOwnedSelectionEvents: Int64 = 0
     private var ownerTurnBudget: ?CjguiOwnerTurnBudget = None
@@ -664,6 +664,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             textBinding, commandState, identityRegistry, nativeOutcome)
         this.candidateBasis = CjguiWindowCandidateBasis(controller, instanceToken, nativeLifetime, scenes,
             textBinding, refreshState, projectedFocus, viewState, animationDriver, interactionPaint, scrollState)
+        this.detachedSourceReading = CjguiWindowDetachedSourceReading(nativeLifetime, scenes, textBinding,
+            layerFocus, selectionCompletionPublication, textSelectionTransfer)
     }
 
     /// A1：启动受理与 Ready 结果分别可观察。首帧 PENDING 不是失败：
@@ -3788,31 +3790,21 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// control. An unavailable platform, view or edition returns None.
     /// Stability: experimental.
     public func ownedMultilineViewport(nodeId: Int64): ?CjguiOwnedMultilineViewport {
-        return cjguiOwnedMultilineViewport(this, nodeId, isWindowOpen, layerFocus.modalLayerId(),
-            textBinding.surface.nodeId, textBinding.session, textBinding.surface.nodeKind, scenes.input, sessionToken,
-            textBinding.surface.resourceId, textBinding.nativeEpoch)
+        return detachedSourceReading.ownedMultilineViewport(nodeId)
     }
 
     /// Scrolls the same accepted multiline control without placing a caret,
     /// moving its selection or writing to the text owner.
     /// Stability: experimental.
     public func scrollOwnedMultilineViewport(viewport: CjguiOwnedMultilineViewport, offset: Float64): Bool {
-        return cjguiScrollOwnedMultilineViewport(this, viewport, offset, isWindowOpen, layerFocus.modalLayerId(),
-            scenes.input.version, textBinding.surface.nodeId, textBinding.surface.resourceId, textBinding.nativeEpoch,
-            textBinding.session, sessionToken)
+        return detachedSourceReading.scrollOwnedMultilineViewport(viewport, offset)
     }
 
     /// Read the source byte span of the actual accepted multiline text layout.
     /// The result is limited to the current mirror. It never installs a choice.
     /// Stability: experimental, macOS only.
     public func ownedMultilineSourceViewport(nodeId: Int64): ?CjguiOwnedMultilineSourceViewport {
-        if (let Some(reading) <- detachedSourceReading.current()) {
-            if (reading.nodeId == nodeId) {
-                if (let Some(view) <- this.measureDetachedSourceReading(reading, -1, false)) { return Some(view) }
-                this.clearDetachedSourceReading()
-            }
-        }
-        return this.measureOwnedMultilineSourceViewport(nodeId, -1, None)
+        return detachedSourceReading.ownedMultilineSourceViewport(nodeId)
     }
 
     /// Scroll to an exact source byte in the same accepted mirror. A reading
@@ -3821,39 +3813,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Stability: experimental, macOS only.
     public func scrollOwnedMultilineToSourceByte(viewport: CjguiOwnedMultilineSourceViewport,
         sourceByte: Int64, preferInstalled!: Bool = false): ?CjguiOwnedMultilineSourceViewport {
-        if (viewport.detached) {
-            if (let Some(reading) <- detachedSourceReading.current()) {
-                if (viewport.detachedLease == reading.lease && viewport.sceneVersion == scenes.input.version &&
-                    viewport.bindingEpoch == textBinding.nativeEpoch &&
-                    this.liveWindowSessionIdentity() == Some(viewport.windowIdentity)) {
-                    if (preferInstalled) {
-                        return this.restoreInstalledMultilineViewport(viewport, reading, sourceByte)
-                    }
-                    if (sourceByte >= viewport.mirrorStartByte && sourceByte <= viewport.mirrorEndByte) {
-                        return this.measureDetachedSourceReading(reading, sourceByte, false)
-                    }
-                }
-            }
-            return None
-        }
-        if (sourceByte < viewport.mirrorStartByte || sourceByte > viewport.mirrorEndByte) { return None }
-        return this.measureOwnedMultilineSourceViewport(viewport.nodeId, sourceByte, Some(viewport))
-    }
-
-    private func restoreInstalledMultilineViewport(viewport: CjguiOwnedMultilineSourceViewport,
-        reading: CjguiDetachedSourceReadingPane, sourceByte: Int64): ?CjguiOwnedMultilineSourceViewport {
-        let session = match (textBinding.session) { case Some(value) => value; case None => return None }
-        let mirror = session.mirrorSnapshot()
-        if (!detachedSourceReading.canRestoreInstalledViewport(viewport, reading, mirror, sourceByte) ||
-            this.measureDetachedSourceReading(reading, -1, false).isNone()) { return None }
-        let revealed = this.measureOwnedMultilineSourceViewport(reading.nodeId, sourceByte, None)
-        if (let Some(view) <- revealed) {
-            if (detachedSourceReading.viewportContainsSourceByte(view, sourceByte, mirror.sourceByteLength)) {
-                this.clearDetachedSourceReading()
-                return Some(view)
-            }
-        }
-        return None
+        return detachedSourceReading.scrollOwnedMultilineToSourceByte(viewport, sourceByte,
+            preferInstalled: preferInstalled)
     }
 
     /// macOS experimental. Show an immutable, bounded source slice without
@@ -3862,40 +3823,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// ordered selection operation against this same owner.
     public func presentDetachedSourceViewport(viewport: CjguiOwnedMultilineSourceViewport,
         slice: CjguiRangeTextSlice, sourceByte: Int64): ?CjguiOwnedMultilineSourceViewport {
-        if (viewport.sceneVersion != scenes.input.version || viewport.bindingEpoch != textBinding.nativeEpoch ||
-            this.liveWindowSessionIdentity() != Some(viewport.windowIdentity) ||
-            slice.contentVersion != viewport.contentVersion || !slice.complete || slice.actualStart < 0 ||
-            slice.content.size == 0 || slice.content.size > 32768 ||
-            sourceByte < slice.actualStart || sourceByte - slice.actualStart > slice.content.size ||
-            !detachedSourceReading.hasLeaseCapacity() || this.textOwnerSelectionInstallationPending()) { return None }
-        let session = match (textBinding.session) { case Some(value) => value; case None => return None }
-        let installed = match (this.installedSelectionCompletion()) {
-            case Some(value) => value; case None => return None
-        }
-        let reading = match (detachedSourceReading.preparePresentation(viewport, session, installed, slice)) {
-            case Some(value) => value
-            case None => return None
-        }
-        let result = this.measureDetachedSourceReading(reading, sourceByte, true)
-        if (result.isSome()) { detachedSourceReading.publish(reading) }
-        return result
-    }
-
-    private func measureDetachedSourceReading(reading: CjguiDetachedSourceReadingPane,
-        byte: Int64, present: Bool): ?CjguiOwnedMultilineSourceViewport {
-        if (!isWindowOpen || this.closeStopsNewOwnerWork() || layerFocus.modalLayerId().size != 0 ||
-            reading.nodeId != textBinding.surface.nodeId || reading.resourceId != textBinding.surface.resourceId ||
-            reading.binding != textBinding.nativeEpoch || this.liveWindowSessionIdentity() != Some(reading.window)) {
-            return None
-        }
-        let installed = match (this.installedSelectionCompletion()) {
-            case Some(value) => value; case None => return None
-        }
-        return detachedSourceReading.measure(reading, byte, present, installed, nativeLifetime, scenes, textBinding)
+        if (!detachedSourceReading.matchesPresentationViewport(viewport, slice, sourceByte) ||
+            this.textOwnerSelectionInstallationPending()) { return None }
+        return detachedSourceReading.presentDetachedSourceViewport(viewport, slice, sourceByte)
     }
 
     private func clearDetachedSourceReading(): Unit {
-        detachedSourceReading.clear(nativeLifetime)
+        detachedSourceReading.clear()
     }
 
     // The native hit was captured against the still-installed choice. Bind the
@@ -3952,23 +3886,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func measureOwnedMultilineSourceViewport(nodeId: Int64, sourceByte: Int64,
         prior: ?CjguiOwnedMultilineSourceViewport): ?CjguiOwnedMultilineSourceViewport {
-        return cjguiMeasureOwnedMultilineSourceViewport(this, nodeId, sourceByte, prior, isWindowOpen,
-            closeIntentPending, discardRetryReason.size > 0, layerFocus.modalLayerId(), textBinding.surface.nodeId,
-            textBinding.surface.nodeKind, textBinding.session, textBinding.surface.resourceId, textBinding.nativeEpoch,
-            scenes.input, sessionToken)
+        return detachedSourceReading.measureOwnedMultilineSourceViewport(nodeId, sourceByte, prior)
     }
 
     /// Experimental on macOS. Reveal the start of the current installed owned
     /// multiline selection without changing focus, selection or text. A stale
     /// completion or an unavailable backend returns false.
     public func revealInstalledOwnedMultilineSelection(completion: CjguiInstalledSelectionCompletion): Bool {
-        let scene = scenes.input.version
-        if (scene <= 0 || layerFocus.modalLayerId().size != 0 ||
-            completion.targetNodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT ||
-            completion.targetNodeId <= 0 || completion.targetNodeId != textBinding.surface.nodeId ||
-            completion.targetResourceId != textBinding.surface.resourceId ||
-            !this.selectionCompletionStillCurrent(completion)) { return false }
-        return internalRendererRevealOwnedMultilineSelection(UInt64(scene), completion)
+        return detachedSourceReading.revealInstalledOwnedMultilineSelection(completion)
     }
 
     public func acceptedSceneNodes(): ArrayList<CjguiComposableUiLayoutNode> {
@@ -10956,7 +10881,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// cannot revive a ticket or authorize input. Notification runs synchronously
     /// at the common commit, before another captured input can be dequeued.
     public func installedSelectionCompletion(): ?CjguiInstalledSelectionCompletion {
-        if (!isWindowOpen || this.closeStopsNewOwnerWork()) { return None }
         return selectionCompletionPublication.installedSelectionCompletion(textBinding, nativeLifetime, textSelectionTransfer)
     }
 

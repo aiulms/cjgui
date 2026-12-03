@@ -216,6 +216,7 @@ class CjguiSelectionCompletionPublication {
 
     func installedSelectionCompletion(textBinding: CjguiWindowTextBinding, nativeLifetime: CjguiWindowNativeLifetime,
         transfer: CjguiWindowSelectionTransfer): ?CjguiInstalledSelectionCompletion {
+        if (!nativeLifetime.isOpen || nativeLifetime.closeStopsNewOwnerWork()) { return None }
         let session = match (textBinding.session) { case Some(value) => value; case None => return None }
         let selected = match (session.sourceSelectionSnapshot()) {
             case Some(value) => value; case None => return None

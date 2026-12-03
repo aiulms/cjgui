@@ -408,6 +408,21 @@ class CjguiComposableUiPreparedScenePacket {
         readyValue = false
     }
 
+    func cancelNativeWithOutcome(candidate: CjguiComposableUiPreparedCandidate, outcome: CjguiWindowNativeOutcome): Unit {
+        if (ownedProtocolUsed) {
+            internalRendererRetirePreparationOperation(candidate.session, candidate.preparationId)
+            operationState.clear()
+            nativeBegunValue = false
+            readyValue = false
+            return
+        }
+        if (!nativeBegun) { return }
+        let status = internalRendererCancelComposablePreparation(candidate.session, candidate.preparationId)
+        if (status != CJGUI_INTERNAL_RENDERER_OK) { outcome.recordStatus(status) }
+        nativeBegunValue = false
+        readyValue = false
+    }
+
     func stepOperation(candidate: CjguiComposableUiPreparedCandidate,
         budget: CjguiOwnerTurnBudget, data: CjguiPreparationOperationData): CjguiPreparationOperationResult {
         ownedProtocolUsedValue = internalRendererUsesOwnedPreparationOperations()

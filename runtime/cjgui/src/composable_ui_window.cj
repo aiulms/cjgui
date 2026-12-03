@@ -52,6 +52,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let candidateBasis: CjguiWindowCandidateBasis
     private let projectionDeclaration: CjguiWindowProjectionDeclaration
     private let candidateObserver: CjguiWindowCandidateObserver
+    private let candidateRollback: CjguiWindowCandidateRollback
+    private let candidateCancellation: CjguiWindowCandidateCancellation
     /// The per-process identity of THIS window instance, used to detect a
     /// declaration that tries to share one mutable view object between windows.
     private let instanceToken: Int64 = CjguiComposableUiWindowInstanceAllocator.allocate()
@@ -125,7 +127,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Share one allowance across the consumer's complete serialized loop.
     /// Attaching does not begin/reset it, including inside callbacks.
     public func useOwnerTurnBudget(budget: CjguiOwnerTurnBudget): Unit {
-        cancelPreparedCandidate("owner_budget_changed")
+        candidateCancellation.cancel("owner_budget_changed")
         ownerTurns.attachExplicit(budget)
     }
 
@@ -139,7 +141,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (ownerTurns.hasExplicitBudget) { return }
         if (let Some(previous) <- ownerTurnBudget) {
             if (refEq(previous,budget)) { return }
-            cancelPreparedCandidate("owner_budget_changed")
+            candidateCancellation.cancel("owner_budget_changed")
         }
         ownerTurns.adoptDefault(budget)
     }
@@ -578,6 +580,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             nativeLifetime, ownerTurns, nativeOutcome, textBinding, textSelectionTransfer, caretInput, ownerHandoff,
             controller, composition, initialTextFocus, modalReturns, layerFocus, scenes, projectedFocus, instanceToken,
             pointerInput, candidateObserver, textSessionCounters, focusRegistration, selectionCompletionPublication)
+        this.candidateRollback = CjguiWindowCandidateRollback(layoutPreparation, interactionPaint, viewState,
+            identityRegistry, diagnostics, nativeLifetime, ownerTurns, scenes, passMetrics, refreshState,
+            selectionRestoration)
+        this.candidateCancellation = CjguiWindowCandidateCancellation(nativeLifetime, nativeOutcome, startup,
+            ownerTurns, candidateObserver, preparation, layoutPreparation, candidateRollback, refreshState,
+            selectionRestoration, focusRegistration)
     }
 
     /// A1：启动受理与 Ready 结果分别可观察。首帧 PENDING 不是失败：
@@ -834,11 +842,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func requestRefreshDiscardingCandidate(reason: String): Unit {
-        cancelPreparedCandidate(reason)
-        if (isWindowOpen) {
-            refreshState.requestRefresh()
-            this.traceProjectionGate("request")
-        }
+        if (candidateCancellation.requestRefresh(reason)) { this.traceProjectionGate("request") }
     }
 
     private func traceProjectionGate(reason: String): Unit {
@@ -1060,7 +1064,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let viewport = internalRendererComposableViewport(sessionToken)
         this.endOwnerTracePhase(3u32, viewportSpan)
         if (viewport.status != CJGUI_INTERNAL_RENDERER_OK || viewport.width == 0u32 || viewport.height == 0u32) {
-            cancelPreparedCandidate("viewport_unavailable")
+            candidateCancellation.cancel("viewport_unavailable")
             return noteRefreshFailure(if (viewport.status == CJGUI_INTERNAL_RENDERER_OK) {
                 CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
             } else {
@@ -1086,7 +1090,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             this.traceProjectionGate("static_layout")
             if (!candidateBasis.staticLayoutBasisMatches(candidate, viewport, declaredVersion)) {
                 candidateObserver.recordCandidateLifecycle("invalidate", candidateBasis.staticLayoutBasisChangeReason(candidate, viewport, declaredVersion))
-                cancelPreparedCandidate("static_layout_basis_changed")
+                candidateCancellation.cancel("static_layout_basis_changed")
                 return syncProjection(viewport, controller.uiSceneVersion())
             }
             return advanceStaticLayoutPreparation(candidate)
@@ -1108,12 +1112,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     println("CJGUI_VIEWPORT_HANDOFF phase=invalidate preparation=${candidate.preparationId} reason=${reason}")
                 }
                 candidateObserver.recordCandidateLifecycle("invalidate", reason)
-                cancelPreparedCandidate("owner_or_view_changed")
+                candidateCancellation.cancel("owner_or_view_changed")
                 // Rollback may legitimately advance the participant's UI revision.
                 return syncProjection(viewport, controller.uiSceneVersion())
             }
             if (candidate.packet.ready && !preparedPreserveBasisStillMatches(candidate)) {
-                cancelPreparedCandidate("preserve_basis_changed")
+                candidateCancellation.cancel("preserve_basis_changed")
                 return syncProjection(viewport, controller.uiSceneVersion())
             }
             if (let Some(budget) <- ownerTurnBudget) {
@@ -1140,7 +1144,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     "native_preparation_progress_${progress}")
                 if (progress == 0 || progress == 3) { return false }
                 if (candidate.packet.ready && !preparedPreserveBasisStillMatches(candidate)) {
-                    cancelPreparedCandidate("preserve_basis_changed")
+                    candidateCancellation.cancel("preserve_basis_changed")
                     return syncProjection(viewport, controller.uiSceneVersion())
                 }
                 // Ready does not reserve staging/present/accepted publication.
@@ -2070,7 +2074,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 internalRendererOwnerCommandReceiptSupported() &&
                 consumedCommandPolicy == 1u32
             if (!deferOwnerDisplayRetirement && !canRetainPreparationForFrameworkWheel(nativeEvent, wheelBatch)) {
-                cancelPreparedCandidate("accepted_input")
+                candidateCancellation.cancel("accepted_input")
             }
             if (nativeEvent.eventKind == 51u32 && nativeEvent.installedRangeOwned) {
                 if (getVariable("CJGUI_RANGE_ROUTE_TRACE").isSome()) {
@@ -3390,10 +3394,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func finalizeWorkloadAttempt(result: String, acceptedScene!: Int64 = -1,
         acceptedFrame!: Int64 = -1): Unit {
         diagnostics.finalizeWorkloadAttempt(sessionToken, result, acceptedScene, acceptedFrame,
-            { => CjguiWindowDiagnosticCostFacts(ownerTurns.ownerTraceTurnIdentity(), scenes.input.version,
-                passMetrics.lastNativeMeasurementCalls(), passMetrics.lastLayoutReuseHits(),
-                passMetrics.lastLayoutReuseReplayedNodes()) },
-            { phase => beginOwnerTracePhase(phase) }, { phase, span => endOwnerTracePhase(phase, span) })
+            ownerTurns, scenes, passMetrics)
     }
 
     /// Bounded immutable values from the currently accepted scene. Pagination
@@ -3843,7 +3844,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (target.nodeId < 0) {
             return false
         }
-        cancelPreparedCandidate("accepted_command")
+        candidateCancellation.cancel("accepted_command")
         let dispatch = focusPublication.applyBoundCommand(target, scenes.input.version)
         if (dispatch.shouldClose) {
             close();
@@ -3865,7 +3866,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (target.nodeId < 0) {
             return false
         }
-        cancelPreparedCandidate("accepted_command")
+        candidateCancellation.cancel("accepted_command")
         let dispatch = focusPublication.applyBoundCommand(target, scenes.input.version, commandId: shortcut)
         if (dispatch.shouldClose) {
             close();
@@ -4234,7 +4235,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             facts.add((intent.request == firstRequest).toString())
             facts.add("${intent.start}:${intent.end}")
             candidate.modalReturn = Some(intent); preparation.retainNativeCandidate(candidate)
-            this.cancelPreparedCandidate("accepted_input")
+            candidateCancellation.cancel("accepted_input")
             facts.add(modalReturns.outcome())
             previous = Some(intent)
         }
@@ -4609,7 +4610,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 return false
             }
             if (!candidateBasis.staticLayoutBasisMatches(candidate, candidate.viewport, controller.uiSceneVersion())) {
-                cancelPreparedCandidate("static_layout_finish_basis_changed")
+                candidateCancellation.cancel("static_layout_finish_basis_changed")
                 return false
             }
             let (root, result) = candidate.readyLayout()
@@ -4631,13 +4632,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 selectionPaint: candidate.selectionPaint, candidateSelection: candidate.candidateSelection, selectionObservation: candidate.selectionObservation,
                 preparationDependency: candidate.preparationDependency)
         } catch (failure: CjguiLayoutPreparationFailure) {
-            cancelPreparedCandidate("static_layout_failed")
+            candidateCancellation.cancel("static_layout_failed")
             startupPhase = failure.message
             lastReportedSceneRejection = failure.message
             getStdOut().writeln("CJGUI_STATIC_LAYOUT_REFUSED stage=preparation reason=${failure.message}")
             return noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
         } catch (_: Exception) {
-            cancelPreparedCandidate("static_layout_exception")
+            candidateCancellation.cancel("static_layout_exception")
             getStdOut().writeln("CJGUI_STATIC_LAYOUT_REFUSED stage=exception")
             return noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
         } finally {
@@ -5177,87 +5178,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
     }
 
-    private func cancelPreparedCandidate(reason: String): Unit {
-        candidateObserver.recordCandidateLifecycle("cancel", reason)
-        cjguiOwnerTraceBoundary(sessionToken, 0u64, 169u32, 0u32, 163u32, 0u64, UInt64.Max)
-        if (let Some(layout) <- layoutPreparation.staticLayout()) {
-            layoutPreparation.retire(layout, ownerTurnBudget)
-            interactionPaint.discardStagedAnimationPaint()
-            layoutPreparation.discardPass()
-            viewState.discardCandidateLayout()
-            if (let Some(value) <- layout.participant) { value.rollbackSceneRefresh(reason) }
-            identityRegistry.rollbackCandidate()
-            finalizeWorkloadAttempt("cancelled")
-            refreshState.retain()
-        }
-        let candidate = match (preparation.nativeCandidate()) {
-            case Some(value) => value
-            case None => return
-        }
-        candidateObserver.traceFallbackCandidate(12u32, lastNativeStatus, candidate, 0u64)
-        // Clear first: a participant rollback may request another refresh.
-        preparation.releaseNativeCandidate()
-        var nativeCancelled = true
-        if (let Some(budget) <- ownerTurnBudget) { budget.releasePreparedOwner(candidate.session) }
-        if (candidate.packet.ownedProtocolUsed) {
-            // Admission owns a ticket before BEGIN has executed. Withdraw it
-            // even when nativeBegun is still false; physical retirement stays
-            // ordered on Main behind any already-running owned service.
-            cancelNativePreparation(candidate)
-        } else if (candidate.packet.nativeBegun) {
-            let cancelStatus = internalRendererCancelComposablePreparation(candidate.session,
-                candidate.preparationId)
-            if (cancelStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                nativeCancelled = false
-                lastNativeStatus = cancelStatus
-                startupPhase = "prepare_cancel_native_${reason}"
-            }
-            candidate.packet.retireNativeAdmission()
-        }
-        // A candidate that yielded mid-transfer still owns a staged native
-        // generation even though it was never presented. Discard it here so a
-        // later owner turn cannot append to invalidated work.
-        if (candidate.sceneBatchConfigured && !candidate.nativeStaged &&
-            sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN && isWindowOpen) {
-            let discardStatus = internalRendererDiscardComposableSceneCandidate(candidate.session)
-            if (discardStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                nativeCancelled = false
-                lastNativeStatus = discardStatus
-                startupPhase = "scene_batch_cancel_${reason}"
-                candidateObserver.recordCandidateLifecycle("cancel", "scene_batch_discard_failed", failure: true)
-            }
-        }
-        // Owned retirement also releases a promoted/staged drawable proof on
-        // Main. Do not follow it with a second synchronous cancellation.
-        if (candidate.nativeStaged && !candidate.packet.ownedProtocolUsed) {
-            let drawableCancel = internalRendererCancelComposableDrawable(candidate.session,
-                candidate.preparationId)
-            if (drawableCancel != CJGUI_INTERNAL_RENDERER_OK) {
-                nativeCancelled = false
-                lastNativeStatus = drawableCancel
-                startupPhase = "drawable_cancel_${reason}"
-                candidateObserver.recordCandidateLifecycle("cancel", "drawable_cancel_failed", failure: true)
-            }
-        }
-        if (let Some(intent) <- candidate.modalReturn) {
-            // Accepted input invalidates only this unsubmitted carrier. Keep
-            // the logical request, original range and ticket if still current;
-            // the next prepare revalidates them against its own scene.
-            if (!(reason == "accepted_input" && nativeCancelled &&
-                this.candidateModalReturnIsCurrent(intent))) {
-                this.terminateCandidateModalReturn(intent, "candidate_cancelled_${reason}")
-            }
-        }
-        interactionPaint.discardStagedAnimationPaint()
-        layoutPreparation.discardPass()
-        viewState.discardCandidateLayout()
-        if (let Some(value) <- candidate.selectionTransfer) { let _ = this.finishSelectionTransferAbort(value.context.candidate.transferId) }
-        if (let Some(value) <- candidate.participant) { value.rollbackSceneRefresh(reason) }
-        identityRegistry.rollbackCandidate()
-        finalizeWorkloadAttempt("cancelled")
-        refreshState.retainFor("none")
-        ownerTurns.traceOwnerPhase("prepare_cancel_${reason}", ownerTurns.ownerPhaseStarted())
-    }
+
 
     // The packet has already left preparation.nativeCandidate() when native promotion
     // checks its actual source for the final time. A changed selection/body is
@@ -5265,41 +5186,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // only this packet, then build again from the current owner state.
     private func cancelSubmittedPreparedCandidate(candidate: CjguiComposableUiPreparedCandidate,
         reason: String): Bool {
-        if (preparationHandoffTraceEnabled) {
-            let reasonCode = if (reason == "drawable_basis_superseded") { 1u64 }
-                else if (reason == "native_source_superseded") { 2u64 } else { 0u64 }
-            candidateObserver.traceFallbackCandidate(22u32, lastNativeStatus, candidate, 0u64, extra: reasonCode)
-        }
-        // A stale promotion is safe to retry only after native has actually
-        // released the old private graph. Keep a failed cancellation visible
-        // instead of overwriting its status with OK below.
-        ownerTurns.recordPreparationCorrelation("submitted_cancel:${candidate.preparationId}",
-            "turn=${ownerTurns.ownerTraceTurnIdentity()} phase=submitted_cancel reason=${reason} " +
-                "candidate=${candidate.preparationId} scene=${candidate.paintScene.version} status=${lastNativeStatus}")
-        lastNativeStatus = CJGUI_INTERNAL_RENDERER_OK
-        if (candidate.packet.ownedProtocolUsed || candidate.packet.nativeBegun) { cancelNativePreparation(candidate) }
-        let cancelStatus = lastNativeStatus
-        if (cancelStatus != CJGUI_INTERNAL_RENDERER_OK) {
-            return rejectParticipantCandidate(candidate.participant, cancelStatus,
+        if (let Some(status) <- candidateCancellation.cancelSubmitted(candidate, reason)) {
+            return rejectParticipantCandidate(candidate.participant, status,
                 reason: "native_preparation_cancel_failed", selectionTransfer: candidate.selectionTransfer)
         }
-        if (let Some(value) <- candidate.selectionTransfer) {
-            let _ = this.finishSelectionTransferAbort(value.context.candidate.transferId)
-        }
-        if (sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN && isWindowOpen) {
-            let _ = internalRendererDiscardComposableSceneCandidate(sessionToken)
-        }
-        interactionPaint.discardStagedAnimationPaint()
-        layoutPreparation.discardPass()
-        viewState.discardCandidateLayout()
-        if (let Some(value) <- candidate.participant) { value.rollbackSceneRefresh(reason) }
-        identityRegistry.rollbackCandidate()
-        finalizeWorkloadAttempt("cancelled")
-        lastNativeStatus = CJGUI_INTERNAL_RENDERER_OK
-        lastNativeFailure = "none"
-        refreshState.recordReason("none")
-        refreshState.retain()
-        ownerTurns.traceOwnerPhase("prepare_cancel_${reason}", ownerTurns.ownerPhaseStarted())
         return false
     }
 
@@ -5346,7 +5236,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func cancelNativePreparation(candidate: CjguiComposableUiPreparedCandidate): Unit {
-        candidate.packet.cancelNative(candidate, { status => lastNativeStatus = status })
+        candidate.packet.cancelNativeWithOutcome(candidate, nativeOutcome)
     }
 
     // 0 = pending, 1 = ready/fallback, 3 = terminal failure.
@@ -5356,7 +5246,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             { command, binding => commandState.commandOriginIdentityFor(command, candidate.paintScene, true,
                 candidate.businessOwnerRevision, binding) },
             { identity => commandState.reusableCommandOriginToken(identity) },
-            { status => lastNativeStatus = status }, { reason => this.cancelPreparedCandidate(reason) })
+            { status => lastNativeStatus = status }, { reason => candidateCancellation.cancel(reason) })
     }
 
     private func advanceOwnedCommandMenu(candidate: CjguiComposableUiPreparedCandidate,
@@ -6160,8 +6050,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func terminateCandidateModalReturn(intent: CjguiCandidateModalReturn, reason: String): Unit {
-        modalReturns.terminateCandidate(intent, reason, sessionToken, selectionRestore, { requestId, reason => this.finishSelectionRestore(requestId, reason) },
-            { failure => lastNativeFailure = failure }, { stage, detail => this.traceModalReturn(stage, detail) })
+        modalReturns.terminateCandidate(intent, reason, sessionToken, selectionRestore, selectionRestoration, nativeOutcome)
     }
 
     private func consumeCandidateModalReturn(intent: CjguiCandidateModalReturn): Bool {
@@ -6300,7 +6189,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             lastNativeFailure = target.failure
             return false
         }
-        cancelPreparedCandidate("accepted_focus")
+        candidateCancellation.cancel("accepted_focus")
         if (revealAcceptedNodeIfNeeded(target.node.nodeId)) {
             cjguiRememberDeferredFocus(this, focusRequests, target.node,
                 acceptedSemanticBindings.currentEpoch(target.node))
@@ -6463,7 +6352,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         // A rollback may change the source. Resolve again after cancellation;
         // no stale index from the preflight is used to mutate the view state.
-        cancelPreparedCandidate("virtual_list_key_reveal")
+        candidateCancellation.cancel("virtual_list_key_reveal")
         if (!cjguiVirtualRevealCommit(declaration, state, itemKey, viewport)) {
             lastNativeFailure = "virtual_reveal_key_missing"
             return false
@@ -7582,7 +7471,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             node.value != value || !node.style.pointerInteractive) {
             return false
         }
-        cancelPreparedCandidate("presentation_selection")
+        candidateCancellation.cancel("presentation_selection")
         if (composition.hasActivePresentation()) {
             // 换焦点面即按精确 token 结束呈现面组合的 owner claim;窗口侧状态随后清零。
             if (let Some(session) <- textBinding.session) {
@@ -7692,7 +7581,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         selectionPaintState.retire()
         activationPrefixGate.cancel()
         deferredPairRevealNode = -1
-        cancelPreparedCandidate("text_binding_changed")
+        candidateCancellation.cancel("text_binding_changed")
         focusRegistration.clearPendingSourceHandoff()
         internalRendererReleaseInstalledRange(sessionToken, UInt64(instanceToken), textBinding.nativeEpoch)
         installedSource.resetBinding()
@@ -8801,7 +8690,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (!cjguiOwnerCommandPredecessorRetired(ownerHandoff.current(), input.previousSequence, source,
                 session.contextEpochValue(), textBinding.nativeEpoch, sessionToken)) { return false }
             if (!this.supersedePendingSelectionRestore(preserveOwnerHandoff: true, preserveCaretInput: true)) { return false }
-            this.cancelPreparedCandidate("owner_command_supersedes_presentation")
+            candidateCancellation.cancel("owner_command_supersedes_presentation")
         } else if (!this.supersedePendingSelectionRestore()) { return false }
         if (!this.beginOwnerSelectionHandoff(source, 0u64, input.sequence)) {
             lastNativeFailure = "caret_history_actual_A_unavailable_before_write"
@@ -9437,7 +9326,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         publish: () -> Unit, selectionTransferId!: UInt64 = 0u64, restoreRequestId!: Int64 = -1,
         proxyOnlyPaint!: Bool = false): CjguiAcceptedSelectionAttempt {
         let cancelSpan = this.beginOwnerTracePhase(339u32, request: selectionTransferId)
-        cancelPreparedCandidate("accepted_selection")
+        candidateCancellation.cancel("accepted_selection")
         this.endOwnerTracePhase(339u32, cancelSpan, request: selectionTransferId)
         return textSelectionTransfer.commit(ticket, sourceAnchorByte, sourceFocusByte, proxyStart16, proxyEnd16,
             selectionTransferId, restoreRequestId, sessionToken, caretInput, { => textBinding.session },
@@ -9813,7 +9702,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             this.requestRefresh()
             return
         }
-        cancelPreparedCandidate("selection_install")
+        candidateCancellation.cancel("selection_install")
         selectionRestore.recordAttempt()
         if (!sourceInstall && !this.focusAcceptedNodeById(request.nodeId)) {
             this.traceSelectionRestoreWait(request.id, "focus:${lastNativeFailure}")
@@ -10665,7 +10554,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             this.terminateCandidateModalReturn(intent, "window_closed")
         }
         modalReturns.clearBookmarks()
-        cancelPreparedCandidate("window_close")
+        candidateCancellation.cancel("window_close")
         if (let Some(request) <- selectionRestore.pending()) {
             this.finishSelectionRestore(request.id, "window_closed")
             if (selectionRestore.pending().isSome()) {

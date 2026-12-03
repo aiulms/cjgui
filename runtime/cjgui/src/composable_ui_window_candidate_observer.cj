@@ -141,4 +141,15 @@ class CjguiWindowCandidateObserver {
         cjguiCandidateTraceFallbackAccepted(scene, base, request, transfer,
             preparationHandoffTraceEnabled, ownerHandoff.current(), nativeLifetime.sessionToken, textBinding.nativeEpoch)
     }
+    func traceSubmittedCancellation(candidate: CjguiComposableUiPreparedCandidate, reason: String): Unit {
+        if (preparationHandoffTraceEnabled) {
+            let reasonCode = if (reason == "drawable_basis_superseded") { 1u64 }
+                else if (reason == "native_source_superseded") { 2u64 } else { 0u64 }
+            traceFallbackCandidate(22u32, nativeOutcome.status, candidate, 0u64, extra: reasonCode)
+        }
+        ownerTurns.recordPreparationCorrelation("submitted_cancel:${candidate.preparationId}",
+            "turn=${ownerTurns.ownerTraceTurnIdentity()} phase=submitted_cancel reason=${reason} " +
+                "candidate=${candidate.preparationId} scene=${candidate.paintScene.version} status=${nativeOutcome.status}")
+    }
+
 }

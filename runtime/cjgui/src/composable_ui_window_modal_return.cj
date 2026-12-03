@@ -502,18 +502,18 @@ class CjguiWindowModalReturn {
     }
 
     func terminateCandidate(intent: CjguiCandidateModalReturn, reason: String, sessionToken: UInt64,
-        selectionRestore: CjguiWindowSelectionRestoreState, settleRestore: (Int64, String) -> Unit,
-        reportFailure: (String) -> Unit, trace: (String, String) -> Unit): Unit {
+        selectionRestore: CjguiWindowSelectionRestoreState, restoration: CjguiWindowSelectionRestoreLifecycle,
+        outcome: CjguiWindowNativeOutcome): Unit {
         if (!carrierMatches(intent)) { return }
         terminateExit(reason, sessionToken)
-        if (intent.focusMode < 2u64) { settleRestore(intent.request, reason) }
+        if (intent.focusMode < 2u64) { restoration.finish(intent.request, reason) }
         if (modalReturnRestoreId == intent.request) {
             modalReturnResult = reason
-            reportFailure(reason)
+            outcome.recordFailure(reason)
         }
         retireTerminalCarrier(intent, selectionRestore)
         if (modalReturnTraceEnabled) {
-            trace("terminal", "request=${intent.request} reason=${reason}")
+            restoration.traceModalReturn("terminal", "request=${intent.request} reason=${reason}")
         }
     }
 

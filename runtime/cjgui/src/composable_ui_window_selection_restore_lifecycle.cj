@@ -63,6 +63,22 @@ class CjguiWindowSelectionRestoreLifecycle {
         this.completionPublication = completionPublication
     }
 
+    func traceModalReturn(stage: String, details: String): Unit {
+        cjguiCandidateTraceModalReturn(stage, details,
+            cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, lifetime, scenes, projectedFocus))
+    }
+
+    func abortCandidateTransfer(id: UInt64): Bool { return transfer.abort(id, lifetime.sessionToken, caretInput) }
+
+    func cancelCandidateModal(intent: CjguiCandidateModalReturn, reason: String, nativeCancelled: Bool,
+        focusRegistration: CjguiWindowFocusRegistration): Unit {
+        if (!(reason == "accepted_input" && nativeCancelled &&
+            modalReturns.candidateIsCurrent(intent, focusRegistration.installedSourceFacts(), layerFocus))) {
+            modalReturns.terminateCandidate(intent, "candidate_cancelled_${reason}", lifetime.sessionToken,
+                state, this, nativeOutcome)
+        }
+    }
+
     func finish(id: Int64, reason: String, preserveOwnerHandoff!: Bool = false,
         preserveCaretInput!: Bool = false, preservePointerIdentity!: UInt64 = 0u64,
         preservePresentationCommit!: Bool = false): Unit {

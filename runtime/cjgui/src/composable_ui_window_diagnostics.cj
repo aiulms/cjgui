@@ -507,10 +507,9 @@ class CjguiWindowDiagnostics {
     }
 
     func finalizeWorkloadAttempt(sessionToken: UInt64, result: String, acceptedScene: Int64, acceptedFrame: Int64,
-        logFacts: () -> CjguiWindowDiagnosticCostFacts, beginPhase: (UInt32) -> UInt64,
-        endPhase: (UInt32, UInt64) -> Unit): Unit {
+        turns: CjguiWindowOwnerTurns, scenes: CjguiWindowScenePublication, passMetrics: CjguiWindowPassMetrics): Unit {
         let recordCompletedTiming = timingAttemptActive && cjguiOrdinaryOwnerCostObservation.enabled
-        let totalSpan = beginPhase(89u32)
+        let totalSpan = turns.beginOwnerTracePhase(89u32)
         try {
             if (timingAttemptActive) {
                 timingAttemptActive = false
@@ -536,11 +535,11 @@ class CjguiWindowDiagnostics {
             }
             if (!workloadAttemptBaseValid) { return }
             workloadAttemptBaseValid = false
-            let readSpan = beginPhase(67u32)
+            let readSpan = turns.beginOwnerTracePhase(67u32)
             let readResult = readWorkloadAttemptCounts(sessionToken, workloadAttemptBase.sessionGeneration)
             let status = readResult.status
             let workload = readResult.counts
-            endPhase(67u32, readSpan)
+            turns.endOwnerTracePhase(67u32, readSpan)
             if (status != CJGUI_INTERNAL_RENDERER_OK) {
                 workloadDiagnosticsStatus = "native_unavailable"
                 return
@@ -559,7 +558,9 @@ class CjguiWindowDiagnostics {
                 refreshCostRows += 1
                 if (refreshCostRows <= 256) {
                     let t = lastRefreshTiming
-                    let facts = logFacts()
+                    let facts = CjguiWindowDiagnosticCostFacts(turns.ownerTraceTurnIdentity(), scenes.input.version,
+                        passMetrics.lastNativeMeasurementCalls(), passMetrics.lastLayoutReuseHits(),
+                        passMetrics.lastLayoutReuseReplayedNodes())
                     // A retained refresh can span owner turns. Keep its real
                     // start, rather than attributing all layout/preparation
                     // to only the terminal turn printed here.
@@ -581,7 +582,7 @@ class CjguiWindowDiagnostics {
                 }
                 getStdOut().flush()
             }
-            endPhase(89u32, totalSpan)
+            turns.endOwnerTracePhase(89u32, totalSpan)
         }
     }
 

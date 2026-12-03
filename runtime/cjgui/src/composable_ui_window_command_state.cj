@@ -2,6 +2,7 @@ package cjgui
 
 import std.collection.*
 import std.env.*
+import std.time.*
 
 func cjguiWindowNonnegativeUInt32(value: Int64): UInt32 {
     if (value <= 0) {
@@ -467,6 +468,40 @@ class CjguiWindowCommandState {
 
     private func commandsValidForAcceptedScene(commands: ArrayList<CjguiComposableUiCommand>): Bool {
         return cjguiCommandsValidForResolvedScene(identityRegistry, commands, scenes.input, false)
+    }
+
+    // Freeze the three real declaration sources at their original refresh boundary.
+    func collectCandidateCommands(frozen: ?ArrayList<CjguiComposableUiCommand>,
+        participant: ?CjguiComposableUiSceneRefreshParticipant, scene: CjguiComposableUiScene,
+        diagnostics: CjguiWindowDiagnostics, startup: CjguiWindowStartupProgress): ?ArrayList<CjguiComposableUiCommand> {
+        let started: ?MonoTime = if (diagnostics.timingEnabled()) { Some(MonoTime.now()) } else { None }
+        startup.recordPhase("command_bindings")
+        let candidateCommands = ArrayList<CjguiComposableUiCommand>()
+        if (let Some(value) <- frozen) {
+            for (command in value) { candidateCommands.add(command) }
+            if (!this.commandsValidForCandidateScene(candidateCommands, scene)) { return None }
+        } else if (let Some(value) <- participant) {
+            for (command in value.candidateSceneCommands()) { candidateCommands.add(command) }
+            if (!this.commandsValidForCandidateScene(candidateCommands, scene)) {
+                diagnostics.recordCommandBindingNanoseconds(candidateCommandElapsed(started))
+                return None
+            }
+        } else {
+            for (index in 0..this.acceptedCount()) {
+                let binding = this.acceptedAt(index)
+                candidateCommands.add(binding.declaration)
+            }
+        }
+        diagnostics.recordCommandBindingNanoseconds(candidateCommandElapsed(started))
+        return Some(candidateCommands)
+    }
+
+    private func candidateCommandElapsed(started: ?MonoTime): Int64 {
+        if (let Some(begin) <- started) {
+            let elapsed = (MonoTime.now() - begin).toNanoseconds()
+            return if (elapsed < 0) { 0 } else { elapsed }
+        }
+        return -1
     }
 
     func commandsValidForCandidateScene(commands: ArrayList<CjguiComposableUiCommand>,

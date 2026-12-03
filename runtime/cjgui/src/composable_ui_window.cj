@@ -4790,32 +4790,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 identityRegistry.rollbackCandidate()
                 return noteIdentityRefreshFailure(dynamicIssue)
             }
-            let commandBindingStarted = diagnosticTimerStart()
-            startupPhase = "command_bindings"
-            let candidateCommands = ArrayList<CjguiComposableUiCommand>()
-            if (let Some(frozen) <- frozenCommands) {
-                for (command in frozen) { candidateCommands.add(command) }
-                if (!commandState.commandsValidForCandidateScene(candidateCommands, scene)) {
-                    return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                        reason: "candidate_commands_invalid")
-                }
-            } else if (let Some(value) <- participant) {
-                for (command in value.candidateSceneCommands()) {
-                    candidateCommands.add(command)
-                }
-                if (!commandState.commandsValidForCandidateScene(candidateCommands, scene)) {
-                    diagnostics.recordCommandBindingNanoseconds(diagnosticElapsedNanoseconds(commandBindingStarted))
-                    return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                        reason: "candidate_commands_invalid")
-                }
-            } else {
-                for (commandIndex in 0..commandState.acceptedCount()) {
-                    let binding = commandState.acceptedAt(commandIndex)
-
-                    candidateCommands.add(binding.declaration)
-                }
+            let candidateCommands = match (commandState.collectCandidateCommands(frozenCommands, participant,
+                scene, diagnostics, startup)) {
+                case Some(value) => value
+                case None => return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
+                    reason: "candidate_commands_invalid")
             }
-            diagnostics.recordCommandBindingNanoseconds(diagnosticElapsedNanoseconds(commandBindingStarted))
             this.rememberModalReturnPosition(root)
             startupPhase = "data_transfer_bindings"
             let candidateDataTransferBindings = if (let Some(bindings) <- dataTransferBindingsFor(paintScene)) {

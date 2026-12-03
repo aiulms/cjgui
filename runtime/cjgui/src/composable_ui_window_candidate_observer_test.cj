@@ -105,3 +105,49 @@ func candidateNativeConfigurationRejectsInvalidSessionWithoutWindow(): Unit {
     @Assert(candidate.sceneBatchConfigured, false)
     @Assert(lifetime.isOpen, false)
 }
+
+private class CandidateCommandParticipant <: CjguiComposableUiSceneRefreshParticipant {
+    var commandCalls: Int64 = 0
+    let invalid = CjguiComposableUiCommand("missing", 999, CjguiComposableUiShortcut("x"))
+    public func beginSceneRefresh(): Bool { return true }
+    public func prepareSceneRefresh(): Bool { return true }
+    public func commitSceneRefresh(): Unit {}
+    public func rollbackSceneRefresh(): Unit {}
+    public func candidateSceneCommands(): ArrayList<CjguiComposableUiCommand> {
+        commandCalls += 1
+        return ArrayList<CjguiComposableUiCommand>([invalid])
+    }
+}
+
+@Test
+func candidateCommandsRespectFrozenSourceAndRejectMissingTargetWithoutWindow(): Unit {
+    let controller = CandidateObserverDisabledController()
+    let lifetime = CjguiWindowNativeLifetime()
+    let scenes = CjguiWindowScenePublication()
+    let binding = CjguiWindowTextBinding()
+    let focus = CjguiWindowFocusState()
+    let outcome = CjguiWindowNativeOutcome()
+    let transfer = CjguiWindowSelectionTransfer()
+    let completion = CjguiSelectionCompletionPublication()
+    let caret = CjguiWindowCaretInput(lifetime, 1, binding, transfer, outcome, scenes, completion)
+    let reading = CjguiWindowDetachedSourceReading(lifetime, scenes, binding, CjguiWindowLayerFocus(), completion, transfer)
+    let handoff = CjguiWindowOwnerHandoff(lifetime, 1, binding, transfer, outcome, caret,
+        CjguiWindowSelectionRestoreState(), completion, reading)
+    let commands = CjguiWindowCommandState(controller, lifetime, scenes, focus,
+        CjguiWindowProjectionRevisions(), CjguiComposableUiIdentityRegistry(), binding, handoff, outcome)
+    let participant = CandidateCommandParticipant()
+    let diagnostics = CjguiWindowDiagnostics()
+    let startup = CjguiWindowStartupProgress()
+    let empty = ArrayList<CjguiComposableUiCommand>()
+    let frozen = commands.collectCandidateCommands(Some(empty), Some(participant), scenes.input, diagnostics, startup)
+    @Assert(frozen.isSome(), true)
+    @Assert(frozen.getOrThrow().size, 0)
+    @Assert(participant.commandCalls, 0)
+    @Assert(startup.phase, "command_bindings")
+    let rejected = commands.collectCandidateCommands(None, Some(participant), scenes.input, diagnostics, startup)
+    @Assert(rejected.isNone(), true)
+    @Assert(participant.commandCalls, 1)
+    let accepted = commands.collectCandidateCommands(None, None, scenes.input, diagnostics, startup)
+    @Assert(accepted.isSome(), true)
+    @Assert(accepted.getOrThrow().size, 0)
+}

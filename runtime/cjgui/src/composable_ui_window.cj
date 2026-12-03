@@ -266,7 +266,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // One renderer-bound measurer per open native session. Recreating this on
     // every refresh turns external read-only observation into repeated AppKit
     // shaping work and defeats the cache's safety bound.
-    private var textMeasurer: CjguiInternalRendererTextMeasurer
+    private let textMeasurerState: CjguiWindowTextMeasurerState
+    private prop textMeasurer: CjguiInternalRendererTextMeasurer { get() { return textMeasurerState.current } }
+    private let layoutSliceWork: CjguiWindowLayoutSliceWork
+    private let staticLayoutAdvance: CjguiWindowStaticLayoutAdvance
+    private let staticCandidateBuilder: CjguiWindowStaticCandidateBuilder
+    private let nativePreparation: CjguiWindowNativePreparationFlow
 
     /// Experimental geometry query. A captured point outside a viewport uses
     /// the nearest visible intersection in this accepted scene. The consumer
@@ -464,7 +469,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.passMetrics.reset()
         this.projectedFocus = CjguiWindowFocusState()
         this.hoverState = CjguiWindowHoverState()
-        this.textMeasurer = CjguiInternalRendererTextMeasurer(CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+        this.textMeasurerState = CjguiWindowTextMeasurerState()
         this.identityRegistry = CjguiComposableUiIdentityRegistry()
         let animationEpoch = MonoTime.now()
         this.animationDriver = CjguiComposableUiAnimationDriver(instanceToken)
@@ -581,6 +586,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             transferLedger, nativeLifetime)
         this.geometryQueries = CjguiWindowTextGeometryQueries(nativeLifetime, scenes, pointerInput, pointerAccess,
             inputLinkTrace, textPositions, textBinding, candidateSelectionState, instanceToken)
+        this.layoutSliceWork = CjguiWindowLayoutSliceWork(nativeLifetime, ownerTurns, diagnostics, passMetrics,
+            textMeasurerState)
+        this.staticLayoutAdvance = CjguiWindowStaticLayoutAdvance(controller, layoutPreparation, candidateBasis,
+            candidateCancellation, ownerTurns, identityRegistry, viewState, passMetrics, diagnostics, textMeasurerState,
+            layoutSliceWork)
+        this.staticCandidateBuilder = CjguiWindowStaticCandidateBuilder(layoutPreparation, candidateBasis,
+            identityRegistry, commandState, viewState, scenes, nativeLifetime, textMeasurerState, candidateObserver,
+            refreshState)
+        this.nativePreparation = CjguiWindowNativePreparationFlow(commandState, nativeOutcome, candidateCancellation,
+            sceneNodeWriter, caretInput, ownerHandoff, scrollState, ownerTurns, candidateObserver, projectionFailure,
+            inputLinkTrace, nativeLifetime)
         this.selectionSubmission = CjguiWindowSelectionSubmission(pointerInput, pointerAccess, selectionRestoration,
             selectionInstallation, activationPrefixGate, pressState, acceptedSemanticBindings, projectionRevisions,
             projectionRefresh)
@@ -666,7 +682,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             pointerCapture.resetForSession()
             hoverState.clearNode()
             pressState.resetForOpen()
-            textMeasurer = CjguiInternalRendererTextMeasurer(sessionToken)
+            textMeasurerState.resetForSession(sessionToken)
             layoutPreparation.resetCache()
             identityRegistry.clear()
             if (cjguiOrdinaryOwnerCostObservation.enabled) {
@@ -3390,32 +3406,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return cjguiCurrentBusinessOwnerRevision(controller)
     }
 
-    private func recordLayoutMeasurementSlice(layoutStarted: ?MonoTime, layoutSpan: UInt64): Int64 {
-        let layoutElapsed = diagnosticElapsedNanoseconds(layoutStarted)
-        diagnostics.recordLayoutNanoseconds(layoutElapsed)
-        passMetrics.recordLayoutMeasurementSlice(if (layoutElapsed >= 0) { layoutElapsed / 1000000 } else { -1 },
-            textMeasurer.measurementPassNativeElapsedMs(), textMeasurer.measurementPassNativeCallCount())
-        this.endOwnerTracePhase(63u32, layoutSpan)
-        // Scalar markers carry observed values in span, never an owner
-        // request or window-generation identity. Unknown stays Max.
-        let nativeMeasurementCalls = passMetrics.lastNativeMeasurementCalls()
-        let nativeMeasurementMs = passMetrics.lastNativeMeasurementMs()
-        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), 0u64,
-            0u64, UInt64.Max, 69u32, if (nativeMeasurementCalls >= 0) {
-                UInt64(nativeMeasurementCalls)
-            } else { UInt64.Max })
-        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), 0u64,
-            0u64, UInt64.Max, 70u32, if (nativeMeasurementMs >= 0) {
-                UInt64(nativeMeasurementMs)
-            } else { UInt64.Max })
-        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), 0u64,
-            0u64, UInt64.Max, 91u32, UInt64(textMeasurer.measurementPassCacheHitCount()))
-        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), 0u64,
-            0u64, UInt64.Max, 92u32, UInt64(textMeasurer.measurementPassCacheEvictionCount()))
-        let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), 0u64,
-            0u64, UInt64.Max, 93u32, UInt64(textMeasurer.measurementCacheEntryCount()))
-        return layoutElapsed
-    }
 
 
 
@@ -3434,40 +3424,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let trace = cjguiOwnerTraceRecord(3u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), candidate.attemptId,
             0u64, UInt64.Max, 94u32, 0u64)
         try {
-            if (!candidate.advanceLayout(layoutPreparation, budget, textMeasurer, identityRegistry, viewState,
-                { => ownerTurns.ownerBudgetAdmits(10000, "layout_advance") },
-                { => (diagnosticTimerStart(), this.beginOwnerTracePhase(63u32)) },
-                { started, span => this.recordLayoutMeasurementSlice(started, span) },
-                { elapsed: Int64, attempt: UInt64, pins: UInt64, keyBytes: UInt64 =>
-                    diagnostics.recordLayoutNanoseconds(elapsed)
-                    let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), attempt,
-                        0u64, UInt64.Max, 95u32, pins)
-                    let _ = cjguiOwnerTraceRecord(21u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), attempt,
-                        0u64, UInt64.Max, 96u32, keyBytes)
-                })) { return false }
-            // Completed geometry is kept as Ready. A fresh full allowance is
-            // still needed for command/paint/packet and semantic acceptance.
-            if (!ownerTurns.ownerBudgetAdmits(10000, "layout_finish")) {
-                budget.needsReadyContinuation()
-                return false
+            let ready = match (staticLayoutAdvance.advance(candidate, budget)) {
+                case Some(value) => value
+                case None => return false
             }
-            if (!candidateBasis.staticLayoutBasisMatches(candidate, candidate.viewport, controller.uiSceneVersion())) {
-                candidateCancellation.cancel("static_layout_finish_basis_changed")
-                return false
-            }
-            let (root, result) = candidate.readyLayout()
-            let issue = identityRegistry.replaceCandidateRoot(root)
-            if (issue.size > 0) { throw CjguiLayoutPreparationFailure(issue) }
-            passMetrics.recordLayoutPass(
-                if (candidate.totalLayoutNanoseconds() >= 0) { candidate.totalLayoutNanoseconds() / 1000000 } else { -1 },
-                candidate.totalNativeMeasurementMs(), candidate.totalNativeCallCount())
-            diagnostics.recordLayoutNanoseconds(candidate.totalLayoutNanoseconds())
-            // Transfer once to the existing complete-layout/native path.
-            // That path owns commit/rollback from this point onward.
-            // Text measurements are scalar geometry for this exact font
-            // environment. A valid solve can keep them for the next prepare
-            // while scene publication remains owned by the transaction below.
-            layoutPreparation.retire(candidate, Some(budget), remember: result.scene.isValid())
+            let (root, result) = ready
             return finishProjectionLayout(root, result, candidate.participant, candidate.viewport,
                 candidate.declaredVersion, candidate.businessOwnerRevision, candidate.candidateVersion,
                 candidate.backgroundToken, candidate.backgroundScheme, frozenCommands: Some(candidate.commands),
@@ -3489,6 +3450,29 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
     }
 
+    private func settleModalExitFromRoot(root: CjguiComposableUiNode): Unit {
+        modalReturns.settleExitFromRoot(root, layerFocus, sessionToken)
+    }
+
+    private func traceTabsCandidateTree(node: CjguiComposableUiNode): Unit {
+        let _ = diagnostics.traceTabsCandidateTree(node)
+    }
+
+    @When[os == "Windows"]
+    private func freezeCandidateSelectionObservation(root: CjguiComposableUiNode): ?CjguiSelectionGeometryRequest {
+        let request = match (freezeSelectionGeometryRequest()) { case Some(value) => value; case None => return None }
+        return cjguiCandidateSelectionObservation(root, request)
+    }
+
+    @When[os != "Windows"]
+    private func freezeCandidateSelectionObservation(root: CjguiComposableUiNode): ?CjguiSelectionGeometryRequest { return None }
+
+    private func advancePreparedCandidate(candidate: CjguiComposableUiPreparedCandidate,
+        budget: CjguiOwnerTurnBudget): Int64 {
+        return nativePreparation.advance(candidate, budget, instanceToken, projectionRevisions.acceptedResourceCompletion,
+            (controller as CjguiComposableUiBusinessOwnerRevisionProvider).isSome(), wheelPreparation.stageTraceEnabled)
+    }
+
     private func syncProjection(viewport: InternalRendererViewportResult, declaredVersion: Int64): Bool {
         if (activationPrefixPending()) { return false }
         let phaseStarted = ownerTurns.ownerPhaseStarted()
@@ -3502,6 +3486,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let frozenPreparationDependency = candidateBasis.currentPreparationDependency()
         let frozenFocus = (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
         let frozenSelection = candidateBasis.staticLayoutSelectionBasis()
+        // These are the same already-frozen facts, grouped as a value for the static owner.
+        let frozenBasis = (frozenRequestEpoch, frozenBindingEpoch, frozenPreparationDependency,
+            frozenFocus, frozenSelection)
         // Reset at the exact real-refresh boundary. Unreached phases retain
         // -1 on a rejection rather than borrowing a prior successful pass.
         diagnostics.beginLayoutCandidate()
@@ -3572,6 +3559,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (!projectionDeclaration.prepare(participant)) {
                 return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
             }
+            let preparedRoot = (ownerRevisionBeforeBuild, selectionPaint, root, candidateSelection, selectionObservation)
             let emittedMinimum = ArrayList<Int64>([0])
             layoutPreparation.collectKnownEmittedNodeMinimum(root, 0, emittedMinimum)
             if (emittedMinimum[0] > 1024) {
@@ -3603,43 +3591,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             if (let Some(budget) <- ownerTurnBudget) {
                 if (budget.isActive() && layoutPreparation.canPrepare(root, instanceToken, textBinding.session, candidateBasis, ownerTurns)) {
-                    if (!candidateBasis.preparationDeclarationMatches(declaredVersion, frozenPreparationDependency, controller.uiSceneVersion()) ||
-                        ownerRevisionBeforeBuild != currentBusinessOwnerRevision() ||
-                        frozenRequestEpoch != refreshState.epoch || frozenBindingEpoch != textBinding.nativeEpoch ||
-                        frozenFocus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) ||
-                        !candidateBasis.staticLayoutSelectionMatches(frozenSelection)) {
-                        return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                            reason: "static_layout_build_basis_changed")
+                    match (staticCandidateBuilder.prepare(preparedRoot, frozenBasis, participant, viewport,
+                        declaredVersion, candidateVersion,
+                        (candidateWindowBackgroundToken, candidateWindowBackgroundColorScheme), scrollLayout, budget)) {
+                        case CjguiStaticCandidateBuildResult.BasisChanged =>
+                            return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
+                                reason: "static_layout_build_basis_changed")
+                        case CjguiStaticCandidateBuildResult.CapacityRefused =>
+                            return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
+                                reason: "static_layout_preparation_capacity")
+                        case CjguiStaticCandidateBuildResult.Prepared(candidate) =>
+                            return advanceStaticLayoutPreparation(candidate)
                     }
-                    // Freeze business callbacks and mutable view inputs once.
-                    // Subsequent slices clone only these candidate-owned values.
-                    cjguiFreezePreparedLayoutInputs(root, Int64(viewport.width), Int64(viewport.height), identityRegistry)
-                    let frozenCommands = ArrayList<CjguiComposableUiCommand>()
-                    if (let Some(value) <- participant) {
-                        for (command in value.candidateSceneCommands()) { frozenCommands.add(command) }
-                    } else {
-                        for (commandIndex in 0..commandState.acceptedCount()) {
-                            let binding = commandState.acceptedAt(commandIndex)
-                            frozenCommands.add(binding.declaration) }
-                    }
-                    if (frozenCommands.size > 1024 || !budget.retainPreparedOwner(sessionToken)) {
-                        return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
-                            reason: "static_layout_preparation_capacity")
-                    }
-                    let viewportBases = ArrayList<CjguiStaticLayoutViewportBasis>()
-                    viewState.collectStaticLayoutViewportBases(root, viewportBases)
-                    let candidate = CjguiComposableUiStaticLayoutPreparation(participant, root,
-                        scenes.input.version, declaredVersion, ownerRevisionBeforeBuild, viewport,
-                        candidateVersion, candidateWindowBackgroundToken, candidateWindowBackgroundColorScheme,
-                        frozenCommands, frozenRequestEpoch, sessionToken, frozenBindingEpoch, frozenFocus,
-                        frozenSelection, viewportBases, CjguiPreparedStaticTextMeasurer(textMeasurer, budget),
-                        selectionPaint: selectionPaint, candidateSelection: candidateSelection, selectionObservation: selectionObservation,
-                        preparationDependency: frozenPreparationDependency, scrollLayout: scrollLayout)
-                    layoutPreparation.retainStaticLayout(candidate)
-                    candidateObserver.recordCandidateLifecycle("create", "layout_preparation")
-                    refreshState.recordReason("refresh_preparing_measurements")
-                    refreshState.retain()
-                    return advanceStaticLayoutPreparation(candidate)
                 }
             }
             let layoutStarted = diagnosticTimerStart()
@@ -3651,7 +3614,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // 上不可区分，是跨候选泄漏的根源。安装仍在本帧 raster 之前。
             let layoutResult = layoutPreparation.measureScene(root, viewport, candidateVersion,
                 textMeasurer, identityRegistry, scrollLayout)
-            recordLayoutMeasurementSlice(layoutStarted, layoutSpan)
+            layoutSliceWork.endMeasurement(layoutStarted, layoutSpan)
             return finishProjectionLayout(root, layoutResult, participant, viewport, declaredVersion,
                 ownerRevisionBeforeBuild, candidateVersion, candidateWindowBackgroundToken,
                 candidateWindowBackgroundColorScheme, selectionPaint: selectionPaint,
@@ -3935,36 +3898,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     // 0 = pending, 1 = ready/fallback, 3 = terminal failure.
 
-    private func preparedCommandEffects(candidate: CjguiComposableUiPreparedCandidate): CjguiPreparedCommandEffects {
-        return CjguiPreparedCommandEffects(
-            { command, binding => commandState.commandOriginIdentityFor(command, candidate.paintScene, true,
-                candidate.businessOwnerRevision, binding) },
-            { identity => commandState.reusableCommandOriginToken(identity) },
-            { status => lastNativeStatus = status }, { reason => candidateCancellation.cancel(reason) })
-    }
 
-    private func advanceOwnedCommandMenu(candidate: CjguiComposableUiPreparedCandidate,
-        budget: CjguiOwnerTurnBudget, selectionBinding!: ?UInt64 = None): Int64 {
-        return candidate.packet.advanceCommandMenu(candidate, budget, selectionBinding, preparedCommandEffects(candidate))
-    }
 
-    private func advancePreparedCandidate(candidate: CjguiComposableUiPreparedCandidate,
-        budget: CjguiOwnerTurnBudget): Int64 {
-        let effects = CjguiNativePreparationEffects(preparedCommandEffects(candidate), instanceToken,
-            projectionRevisions.acceptedResourceCompletion, (controller as CjguiComposableUiBusinessOwnerRevisionProvider).isSome(),
-            wheelPreparation.stageTraceEnabled, { index, hasOwnerRevision, resourceChanged =>
-                sceneNodeWriter.freezePreparedNode(candidate, index, hasOwnerRevision, resourceChanged)
-            }, { => caretInput.residentSourceForCandidate(candidate, ownerHandoff, scrollState) },
-            { selection => this.candidateCaretInstalledOrigin(candidate, selection) },
-            { usec, stage => ownerTurns.ownerBudgetAdmits(usec, stage) },
-            { stage, reason => candidateObserver.recordCandidateLifecycle(stage, reason, failure: true) },
-            { status => projectionFailure.noteRefreshFailure(status) },
-            { phase => this.beginOwnerTracePhase(phase, request: candidate.preparationId) },
-            { phase, started => this.endOwnerTracePhase(phase, started, request: candidate.preparationId) },
-            { stage, details => this.traceInputLink(stage, details) },
-            { phase, status => candidateObserver.traceFallbackCandidate(phase, status, candidate, 0u64) })
-        return candidate.packet.advanceNative(candidate, budget, effects)
-    }
 
 
 
@@ -3973,10 +3908,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return selectionRestoration.prepareCandidateSelection(candidate, candidateSelectionState, selectionReceipts, selectionSubmission)
     }
 
-    private func candidateCaretInstalledOrigin(candidate: CjguiComposableUiPreparedCandidate,
-        value: CjguiComposableUiCandidateSelectionProjection): Array<Int64> {
-        return cjguiCandidateInstalledCaretOrigin(candidate, value)
-    }
 
     private func stageCandidateCaret(candidate: CjguiComposableUiPreparedCandidate, preparationId: UInt64): Int32 {
         return cjguiCandidateStageCandidateCaret(candidate, preparationId, instanceToken)
@@ -4073,7 +4004,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 // group before the same atomic scene/selection Present.
                 if (useOwnedPreparation) {
                     if (let Some(budget) <- ownerTurnBudget) {
-                        let menuProgress = advanceOwnedCommandMenu(candidate, budget,
+                        let menuProgress = nativePreparation.advanceCommandMenu(candidate, budget,
                             selectionBinding: Some(candidate.bindingEpoch + 1u64))
                         if (menuProgress == 0) {
                             preparation.retainNativeCandidate(candidate)
@@ -4321,9 +4252,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             projectedFocus.nodeId, selectionRestoration)
     }
 
-    private func settleModalExitFromRoot(root: CjguiComposableUiNode): Unit {
-        modalReturns.settleExitFromRoot(root, layerFocus, sessionToken)
-    }
 
    /// Keep the framework's focus projection in step with a focus move that
     /// it requested while committing a new scene.  Native objects stay
@@ -4491,9 +4419,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             layerFocus, focusRequests)
     }
 
-    private func traceTabsCandidateTree(node: CjguiComposableUiNode): Unit {
-        let _ = diagnostics.traceTabsCandidateTree(node)
-    }
     private func traceTabsCandidateScene(phase: String, scene: CjguiComposableUiScene): Unit {
         if (!diagnostics.sceneWriteTraceEnabled()) { return }
         diagnostics.traceTabsCandidateScene(phase, scene, scenes.input, pressState, acceptedSemanticBindings)
@@ -5505,13 +5430,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return selectionGeometry.freezeSelectionGeometryRequest(textBinding, nativeLifetime, instanceToken)
     }
 
-    @When[os == "Windows"]
-    private func freezeCandidateSelectionObservation(root: CjguiComposableUiNode): ?CjguiSelectionGeometryRequest {
-        let request = match (freezeSelectionGeometryRequest()) { case Some(value) => value; case None => return None }
-        return cjguiCandidateSelectionObservation(root, request)
-    }
-    @When[os != "Windows"]
-    private func freezeCandidateSelectionObservation(root: CjguiComposableUiNode): ?CjguiSelectionGeometryRequest { return None }
 
     private func promoteAcceptedSelectionGeometry(observation: ?CjguiSelectionGeometryRequest): Unit {
         // This function runs only after successful acceptance. Absence or loss
@@ -6372,7 +6290,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         projectionFailure.clearEffectPath()
         displayEffects.recordSubmittedFrame(-1)
         displayEffects.reset()
-        textMeasurer = CjguiInternalRendererTextMeasurer(CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+        textMeasurerState.resetForSession(CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
         layoutPreparation.resetCache()
         identityRegistry.clear()
     }

@@ -115,6 +115,17 @@ class CjguiWindowCandidateBasis {
             dataTransfers.matchesAcceptedBindings(bindings)
     }
 
+    func staticBuildBasisMatches(declaredVersion: Int64, ownerRevision: Int64,
+        frozen: (Int64, UInt64, ?Int64, (Int64, Int64, Int64), ?CjguiTextSelectionTicket)): Bool {
+        let frozenFocus = frozen[3]
+        if (!this.preparationDeclarationMatches(declaredVersion, frozen[2], controller.uiSceneVersion()) ||
+            ownerRevision != currentBusinessOwnerRevision() || frozen[0] != refreshState.epoch ||
+            frozen[1] != textBinding.nativeEpoch ||
+            frozenFocus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) ||
+            !this.staticLayoutSelectionMatches(frozen[4])) { return false }
+        return true
+    }
+
     func staticLayoutSelectionBasis(): ?CjguiTextSelectionTicket {
         if (let Some(session) <- textBinding.session) { return Some(session.freezeSelectionTicket()) }
         return None

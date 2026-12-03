@@ -176,64 +176,9 @@ struct CjguiPreparedNativeNodeRequest {
     }
 }
 
-struct CjguiPreparedCommandEffects {
-    let commandIdentity: (CjguiComposableUiCommand, UInt64) -> ?CjguiComposableUiCommandOriginIdentity
-    let commandToken: (CjguiComposableUiCommandOriginIdentity) -> UInt64
-    let reportStatus: (Int32) -> Unit
-    let cancel: (String) -> Unit
 
-    init(commandIdentity: (CjguiComposableUiCommand, UInt64) -> ?CjguiComposableUiCommandOriginIdentity,
-        commandToken: (CjguiComposableUiCommandOriginIdentity) -> UInt64,
-        reportStatus: (Int32) -> Unit, cancel: (String) -> Unit) {
-        this.commandIdentity = commandIdentity
-        this.commandToken = commandToken
-        this.reportStatus = reportStatus
-        this.cancel = cancel
-    }
-}
 
-struct CjguiNativePreparationEffects {
-    let commands: CjguiPreparedCommandEffects
-    let instanceToken: Int64
-    let lastResourceCompletionVersion: UInt64
-    let hasOwnerRevision: Bool
-    let traceFirstNative: Bool
-    let freezeNode: (Int64, Bool, Bool) -> CjguiComposableUiPreparedNodePacket
-    let residentSource: () -> ?CjguiResidentInstalledSelectionSource
-    let caretOrigin: (CjguiComposableUiCandidateSelectionProjection) -> Array<Int64>
-    let budgetAdmits: (Int64, String) -> Bool
-    let recordFailure: (String, String) -> Unit
-    let noteRefreshFailure: (Int32) -> Bool
-    let beginTrace: (UInt32) -> UInt64
-    let endTrace: (UInt32, UInt64) -> Unit
-    let traceInput: (String, String) -> Unit
-    let traceFallback: (UInt32, Int32) -> Unit
 
-    init(commands: CjguiPreparedCommandEffects, instanceToken: Int64, lastResourceCompletionVersion: UInt64,
-        hasOwnerRevision: Bool, traceFirstNative: Bool,
-        freezeNode: (Int64, Bool, Bool) -> CjguiComposableUiPreparedNodePacket,
-        residentSource: () -> ?CjguiResidentInstalledSelectionSource,
-        caretOrigin: (CjguiComposableUiCandidateSelectionProjection) -> Array<Int64>,
-        budgetAdmits: (Int64, String) -> Bool, recordFailure: (String, String) -> Unit,
-        noteRefreshFailure: (Int32) -> Bool, beginTrace: (UInt32) -> UInt64, endTrace: (UInt32, UInt64) -> Unit,
-        traceInput: (String, String) -> Unit, traceFallback: (UInt32, Int32) -> Unit) {
-        this.commands = commands
-        this.instanceToken = instanceToken
-        this.lastResourceCompletionVersion = lastResourceCompletionVersion
-        this.hasOwnerRevision = hasOwnerRevision
-        this.traceFirstNative = traceFirstNative
-        this.freezeNode = freezeNode
-        this.residentSource = residentSource
-        this.caretOrigin = caretOrigin
-        this.budgetAdmits = budgetAdmits
-        this.recordFailure = recordFailure
-        this.noteRefreshFailure = noteRefreshFailure
-        this.beginTrace = beginTrace
-        this.endTrace = endTrace
-        this.traceInput = traceInput
-        this.traceFallback = traceFallback
-    }
-}
 
 /// A candidate's bounded, copied payload and its native prefix acknowledgments.
 class CjguiComposableUiPreparedScenePacket {
@@ -428,7 +373,7 @@ class CjguiComposableUiPreparedScenePacket {
         authority.stagePreparedBindings(commandBindings)
     }
 
-    func cancelNative(candidate: CjguiComposableUiPreparedCandidate, reportStatus: (Int32) -> Unit): Unit {
+    func cancelNativeWithFlow(candidate: CjguiComposableUiPreparedCandidate, flow: CjguiWindowNativePreparationFlow): Unit {
         if (ownedProtocolUsed) {
             internalRendererRetirePreparationOperation(candidate.session, candidate.preparationId)
             operationState.clear()
@@ -438,7 +383,7 @@ class CjguiComposableUiPreparedScenePacket {
         }
         if (!nativeBegun) { return }
         let status = internalRendererCancelComposablePreparation(candidate.session, candidate.preparationId)
-        if (status != CJGUI_INTERNAL_RENDERER_OK) { reportStatus(status) }
+        if (status != CJGUI_INTERNAL_RENDERER_OK) { flow.reportStatus(status) }
         nativeBegunValue = false
         readyValue = false
     }
@@ -469,13 +414,13 @@ class CjguiComposableUiPreparedScenePacket {
     }
 
     func advanceCommandMenu(candidate: CjguiComposableUiPreparedCandidate, budget: CjguiOwnerTurnBudget,
-        selectionBinding: ?UInt64, effects: CjguiPreparedCommandEffects): Int64 {
+        selectionBinding: ?UInt64, flow: CjguiWindowNativePreparationFlow): Int64 {
         let menuBinding = match (selectionBinding) { case Some(value) => value; case None => candidate.bindingEpoch }
         if (commandMenuReady && commandBindingEpoch == menuBinding) { return 1 }
         if (commandBindingsFrozen && commandBindingEpoch != menuBinding) {
             if (operationState.nonce != 0u64) {
-                effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-                effects.cancel("prepared_command_binding_pending"); return 3
+                flow.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                flow.cancel("prepared_command_binding_pending"); return 3
             }
             commandBindings.clear(); commandBindingsFrozen = false
             commandMenuConfigured = false; commandMenuReadyValue = false; commandMenuCursor = 0
@@ -484,20 +429,20 @@ class CjguiComposableUiPreparedScenePacket {
         if (!commandBindingsFrozen) {
             commandBindingEpochValue = menuBinding
             if (candidate.commands.size > 128) {
-                effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-                effects.cancel("prepared_command_count_invalid"); return 3
+                flow.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                flow.cancel("prepared_command_count_invalid"); return 3
             }
             for (command in candidate.commands) {
-                let identity = match (effects.commandIdentity(command, menuBinding)) {
+                let identity = match (flow.commandIdentity(candidate, command, menuBinding)) {
                     case Some(value) => value
                     case None =>
-                        effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-                        effects.cancel("prepared_command_identity_invalid"); return 3
+                        flow.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                        flow.cancel("prepared_command_identity_invalid"); return 3
                 }
-                let token = effects.commandToken(identity)
+                let token = flow.commandToken(identity)
                 if (token == 0u64) {
-                    effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-                    effects.cancel("prepared_command_token_invalid"); return 3
+                    flow.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                    flow.cancel("prepared_command_token_invalid"); return 3
                 }
                 commandBindings.add(CjguiComposableUiWindowCommandBinding(command,
                     originToken: token, identity: Some(identity)))
@@ -513,8 +458,8 @@ class CjguiComposableUiPreparedScenePacket {
             let result = stepOperation(candidate, budget, data)
             if (result.state != 2u32 || result.stop == 2u32) { return 0 }
             if (result.status != CJGUI_INTERNAL_RENDERER_OK) {
-                effects.reportStatus(result.status)
-                effects.cancel("prepared_command_configure_failed"); return 3
+                flow.reportStatus(result.status)
+                flow.cancel("prepared_command_configure_failed"); return 3
             }
             commandMenuConfigured = true
         }
@@ -533,8 +478,8 @@ class CjguiComposableUiPreparedScenePacket {
                     let identity = match (binding.identity) {
                         case Some(value) => value
                         case None =>
-                            effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-                            effects.cancel("prepared_command_identity_missing"); return 3
+                            flow.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                            flow.cancel("prepared_command_identity_missing"); return 3
                     }
                     strings.add(command.id)
                     strings.add(command.displayName)
@@ -568,17 +513,17 @@ class CjguiComposableUiPreparedScenePacket {
                 continue
             }
             if (result.status != CJGUI_INTERNAL_RENDERER_OK || result.prefix > UInt32(count)) {
-                effects.reportStatus(if (result.status != CJGUI_INTERNAL_RENDERER_OK) { result.status }
+                flow.reportStatus(if (result.status != CJGUI_INTERNAL_RENDERER_OK) { result.status }
                     else { CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR })
-                effects.cancel("prepared_command_item_failed"); return 3
+                flow.cancel("prepared_command_item_failed"); return 3
             }
             // Only acknowledged declarations have reached the private menu.
             // An expired allowance resumes at the next item on a later turn.
             commandMenuCursor += Int64(result.prefix)
             if (result.stop == 2u32) { return 0 }
             if (result.prefix != UInt32(count)) {
-                effects.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-                effects.cancel("prepared_command_prefix_invalid"); return 3
+                flow.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                flow.cancel("prepared_command_prefix_invalid"); return 3
             }
             commandMenuBatchLimit = CJGUI_OWNED_COMMAND_BATCH_CAPACITY
         }
@@ -590,31 +535,32 @@ class CjguiComposableUiPreparedScenePacket {
     }
 
     private func advanceFallbackResources(candidate: CjguiComposableUiPreparedCandidate,
-        budget: CjguiOwnerTurnBudget, effects: CjguiNativePreparationEffects): Int64 {
+        budget: CjguiOwnerTurnBudget, flow: CjguiWindowNativePreparationFlow): Int64 {
         if (budget.remainingMicroseconds() < 2000) { return 0 }
         if (internalRendererUsesOwnedPreparationOperations()) {
             if (operationState.nonce == 0u64 &&
                 internalRendererPreparationOperationWaiting(candidate.session)) { return 0 }
-            let menuProgress = advanceCommandMenu(candidate, budget, None, effects.commands)
-            effects.traceFallback(3u32, Int32(menuProgress))
+            let menuProgress = advanceCommandMenu(candidate, budget, None, flow)
+            flow.traceFallback(candidate, 3u32, Int32(menuProgress))
             if (menuProgress != 1) { return menuProgress }
         }
         let (frameStatus, frameReady) = internalRendererPrepareFrameResources(candidate.session,
             candidate.preparationId, budget.deadlineNs())
-        effects.traceFallback(if (frameReady) { 16u32 } else { 17u32 }, frameStatus)
+        flow.traceFallback(candidate, if (frameReady) { 16u32 } else { 17u32 }, frameStatus)
         if (frameStatus != CJGUI_INTERNAL_RENDERER_OK) {
-            effects.commands.reportStatus(frameStatus)
-            effects.recordFailure("frame_prepare", "frame_resource_preparation_failed")
-            effects.commands.cancel("frame_resource_preparation_failed")
-            let _ = effects.noteRefreshFailure(frameStatus)
+            flow.reportStatus(frameStatus)
+            flow.recordFailure("frame_prepare", "frame_resource_preparation_failed")
+            flow.cancel("frame_resource_preparation_failed")
+            let _ = flow.noteRefreshFailure(frameStatus)
             return 3
         }
         return if (frameReady) { 1 } else { 0 }
     }
 
     func advanceNative(candidate: CjguiComposableUiPreparedCandidate, budget: CjguiOwnerTurnBudget,
-        effects: CjguiNativePreparationEffects): Int64 {
-        let packetSpan = effects.beginTrace(64u32)
+        flow: CjguiWindowNativePreparationFlow, instanceToken: Int64, lastResourceCompletionVersion: UInt64,
+        hasOwnerRevisionSnapshot: Bool, traceFirstNativeSnapshot: Bool): Int64 {
+        let packetSpan = flow.beginTrace(candidate, 64u32)
         try {
         // A direct refresh may have staged the complete scene before waiting
         // for selection/drawable readiness. That continuation owes only its
@@ -624,39 +570,39 @@ class CjguiComposableUiPreparedScenePacket {
         // A real native Ready packet already owns its completed resource key.
         // Candidate/viewport/source gates above remain mandatory on every turn.
         if (ready) { return 1 }
-        if (!effects.budgetAdmits(2000, "prepared_advance")) { return 0 }
-        if (syncFallback) { return advanceFallbackResources(candidate, budget, effects) }
+        if (!flow.budgetAdmits(2000, "prepared_advance")) { return 0 }
+        if (syncFallback) { return advanceFallbackResources(candidate, budget, flow) }
         if (budget.remainingMicroseconds() < 2000) { budget.needsReadyContinuation(); return 0 }
         let nodes = sceneNodes
         startRunDeclarations(candidate.root)
-        let runSpan = effects.beginTrace(97u32)
+        let runSpan = flow.beginTrace(candidate, 97u32)
         try {
         advanceRunDeclarations(budget)
         } finally {
-            effects.endTrace(97u32, runSpan)
+            flow.endTrace(candidate, 97u32, runSpan)
         }
         // Local packet work has no worker completion to wake the owner.
         // Retain the original cursor and request the next legal budget turn;
         // only actual asynchronous resource waits may sleep indefinitely.
         if (remainingRunSources() > 0) { budget.needsReadyContinuation(); return 0 }
-        let hasOwnerRevision = effects.hasOwnerRevision
-        let resourceCompletionChanged = candidate.viewport.resourceCompletionVersion != effects.lastResourceCompletionVersion
-        let freezeSpan = effects.beginTrace(98u32)
+        let hasOwnerRevision = hasOwnerRevisionSnapshot
+        let resourceCompletionChanged = candidate.viewport.resourceCompletionVersion != lastResourceCompletionVersion
+        let freezeSpan = flow.beginTrace(candidate, 98u32)
         try {
         while (nextLocalNode() < nodes.size && budget.remainingMicroseconds() > 2000) {
             let index = nextLocalNode()
-            let packetNode = effects.freezeNode(index, hasOwnerRevision, resourceCompletionChanged)
+            let packetNode = flow.freezeNode(candidate, index, hasOwnerRevision, resourceCompletionChanged)
             match (admitNode(packetNode)) {
                 case CjguiPreparedNodeAdmission.Invalid =>
-                    effects.commands.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-                    effects.commands.cancel("packet_validation_failed")
+                    flow.reportStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                    flow.cancel("packet_validation_failed")
                     return 3
-                case CjguiPreparedNodeAdmission.Fallback => return advanceFallbackResources(candidate, budget, effects)
+                case CjguiPreparedNodeAdmission.Fallback => return advanceFallbackResources(candidate, budget, flow)
                 case CjguiPreparedNodeAdmission.Admitted => ()
             }
         }
         } finally {
-            effects.endTrace(98u32, freezeSpan)
+            flow.endTrace(candidate, 98u32, freezeSpan)
         }
         if (nextLocalNode() < nodes.size) { budget.needsReadyContinuation(); return 0 }
         // Begin and its ordered metadata use the same owned-operation mailbox.
@@ -671,7 +617,7 @@ class CjguiComposableUiPreparedScenePacket {
                 data.values[2] = UInt64(nodes.size)
             } else if (phase == 1) {
                 if (operationState.nonce == 0u64) {
-                    candidate.residentSource = effects.residentSource()
+                    candidate.residentSource = flow.residentSource(candidate)
                     if (let Some(resident) <- candidate.residentSource) {
                         candidate.residentSourceGeneration = resident.viewport.requestGeneration()
                     }
@@ -702,43 +648,43 @@ class CjguiComposableUiPreparedScenePacket {
                     let target = candidate.paintScene.nodeForId(value.targetNodeId)
                     if (target.nodeId != value.targetNodeId || target.resourceId != value.targetResourceId ||
                         target.nodeKind != value.targetNodeKind) {
-                        effects.commands.reportStatus(CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID)
-                        effects.commands.cancel("candidate_caret_target_changed"); return 3
+                        flow.reportStatus(CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID)
+                        flow.cancel("candidate_caret_target_changed"); return 3
                     }
                     if (target.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
                         data.values[1] = 1u64; data.values[2] = UInt64(value.affinity)
                         data.signedValues[0] = value.targetNodeId; data.signedValues[1] = value.localCaretByte
-                        let identity = cjguiCandidateCaretIdentity(value, UInt64(effects.instanceToken), candidate.bindingEpoch)
-                        let origin = effects.caretOrigin(value)
+                        let identity = cjguiCandidateCaretIdentity(value, UInt64(instanceToken), candidate.bindingEpoch)
+                        let origin = flow.caretOrigin(candidate, value)
                         for (i in 0..12) { data.values[8 + i] = identity[i] }
                         for (i in 0..16) { data.signedValues[8 + i] = origin[i] }
                     } else if (target.nodeKind != CJGUI_COMPOSABLE_UI_TEXT_INPUT &&
                         target.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) {
-                        effects.commands.reportStatus(CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID)
-                        effects.commands.cancel("candidate_caret_kind_changed"); return 3
+                        flow.reportStatus(CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID)
+                        flow.cancel("candidate_caret_kind_changed"); return 3
                     }
                 }
             }
-            let traceFirstNative = effects.traceFirstNative && phase == 0 && !ownedProtocolUsed
+            let traceFirstNative = traceFirstNativeSnapshot && phase == 0 && !ownedProtocolUsed
             let traceStart = if (traceFirstNative) { unsafe { cjgui_internal_renderer_owner_clock_ns() } } else { 0u64 }
             let result = stepOperation(candidate, budget, data)
             if (traceFirstNative) {
-                effects.traceInput("scroll_candidate_first_native", "preparation=${candidate.preparationId} " +
+                flow.traceInput("scroll_candidate_first_native", "preparation=${candidate.preparationId} " +
                     "scene=${candidate.paintScene.version} base=${candidate.previousScene.version} " +
                     "request_epoch=${candidate.requestEpoch} start_ns=${traceStart} " +
                     "state=${result.state} nonce=${result.nonce} status=${result.status}")
             }
             if (result.state != 2u32 || result.stop == 2u32) { return 0 }
-            effects.commands.reportStatus(result.status)
+            flow.reportStatus(result.status)
             if (result.status == CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED && phase == 0) {
-                cancelNative(candidate, effects.commands.reportStatus)
+                cancelNativeWithFlow(candidate, flow)
                 syncFallbackValue = true
                 unsupportedReasonValue = "native_begin_unsupported"
-                return advanceFallbackResources(candidate, budget, effects)
+                return advanceFallbackResources(candidate, budget, flow)
             }
             if (result.status != CJGUI_INTERNAL_RENDERER_OK) {
-                effects.recordFailure("native_prelude", "native_prepare_prelude_failed")
-                effects.commands.cancel("native_prepare_prelude_failed"); return 3
+                flow.recordFailure("native_prelude", "native_prepare_prelude_failed")
+                flow.cancel("native_prepare_prelude_failed"); return 3
             }
             if (phase == 0) { nativeBegunValue = true }
             nativePreludeCursor += 1
@@ -748,20 +694,20 @@ class CjguiComposableUiPreparedScenePacket {
             let request = buildNativeNodeRequest()
             let result = stepOperation(candidate, budget, request.data)
             if (result.state != 2u32) { return 0 }
-            effects.commands.reportStatus(result.status)
+            flow.reportStatus(result.status)
             match (acceptNativeNodeResult(request, result)) {
                 case CjguiPreparedNodeReceipt.Retry => continue
                 case CjguiPreparedNodeReceipt.Fallback =>
-                    cancelNative(candidate, effects.commands.reportStatus)
+                    cancelNativeWithFlow(candidate, flow)
                     syncFallbackValue = true
                     unsupportedReasonValue = "native_node_unsupported"
-                    return advanceFallbackResources(candidate, budget, effects)
+                    return advanceFallbackResources(candidate, budget, flow)
                 case CjguiPreparedNodeReceipt.Failed =>
-                    effects.recordFailure("native_node", "native_prepare_node_failed")
-                    effects.commands.cancel("native_prepare_node_failed")
+                    flow.recordFailure("native_node", "native_prepare_node_failed")
+                    flow.cancel("native_prepare_node_failed")
                     return 3
                 case CjguiPreparedNodeReceipt.InvalidPrefix =>
-                    effects.commands.cancel("native_prepare_prefix_invalid")
+                    flow.cancel("native_prepare_prefix_invalid")
                     return 3
                 case CjguiPreparedNodeReceipt.Pending => budget.needsReadyContinuation(); return 0
                 case CjguiPreparedNodeReceipt.Accepted => ()
@@ -779,10 +725,10 @@ class CjguiComposableUiPreparedScenePacket {
                 data.strings = [node.imageResourcePath, node.imageResourceId]
                 let result = stepOperation(candidate, budget, data)
                 if (result.state != 2u32 || result.stop == 2u32) { return 0 }
-                effects.commands.reportStatus(result.status)
+                flow.reportStatus(result.status)
                 if (result.status != CJGUI_INTERNAL_RENDERER_OK) {
-                    effects.commands.cancel("image_resource_declaration_failed")
-                    let _ = effects.noteRefreshFailure(result.status)
+                    flow.cancel("image_resource_declaration_failed")
+                    let _ = flow.noteRefreshFailure(result.status)
                     return 3
                 }
             }
@@ -790,7 +736,7 @@ class CjguiComposableUiPreparedScenePacket {
         }
         if (imageCursor < preparedNodeCount()) { budget.needsReadyContinuation(); return 0 }
         if (internalRendererUsesOwnedPreparationOperations()) {
-            let menuProgress = advanceCommandMenu(candidate, budget, None, effects.commands)
+            let menuProgress = advanceCommandMenu(candidate, budget, None, flow)
             if (menuProgress != 1) { return menuProgress }
         }
         // Natural trace: one real tile used 8.275ms and subsequent owner work
@@ -799,28 +745,28 @@ class CjguiComposableUiPreparedScenePacket {
         // Native already batches actual progress inside this absolute allowance.
         // A pending result yields, rather than polling the same async resource
         // repeatedly through synchronous main dispatch in one owner round.
-        if (effects.budgetAdmits(12000, "prepared_advance")) {
+        if (flow.budgetAdmits(12000, "prepared_advance")) {
             let (status, ready) = internalRendererAdvanceComposablePreparation(candidate.session,
                 candidate.preparationId, budget.deadlineNs())
-            effects.commands.reportStatus(status)
+            flow.reportStatus(status)
             if (status == CJGUI_INTERNAL_RENDERER_SCENE_STALE) {
                 // The native preparation froze the actual TextKit source. A
                 // later input or choice supersedes it without rejecting the
                 // accepted scene. Cancellation keeps that input and FIFO;
                 // refreshRequested carries the new candidate to a legal turn.
-                effects.commands.cancel("native_source_superseded")
+                flow.cancel("native_source_superseded")
                 return 3
             }
             if (status == CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED) {
-                cancelNative(candidate, effects.commands.reportStatus)
+                cancelNativeWithFlow(candidate, flow)
                 syncFallbackValue = true
                 unsupportedReasonValue = "native_advance_unsupported"
-                return advanceFallbackResources(candidate, budget, effects)
+                return advanceFallbackResources(candidate, budget, flow)
             }
             if (status != CJGUI_INTERNAL_RENDERER_OK) {
-                effects.recordFailure("native_advance", "native_prepare_advance_failed")
-                effects.commands.cancel("native_prepare_advance_failed")
-                let _ = effects.noteRefreshFailure(status)
+                flow.recordFailure("native_advance", "native_prepare_advance_failed")
+                flow.cancel("native_prepare_advance_failed")
+                let _ = flow.noteRefreshFailure(status)
                 return 3
             }
             if (ready) {
@@ -830,7 +776,7 @@ class CjguiComposableUiPreparedScenePacket {
         }
         return 0
         } finally {
-            effects.endTrace(64u32, packetSpan)
+            flow.endTrace(candidate, 64u32, packetSpan)
         }
     }
 

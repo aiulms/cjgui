@@ -3,7 +3,6 @@ package cjgui
 import std.collection.*
 import std.env.*
 import std.overflow.*
-import std.time.*
 
 /// Owns the bounded static-layout attempt and the per-window derived layout
 /// cache. The scene transaction promotes or discards the pass after acceptance.
@@ -25,9 +24,9 @@ class CjguiWindowLayoutPreparation {
     func resetWorkerStartCount(): Unit { latestWorkerStarts = 0 }
 
     func recordPreparedSlice(elapsed: Int64, workerStarts: Int64, attempt: UInt64, pins: UInt64,
-        keyBytes: UInt64, report: (Int64, UInt64, UInt64, UInt64) -> Unit): Unit {
+        keyBytes: UInt64, work: CjguiWindowLayoutSliceWork): Unit {
         latestWorkerStarts = workerStarts
-        report(elapsed, attempt, pins, keyBytes)
+        work.reportPrepared(elapsed, attempt, pins, keyBytes)
     }
 
     func retire(candidate: CjguiComposableUiStaticLayoutPreparation, budget: ?CjguiOwnerTurnBudget,
@@ -218,9 +217,7 @@ class CjguiComposableUiStaticLayoutPreparation {
 
     func advanceLayout(owner: CjguiWindowLayoutPreparation, budget: CjguiOwnerTurnBudget,
         textMeasurer: CjguiInternalRendererTextMeasurer, identityRegistry: CjguiComposableUiIdentityRegistry,
-        viewState: CjguiWindowViewState, admitsAdvance: () -> Bool,
-        beginMeasurement: () -> (?MonoTime, UInt64), endMeasurement: (?MonoTime, UInt64) -> Int64,
-        newTiming: (Int64, UInt64, UInt64, UInt64) -> Unit): Bool {
+        viewState: CjguiWindowViewState, work: CjguiWindowLayoutSliceWork): Bool {
         if (this.readyResult.isNone()) {
             // The private TextKit worker owns only copied candidate data.
             // Poll it before cloning so a slow paragraph never repeats
@@ -231,9 +228,9 @@ class CjguiComposableUiStaticLayoutPreparation {
             // 4.071ms hot traversal and real diagnostics/main-queue work.
             // The frozen root survives this boundary; no build or user
             // intent is repeated, and all later slices keep the same turn.
-            if (!admitsAdvance()) { return false }
+            if (!work.admitsAdvance()) { return false }
             let pinsBefore = this.measurer.pinCount()
-            let (layoutStarted, layoutSpan) = beginMeasurement()
+            let (layoutStarted, layoutSpan) = work.beginMeasurement()
             textMeasurer.beginMeasurementPass()
             var yielded = false
             var waitingForWorker = false
@@ -261,7 +258,7 @@ class CjguiComposableUiStaticLayoutPreparation {
                 waitingForWorker = true
                 workerAtCapacity = pending.capacity
             } finally {
-                let elapsed = endMeasurement(layoutStarted, layoutSpan)
+                let elapsed = work.endMeasurement(layoutStarted, layoutSpan)
                 if (elapsed >= 0) {
                     this.layoutNanoseconds = if (this.layoutNanoseconds < 0) { elapsed }
                         else { this.layoutNanoseconds.saturatingAdd(elapsed) }
@@ -269,7 +266,7 @@ class CjguiComposableUiStaticLayoutPreparation {
                 this.nativeCallCount += textMeasurer.measurementPassNativeCallCount()
                 this.nativeMeasurementMs += textMeasurer.measurementPassNativeElapsedMs()
                 owner.recordPreparedSlice(this.layoutNanoseconds, this.measurer.workerStartCount(), this.attemptId,
-                    UInt64(this.measurer.pinCount()), UInt64(this.measurer.retainedKeyBytes()), newTiming)
+                    UInt64(this.measurer.pinCount()), UInt64(this.measurer.retainedKeyBytes()), work)
             }
             if (yielded) {
                 if (!waitingForWorker) { budget.needsReadyContinuation() }

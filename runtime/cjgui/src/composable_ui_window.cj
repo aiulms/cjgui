@@ -366,18 +366,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// 窗口拒绝代次不符的事件（具名，不落回 owner dispatcher），即使 node/resource
     /// 原地复用也一样。
     private var textSessionBindingEpoch: UInt64 = 0
-    private var textSessionRangeDecisions: Int64 = 0
-    /// 成功的零写入选区意图（移动/扩选）：有判决、无正文事务的第三类结果。
-    private var textSessionZeroWriteSelections: Int64 = 0
-    /// 释放前终局快照：close/discard 清零活计数后，消费方在窗口退出循环外读到的
-    /// 仍是这份带绑定身份的不可变事实（指导复核：原 real-input 关闭前
-    /// decisions=15、关闭后读 0）。
-    private var textSessionTerminal: ?CjguiTextSessionTerminalCounters = None
-    private var textSessionAcceptedEdits: Int64 = 0
-    private var textSessionRefusedEdits: Int64 = 0
-    private var lastTextSessionDecision: Option<CjguiTextSessionEdit> = None
-    private var textSessionRestores: Int64 = 0
-    private var textSessionRestoreFailures: Int64 = 0
+    /// 文本会话判决/恢复计数：唯一写者与对外读窗口都收在包内对象，宿主只持有它。
+    private let textSessionCounters = CjguiWindowTextSessionCounters()
     /// kind 52 组字相位的判决计数与最近原因（更新/提交/取消各计一次）。
     /// 组合重锚实验开关（0=关闭，-1=安装后重装 marked，-2=安装后保持未标记）。
     private var lastNativeStatus: Int32
@@ -2830,8 +2820,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         let applied = resolved.nodeId == nodeId && this.applyDetachedSourceClick(titleKeyboardText)
                         return result(isWindowOpen, didApply || applied)
                     case SelectionInstallPending =>
-                        textSessionRangeDecisions += 1
-                        textSessionRefusedEdits += 1
+                        textSessionCounters.recordRefusedDecision()
                         composition.noteReason("selection_install_pending")
                         cjguiPumpKeyTraceSelectionInstallPending(nativeEvent)
                         continue
@@ -2896,7 +2885,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         let plainSelectionChanged = outcome.handled && !outcome.wroteOwner &&
                             this.plainSelectionChangedInBinding(session, plainBinding,
                                 plainSelectionBefore, plainSourceBefore)
-                        textSessionRangeDecisions += 1
+                        // 票据先于 owner/恢复副作用计数；三类结果随后各记一次。
+                        textSessionCounters.recordDecisionTicket()
                         if (outcome.wroteOwner) {
                             // The old native proxy is retired through the same bounded
                             // restore slot whether or not a caret prefix is installed.
@@ -2905,11 +2895,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                             } else {
                                 let _ = this.finishMacCaretInput(3u32)
                             }
-                            textSessionAcceptedEdits += 1
+                            textSessionCounters.noteAcceptedOutcome()
                         } else if (outcome.handled) {
-                            textSessionZeroWriteSelections += 1
+                            textSessionCounters.noteZeroWriteOutcome()
                         } else {
-                            textSessionRefusedEdits += 1
+                            textSessionCounters.noteRefusedOutcome()
                         }
                         composition.noteReason("plain_intent")
                         cjguiPumpKeyTracePlainIntent(titleKeyboardText, outcome)
@@ -8910,7 +8900,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 return
         }
         if (restoredSession.isSome() && !visualTarget && target.value != calibration.mirrorText) {
-            textSessionRestoreFailures += 1
+            textSessionCounters.noteRestoreFailure()
             if (ownedSingleLine) {
                 requestRefreshForRefusedProxyRecovery()
             } else {
@@ -8922,7 +8912,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             ownedTextSession, ownedTextSessionNodeId, focusedSelectionStart, focusedSelectionEnd)
         let acceptedUnits = cjguiUtf16Length(target.value)
         if (restoreStart < 0 || restoreEnd < restoreStart || restoreEnd > acceptedUnits) {
-            textSessionRestoreFailures += 1
+            textSessionCounters.noteRestoreFailure()
             return
         }
         var recoveredBasis: ?CjguiInstalledRangeBasis = None
@@ -8950,7 +8940,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     selectionStart16: confirmStart, selectionEnd16: confirmEnd)) {
                     traceRefusedProxyRecovery("receipt_refused", receiptEpoch: calibration.receiptEpoch,
                         receiptMirror: calibration.receiptMirror, sourceVersion: calibration.sourceVersion)
-                    textSessionRestoreFailures += 1
+                    textSessionCounters.noteRestoreFailure()
                     if (ownedSingleLine) {
                         requestRefreshForRefusedProxyRecovery()
                     } else {
@@ -8962,14 +8952,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     if (!this.finishInstalledRangeBasis(session, basis, nativeInputScene.version,
                         target.nodeId, target.resourceId)) {
                         internalRendererCancelInstalledRange(sessionToken, basis.nonce)
-                        textSessionRestoreFailures += 1
+                        textSessionCounters.noteRestoreFailure()
                         requestRefresh()
                         return
                     }
                 }
                 traceRefusedProxyRecovery("receipt_accepted", receiptEpoch: calibration.receiptEpoch,
                     receiptMirror: calibration.receiptMirror, sourceVersion: calibration.sourceVersion)
-                textSessionRestores += 1
+                textSessionCounters.noteRestore()
             }
             proxyRecovery.complete()
             focusedSelectionStart = selectedStart
@@ -9187,12 +9177,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // 释放前终局快照：最后已结算事件后的完整计数，带绑定身份；活计数随后
         // 照常清零（换绑/关窗语义不变）。
         if (ownedTextSessionNodeId >= 0) {
-            textSessionTerminal = Some(CjguiTextSessionTerminalCounters(
-                ownedTextSessionNodeId, UInt32(ownedTextSessionResourceId), ownedTextSessionNodeKind,
-                textSessionBindingEpoch, textSessionRangeDecisions, textSessionAcceptedEdits,
-                textSessionRefusedEdits, textSessionZeroWriteSelections, textSessionRestores,
-                textSessionRestoreFailures, composition.decisions(),
-                composition.refusals()))
+            textSessionCounters.captureTerminal(ownedTextSessionNodeId, UInt32(ownedTextSessionResourceId),
+                ownedTextSessionNodeKind, textSessionBindingEpoch, composition.decisions(),
+                composition.refusals())
         }
         if (let Some(previous) <- ownedTextSession) {
             // 旧平台组合先显式取消：否则它的 preedit 会在代理里活着，以旧代次
@@ -9213,13 +9200,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         presentationTextSessionResourceId = -1
         presentationTextSessionSceneVersion = -1
         composition.retirePresentation()
-        textSessionRangeDecisions = 0
-        textSessionAcceptedEdits = 0
-        textSessionRefusedEdits = 0
-        textSessionZeroWriteSelections = 0
-        lastTextSessionDecision = None
-        textSessionRestores = 0
-        textSessionRestoreFailures = 0
+        textSessionCounters.reset()
         composition.resetBindingCounters()
         staleOwnedSelectionEvents = 0
         textSessionBindingEpoch += 1
@@ -9348,48 +9329,48 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// decisions == accepted + refused + zeroWriteSelections：普通文字意图的
     /// 成功移动/扩选是**零写入**第三类（无正文事务），不计入 accepted/refused。
     public func textSessionRangeDecisionCount(): Int64 {
-        return textSessionRangeDecisions
+        return textSessionCounters.rangeDecisionCount()
     }
 
     /// 成功的零写入选区意图（移动/扩选）数。
     public func textSessionZeroWriteSelectionCount(): Int64 {
-        return textSessionZeroWriteSelections
+        return textSessionCounters.zeroWriteSelectionCount()
     }
 
     /// 会话释放前的终局计数快照（带绑定身份）；从未绑定过为 None。窗口关闭后
     /// 活计数为 0，汇总读这份终局。
     public func textSessionTerminalCounters(): ?CjguiTextSessionTerminalCounters {
-        return textSessionTerminal
+        return textSessionCounters.terminalCounters()
     }
 
     /// 范围意图中被 owner 接受、真正写过正文的次数。只数 kind 51 意图，
     /// 所以恒有 `textSessionRangeDecisionCount == textSessionAcceptedCount + textSessionRefusedCount`；
     /// 组字相位另有 `textSessionCompositionDecisionCount`/`textSessionCompositionRefusalCount` 记账。
     public func textSessionAcceptedCount(): Int64 {
-        return textSessionAcceptedEdits
+        return textSessionCounters.acceptedCount()
     }
 
     /// 范围意图中被具名拒绝的次数：owner 冲突、校准锁、越界或组字占位。组字相位的
     /// 拒绝不计入这里，见 `textSessionCompositionRefusalCount`。
     public func textSessionRefusedCount(): Int64 {
-        return textSessionRefusedEdits
+        return textSessionCounters.refusedCount()
     }
 
     /// 最近一次判决的完整身份（seq/ticket/accepted/reason/镜像修订/上下文代次），
     /// 供消费方在界面上报告"这笔输入为什么没进正文"。
     public func textSessionLastDecision(): Option<CjguiTextSessionEdit> {
-        return lastTextSessionDecision
+        return textSessionCounters.lastDecisionValue()
     }
 
     /// 窗口把恢复回执交回会话并成功解锁的次数。
     public func textSessionRestoreCount(): Int64 {
-        return textSessionRestores
+        return textSessionCounters.restoreCount()
     }
 
     /// 代理已回滚但会话仍锁着的次数：回执身份不符、镜像未准备或重试耗尽。
     /// 非零必须报告，不能当作已恢复。
     public func textSessionRestoreFailureCount(): Int64 {
-        return textSessionRestoreFailures
+        return textSessionCounters.restoreFailureCount()
     }
 
     /// 窗口判决过的组字相位数（update/commit/cancel 各计一次）。
@@ -9561,17 +9542,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (decision.ticket >= 0) {
             let _ = session.acknowledge(decision.ticket, decision.contextEpoch)
         }
-        textSessionRangeDecisions += 1
-        if (decision.accepted) {
-            textSessionAcceptedEdits += 1
-        } else {
-            textSessionRefusedEdits += 1
-        }
+        textSessionCounters.recordRangeOutcome(decision.accepted)
         if (rangeTrace) {
             println("CJGUI_RANGE_DECISION accepted=${decision.accepted} reason=${decision.reason} " +
                 "version=${decision.versionAfter}")
         }
-        lastTextSessionDecision = Some(decision)
+        textSessionCounters.noteDecision(decision)
         if (modalReturns.traceEnabled()) { this.traceModalReturn("range_decision",
             "applied=${decision.accepted} reason=[${decision.reason}] version=${decision.versionAfter}") }
         return Some(CjguiComposableUiDispatchResult(decision.accepted))
@@ -9582,9 +9558,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         context: CjguiSelectionTransferProofContext, transferId: UInt64, inputId: UInt64,
         needsMemoRetirement: Bool): Bool {
         if (decision.ticket >= 0) { let _ = session.acknowledge(decision.ticket, decision.contextEpoch) }
-        textSessionRangeDecisions += 1
-        if (decision.accepted) { textSessionAcceptedEdits += 1 } else { textSessionRefusedEdits += 1 }
-        lastTextSessionDecision = Some(decision)
+        textSessionCounters.recordDecision(decision)
         let _ = this.beginHeldInstalledRangeSettlement(claim, decision, session,
             transferId, inputId, needsMemoRetirement, Some(context))
         // Owner acceptance is final even when native ACK remains held. The
@@ -9655,9 +9629,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 if (let Some(decision) <- cjguiRefuseSidebandOnlyCapturedRange(nativeEvent, session,
                     textSessionBindingEpoch, CjguiOwnedTextSurface(ownedTextSessionNodeId,
                         ownedTextSessionResourceId, ownedTextSessionNodeKind))) {
-                    lastTextSessionDecision = Some(decision)
-                    textSessionRangeDecisions += 1
-                    textSessionRefusedEdits += 1
+                    textSessionCounters.recordRefusedDecision(decision)
                     scheduleRefusedRangeTextRecovery(ownedTextSessionNodeId, ownedTextSessionResourceId,
                         ownedTextSessionNodeKind)
                 }
@@ -9673,13 +9645,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             CjguiOwnedTextSurface(ownedTextSessionNodeId, ownedTextSessionResourceId, ownedTextSessionNodeKind),
             installedSource.generation(), UInt64(instanceToken))
         let decision = match (plan.decision) { case Some(value) => value; case None => return false }
-        textSessionRangeDecisions += 1
-        if (decision.accepted) {
-            textSessionAcceptedEdits += 1
-        } else {
-            textSessionRefusedEdits += 1
-        }
-        lastTextSessionDecision = Some(decision)
+        textSessionCounters.recordDecision(decision)
         let ack = this.beginHeldInstalledRangeSettlement(claim, decision, session,
             0u64, 0u64, false, None)
         if (!decision.accepted && decision.proxyRecoveryRequired) {
@@ -9916,7 +9882,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 { => CjguiWindowCompositionSurfaceFacts(presentationTextSessionSceneVersion, textSessionBindingEpoch,
                     focusedSelectionStart, focusedSelectionEnd) },
                 { node, start, end, version => this.mapPresentationCompositionRange(node, start, end, version) },
-                { decision => lastTextSessionDecision = Some(decision) },
+                { decision => textSessionCounters.noteDecision(decision) },
                 { decision, acknowledged, beforeVersion, selected, semantic =>
                     if (origin.session == sessionToken && ownedRangeSourceEpoch == sourceEpoch &&
                         sourceContext == semantic.contextEpoch && ownedTextSession.isSome() &&
@@ -9942,7 +9908,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             { decision, accepted, acknowledged, beforeVersion, source, canRetain =>
                 this.finishSourceCompositionTerminal(session, nativeEvent, decision, accepted,
                     acknowledged, beforeVersion, source, canRetain) },
-            { decision => lastTextSessionDecision = Some(decision) },
+            { decision => textSessionCounters.noteDecision(decision) },
             { => let _ = this.cancelOwnedComposition() },
             { => this.scheduleCompositionProxyRecovery()
                 clearPendingLocalTextValue() })
@@ -9991,7 +9957,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             case None => return
         }
         if (session.boundNode() == ownedTextSessionNodeId && session.awaitingCalibration()) {
-            textSessionRestoreFailures += 1
+            textSessionCounters.noteRestoreFailure()
         }
     }
 
@@ -10143,7 +10109,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func recordMacCaretOwnerEditIfApplied(): Bool {
         return caretInput.recordAppliedEdit(sessionToken, instanceToken, ownedTextSession,
             { reason => lastNativeFailure = reason }, { edit, source, handoff =>
-                lastTextSessionDecision = Some(edit)
+                textSessionCounters.noteDecision(edit)
                 if (handoff != 0u64) {
                     this.sealOwnerSelectionHandoff(handoff, source.sourceSelectionSnapshot(), edit.ticket)
                 }
@@ -10364,8 +10330,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             plainCaretAffinity = acceptedAffinity
             plainPositionRevision = session.selectionRevisionValue()
             plainPositionBinding = textSessionBindingEpoch
-            textSessionRangeDecisions += 1
-            textSessionZeroWriteSelections += 1
+            textSessionCounters.recordZeroWriteDecision()
             composition.noteReason("plain_intent")
         })
         let disposition = match (submission) {

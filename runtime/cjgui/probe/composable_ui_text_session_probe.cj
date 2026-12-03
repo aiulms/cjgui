@@ -884,8 +884,8 @@ private func runSessionProbe(): Bool {
     }
     let recoveryBeforeLate = window.refusedRangeTextRecoveryCount()
     let restoresBeforeLate = controller.restoredContexts()
-    let lateCommit = window.testRouteLateOwnedCompositionPhase(2u32, oldId)
-    let lateCancel = window.testRouteLateOwnedCompositionPhase(3u32, oldId)
+    let lateCommit = window.compositionProbe().testRouteLateOwnedCompositionPhase(2u32, oldId)
+    let lateCancel = window.compositionProbe().testRouteLateOwnedCompositionPhase(3u32, oldId)
     let lateSettled = settle(window)
     let bStillOwned = !lateCommit && !lateCancel && lateSettled && oldId >= 0 && newId > oldId &&
         controller.hasComposition() && controller.compositionText() == "新" &&
@@ -894,8 +894,8 @@ private func runSessionProbe(): Bool {
         window.refusedRangeTextRecoveryCount() == recoveryBeforeLate &&
         controller.restoredContexts() == restoresBeforeLate
     let visualStaleBefore = window.textSessionCompositionStaleRefusalCount()
-    let visualLateCommit = window.testRouteLatePresentationCompositionPhase(2u32, oldId, newId)
-    let visualLateCancel = window.testRouteLatePresentationCompositionPhase(3u32, oldId, newId)
+    let visualLateCommit = window.compositionProbe().testRouteLatePresentationCompositionPhase(2u32, oldId, newId)
+    let visualLateCancel = window.compositionProbe().testRouteLatePresentationCompositionPhase(3u32, oldId, newId)
     let visualLateSettled = settle(window)
     let visualBStillOwned = !visualLateCommit && !visualLateCancel && visualLateSettled &&
         window.textSessionCompositionStaleRefusalCount() == visualStaleBefore + 2 &&
@@ -964,9 +964,9 @@ private func runSessionProbe(): Bool {
         controller.hasComposition() && controller.compositionText() == "乙"
     // 迟到 A COMMIT:旧代码在会话拒绝前就清了 B 的 pending 扰动标志;身份门后它
     // 必须在任何副作用之前被拒绝。
-    let lateStaleCommit = window.testRouteLateOwnedCompositionPhase(2u32, newId)
+    let lateStaleCommit = window.compositionProbe().testRouteLateOwnedCompositionPhase(2u32, newId)
     // 迟到 A CANCEL:B 的 stale 终态照常保存草稿并恢复,旧 A 不产生恢复意图。
-    let lateStaleCancel = window.testRouteLateOwnedCompositionPhase(3u32, newId)
+    let lateStaleCancel = window.compositionProbe().testRouteLateOwnedCompositionPhase(3u32, newId)
     let lateStaleSettled = settle(window)
     let lateStaleReason = controller.lastCompositionReason()
     let lateStaleDraftPresent = match (rebound.recoveryDraftValue()) {

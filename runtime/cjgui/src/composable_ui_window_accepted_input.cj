@@ -65,6 +65,28 @@ class CjguiWindowAcceptedInput {
         feedback.reconcilePressLeaseAfterProjection(schedule)
     }
 
+    func publishFullFrameTransfers(dataBindings: ArrayList<CjguiComposableUiDataTransferBinding>,
+        paintScene: CjguiComposableUiScene, frame: Int64): Unit {
+        transfer.replaceBindings(dataBindings)
+        ledger.settleTransferSceneReceipts(lifetime.windowIdentity, dataBindings, paintScene.version, frame)
+    }
+
+    @When[os == "Windows"]
+    func certifySliderBeforeParticipantCommit(): Unit {}
+
+    @When[os != "Windows"]
+    func certifySliderBeforeParticipantCommit(): Unit {
+        if (pointerInput.activeSliderCapture().isSome()) { pointerInput.certifyMacSliderCaptureAfterProjection(pointer) }
+    }
+
+    @When[os == "Windows"]
+    func certifySliderAfterParticipantCommit(): Unit {
+        if (pointerInput.activeSliderCapture().isSome()) { pointerInput.certifyMacSliderCaptureAfterProjection(pointer) }
+    }
+
+    @When[os != "Windows"]
+    func certifySliderAfterParticipantCommit(): Unit {}
+
     func publishInteraction(scene: CjguiComposableUiScene, dataBindings: ArrayList<CjguiComposableUiDataTransferBinding>,
         frame: Int64, settledTicket: Bool): Unit {
         commands.adoptStagedCommandBindingsForCurrentScene()

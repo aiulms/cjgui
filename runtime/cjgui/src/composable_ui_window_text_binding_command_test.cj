@@ -87,7 +87,7 @@ func windowTextBindingRetiresQueuedCommandWithoutOpeningWindow(): Unit {
 
     let sessionA = window.bindRangeTextSession(TEXT_BINDING_FIELD_NODE, "same-text-field",
         ownerA, ownerA, TEXT_BINDING_FIELD_NODE, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
-    let tokenA = window.testAcceptCommandOriginScene(scene, command)
+    let tokenA = window.commandProbe().testAcceptCommandOriginScene(scene, command)
     @Assert(tokenA > 0u64, true)
     let ticketA = window.freezeAcceptedSelection(TEXT_BINDING_FIELD_NODE).getOrThrow()
     @Assert(ticketA.bindingEpoch != 0u64, true)
@@ -104,23 +104,23 @@ func windowTextBindingRetiresQueuedCommandWithoutOpeningWindow(): Unit {
 
     // The old origin is rejected against the live B session even while the
     // accepted command declaration still carries A's identity.
-    @Assert(window.testApplyConsumedCommandSource(shortcut.encoded(), oldSource), false)
+    @Assert(window.commandProbe().testApplyConsumedCommandSource(shortcut.encoded(), oldSource), false)
     @Assert(ownerA.writeCalls, 0)
     @Assert(ownerB.writeCalls, 0)
 
     // Republish the same scene and command; the command's binding identity now
     // names B, while scene version, target IDs, semantics and body are unchanged.
-    let tokenB = window.testAcceptCommandOriginScene(scene, command)
+    let tokenB = window.commandProbe().testAcceptCommandOriginScene(scene, command)
     @Assert(tokenB > 0u64, true)
     @Assert(tokenB != tokenA, true)
-    @Assert(window.testApplyConsumedCommandSource(shortcut.encoded(), oldSource), false)
+    @Assert(window.commandProbe().testApplyConsumedCommandSource(shortcut.encoded(), oldSource), false)
     let staleBinding = textBindingCommandSource(tokenB, UInt64(scene.version), ticketA.bindingEpoch)
-    @Assert(window.testApplyConsumedCommandSource(shortcut.encoded(), staleBinding), false)
+    @Assert(window.commandProbe().testApplyConsumedCommandSource(shortcut.encoded(), staleBinding), false)
     @Assert(controller.activationCount, 0)
     @Assert(ownerA.writeCalls, 0)
     @Assert(ownerB.writeCalls, 0)
 
-    @Assert(window.testApplyConsumedCommandSource(shortcut.encoded(),
+    @Assert(window.commandProbe().testApplyConsumedCommandSource(shortcut.encoded(),
         textBindingCommandSource(tokenB, UInt64(scene.version), ticketB.bindingEpoch)), true)
     @Assert(controller.activationCount, 1)
     @Assert(controller.replacementAccepted, true)

@@ -402,3 +402,205 @@ struct CjguiWindowFocusProbe {
         return selectionRestore.attemptCount()
     }
 }
+
+/// Exercises declared commands and menu sources on the accepted scene.
+struct CjguiWindowCommandProbe {
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let controller: CjguiComposableUiController
+    private let commandState: CjguiWindowCommandState
+    private let candidateCancellation: CjguiWindowCandidateCancellation
+    private let focusPublication: CjguiWindowFocusPublication
+    private let caretInput: CjguiWindowCaretInput
+    private let textBinding: CjguiWindowTextBinding
+    private let contextMenu: CjguiWindowContextMenu
+
+    init(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        controller: CjguiComposableUiController, commandState: CjguiWindowCommandState,
+        candidateCancellation: CjguiWindowCandidateCancellation, focusPublication: CjguiWindowFocusPublication,
+        caretInput: CjguiWindowCaretInput, textBinding: CjguiWindowTextBinding,
+        contextMenu: CjguiWindowContextMenu) {
+        this.nativeLifetime = nativeLifetime
+        this.scenes = scenes
+        this.controller = controller
+        this.commandState = commandState
+        this.candidateCancellation = candidateCancellation
+        this.focusPublication = focusPublication
+        this.caretInput = caretInput
+        this.textBinding = textBinding
+        this.contextMenu = contextMenu
+    }
+
+    // Package-only fixture for a source captured before a scene replacement.
+    // The native scheduler normally prioritizes pending input on its old scene.
+    // Exercise the late-source guard without opening a window or changing that order.
+    func testAcceptCommandOriginScene(scene: CjguiComposableUiScene, command: CjguiComposableUiCommand): UInt64 {
+        if (nativeLifetime.isOpen) { return 0u64 }
+        let identity = commandState.commandOriginIdentityFor(command, scene, false,
+            cjguiCurrentBusinessOwnerRevision(controller), textBinding.nativeEpoch).getOrThrow()
+        let token = commandState.reusableCommandOriginToken(identity)
+        scenes.setFixtureInput(scene)
+        commandState.addStagedBinding(CjguiComposableUiWindowCommandBinding(command,
+            originToken: token, identity: Some(identity)))
+        commandState.replaceCommandBindings(ArrayList<CjguiComposableUiCommand>([command]))
+        return token
+    }
+
+    func testDispatchAcceptedCommandWithoutWindow(command: String, matchesId: Bool): ?CjguiComposableUiDispatchResult {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return None }
+        return commandState.applyAcceptedCommand(command, matchesId, candidateCancellation, focusPublication)
+    }
+
+    func testDispatchPumpCommandWithoutWindow(scene: CjguiComposableUiScene, command: String,
+        event: InternalRendererPumpResult): CjguiPumpCommandOutcome {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN ||
+            event.eventKind != 34u32 && event.eventKind != 41u32) {
+            return CjguiPumpCommandOutcome(None, false, false)
+        }
+        scenes.setFixtureInput(scene)
+        return commandState.dispatchPumpCommand(command, event, false, contextMenu, focusPublication, caretInput)
+    }
+
+    func testApplyConsumedCommandSource(shortcut: String, source: CjguiInternalRendererCommandSource): Bool {
+        if (nativeLifetime.isOpen) { return false }
+        let event = InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK, 34u32,
+            0u32, 0u32, 0u32, source.targetNodeId, source.capturedScene, source.targetResourceId, source.targetNodeKind,
+            0, 0, 0.0, 0.0, 0.0, 0.0, false, 0, 0u32, -1, 0, -1, 0, 0u64, source.bindingEpoch,
+            0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64, inputSessionGeneration: source.sessionGeneration)
+        if (let Some(dispatch) <- commandState.resolveNativeCommandSource(shortcut, false, event, source, false)) {
+            return focusPublication.applyBoundCommand(dispatch.target, Int64(event.projectionVersion), commandId: shortcut,
+                commandProof: Some(dispatch.proof)).didApply
+        }
+        return false
+    }
+
+    // Exercise the ordinary event route with a managed scene and no renderer session.
+    func testRouteContextMenuWithoutWindow(scene: CjguiComposableUiScene, event: InternalRendererPumpResult): Bool {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
+        scenes.setFixtureInput(scene)
+        return contextMenu.routeContextMenuRequest(event)
+    }
+
+    func testContextMenuAcceptedForCurrentScene(): Bool {
+        return contextMenu.acceptedVersion() >= 0 && contextMenu.acceptedVersion() == scenes.input.version
+    }
+
+    // Probe-only package seam. It is intentionally not public: ordinary
+    // consumers receive no native session handle, while the direct runtime
+    // probe can enqueue the same native FIFO events that production input
+    // consumes and verify controller routing end-to-end.
+    // Read only: the real generic dispatch has already performed full native admission.
+    func testAdmittedTextCommandSerial(): UInt64 { commandState.admittedTextCommandSerial }
+}
+
+/// Runs a command-free node event through the same wheel, press, and binding owners as a real drain.
+struct CjguiWindowNodeInputProbe {
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let acceptedSemanticBindings: CjguiWindowSemanticBindings
+    private let layerFocus: CjguiWindowLayerFocus
+    private let nodeInput: CjguiWindowNodeInput
+    private let scrollState: CjguiWindowScrollState
+
+    init(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        acceptedSemanticBindings: CjguiWindowSemanticBindings, layerFocus: CjguiWindowLayerFocus,
+        nodeInput: CjguiWindowNodeInput, scrollState: CjguiWindowScrollState) {
+        this.nativeLifetime = nativeLifetime
+        this.scenes = scenes
+        this.acceptedSemanticBindings = acceptedSemanticBindings
+        this.layerFocus = layerFocus
+        this.nodeInput = nodeInput
+        this.scrollState = scrollState
+    }
+
+    func testAdmitNodeInputWithoutWindow(scene: CjguiComposableUiScene,
+        event: InternalRendererPumpResult, continuation: CjguiComposableUiLayoutNode,
+        eventText: String): CjguiNodeInputGate {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
+            return CjguiNodeInputGate(CjguiComposableUiLayoutNode.missing(), false, false, false)
+        }
+        scenes.setFixtureInput(scene)
+        acceptedSemanticBindings.publishAccepted(scene)
+        let wheel = CjguiWindowWheelPayload(event, eventText)
+        return nodeInput.admit(event, Int64(event.nodeId), continuation, wheel, layerFocus)
+    }
+
+    func testDispatchNodeInputWithoutWindow(scene: CjguiComposableUiScene,
+        event: InternalRendererPumpResult, continuation: CjguiComposableUiLayoutNode,
+        eventText: String): CjguiNodeEventDispatchOutcome {
+        if (nativeLifetime.isOpen || nativeLifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
+            return CjguiNodeEventDispatchOutcome(false, false, false, false, true)
+        }
+        scenes.setFixtureInput(scene)
+        acceptedSemanticBindings.publishAccepted(scene)
+        let wheel = CjguiWindowWheelPayload(event, eventText)
+        let nodeId = Int64(event.nodeId)
+        let gate = nodeInput.admit(event, nodeId, continuation, wheel, layerFocus)
+        let wheelBatch = scrollState.beginWheelBatch()
+        let wheelDispatch = scrollState.beginWheelDispatch(event, scenes.input, scenes.root,
+            gate.target, wheel, gate.gestureBindingReady, gate.wantsWheelDelta, wheelBatch)
+        return nodeInput.dispatchAdmitted(event, nodeId, gate.target, eventText, wheel,
+            wheelDispatch, wheelBatch, gate.gestureBindingReady, gate.isPressActivation,
+            gate.wantsWheelDelta, 0, 0u64, false)
+    }
+}
+
+/// Supplies a late native composition phase to this window’s existing delivery state.
+struct CjguiWindowCompositionProbe {
+    private let scenes: CjguiWindowScenePublication
+    private let textBinding: CjguiWindowTextBinding
+    private let composition: CjguiWindowComposition
+    private let compositionDelivery: CjguiWindowCompositionDelivery
+
+    init(scenes: CjguiWindowScenePublication, textBinding: CjguiWindowTextBinding,
+        composition: CjguiWindowComposition, compositionDelivery: CjguiWindowCompositionDelivery) {
+        this.scenes = scenes
+        this.textBinding = textBinding
+        this.composition = composition
+        this.compositionDelivery = compositionDelivery
+    }
+
+    /// kind 52 组字相位（update/commit/cancel）的路由。只有**声明过的**节点会产生
+    /// 这类事件；代次或身份不符的事件在这里具名消费，绝不落到 owner dispatcher。
+    /// 返回 true 表示这一笔相位产生了正文写入（commit 被接受），供刷新门使用。
+    /// Package-local regression seam: a terminal from an already-ended A can
+    /// arrive after B owns this accepted binding. It enters the same route and
+    /// recovery scheduler as a pumped native phase; no owner write is faked.
+    func testRouteLateOwnedCompositionPhase(phase: UInt32, compositionId: Int64): Bool {
+        if (this.textBinding.surface.nodeId < 0 || this.textBinding.surface.nodeKind < 0 ||
+            compositionId < 0) { return false }
+        let event = InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK,
+            52u32, 0u32, 0u32, 0u32, UInt64(this.textBinding.surface.nodeId), 0u64,
+            this.textBinding.surface.resourceId, UInt32(this.textBinding.surface.nodeKind),
+            0, 0, 0.0, 0.0, 0.0, 0.0, false, 0,
+            phase, -1, 0, -1, 0, UInt64(compositionId), this.textBinding.nativeEpoch,
+            0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
+        return compositionDelivery.dispatch(event)
+    }
+
+    /// Package-local counterpart for the presentation TEXT route. The probe
+    /// supplies B's active visual identity while its real text session owns B's
+    /// marked draft; A's delayed phase must be rejected before scene lookup or
+    /// recovery can touch that draft. Restore the test-only visual shadow after
+    /// dispatch so the source surface remains the probe's normal consumer.
+    func testRouteLatePresentationCompositionPhase(phase: UInt32, compositionId: Int64,
+        activeCompositionId: Int64): Bool {
+        if (this.textBinding.surface.nodeId < 0 || compositionId < 0 || activeCompositionId < 0) {
+            return false
+        }
+        let savedSurface = textBinding.presentation
+        textBinding.recordPresentationSurface(CjguiPresentationTextSurface(
+            textBinding.surface.nodeId, textBinding.surface.resourceId, scenes.input.version))
+        let savedCompositionId = composition.swapPresentationIdentityForTest(activeCompositionId)
+        let event = InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK,
+            52u32, 0u32, 0u32, 0u32, UInt64(textBinding.presentation.nodeId), 0u64,
+            textBinding.presentation.resourceId, UInt32(CJGUI_COMPOSABLE_UI_TEXT),
+            0, 0, 0.0, 0.0, 0.0, 0.0, false, 0,
+            phase, -1, 0, -1, 0, UInt64(compositionId), this.textBinding.nativeEpoch,
+            0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
+        let routed = compositionDelivery.dispatch(event)
+        textBinding.recordPresentationSurface(savedSurface)
+        let _ = composition.swapPresentationIdentityForTest(savedCompositionId)
+        return routed
+    }
+}

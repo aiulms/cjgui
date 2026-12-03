@@ -1,5 +1,7 @@
 package cjgui
 
+import std.collection.*
+
 import std.env.*
 
 /// Experimental immutable publication of one actual A-to-B installation.
@@ -377,6 +379,30 @@ class CjguiWindowSelectionReceipts {
         this.focusPublication = focusPublication
         this.ownerHandoff = ownerHandoff
         this.caretInput = caretInput
+    }
+
+    func acceptSceneChoice(residentSource: ?CjguiResidentInstalledSelectionSource,
+        selectionTransfer: ?CjguiCandidateSelectionTransfer, candidateSelection: ?CjguiCandidateSelectionDeclaration,
+        focusRegistration: CjguiWindowFocusRegistration, modalReturns: CjguiWindowModalReturn):
+        (?CjguiInstalledSelectionCompletion, Bool) {
+        caretInput.publishResidentTextSource(residentSource)
+        let (successor, authorFocusSuperseded) = this.adoptCandidateSelectionCompletion(selectionTransfer, focusRegistration, modalReturns)
+        candidateSelectionState.publish(candidateSelection, focusSuperseded: authorFocusSuperseded)
+        return (successor, authorFocusSuperseded)
+    }
+
+    /// The participant has committed this accepted scene. Complete its original selection handoff
+    /// before the next input can observe the new command bindings.
+    func publishAfterParticipant(candidateCommands: ArrayList<CjguiComposableUiCommand>,
+        selectionTransfer: ?CjguiCandidateSelectionTransfer, successor: ?CjguiInstalledSelectionCompletion,
+        selectionSubmission: CjguiWindowSelectionSubmission): Unit {
+        commandState.replaceCommandBindings(candidateCommands)
+        // Participant mapping and accepted binding belong to this same B.
+        // Complete with its original request, before the next input dequeue.
+        this.completeAcceptedOwnerHandoff(selectionTransfer, successor)
+        selectionSubmission.adoptCandidatePointerContinuation(selectionTransfer, successor)
+        this.notifyInstalledSelectionCompletion(successor)
+        this.restageAcceptedPreviewSelectionDecoration()
     }
 
     func adoptCandidateSelectionCompletion(transfer: ?CjguiCandidateSelectionTransfer,

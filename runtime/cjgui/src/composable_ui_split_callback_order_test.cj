@@ -95,11 +95,11 @@ func splitContextMenuSupersessionAfterRebindWithoutWindow(): Unit {
         0u64, 0u64, 0u64, -1, 0u64, 0u64)
     try {
         @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
-        @Assert(window.testRouteContextMenuWithoutWindow(scene, event), true)
+        @Assert(window.commandProbe().testRouteContextMenuWithoutWindow(scene, event), true)
         let first = owner.lastRequest.getOrThrow()
         @Assert(first.selectionTicket.isNone(), true)
         owner.bindDuringSupersession = true
-        @Assert(window.testRouteContextMenuWithoutWindow(scene, event), true)
+        @Assert(window.commandProbe().testRouteContextMenuWithoutWindow(scene, event), true)
         let replacement = owner.lastRequest.getOrThrow()
         @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
         @Assert(owner.superseded, 1)
@@ -161,7 +161,7 @@ func contextMenuInvocationReconcilesAwayReboundRequestWithoutWindow(): Unit {
         UInt64(SPLIT_CALLBACK_INPUT), 1u64, SPLIT_CALLBACK_INPUT, UInt32(CJGUI_COMPOSABLE_UI_TEXT_INPUT),
         1, 1, 0.0, 0.0, 0.0, 0.0, false, 0, 0u32, -1, 0, 0, 0, 0u64, 0u64, 0u64,
         0u64, 0u64, 0u64, -1, 0u64, 0u64)
-    @Assert(window.testRouteContextMenuWithoutWindow(scene, event), true)
+    @Assert(window.commandProbe().testRouteContextMenuWithoutWindow(scene, event), true)
     let before = controller.lastRequest.getOrThrow()
     @Assert(before.selectionTicket.isNone(), true)
     let owner = FakeTextOwner(SPLIT_CALLBACK_VALUE)
@@ -177,7 +177,7 @@ func contextMenuInvocationReconcilesAwayReboundRequestWithoutWindow(): Unit {
     @Assert(controller.commandDispatches, 0)
     @Assert(owner.writeCalls, 0)
 
-    @Assert(window.testRouteContextMenuWithoutWindow(scene, event), true)
+    @Assert(window.commandProbe().testRouteContextMenuWithoutWindow(scene, event), true)
     let after = controller.lastRequest.getOrThrow()
     @Assert(after.requestId > before.requestId, true)
     @Assert(after.bindingEpoch, before.bindingEpoch + 1u64)

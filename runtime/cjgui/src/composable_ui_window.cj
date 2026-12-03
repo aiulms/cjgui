@@ -2604,62 +2604,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         return dispatch.didApply
     }
-    // Probe-only package seam. It is intentionally not public: ordinary
-    // consumers receive no native session handle, while the direct runtime
-    // probe can enqueue the same native FIFO events that production input
-    // consumes and verify controller routing end-to-end.
-    // Read only: the real generic dispatch has already performed full native admission.
-    func testAdmittedTextCommandSerial(): UInt64 { commandState.admittedTextCommandSerial }
 
-    // Package-only fixture for a source captured before a scene replacement.
-    // The native scheduler normally prioritizes pending input on its old scene.
-    // Exercise the late-source guard without opening a window or changing that order.
-    func testAcceptCommandOriginScene(scene: CjguiComposableUiScene, command: CjguiComposableUiCommand): UInt64 {
-        if (isWindowOpen) { return 0u64 }
-        let identity = commandState.commandOriginIdentityFor(command, scene, false,
-            currentBusinessOwnerRevision(), textBinding.nativeEpoch).getOrThrow()
-        let token = commandState.reusableCommandOriginToken(identity)
-        scenes.setFixtureInput(scene)
-        commandState.addStagedBinding(CjguiComposableUiWindowCommandBinding(command,
-            originToken: token, identity: Some(identity)))
-        commandState.replaceCommandBindings(ArrayList<CjguiComposableUiCommand>([command]))
-        return token
-    }
 
-    func testDispatchAcceptedCommandWithoutWindow(command: String, matchesId: Bool): ?CjguiComposableUiDispatchResult {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return None }
-        return commandState.applyAcceptedCommand(command, matchesId, candidateCancellation, focusPublication)
-    }
 
-    func testDispatchPumpCommandWithoutWindow(scene: CjguiComposableUiScene, command: String,
-        event: InternalRendererPumpResult): CjguiPumpCommandOutcome {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN ||
-            event.eventKind != 34u32 && event.eventKind != 41u32) {
-            return CjguiPumpCommandOutcome(None, false, false)
-        }
-        scenes.setFixtureInput(scene)
-        return commandState.dispatchPumpCommand(command, event, false, contextMenu, focusPublication, caretInput)
-    }
 
-    func testApplyConsumedCommandSource(shortcut: String, source: CjguiInternalRendererCommandSource): Bool {
-        if (isWindowOpen) { return false }
-        let event = InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK, 34u32,
-            0u32, 0u32, 0u32, source.targetNodeId, source.capturedScene, source.targetResourceId, source.targetNodeKind,
-            0, 0, 0.0, 0.0, 0.0, 0.0, false, 0, 0u32, -1, 0, -1, 0, 0u64, source.bindingEpoch,
-            0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64, inputSessionGeneration: source.sessionGeneration)
-        if (let Some(dispatch) <- commandState.resolveNativeCommandSource(shortcut, false, event, source, false)) {
-            return focusPublication.applyBoundCommand(dispatch.target, Int64(event.projectionVersion), commandId: shortcut,
-                commandProof: Some(dispatch.proof)).didApply
-        }
-        return false
-    }
 
-    // Exercise the ordinary event route with a managed scene and no renderer session.
-    func testRouteContextMenuWithoutWindow(scene: CjguiComposableUiScene, event: InternalRendererPumpResult): Bool {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) { return false }
-        scenes.setFixtureInput(scene)
-        return contextMenu.routeContextMenuRequest(event)
-    }
 
     // Drive the production selection owner against a fixture scene while the
     // native session is absent. This keeps the controller callback and its
@@ -2694,36 +2643,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return result
     }
 
-    func testAdmitNodeInputWithoutWindow(scene: CjguiComposableUiScene,
-        event: InternalRendererPumpResult, continuation: CjguiComposableUiLayoutNode,
-        eventText: String): CjguiNodeInputGate {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
-            return CjguiNodeInputGate(CjguiComposableUiLayoutNode.missing(), false, false, false)
-        }
-        scenes.setFixtureInput(scene)
-        acceptedSemanticBindings.publishAccepted(scene)
-        let wheel = CjguiWindowWheelPayload(event, eventText)
-        return nodeInput.admit(event, Int64(event.nodeId), continuation, wheel, layerFocus)
-    }
 
-    func testDispatchNodeInputWithoutWindow(scene: CjguiComposableUiScene,
-        event: InternalRendererPumpResult, continuation: CjguiComposableUiLayoutNode,
-        eventText: String): CjguiNodeEventDispatchOutcome {
-        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
-            return CjguiNodeEventDispatchOutcome(false, false, false, false, true)
-        }
-        scenes.setFixtureInput(scene)
-        acceptedSemanticBindings.publishAccepted(scene)
-        let wheel = CjguiWindowWheelPayload(event, eventText)
-        let nodeId = Int64(event.nodeId)
-        let gate = nodeInput.admit(event, nodeId, continuation, wheel, layerFocus)
-        let wheelBatch = scrollState.beginWheelBatch()
-        let wheelDispatch = scrollState.beginWheelDispatch(event, scenes.input, scenes.root,
-            gate.target, wheel, gate.gestureBindingReady, gate.wantsWheelDelta, wheelBatch)
-        return nodeInput.dispatchAdmitted(event, nodeId, gate.target, eventText, wheel,
-            wheelDispatch, wheelBatch, gate.gestureBindingReady, gate.isPressActivation,
-            gate.wantsWheelDelta, 0, 0u64, false)
-    }
 
 
     func testSessionToken(): UInt64 {
@@ -2731,10 +2651,22 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
 
-    func testContextMenuAcceptedForCurrentScene(): Bool {
-        return contextMenu.acceptedVersion() >= 0 && contextMenu.acceptedVersion() == scenes.input.version
+
+
+    func commandProbe(): CjguiWindowCommandProbe {
+        return CjguiWindowCommandProbe(nativeLifetime, scenes, controller, commandState,
+            candidateCancellation, focusPublication, caretInput, textBinding,
+            contextMenu)
     }
 
+    func nodeInputProbe(): CjguiWindowNodeInputProbe {
+        return CjguiWindowNodeInputProbe(nativeLifetime, scenes, acceptedSemanticBindings, layerFocus,
+            nodeInput, scrollState)
+    }
+
+    func compositionProbe(): CjguiWindowCompositionProbe {
+        return CjguiWindowCompositionProbe(scenes, textBinding, composition, compositionDelivery)
+    }
 
     func interactionProbe(): CjguiWindowInteractionProbe {
         return CjguiWindowInteractionProbe(scenes, nativeLifetime, inputFeedback, interactionPaint,
@@ -4133,49 +4065,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
 
-    /// kind 52 组字相位（update/commit/cancel）的路由。只有**声明过的**节点会产生
-    /// 这类事件；代次或身份不符的事件在这里具名消费，绝不落到 owner dispatcher。
-    /// 返回 true 表示这一笔相位产生了正文写入（commit 被接受），供刷新门使用。
-    /// Package-local regression seam: a terminal from an already-ended A can
-    /// arrive after B owns this accepted binding. It enters the same route and
-    /// recovery scheduler as a pumped native phase; no owner write is faked.
-    func testRouteLateOwnedCompositionPhase(phase: UInt32, compositionId: Int64): Bool {
-        if (this.textBinding.surface.nodeId < 0 || this.textBinding.surface.nodeKind < 0 ||
-            compositionId < 0) { return false }
-        let event = InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK,
-            52u32, 0u32, 0u32, 0u32, UInt64(this.textBinding.surface.nodeId), 0u64,
-            this.textBinding.surface.resourceId, UInt32(this.textBinding.surface.nodeKind),
-            0, 0, 0.0, 0.0, 0.0, 0.0, false, 0,
-            phase, -1, 0, -1, 0, UInt64(compositionId), this.textBinding.nativeEpoch,
-            0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
-        return compositionDelivery.dispatch(event)
-    }
 
-    /// Package-local counterpart for the presentation TEXT route. The probe
-    /// supplies B's active visual identity while its real text session owns B's
-    /// marked draft; A's delayed phase must be rejected before scene lookup or
-    /// recovery can touch that draft. Restore the test-only visual shadow after
-    /// dispatch so the source surface remains the probe's normal consumer.
-    func testRouteLatePresentationCompositionPhase(phase: UInt32, compositionId: Int64,
-        activeCompositionId: Int64): Bool {
-        if (this.textBinding.surface.nodeId < 0 || compositionId < 0 || activeCompositionId < 0) {
-            return false
-        }
-        let savedSurface = textBinding.presentation
-        textBinding.recordPresentationSurface(CjguiPresentationTextSurface(
-            textBinding.surface.nodeId, textBinding.surface.resourceId, scenes.input.version))
-        let savedCompositionId = composition.swapPresentationIdentityForTest(activeCompositionId)
-        let event = InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK,
-            52u32, 0u32, 0u32, 0u32, UInt64(textBinding.presentation.nodeId), 0u64,
-            textBinding.presentation.resourceId, UInt32(CJGUI_COMPOSABLE_UI_TEXT),
-            0, 0, 0.0, 0.0, 0.0, 0.0, false, 0,
-            phase, -1, 0, -1, 0, UInt64(compositionId), this.textBinding.nativeEpoch,
-            0u64, 0u64, 0u64, 0u64, -1, 0u64, 0u64)
-        let routed = compositionDelivery.dispatch(event)
-        textBinding.recordPresentationSurface(savedSurface)
-        let _ = composition.swapPresentationIdentityForTest(savedCompositionId)
-        return routed
-    }
 
     @When[os == "macOS"]
     private func isPaintedNativeSourcePreedit(nativeEvent: InternalRendererPumpResult, accepted: Bool): Bool {
@@ -4903,18 +4793,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return selectionSubmission.restoreOwnedTextSelectionNow(refreshState)
     }
 
-    @When[os == "Windows"]
-    private func certifySliderBeforeParticipantCommit(): Unit {}
-    @When[os != "Windows"]
-    private func certifySliderBeforeParticipantCommit(): Unit {
-        if (pointerInput.activeSliderCapture().isSome()) { pointerInput.certifyMacSliderCaptureAfterProjection(pointerContext()) }
-    }
-    @When[os == "Windows"]
-    private func certifySliderAfterParticipantCommit(): Unit {
-        if (pointerInput.activeSliderCapture().isSome()) { pointerInput.certifyMacSliderCaptureAfterProjection(pointerContext()) }
-    }
-    @When[os != "Windows"]
-    private func certifySliderAfterParticipantCommit(): Unit {}
 
     private func finishAcceptedScene(root!: CjguiComposableUiNode, paintScene!: CjguiComposableUiScene,
         previouslySubmittedScene!: CjguiComposableUiScene, participant!: ?CjguiComposableUiSceneRefreshParticipant,
@@ -4945,10 +4823,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.traceViewportCommit("before", paintScene, previouslySubmittedScene.version)
         finalizeWorkloadAttempt("accepted", acceptedScene: paintScene.version, acceptedFrame: frameIndex)
         acceptedInput.acceptRendered(root, paintScene, ownerTurns)
-        caretInput.publishResidentTextSource(residentSource)
-        let (successor, authorFocusSuperseded) = selectionReceipts.adoptCandidateSelectionCompletion(selectionTransfer, focusRegistration, modalReturns)
-        candidateSelectionState.publish(candidateSelection, focusSuperseded: authorFocusSuperseded)
-        this.certifySliderBeforeParticipantCommit()
+        let (successor, authorFocusSuperseded) = selectionReceipts.acceptSceneChoice(residentSource,
+            selectionTransfer, candidateSelection, focusRegistration, modalReturns)
+        acceptedInput.certifySliderBeforeParticipantCommit()
         // Publish these three versions at the same accepted native boundary as
         // the visual sidecar. Interaction-paint-only frames leave them alone;
         // rejected candidates cannot advance any of them.
@@ -4990,19 +4867,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (let Some(value) <- participant) {
                 value.commitSceneRefresh()
             }
-            this.certifySliderAfterParticipantCommit()
+            acceptedInput.certifySliderAfterParticipantCommit()
             promoteAcceptedSelectionGeometry(selectionObservation)
-            commandState.replaceCommandBindings(candidateCommands)
-            // Participant mapping and accepted binding belong to this same B.
-            // Complete with its original request, before the next input dequeue.
-            selectionReceipts.completeAcceptedOwnerHandoff(selectionTransfer, successor)
-            selectionSubmission.adoptCandidatePointerContinuation(selectionTransfer, successor)
-            selectionReceipts.notifyInstalledSelectionCompletion(successor)
-            this.restageAcceptedPreviewSelectionDecoration()
+            selectionReceipts.publishAfterParticipant(candidateCommands, selectionTransfer, successor, selectionSubmission)
             candidateObserver.finishPreparationCorrelation(paintScene, frameIndex)
             this.endOwnerTracePhase(104u32, partStarted)
-            dataTransferState.replaceBindings(candidateDataTransferBindings)
-            settleTransferSceneReceipts(candidateDataTransferBindings, paintScene.version, frameIndex)
+            acceptedInput.publishFullFrameTransfers(candidateDataTransferBindings, paintScene, frameIndex)
         // Native staging/present accepted this exact scene. Failed native
         // candidates return through `rejectParticipantCandidate`, which
         // discards the pending derived entries instead of caching failure.

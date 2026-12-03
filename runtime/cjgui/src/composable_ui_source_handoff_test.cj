@@ -273,7 +273,7 @@ private class SourceHandoffController <: CjguiComposableUiController &
         if (event.eventKind == 27 && event.node.nodeId == 8004) {
             declaredActivationCount += 1
             let host = window.getOrThrow()
-            let sourceAdmitted = host.testAdmittedTextCommandSerial() != 0u64
+            let sourceAdmitted = host.commandProbe().testAdmittedTextCommandSerial() != 0u64
             if (sourceAdmitted) { declaredSourceAdmissions += 1 }
             // A trusted controller can explicitly navigate via its public
             // selection API without a declared command. That separate ability

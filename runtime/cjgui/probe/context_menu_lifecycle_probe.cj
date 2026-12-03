@@ -277,10 +277,10 @@ private func enqueueContextMenuRequest(window: CjguiComposableUiWindow,
         for (node in window.acceptedSceneNodes()) {
             if (node.layerId.size > 0) { layered += 1 }
         }
-        if (layered > 0 && window.testContextMenuAcceptedForCurrentScene()) { break }
+        if (layered > 0 && window.commandProbe().testContextMenuAcceptedForCurrentScene()) { break }
         attempts += 1
     }
-    return layered > 0 && window.testContextMenuAcceptedForCurrentScene()
+    return layered > 0 && window.commandProbe().testContextMenuAcceptedForCurrentScene()
 }
 
 private func startContextMenuProbe(window: CjguiComposableUiWindow,

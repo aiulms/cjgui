@@ -133,6 +133,19 @@ class CjguiWindowTextBinding {
     func restoreSourceHandoff(prior: (UInt64, CjguiPresentationTextSurface)): Unit {
         adoptSelectionReceipt(prior[0], prior[1])
     }
+
+    func refreshOwnedTextMirrorFromAcceptedScene(scenes: CjguiWindowScenePublication, session: CjguiTextSession): Unit {
+        if (!session.isBound() || session.boundNode() != this.surface.nodeId ||
+            session.hasComposition() || session.awaitingCalibration()) {
+            return
+        }
+        let node = scenes.input.nodeForId(this.surface.nodeId)
+        if (node.nodeId != this.surface.nodeId || node.resourceId != this.surface.resourceId ||
+            node.nodeKind != this.surface.nodeKind) {
+            return
+        }
+        let _ = session.refreshMirrorForAcceptedScene(node.value)
+    }
 }
 
 // -------------------------------------------------------------------------

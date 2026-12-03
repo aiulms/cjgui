@@ -90,6 +90,99 @@ class CjguiWindowSelectionRestoreState {
         request = Some(value)
     }
 
+    func reassertProxyRequest(lifetime: CjguiWindowNativeLifetime, textBinding: CjguiWindowTextBinding,
+        handoff: CjguiWindowOwnerHandoff, trace: CjguiWindowSelectionRestoreTrace,
+        initialTextFocus: CjguiWindowInitialTextFocus,
+        session: CjguiTextSession, nodeId: Int64, resourceId: Int64, nodeKind: Int64,
+        value: String, start16: Int64, end16: Int64, preserveInitialIntent: Bool, traceOrigin: String): Int64 {
+        trace.traceRequest(handoff, this, lifetime.sessionToken, textBinding.nativeEpoch, "request", traceOrigin,
+            nodeId, resourceId, nodeKind, start16, end16)
+        // A menu can close before an already mapped selection reaches native.
+        // Its captured proxy range may still be the old installed range. The
+        // unchanged semantic ticket is not a new selection: retain the mapped
+        // installation and its publish callback instead of replacing them.
+        if (let Some(request) <- this.pending()) {
+            let reuseRefusal = request.reassertionRefusal(textBinding.nativeEpoch,
+                session.selectionTicketMatches(request.semantic), session.sourceSelectionSnapshot(),
+                nodeId, resourceId, nodeKind, value, start16, end16,
+                session.plainSelectionAnchorValue(), session.plainSelectionFocusValue(),
+                preserveInitialIntent == (initialTextFocus.ownsRequest(request.id)))
+            trace.traceRequest(handoff, this, lifetime.sessionToken, textBinding.nativeEpoch, "decision", reuseRefusal,
+                nodeId, resourceId, nodeKind, start16, end16)
+            if (reuseRefusal.size == 0) {
+                trace.traceRequest(handoff, this, lifetime.sessionToken, textBinding.nativeEpoch, "reuse", traceOrigin,
+                    nodeId, resourceId, nodeKind, start16, end16)
+                getStdOut().writeln("CJGUI_SEL_RESTORE_RETAIN id=${request.id} reason=${if (request.commitSourceSelection) { "mapped_restore_pending" } else { "same_restore_pending" }} " +
+                    "requested_proxy=${start16}:${end16} retained_proxy=${request.anchor16}:${request.focus16}")
+                getStdOut().flush()
+                return request.id
+            }
+        }
+        trace.traceRequest(handoff, this, lifetime.sessionToken, textBinding.nativeEpoch, "supersede", traceOrigin,
+            nodeId, resourceId, nodeKind, start16, end16)
+        return -1
+    }
+
+    func queueProxyRequest(textBinding: CjguiWindowTextBinding, caretInput: CjguiWindowCaretInput,
+        ownerHandoff: CjguiWindowOwnerHandoff, session: CjguiTextSession, nodeId: Int64, resourceId: Int64,
+        nodeKind: Int64, value: String, start16: Int64, end16: Int64): Unit {
+        let restoreId = this.allocateRequestId()
+        this.start(CjguiPendingSelectionRestore(restoreId,
+            textBinding.nativeEpoch, session.freezeSelectionTicket(), nodeId, resourceId, nodeKind,
+            value, start16, end16, session.plainSelectionAnchorValue(), session.plainSelectionFocusValue(),
+            false, { => }, frozenSourceChoice: session.sourceSelectionSnapshot(),
+            foregroundOnly: false,
+            caretInputSequence: if (caretInput.editApplied() && caretInput.prefix().isSome()) {
+                caretInput.prefix().getOrThrow().sequence
+            } else { 0u64 }))
+        if (caretInput.editApplied() && caretInput.prefix().isSome()) { caretInput.associateRestore(this.latestRequestId()) }
+        if (ownerHandoff.current().isSome()) {
+            ownerHandoff.associateRestore(this.pending().getOrThrow().semantic, this.latestRequestId())
+        }
+        getStdOut().writeln("CJGUI_SEL_RESTORE_REQ id=${this.latestRequestId()} epoch=${textBinding.nativeEpoch} node=${nodeId} sel=${start16}:${end16}")
+        getStdOut().flush()
+    }
+
+    func armSourceInstallGate(lifetime: CjguiWindowNativeLifetime, textBinding: CjguiWindowTextBinding,
+        ownerHandoff: CjguiWindowOwnerHandoff, budget: ?CjguiOwnerTurnBudget, rangeDeltaDelivery: Bool): Unit {
+        if (budget.isNone() &&
+            !(internalRendererSourceRangeSupported() && rangeDeltaDelivery)) { return }
+        if (let Some(request) <- this.pending()) {
+            if ((!request.commitSourceSelection && request.nodeId == textBinding.surface.nodeId &&
+                request.resourceId == textBinding.surface.resourceId &&
+                request.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) || ownerHandoff.current().isSome()) {
+                let _ = unsafe { cjgui_internal_renderer_set_source_install_gate(lifetime.sessionToken,
+                    request.bindingEpoch, UInt64(request.id), 1u8) }
+            }
+        }
+    }
+
+    // A retained transfer keeps the request alive. The window may already have
+    // retired a handoff above us, so abort still uses the live renderer identity.
+    func retireRequestInput(lifetime: CjguiWindowNativeLifetime, textSelectionTransfer: CjguiWindowSelectionTransfer,
+        caretInput: CjguiWindowCaretInput, request: CjguiPendingSelectionRestore, reason: String,
+        preservePointerIdentity: UInt64): Bool {
+        if (reason != "installed") {
+            if (let Some(original) <- request.pointerDispatch) {
+                if ((original.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE &&
+                        original.nativeIdentity != 0u64 && original.nativeIdentity != preservePointerIdentity) ||
+                    (original.eventKind != CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE &&
+                        reason != "superseded" && reason != "human_selection_superseded")) {
+                    let _ = internalRendererRefusePointerSelectionDispatch(lifetime.sessionToken, original.nativeIdentity)
+                }
+            }
+        }
+        if (this.transferId() != 0u64) {
+            if (reason != "installed" &&
+                !textSelectionTransfer.abort(this.transferId(), lifetime.sessionToken, caretInput)) {
+                return false
+            }
+            this.clearTransfer()
+            textSelectionTransfer.clearPrepared()
+        }
+        return true
+    }
+
     func deferUntilViewport(id: Int64): Unit { viewportRetryId = id }
     func waitsForViewport(id: Int64): Bool { return viewportRetryId == id }
     func clearViewportRetry(): Unit { viewportRetryId = -1 }
@@ -104,8 +197,9 @@ class CjguiWindowSelectionRestoreState {
 
     /// Retire the native gate for this exact request before publishing its
     /// terminal. A retained native ACK has no authority to repeat owner input.
-    func settleNativeRequest(sessionToken: UInt64, request: CjguiPendingSelectionRestore, reason: String,
-        drainRecovery: () -> Int64, recoverySettled: () -> Bool): Bool {
+    func settleNativeRequest(lifetime: CjguiWindowNativeLifetime, controller: CjguiComposableUiController,
+        request: CjguiPendingSelectionRestore, reason: String): Bool {
+        let sessionToken = lifetime.sessionToken
         if (internalRendererWindowsSourceSettlementSupported()) {
             let outcome: UInt32 = if (reason == "installed") {
                 1u32
@@ -129,7 +223,7 @@ class CjguiWindowSelectionRestoreState {
             let finishStatus = internalRendererFinishSourceInstall(
                 sessionToken, UInt64(request.id), outcome, nonce)
             if (finishStatus != 0) {
-                let _ = drainRecovery()
+                let _ = cjguiDrainSourceInstallRecoveryLog(lifetime, controller)
                 getStdOut().writeln(
                     "CJGUI_SEL_RESTORE_SETTLE_RETAINED id=${request.id} reason=${reason} status=${finishStatus}")
                 getStdOut().flush()
@@ -152,11 +246,16 @@ class CjguiWindowSelectionRestoreState {
                     }
                 }
             }
-            if (outcome != 1u32 && !recoverySettled()) { return false }
+            if (outcome != 1u32) {
+                let _ = cjguiDrainSourceInstallRecoveryLog(lifetime, controller)
+                let (status, pending) = internalRendererPeekSourceInstallRecovery(lifetime.sessionToken)
+                if (status != CJGUI_INTERNAL_RENDERER_OK || pending.isSome()) { return false }
+            }
         } else {
             let _ = unsafe { cjgui_internal_renderer_set_source_install_gate(sessionToken,
                 request.bindingEpoch, UInt64(request.id), 0u8) }
         }
+        this.removeSettledRequest()
         return true
     }
 

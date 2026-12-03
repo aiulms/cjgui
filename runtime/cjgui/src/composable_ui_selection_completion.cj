@@ -213,4 +213,21 @@ class CjguiSelectionCompletionPublication {
         held = None
         deliveredWindow = 0u64; deliveredTransfer = 0u64; deliveredProxy = 0u64
     }
+
+    func installedSelectionCompletion(textBinding: CjguiWindowTextBinding, nativeLifetime: CjguiWindowNativeLifetime,
+        transfer: CjguiWindowSelectionTransfer): ?CjguiInstalledSelectionCompletion {
+        let session = match (textBinding.session) { case Some(value) => value; case None => return None }
+        let selected = match (session.sourceSelectionSnapshot()) {
+            case Some(value) => value; case None => return None
+        }
+        let completion = this.current(selected, session.freezeSelectionTicket(),
+            textBinding.nativeEpoch, nativeLifetime.sessionToken)
+        if (let Some(value) <- completion) {
+            if (cjguiAcceptedSelectionTransferId(value.targetNodeId, value.targetResourceId, transfer, textBinding.nativeEpoch) != value.transferId) {
+                this.clear()
+                return None
+            }
+        }
+        return completion
+    }
 }

@@ -119,4 +119,39 @@ class CjguiWindowInitialTextFocus {
     func setFixtureWindowState(state: (Bool, Bool, Bool, Bool, Bool)): Unit {
         fixtureWindowState = Some(state)
     }
+
+    func requestInitialOwnedTextFocusRestore(textBinding: CjguiWindowTextBinding): Bool {
+        if (this.hasIssued()) { return this.hasIntent() }
+        let session = match (textBinding.session) { case Some(s) => s; case None => return false }
+        if (!session.isBound()) { return false }
+        let ticket = this.retain(session)
+        getStdOut().writeln("CJGUI_FIRST_FOCUS_INTENT phase=retained before_scene=true")
+        if (getVariable("CJGUI_RESTORE_REQUEST_TRACE").isSome()) {
+            println("CJGUI_FIRST_FOCUS_TICKET phase=frozen context=${ticket.contextEpoch} mirror=${ticket.mirrorRevision} " +
+                "content=${ticket.contentVersion} source=${ticket.sourceVersion} selection=${ticket.selectionRevision}")
+        }
+        getStdOut().flush()
+        return true
+    }
+}
+
+func cjguiDrainSourceInstallRecoveryLog(nativeLifetime: CjguiWindowNativeLifetime, controller: CjguiComposableUiController): Int64 {
+    if (!internalRendererWindowsSourceSettlementSupported()) { return 0 }
+    let receiver = match (controller as CjguiComposableUiSourceRecoveryProvider) {
+        case Some(value) => value
+        case None => return 0
+    }
+    var accepted: Int64 = 0
+    while (accepted < 64) {
+        let (status, pending) = internalRendererPeekSourceInstallRecovery(nativeLifetime.sessionToken)
+        if (status != CJGUI_INTERNAL_RENDERER_OK || pending.isNone()) { break }
+        let record = pending.getOrThrow()
+        try {
+            if (!receiver.receiveSourceInstallRecovery(record)) { break }
+        } catch (error: Exception) { break }
+        if (internalRendererAckSourceInstallRecovery(nativeLifetime.sessionToken, record.recordId) !=
+            CJGUI_INTERNAL_RENDERER_OK) { break }
+        accepted += 1
+    }
+    return accepted
 }

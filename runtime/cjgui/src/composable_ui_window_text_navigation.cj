@@ -5,10 +5,8 @@ import std.collection.*
 /// Accepted-layout text navigation and resident text-source proofs, extracted
 /// from `CjguiComposableUiWindow`.
 ///
-/// Navigation and resident source checks do not register callbacks.
-/// Reads that may publish or clear a completion
-/// (`installedSelectionCompletion()`) stay at their original point in the
-/// sequence by receiving the window itself instead of a pre-read value.
+/// Queries use the live renderer, scene and text binding. A concrete stop
+/// remains eligible only for the layout on which it was resolved.
 
 /// Outcome of one horizontal-row move on an accepted layout, plus the exact
 /// position the window must retain as its next stop candidate.
@@ -375,5 +373,108 @@ class CjguiWindowTextPositions {
 
     func stampPlainBinding(binding: UInt64): Unit {
         plainBinding = binding
+    }
+
+    func acceptedPosition(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        nodeId: Int64, byte: Int64, affinity: UInt32): CjguiAcceptedTextPosition {
+        let (lease, stop) = this.stopFor(nodeId, byte, affinity)
+        var position = cjguiQueryAcceptedPosition(nativeLifetime.sessionToken, nodeId, UInt64(scenes.input.version),
+            0u32, byte, affinity, lease, stop, false, 0.0, 0.0)
+        // Persistent source selection survives relayout; its old stop does not.
+        // This is fresh resolution before freezing a geometry query, never an
+        // in-flight candidate being moved to another semantic identity.
+        if (position.status == CJGUI_INTERNAL_RENDERER_SCENE_STALE && stop != 0u64) {
+            position = cjguiQueryAcceptedPosition(nativeLifetime.sessionToken, nodeId, UInt64(scenes.input.version),
+                0u32, byte, affinity, 0u64, 0u64, false, 0.0, 0.0)
+        }
+        return position
+    }
+
+    func recordPositionCandidate(textBinding: CjguiWindowTextBinding, position: CjguiAcceptedTextPosition): Unit {
+        this.beginCandidate(position, textBinding.nativeEpoch)
+        this.finishCandidate(textBinding.session)
+    }
+
+    func verticalMoveOnAcceptedLayout(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        textBinding: CjguiWindowTextBinding, nodeId: Int64, caretDisplayByte: Int64, down: Bool,
+        preferredX!: Float64 = -1.0, expectedText!: String = "",
+        caretAffinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiVerticalMoveResult {
+        let node = scenes.input.nodeForId(nodeId)
+        if (node.nodeId != nodeId || (expectedText != "" && node.value != expectedText)) {
+            return CjguiVerticalMoveResult.Rejected("text_binding_stale")
+        }
+        let start = this.acceptedPosition(nativeLifetime, scenes, nodeId, caretDisplayByte, caretAffinity)
+        let plan = cjguiPlanAcceptedLayoutVerticalMove(nativeLifetime.sessionToken, nodeId, down, preferredX, start)
+        if (let Some(candidate) <- plan.candidate) { this.recordPositionCandidate(textBinding, candidate) }
+        return plan.result
+    }
+
+    func landingOnAcceptedNodeEdge(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        textBinding: CjguiWindowTextBinding, nodeId: Int64, lastVisualLine: Bool,
+        preferredX: Float64, expectedText: String): CjguiNodeEdgeLandingResult {
+        let edgeByte = match (cjguiAcceptedNodeEdgeByte(scenes.input.nodeForId(nodeId), nodeId,
+            lastVisualLine, expectedText)) {
+            case Some(value) => value
+            case None => return CjguiNodeEdgeLandingResult.Rejected("text_binding_stale")
+        }
+        let edge = this.acceptedPosition(nativeLifetime, scenes, nodeId, edgeByte, CJGUI_TEXT_AFFINITY_AUTO)
+        let plan = cjguiPlanAcceptedNodeEdgeLanding(nativeLifetime.sessionToken, nodeId, UInt64(scenes.input.version),
+            preferredX, edge)
+        if (let Some(candidate) <- plan.candidate) { this.recordPositionCandidate(textBinding, candidate) }
+        return plan.result
+    }
+
+    func visualHorizontalNeighborOnAcceptedLayout(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        textBinding: CjguiWindowTextBinding, nodeId: Int64, caretDisplayByte: Int64,
+        left: Bool, expectedText!: String = "", caretAffinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiVisualNeighborResult {
+        let node = scenes.input.nodeForId(nodeId)
+        if (node.nodeId != nodeId || (expectedText != "" && node.value != expectedText)) {
+            return CjguiVisualNeighborResult.Rejected("text_binding_stale")
+        }
+        let plan = cjguiPlanAcceptedLayoutHorizontalNeighbor(nativeLifetime.sessionToken, nodeId, left,
+            this.acceptedPosition(nativeLifetime, scenes, nodeId, caretDisplayByte, caretAffinity))
+        if (let Some(candidate) <- plan.candidate) { this.recordPositionCandidate(textBinding, candidate) }
+        return plan.result
+    }
+
+    func freezeScrollOriginAnchor(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        presentSettlement: CjguiWindowPresentSettlement, instanceToken: Int64,
+        viewport: CjguiComposableUiScrollViewport, nodeId: Int64,
+        localByte: Int64, sourceAnchor: String,
+        binding: CjguiComposableUiScrollOriginBinding): ?CjguiComposableUiScrollOriginAnchor {
+        if (!nativeLifetime.isOpen || presentSettlement.hasPending() || viewport.ownerWindowToken() != instanceToken ||
+            sourceAnchor.size == 0 || viewport.acceptedSolveCount() <= 0) { return None }
+        let acceptedBinding = match (viewport.acceptedCoordinateOrigin()) {
+            case Some(value) => value
+            case None => return None
+        }
+        if (!acceptedBinding.matches(binding)) { return None }
+        let node = scenes.input.nodeForId(nodeId)
+        if (node.nodeId != nodeId || node.value.size == 0 || localByte < 0 ||
+            localByte > node.value.toArray().size || node.bounds.width <= 0 || node.bounds.height <= 0) { return None }
+        var innerTop: Int64 = 0
+        var hasViewport = false
+        for (scroll in scenes.input.nodes()) {
+            if (let Some(state) <- scroll.scrollViewport) {
+                if (state.viewStateIdentity() == viewport.viewStateIdentity()) {
+                    innerTop = scroll.bounds.y + scroll.style.padding
+                    hasViewport = true
+                    break
+                }
+            }
+        }
+        if (!hasViewport) { return None }
+        let position = this.acceptedPosition(nativeLifetime, scenes, nodeId, localByte, CJGUI_TEXT_AFFINITY_AUTO)
+        if (position.status != CJGUI_INTERNAL_RENDERER_OK || position.layoutLease == 0u64 ||
+            position.sceneVersion != UInt64(scenes.input.version) || position.height <= 0.0 ||
+            node.clip.width <= 0 || node.clip.height <= 0 ||
+            position.y + position.height <= Float64(node.clip.y) ||
+            position.y >= Float64(node.clip.y + node.clip.height)) { return None }
+        return Some(CjguiComposableUiScrollOriginAnchor(viewport.viewStateIdentity(), instanceToken,
+            viewport.acceptedSolveCount(), viewport.requestGeneration(), acceptedBinding, sourceAnchor,
+            localByte, nodeId, node.value, "accepted_layout:${position.layoutLease}:${position.stopId}",
+            node.bounds.width, node.bounds.y - innerTop, position.y - Float64(innerTop),
+            position.y - Float64(node.bounds.y), node,
+            acceptedOffset: viewport.acceptedOffset(), requestedOffset: viewport.offset()))
     }
 }

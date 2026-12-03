@@ -48,6 +48,56 @@ class CjguiWindowSelectionGeometryState {
         signedGestureRequest = None
         signedGestureIdentity = []
     }
+
+    func freezeSelectionGeometryRequest(textBinding: CjguiWindowTextBinding, nativeLifetime: CjguiWindowNativeLifetime,
+        instanceToken: Int64): ?CjguiSelectionGeometryRequest {
+        let session = match (textBinding.session) { case Some(value) => value; case None => return None }
+        if (!nativeLifetime.isOpen || !session.isBound() || session.hasComposition() ||
+            session.awaitingCalibration() || textBinding.surface.nodeId < 0) { return None }
+        let ticket = session.freezeSelectionTicket()
+        let mirror = session.mirrorSnapshot()
+        if (!mirror.prepared || mirror.sourceVersion != ticket.contentVersion ||
+            mirror.contentVersion != ticket.contentVersion || mirror.text.size > 65536) { return None }
+        let source = session.sourceSelectionSnapshot()
+        let (a16, f16) = session.directedSelection16()
+        let local = match (session.sourceBytesForSelection16(a16, f16)) {
+            case Some(value) => value; case None => return None
+        }
+        if (let Some(choice) <- source) {
+            if (choice.version != ticket.contentVersion || choice.revision != ticket.selectionRevision ||
+                choice.anchorByte != local[0] || choice.focusByte != local[1]) { return None }
+        }
+        if (!session.selectionTicketMatches(ticket)) { return None }
+        return Some(CjguiSelectionGeometryRequest(instanceToken, textBinding.nativeEpoch,
+            textBinding.surface.nodeId, textBinding.surface.resourceId, textBinding.surface.nodeKind,
+            ticket, source, mirror, local[0], local[1], a16, f16))
+    }
+
+    func readSelectionGestureCompletion(textBinding: CjguiWindowTextBinding, nativeLifetime: CjguiWindowNativeLifetime,
+        instanceToken: Int64): (String, ?CjguiSelectionGeometryRequest, Array<UInt64>) {
+        let fact = cjguiWindowsSelectionGestureNative(nativeLifetime.sessionToken, 0u32)
+        let (reading, signedRequest) = this.readGesture(nativeLifetime.isOpen, fact)
+        if (let Some(reason) <- reading.refusalReason()) { return (reason, None, fact) }
+        let original = signedRequest.getOrThrow()
+        if (cjguiSelectionGestureCompletionSuperseded(original, this.freezeSelectionGeometryRequest(textBinding, nativeLifetime, instanceToken))) {
+            return ("gesture_selection_superseded", None, fact)
+        }
+        return ("gesture_owner_complete", Some(original), fact)
+    }
+
+    @When[os == "Windows"]
+    func finishWindowsSelectionGestureDecision(textBinding: CjguiWindowTextBinding, lifetime: CjguiWindowNativeLifetime,
+        instanceToken: Int64, event: InternalRendererPumpResult, acceptedSourceChoice: Bool): Unit {
+        // A generated field edit can carry selection -1; converting it to UInt64 would overflow.
+        if (event.selectionStart < 0 || event.selectionEnd < 0) { return }
+        let fact = cjguiWindowsSelectionGestureNative(lifetime.sessionToken, 1u32)
+        if (!cjguiSelectionGestureFactMatches(fact, event)) { return }
+        let choice = this.freezeSelectionGeometryRequest(textBinding, lifetime, instanceToken)
+        let accepted = cjguiSelectionGestureChoiceAccepted(acceptedSourceChoice, choice, event)
+        // Native signs only this popped original UP, never the latest MOVE.
+        let done = cjguiWindowsSelectionGestureNative(lifetime.sessionToken, 2u32, identity: fact, accepted: accepted)
+        this.recordGesture(done, accepted, choice)
+    }
 }
 
 func cjguiFindSelectionObservationNode(root: CjguiComposableUiNode, node: Int64): ?CjguiComposableUiNode {

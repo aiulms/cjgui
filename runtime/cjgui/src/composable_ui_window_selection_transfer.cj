@@ -712,4 +712,31 @@ class CjguiWindowSelectionTransfer {
         if (result[0] != CJGUI_INTERNAL_RENDERER_OK) { return 3 }
         return if (result[1]) { 1 } else { 0 }
     }
+
+    func freezeAcceptedSelection(textBinding: CjguiWindowTextBinding, scenes: CjguiWindowScenePublication, nodeId: Int64): ?CjguiAcceptedSelectionTicket {
+        // Read-only certificate: an accepted publication callback can freeze
+        // its terminal choice for FIFO rebasing. Mutating entries still reject
+        // reentry while textSelectionTransfer.installInProgress().
+        let session = match (textBinding.session) { case Some(s) => s; case None => return None }
+        let node = scenes.input.nodeForId(nodeId)
+        if (!session.isBound() || node.nodeId != nodeId) { return None }
+        return Some(CjguiAcceptedSelectionTicket(textBinding.nativeEpoch, session.freezeSelectionTicket(),
+            scenes.input.version, node.nodeId, node.resourceId, node.nodeKind, node.value))
+    }
+
+    func acceptedSelectionTicketRefusal(textBinding: CjguiWindowTextBinding, scenes: CjguiWindowScenePublication,
+        ticket: CjguiAcceptedSelectionTicket): String {
+        let session = match (textBinding.session) { case Some(s) => s; case None => return "session_missing" }
+        let node = scenes.input.nodeForId(ticket.nodeId)
+        // Preserve the original short-circuit order and single semantic
+        // observation. A negative admission now names the actual first guard.
+        if (textBinding.nativeEpoch != ticket.bindingEpoch) { return "binding_epoch" }
+        if (!session.selectionTicketMatches(ticket.semantic)) { return "semantic_ticket" }
+        if (scenes.input.version != ticket.sceneVersion) { return "accepted_scene" }
+        if (node.nodeId != ticket.nodeId) { return "target_node" }
+        if (node.resourceId != ticket.resourceId) { return "target_resource" }
+        if (node.nodeKind != ticket.nodeKind) { return "target_kind" }
+        if (node.value != ticket.value) { return "target_body" }
+        return ""
+    }
 }

@@ -5818,7 +5818,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             diagnostics.recordSameSceneComparisonNanoseconds(diagnosticElapsedNanoseconds(sameSceneComparisonStarted))
             let candidateSelectionMatchesAccepted = cjguiSameCandidateSelection(acceptedCandidateSelection,
                 candidateSelection) && cjguiSelectionGeometryCanReuse(
-                match (acceptedSelectionGeometry) { case Some(value) => Some(value.request); case None => None },
+                selectionGeometry.currentRequest(),
                 selectionObservation)
             // Same pixels do not prove the text owner is unchanged. A same-value
             // external write still needs a native generation with hint=0 so its
@@ -9474,9 +9474,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             previous.invalidate()
         }
         textBinding.retireSession()
-        acceptedSelectionGeometry = None
-        windowsSelectionGestureRequest = None
-        windowsSelectionGestureIdentity = []
+        selectionGeometry.resetBinding()
         textBinding.clearSourceIdentity()
         textBinding.clearPresentation()
         composition.retirePresentation()
@@ -11003,9 +11001,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return textSelectionTransfer.retryRecovery(sessionToken, textBinding.session, selectionRestore, caretInput)
     }
 
-    private var acceptedSelectionGeometry: ?CjguiAcceptedSelectionGeometry = None
-    private var windowsSelectionGestureRequest: ?CjguiSelectionGeometryRequest = None
-    private var windowsSelectionGestureIdentity: Array<UInt64> = []
+    private let selectionGeometry = CjguiWindowSelectionGeometryState()
 
     @When[os == "Windows"]
     private func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,
@@ -11018,9 +11014,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let accepted = cjguiSelectionGestureChoiceAccepted(acceptedSourceChoice, choice, event)
         // Native signs only this popped original UP, never the latest MOVE.
         let done = cjguiWindowsSelectionGestureNative(sessionToken, 2u32, identity: fact, accepted: accepted)
-        if (done.size != 19) { return }
-        windowsSelectionGestureIdentity = done
-        windowsSelectionGestureRequest = if (accepted) { choice } else { None }
+        selectionGeometry.recordGesture(done, accepted, choice)
     }
     @When[os != "Windows"]
     private func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,
@@ -11031,10 +11025,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// choice with another live choice or treats a native UP as owner completion.
     public func readSelectionGestureCompletion(): (String, ?CjguiSelectionGeometryRequest, Array<UInt64>) {
         let fact = cjguiWindowsSelectionGestureNative(sessionToken, 0u32)
-        let reading = cjguiReadSelectionGesture(isWindowOpen, fact, windowsSelectionGestureIdentity,
-            windowsSelectionGestureRequest)
+        let (reading, signedRequest) = selectionGeometry.readGesture(isWindowOpen, fact)
         if (let Some(reason) <- reading.refusalReason()) { return (reason, None, fact) }
-        let original = windowsSelectionGestureRequest.getOrThrow()
+        let original = signedRequest.getOrThrow()
         if (cjguiSelectionGestureCompletionSuperseded(original, this.freezeSelectionGeometryRequest())) {
             return ("gesture_selection_superseded", None, fact)
         }
@@ -11077,8 +11070,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // This function runs only after successful acceptance. Absence or loss
         // of source eligibility retires the old observation; cancellation never
         // calls it. Do not fill a missing candidate from the live session.
-        let previous = acceptedSelectionGeometry
-        acceptedSelectionGeometry = None
+        let previous = selectionGeometry.beginPromotion()
         let request = match (observation) { case Some(value) => value; case None => return }
         let session = match (textBinding.session) { case Some(value) => value; case None => return }
         let node = scenes.input.nodeForId(request.nodeId)
@@ -11096,8 +11088,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // Navigation transports the new directed active end through this actual
         // acceptance seam; queries never initiate scrolling or refresh.
         let alreadyRevealed = match (previous) {
-            case Some(value) => value.scene == scenes.input.version && value.resize == lastViewportResizeVersion &&
-                cjguiSameSelectionGeometryRequest(value.request, request)
+            case Some(value) => value.isRevealedIn(scenes.input.version, lastViewportResizeVersion, request)
             case None => false
         }
         var revealLease = match (previous) { case Some(value) => value.nativeLayoutLease; case None => 0u64 }
@@ -11105,7 +11096,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             let current = this.freezeSelectionGeometryRequest()
             if (current.isNone() || !cjguiSameSelectionGeometryRequest(request, current.getOrThrow())) { return }
             let retainedLease = match (previous) {
-                case Some(value) => if (cjguiSameSelectionGeometryRequest(value.request, request)) { value.nativeLayoutLease } else { 0u64 }
+                case Some(value) => value.leaseFor(request)
                 case None => 0u64
             }
             let (status, changed, lease) = cjguiRevealAcceptedSelectionNative(sessionToken, basis, retainedLease)
@@ -11118,13 +11109,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (changed) { geometryTransformVersion += 1 }
             revealLease = lease
         }
-        acceptedSelectionGeometry = Some(CjguiAcceptedSelectionGeometry(request,
+        selectionGeometry.publishAccepted(CjguiAcceptedSelectionGeometry(request,
             scenes.input.version, lastViewportResizeVersion, geometryTransformVersion,
             currentAcceptedBindingEpoch(node), nativeLayoutLease: revealLease))
     }
 
     private func selectionObservationForInteraction(): ?CjguiSelectionGeometryRequest {
-        let old = match (acceptedSelectionGeometry) { case Some(value) => value; case None => return None }
+        let old = match (selectionGeometry.accepted()) { case Some(value) => value; case None => return None }
         return cjguiSelectionObservationForInteraction(old, scenes.input, lastViewportResizeVersion,
             geometryTransformVersion, textBinding.nativeEpoch, acceptedSemanticBindings)
     }
@@ -11146,7 +11137,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!cjguiSameSelectionGeometryRequest(expected, current)) {
             return CjguiSelectionGeometryObservation("selection_superseded", expected)
         }
-        let accepted = match (acceptedSelectionGeometry) {
+        let accepted = match (selectionGeometry.accepted()) {
             case Some(value) => value
             case None => return CjguiSelectionGeometryObservation("pending_selection_publication", expected)
         }

@@ -80,6 +80,14 @@ class CjguiAcceptedSelectionGeometry {
         this.request = request; this.scene = scene; this.resize = resize; this.transform = transform
         this.nativeBinding = nativeBinding; this.nativeLayoutLease = nativeLayoutLease
     }
+
+    func isRevealedIn(scene: Int64, resize: UInt64, choice: CjguiSelectionGeometryRequest): Bool {
+        return this.scene == scene && this.resize == resize && cjguiSameSelectionGeometryRequest(request, choice)
+    }
+
+    func leaseFor(choice: CjguiSelectionGeometryRequest): UInt64 {
+        return if (cjguiSameSelectionGeometryRequest(request, choice)) { nativeLayoutLease } else { 0u64 }
+    }
 }
 
 /// Ready contains one actual accepted layout position. Pending contains only

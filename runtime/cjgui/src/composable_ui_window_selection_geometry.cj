@@ -3,6 +3,53 @@ package cjgui
 import std.collection.*
 import std.env.*
 
+/// The last accepted geometry and the completion signed for one original
+/// selection gesture. Neither receipt grants authority to change the choice.
+class CjguiWindowSelectionGeometryState {
+    private var acceptedGeometry: ?CjguiAcceptedSelectionGeometry = None
+    private var signedGestureRequest: ?CjguiSelectionGeometryRequest = None
+    private var signedGestureIdentity: Array<UInt64> = []
+
+    func accepted(): ?CjguiAcceptedSelectionGeometry { return acceptedGeometry }
+
+    func currentRequest(): ?CjguiSelectionGeometryRequest {
+        if (let Some(value) <- acceptedGeometry) { return Some(value.request) }
+        return None
+    }
+
+    func beginPromotion(): ?CjguiAcceptedSelectionGeometry {
+        let previous = acceptedGeometry
+        acceptedGeometry = None
+        return previous
+    }
+
+    func publishAccepted(observation: CjguiAcceptedSelectionGeometry): Unit {
+        acceptedGeometry = Some(observation)
+    }
+
+    func recordGesture(fact: Array<UInt64>, accepted: Bool, choice: ?CjguiSelectionGeometryRequest): Unit {
+        if (fact.size != 19) { return }
+        signedGestureIdentity = fact
+        signedGestureRequest = if (accepted) { choice } else { None }
+    }
+
+    func readGesture(windowOpen: Bool, fact: Array<UInt64>):
+        (CjguiSelectionGestureReading, ?CjguiSelectionGeometryRequest) {
+        let reading = cjguiReadSelectionGesture(windowOpen, fact, signedGestureIdentity, signedGestureRequest)
+        let request = match (reading) {
+            case CjguiSelectionGestureReading.OwnerCandidate => signedGestureRequest
+            case _ => None
+        }
+        return (reading, request)
+    }
+
+    func resetBinding(): Unit {
+        acceptedGeometry = None
+        signedGestureRequest = None
+        signedGestureIdentity = []
+    }
+}
+
 func cjguiFindSelectionObservationNode(root: CjguiComposableUiNode, node: Int64): ?CjguiComposableUiNode {
     if (root.nodeId == node) { return Some(root) }
     for (child in root.children()) {

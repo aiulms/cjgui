@@ -77,13 +77,14 @@ func interactionNodeStagingStopsAtTheManagedBatchLimitWithoutWindow(): Unit {
     let row = CjguiComposableUiLayoutNode(controller.buildUi(), bounds, bounds)
     let scene = CjguiComposableUiScene(5, bounds, ArrayList<CjguiComposableUiLayoutNode>([row]))
     let geometry = cjguiNativeSceneGeometry(row.nodeId, scene, 0)
+    @Assert(geometry.status, CJGUI_INTERNAL_RENDERER_OK)
     let batch = CjguiComposableUiNativeSceneBatch()
     batch.configureChunk(1, 65536, 65536)
     @Assert(batch.chunkNodeFull(), false)
-    @Assert(writer.stageNode(row, scene.version, 0, 0u64, 11, false, batch, geometry),
+    @Assert(writer.stageNode(row, scene.version, 0, 0u64, 11, false, batch, geometry.value),
         CJGUI_INTERNAL_RENDERER_OK)
     @Assert(batch.chunkNodeFull(), true)
-    @Assert(writer.stageNode(row, scene.version, 0, 0u64, 11, false, batch, geometry),
+    @Assert(writer.stageNode(row, scene.version, 0, 0u64, 11, false, batch, geometry.value),
         CJGUI_NATIVE_SCENE_BATCH_CHUNK_FULL)
     @Assert(lifetime.isOpen, false)
 }

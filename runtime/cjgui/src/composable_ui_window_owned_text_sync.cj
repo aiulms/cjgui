@@ -31,13 +31,34 @@ struct CjguiOwnedTextSurface {
     }
 }
 
-/// The source session and its declared input surface. The logical source
-/// lifetime continues across presentation-surface changes.
+struct CjguiPresentationTextSurface {
+    let nodeId: Int64
+    let resourceId: Int64
+    let sceneVersion: Int64
+
+    init(nodeId: Int64, resourceId: Int64, sceneVersion: Int64) {
+        this.nodeId = nodeId
+        this.resourceId = resourceId
+        this.sceneVersion = sceneVersion
+    }
+
+    static func absent(): CjguiPresentationTextSurface {
+        return CjguiPresentationTextSurface(-1, -1, -1)
+    }
+}
+
+/// The source session and the native surface that currently receives input.
+/// Presentation changes may advance the native binding while the logical
+/// source remains live.
 class CjguiWindowTextBinding {
     private var sourceSession: ?CjguiTextSession = None
     private var sourceGeneration: UInt64 = 0u64
     private var sourceIdentity = CjguiOwnedTextSurface(-1, -1, -1)
+    private var rendererBindingEpoch: UInt64 = 0u64
+    private var presentationValue = CjguiPresentationTextSurface.absent()
 
+    prop nativeEpoch: UInt64 { get() { return rendererBindingEpoch } }
+    prop presentation: CjguiPresentationTextSurface { get() { return presentationValue } }
     prop session: ?CjguiTextSession { get() { return sourceSession } }
     prop sourceEpoch: UInt64 { get() { return sourceGeneration } }
     prop surface: CjguiOwnedTextSurface { get() { return sourceIdentity } }
@@ -63,6 +84,55 @@ class CjguiWindowTextBinding {
     // The window clears its accepted geometry between the two retire steps.
     func clearSourceIdentity(): Unit {
         sourceIdentity = CjguiOwnedTextSurface(-1, -1, -1)
+    }
+
+    func nativeDeclaration(): (Bool, UInt64, Int64, UInt32) {
+        if (sourceSession.isNone() || sourceIdentity.nodeId == 0 || sourceIdentity.nodeKind < 0) {
+            return (false, 0u64, -1, 0u32)
+        }
+        if (presentationValue.nodeId >= 0) {
+            return (true, UInt64(presentationValue.nodeId), presentationValue.resourceId, UInt32(CJGUI_COMPOSABLE_UI_TEXT))
+        }
+        return (true, UInt64(sourceIdentity.nodeId), sourceIdentity.resourceId, UInt32(sourceIdentity.nodeKind))
+    }
+
+    func advanceNativeEpoch(): Unit { rendererBindingEpoch += 1u64 }
+
+    /// The native declaration uses this target before its scene is published.
+    func stagePresentationTarget(nodeId: Int64, resourceId: Int64): Bool {
+        if (presentationValue.nodeId == nodeId && presentationValue.resourceId == resourceId) { return false }
+        presentationValue = CjguiPresentationTextSurface(nodeId, resourceId, presentationValue.sceneVersion)
+        advanceNativeEpoch()
+        return true
+    }
+
+    func recordPresentationScene(sceneVersion: Int64): Unit {
+        presentationValue = CjguiPresentationTextSurface(presentationValue.nodeId, presentationValue.resourceId,
+            sceneVersion)
+    }
+
+    /// A refused declaration clears its target and retains the prior scene version.
+    func refusePresentationTarget(): Unit {
+        presentationValue = CjguiPresentationTextSurface(-1, -1, presentationValue.sceneVersion)
+        advanceNativeEpoch()
+    }
+
+    func recordPresentationSurface(surface: CjguiPresentationTextSurface): Unit { presentationValue = surface }
+    func clearPresentation(): Unit { presentationValue = CjguiPresentationTextSurface.absent() }
+
+    func adoptSelectionReceipt(bindingEpoch: UInt64, surface: CjguiPresentationTextSurface): Unit {
+        rendererBindingEpoch = bindingEpoch
+        recordPresentationSurface(surface)
+    }
+
+    func beginSourceHandoff(bindingEpoch: UInt64): (UInt64, CjguiPresentationTextSurface) {
+        let prior = (rendererBindingEpoch, presentationValue)
+        adoptSelectionReceipt(bindingEpoch, CjguiPresentationTextSurface.absent())
+        return prior
+    }
+
+    func restoreSourceHandoff(prior: (UInt64, CjguiPresentationTextSurface)): Unit {
+        adoptSelectionReceipt(prior[0], prior[1])
     }
 }
 

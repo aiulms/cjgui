@@ -170,7 +170,7 @@ class CjguiWindowInstalledSource {
     }
 
     func finishPendingSourceHandoff(pairPrefixPending: Bool, facts: CjguiInstalledSourceFacts,
-        selectionRestorePending: Bool, publishSourceBinding: (UInt64) -> (() -> Unit),
+        selectionRestorePending: Bool, binding: CjguiWindowTextBinding,
         declareBinding: () -> Int32): Unit {
         if (pairPrefixPending) { return }
         let basis = match (pendingSourceHandoffBasis) { case Some(value) => value; case None => return }
@@ -224,13 +224,14 @@ class CjguiWindowInstalledSource {
             clearPendingSourceHandoff(facts.session, ownedTextSession)
             return
         }
-        let restoreBinding = publishSourceBinding(basis.binding)
+        let priorBinding = binding.beginSourceHandoff(basis.binding)
         let declared = declareBinding()
         let finished = if (declared == CJGUI_INTERNAL_RENDERER_OK) {
             internalRendererFinishSourceHandoff(facts.session, basis.nonce)
         } else { declared }
         if (finished != CJGUI_INTERNAL_RENDERER_OK || !session.finishStagedInstalledRangeBasis(basis.nonce)) {
-            restoreBinding()
+            // Redeclaration uses the restored binding after native and owner cancellation.
+            binding.restoreSourceHandoff(priorBinding)
             let _ = internalRendererCancelSourceHandoff(facts.session, basis.nonce)
             session.rollbackStagedInstalledRangeBasis(basis.nonce)
             declareBinding()

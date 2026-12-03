@@ -145,3 +145,27 @@ func unchangedInteractionStagesTheAcceptedPaintWithoutCreatingAWindow(): Unit {
     @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
     @Assert(controller.applied, 0)
 }
+
+@Test
+func textHitRejectsOldSceneBeforeNativeAndKeepsThePublicCaretIdentityWithoutWindow(): Unit {
+    let window = CjguiComposableUiWindow(InputEventRoutingController())
+    let bounds = CjguiComposableUiRect(0, 0, 160, 24)
+    let input = CjguiComposableUiNode(9960, "text-query", CJGUI_COMPOSABLE_UI_TEXT_INPUT, "Body", "abc",
+        "edit", 9961, CjguiComposableUiStyle(fixedWidth: 160, fixedHeight: 24))
+    let node = CjguiComposableUiLayoutNode(input, bounds, bounds)
+    let scene = routingScene(node)
+    let _ = window.testApplyHoverIntentWithoutWindow(scene, 43u32, 9962)
+    let stale = window.hitTestComposableTextDetailed(node.nodeId, 5.0, 5.0, sceneTicket: 16u64, clampToVisible: true)
+    @Assert(stale[0], CJGUI_INTERNAL_RENDERER_SCENE_STALE)
+    @Assert(stale[1], -1)
+    let native = cjguiQueryAcceptedPosition(window.testSessionToken(), node.nodeId, 17u64, 1u32, 0, 2u32,
+        0u64, 0u64, false, 5.0, 5.0)
+    let current = window.hitTestComposableTextDetailed(node.nodeId, 5.0, 5.0, sceneTicket: 17u64)
+    @Assert(current[0], native.status)
+    @Assert(current[0] != stale[0], true)
+    window.geometryTransformVersion = 37
+    let caret = window.acceptedInputCaret(node.nodeId, 0, 1, 1)
+    @Assert(caret.reason, "stale_layout")
+    @Assert(caret.identity.transformVersion, 37)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+}

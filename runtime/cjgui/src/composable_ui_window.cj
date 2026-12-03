@@ -45,6 +45,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let capturedRangeInput: CjguiWindowCapturedRangeInput
     private let selectionReceipts: CjguiWindowSelectionReceipts
     private let selectionInstallation: CjguiWindowSelectionInstallation
+    private let geometryQueries: CjguiWindowTextGeometryQueries
     private let pointerAccess: CjguiWindowPointerContext
     private let selectionSubmission: CjguiWindowSelectionSubmission
     private let selectionInput: CjguiWindowSelectionInput
@@ -268,13 +269,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Experimental geometry query. A captured point outside a viewport uses
     /// the nearest visible intersection in this accepted scene. The consumer
     /// supplies its semantic candidate IDs; this grants no selection authority.
-    private func acceptedVisibleTextPoint(node: CjguiComposableUiLayoutNode,
-        x: Float64, y: Float64): ?(Float64, Float64) {
-        let geometry = match (scenes.input.visualGeometryForId(node.nodeId)) {
-            case Some(value) => value; case None => return None
-        }
-        return cjguiVisibleTextPoint(node, geometry, x, y)
-    }
 
     public func nearestVisibleTextNodeAtAcceptedPoint(candidates: Array<Int64>,
         x: Float64, y: Float64): ?Int64 {
@@ -385,14 +379,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// The raw status of a hit-test attempt, so a caller can distinguish "the
     /// node is not in the accepted scene yet" from a programming error.
     public func hitTestComposableTextStatus(nodeId: Int64, x: Float64, y: Float64): Int64 {
-        var offset: UInt32 = 0
-        var affinity: UInt32 = 0
-        var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
-        unsafe {
-            status = cjgui_internal_renderer_hit_test_composable_text(this.sessionToken, UInt64(nodeId), x, y,
-                UInt64(scenes.input.version), inout offset, inout affinity)
-        }
-        return Int64(status)
+        return geometryQueries.hitTestComposableTextStatus(nodeId, x, y)
     }
 
     public func hitTestComposableText(nodeId: Int64, x: Float64, y: Float64): ?(Int64, Int64) {
@@ -406,39 +393,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Default positioning keeps its existing off-viewport navigation semantics.
     public func hitTestComposableTextDetailed(nodeId: Int64, x: Float64, y: Float64,
         sceneTicket!: UInt64 = 0, clampToVisible!: Bool = false): (Int32, Int64, Int64) {
-        let target = cjguiDetailedTextHitTarget(scenes.input, pointerInput, scenes.input.version, nodeId, x, y,
-            sceneTicket, clampToVisible)
-        if (target.status != CJGUI_INTERNAL_RENDERER_OK) {
-            return (target.status, -1, 2)
-        }
-        var queryX = x
-        var queryY = y
-        if (let Some(presentation) <- target.presented) {
-            let mapping = pointerInput.mapPresentedTextPoint(this.pointerContext(), presentation, nodeId,
-                clampToVisible)
-            if (inputLinkTrace.isEnabled()) {
-                this.traceInputLink("pointer_presented_hit", "available=${mapping.isSome()} node=${nodeId} " +
-                    "event_ns=${presentation.eventTime} shown_scene=${presentation.scene} " +
-                    "shown_frame=${presentation.frame} accepted_scene=${scenes.input.version}")
-            }
-            let point = match (mapping) {
-                case Some(value) => value
-                case None => return (CJGUI_INTERNAL_RENDERER_SCENE_STALE, -1, 2)
-            }
-            queryX = point[0]
-            queryY = point[1]
-        } else if (let Some(node) <- target.visibleNode) {
-            let point = match (this.acceptedVisibleTextPoint(node, x, y)) {
-                case Some(value) => value
-                case None => return (CJGUI_INTERNAL_RENDERER_SCENE_STALE, -1, 2)
-            }
-            queryX = point[0]
-            queryY = point[1]
-        }
-        let hit = cjguiQueryAcceptedPosition(sessionToken, nodeId, target.scene, 1u32, 0, 2u32,
-            0u64, 0u64, false, queryX, queryY)
-        if (hit.status == CJGUI_INTERNAL_RENDERER_OK) { this.recordPositionCandidate(hit) }
-        return (hit.status, hit.displayByte, Int64(hit.affinity))
+        return geometryQueries.hitTestComposableTextDetailed(nodeId, x, y, sceneTicket: sceneTicket,
+            clampToVisible: clampToVisible)
     }
 
     /// True during dispatch when this text point can be mapped from an older
@@ -618,6 +574,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.projectionFailure = CjguiWindowProjectionFailure(candidateObserver, candidateRollback,
             selectionRestoration, modalReturns, pointerInput, pointerAccess, nativeLifetime, nativeOutcome,
             startup, displayEffects, refreshState, inputLinkTrace, preparation)
+        this.geometryQueries = CjguiWindowTextGeometryQueries(nativeLifetime, scenes, pointerInput, pointerAccess,
+            inputLinkTrace, textPositions, textBinding, candidateSelectionState, instanceToken)
         this.selectionSubmission = CjguiWindowSelectionSubmission(pointerInput, pointerAccess, selectionRestoration,
             selectionInstallation, activationPrefixGate, pressState, acceptedSemanticBindings, projectionRevisions,
             projectionRefresh)
@@ -2990,11 +2948,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let request = CjguiTextInteractionRequest(nodeId, anchorDisplayByte, focusDisplayByte, contentVersion,
             layoutVersion, sceneTicket, scenes.input.version, geometryContentVersion,
             geometryLayoutVersion, geometryTransformVersion)
-        let identity = cjguiTextInteractionIdentity(request)
-        let refusal = cjguiTextInteractionRefusal(request)
-        if (!refusal.isEmpty()) { return CjguiComposableTextGeometry.pending(identity, refusal) }
-        return cjguiTextInteractionGeometry(identity, this.acceptedPosition(nodeId, focusDisplayByte, affinity),
-            caretWidthPt)
+        return geometryQueries.textInteraction(request, affinity, caretWidthPt)
     }
 
     /// Experimental observation of the caret actually published by the common
@@ -3007,29 +2961,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!isWindowOpen || contentVersion != geometryContentVersion || layoutVersion != geometryLayoutVersion) {
             return CjguiComposableTextGeometry.pending(identity, "stale_layout")
         }
-        let declaration = match (candidateSelectionState.current()) {
-            case Some(value) => value; case None => return CjguiComposableTextGeometry.pending(identity, "caret_unpublished")
-        }
-        let candidate = match (declaration.projection) {
-            case Some(value) => value; case None => return CjguiComposableTextGeometry.pending(identity, "caret_absent")
-        }
-        let text = match (textBinding.session) {
-            case Some(value) => value; case None => return CjguiComposableTextGeometry.pending(identity, "caret_unbound")
-        }
-        let selected = text.sourceSelectionSnapshot()
-        if (!text.isBound() || text.hasComposition() || text.awaitingCalibration() ||
-            !text.selectionTicketMatches(candidate.semantic) || selected.isNone() ||
-            !cjguiSameSourceChoice(candidate.selection, selected.getOrThrow()) ||
-            candidate.targetNodeId != nodeId || candidate.localCaretByte != displayByte || candidate.affinity != affinity) {
-            return CjguiComposableTextGeometry.pending(identity, "caret_selection_superseded")
-        }
-        let key = cjguiCandidateCaretIdentity(candidate, UInt64(instanceToken), textBinding.nativeEpoch)
-        let (status, meta, rect) = internalRendererAcceptedCaretValue(sessionToken,
-            UInt64(scenes.input.version), nodeId, displayByte, affinity, key)
-        if (status != CJGUI_INTERNAL_RENDERER_OK || meta[5] == 0u64 || meta[6] == 0u64 || rect[3] <= 0.0) {
-            return CjguiComposableTextGeometry.pending(identity, cjguiTextGeometryReasonForStatus(status))
-        }
-        return CjguiComposableTextGeometry(true, false, "", identity, rect[0], rect[1], rect[2], rect[3])
+        return geometryQueries.acceptedCaret(identity, displayByte, affinity)
     }
 
     public func textCaretRect(nodeId: Int64, displayByteOffset: Int64, contentVersion: Int64, layoutVersion: Int64): CjguiComposableTextGeometry {
@@ -5906,9 +5838,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     public func acceptedTextPosition(nodeId: Int64, byte: Int64,
         affinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiAcceptedTextPosition {
-        let position = this.acceptedPosition(nodeId, byte, affinity)
-        if (position.status == CJGUI_INTERNAL_RENDERER_OK) { this.recordPositionCandidate(position) }
-        return position
+        return geometryQueries.acceptedTextPosition(nodeId, byte, affinity: affinity)
     }
 
     /// Freeze a passive source-window anchor from this window's real accepted

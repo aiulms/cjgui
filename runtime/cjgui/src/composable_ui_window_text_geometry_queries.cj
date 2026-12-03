@@ -261,3 +261,134 @@ func cjguiTextRangeRects(facts: CjguiTextRangeRectsFacts, nodeId: Int64, startDi
     out.add(CjguiComposableTextGeometry.pending(identity, reason))
     return out.toArray()
 }
+
+/// Reads positions and carets against the currently accepted text. Presented pointer
+/// samples retain their own target while selection callbacks may replace the live binding.
+class CjguiWindowTextGeometryQueries {
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let pointerInput: CjguiWindowPointerInput
+    private let pointerAccess: CjguiWindowPointerContext
+    private let inputLinkTrace: CjguiWindowInputLinkTracer
+    private let textPositions: CjguiWindowTextPositions
+    private let textBinding: CjguiWindowTextBinding
+    private let candidateSelectionState: CjguiWindowCandidateSelectionState
+    private let instanceToken: Int64
+
+    init(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        pointerInput: CjguiWindowPointerInput, pointerAccess: CjguiWindowPointerContext,
+        inputLinkTrace: CjguiWindowInputLinkTracer, textPositions: CjguiWindowTextPositions,
+        textBinding: CjguiWindowTextBinding, candidateSelectionState: CjguiWindowCandidateSelectionState,
+        instanceToken: Int64) {
+        this.nativeLifetime = nativeLifetime
+        this.scenes = scenes
+        this.pointerInput = pointerInput
+        this.pointerAccess = pointerAccess
+        this.inputLinkTrace = inputLinkTrace
+        this.textPositions = textPositions
+        this.textBinding = textBinding
+        this.candidateSelectionState = candidateSelectionState
+        this.instanceToken = instanceToken
+    }
+
+    func hitTestComposableTextDetailed(nodeId: Int64, x: Float64, y: Float64,
+        sceneTicket!: UInt64 = 0, clampToVisible!: Bool = false): (Int32, Int64, Int64) {
+        let target = cjguiDetailedTextHitTarget(scenes.input, pointerInput, scenes.input.version, nodeId, x, y,
+            sceneTicket, clampToVisible)
+        if (target.status != CJGUI_INTERNAL_RENDERER_OK) {
+            return (target.status, -1, 2)
+        }
+        var queryX = x
+        var queryY = y
+        if (let Some(presentation) <- target.presented) {
+            let mapping = pointerInput.mapPresentedTextPoint(pointerAccess, presentation, nodeId,
+                clampToVisible)
+            if (inputLinkTrace.isEnabled()) {
+                inputLinkTrace.trace("pointer_presented_hit", "available=${mapping.isSome()} node=${nodeId} " +
+                    "event_ns=${presentation.eventTime} shown_scene=${presentation.scene} " +
+                    "shown_frame=${presentation.frame} accepted_scene=${scenes.input.version}", nativeLifetime.sessionToken)
+            }
+            let point = match (mapping) {
+                case Some(value) => value
+                case None => return (CJGUI_INTERNAL_RENDERER_SCENE_STALE, -1, 2)
+            }
+            queryX = point[0]
+            queryY = point[1]
+        } else if (let Some(node) <- target.visibleNode) {
+            let point = match (this.acceptedVisibleTextPoint(node, x, y)) {
+                case Some(value) => value
+                case None => return (CJGUI_INTERNAL_RENDERER_SCENE_STALE, -1, 2)
+            }
+            queryX = point[0]
+            queryY = point[1]
+        }
+        let hit = cjguiQueryAcceptedPosition(nativeLifetime.sessionToken, nodeId, target.scene, 1u32, 0, 2u32,
+            0u64, 0u64, false, queryX, queryY)
+        if (hit.status == CJGUI_INTERNAL_RENDERER_OK) { textPositions.recordPositionCandidate(textBinding, hit) }
+        return (hit.status, hit.displayByte, Int64(hit.affinity))
+    }
+
+    private func acceptedVisibleTextPoint(node: CjguiComposableUiLayoutNode,
+        x: Float64, y: Float64): ?(Float64, Float64) {
+        let geometry = match (scenes.input.visualGeometryForId(node.nodeId)) {
+            case Some(value) => value; case None => return None
+        }
+        return cjguiVisibleTextPoint(node, geometry, x, y)
+    }
+
+    func hitTestComposableTextStatus(nodeId: Int64, x: Float64, y: Float64): Int64 {
+        var offset: UInt32 = 0
+        var affinity: UInt32 = 0
+        var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+        unsafe {
+            status = cjgui_internal_renderer_hit_test_composable_text(nativeLifetime.sessionToken, UInt64(nodeId), x, y,
+                UInt64(scenes.input.version), inout offset, inout affinity)
+        }
+        return Int64(status)
+    }
+
+    func acceptedCaret(identity: CjguiComposableTextGeometryIdentity, displayByte: Int64,
+        affinity: UInt32): CjguiComposableTextGeometry {
+        let nodeId = identity.fragmentNodeId
+        let declaration = match (candidateSelectionState.current()) {
+            case Some(value) => value; case None => return CjguiComposableTextGeometry.pending(identity, "caret_unpublished")
+        }
+        let candidate = match (declaration.projection) {
+            case Some(value) => value; case None => return CjguiComposableTextGeometry.pending(identity, "caret_absent")
+        }
+        let text = match (textBinding.session) {
+            case Some(value) => value; case None => return CjguiComposableTextGeometry.pending(identity, "caret_unbound")
+        }
+        let selected = text.sourceSelectionSnapshot()
+        if (!text.isBound() || text.hasComposition() || text.awaitingCalibration() ||
+            !text.selectionTicketMatches(candidate.semantic) || selected.isNone() ||
+            !cjguiSameSourceChoice(candidate.selection, selected.getOrThrow()) ||
+            candidate.targetNodeId != nodeId || candidate.localCaretByte != displayByte || candidate.affinity != affinity) {
+            return CjguiComposableTextGeometry.pending(identity, "caret_selection_superseded")
+        }
+        let key = cjguiCandidateCaretIdentity(candidate, UInt64(instanceToken), textBinding.nativeEpoch)
+        let (status, meta, rect) = internalRendererAcceptedCaretValue(nativeLifetime.sessionToken,
+            UInt64(scenes.input.version), nodeId, displayByte, affinity, key)
+        if (status != CJGUI_INTERNAL_RENDERER_OK || meta[5] == 0u64 || meta[6] == 0u64 || rect[3] <= 0.0) {
+            return CjguiComposableTextGeometry.pending(identity, cjguiTextGeometryReasonForStatus(status))
+        }
+        return CjguiComposableTextGeometry(true, false, "", identity, rect[0], rect[1], rect[2], rect[3])
+    }
+
+    func acceptedTextPosition(nodeId: Int64, byte: Int64,
+        affinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiAcceptedTextPosition {
+        let position = textPositions.acceptedPosition(nativeLifetime, scenes, nodeId, byte, affinity)
+        if (position.status == CJGUI_INTERNAL_RENDERER_OK) { textPositions.recordPositionCandidate(textBinding, position) }
+        return position
+    }
+
+    func textInteraction(request: CjguiTextInteractionRequest, affinity: UInt32,
+        caretWidthPt: Float64): CjguiComposableTextGeometry {
+        let identity = cjguiTextInteractionIdentity(request)
+        let refusal = cjguiTextInteractionRefusal(request)
+        if (!refusal.isEmpty()) { return CjguiComposableTextGeometry.pending(identity, refusal) }
+        return cjguiTextInteractionGeometry(identity, textPositions.acceptedPosition(nativeLifetime, scenes,
+            request.nodeId, request.focusDisplayByte, affinity),
+            caretWidthPt)
+    }
+}

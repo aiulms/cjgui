@@ -26,7 +26,8 @@ private class CjguiComposableUiWindowInstanceAllocator {
 
 public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProvider &
     CjguiSharedOperationWindowProgressProvider & CjguiSharedOperationTransferReceiptProvider &
-    CjguiSharedOperationPositionMotionProvider & CjguiSharedOperationUiStructureProvider & CjguiWindowGeometryVersions {
+    CjguiSharedOperationPositionMotionProvider & CjguiSharedOperationUiStructureProvider &
+    CjguiWindowPlainKeyNavigation & CjguiWindowGeometryVersions {
     private let controller: CjguiComposableUiController
     private let candidateBasis: CjguiWindowCandidateBasis
     private let projectionDeclaration: CjguiWindowProjectionDeclaration
@@ -603,8 +604,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             textPositions, selectionSubmission, textSessionCounters, composition)
         this.inputReceipts = CjguiWindowInputReceipts(capturedRangeInput, selectionRestoration,
             textOwnerOperations, pointerInput, activationPrefixGate, ownerTurns, commandState, modalReturns, textSessionCounters)
-        this.keyInput = CjguiWindowKeyInput(scenes, nativeLifetime, textBinding,
-            textSessionCounters, composition)
+        this.keyInput = CjguiWindowKeyInput(scenes, nativeLifetime, textBinding, textSessionCounters, composition,
+            detachedSourceReading, inputFeedback, pointerInput, scrollState, controller, textOwnerOperations,
+            caretInput, nativeOutcome, textPositions, focusPublication)
         this.nodeInput = CjguiWindowNodeInput(scenes, acceptedSemanticBindings, pressState, controller,
             nativeLifetime, focusPublication, projectedFocus, focusRegistration, projectionRefresh, inputFeedback, textBinding,
             composition, textSessionCounters, proxyRecovery, modalReturns, layerFocus, commandState,
@@ -1321,66 +1323,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 if (routed.shouldClose) { close(); return result(isWindowOpen, didApply) }
                 this.finishWindowsSelectionGestureDecision(nativeEvent, routed.acceptedOriginalSourceChoice)
             } else if (nativeEvent.eventKind == 35u32) {
-                let keyPrefix = keyInput.routePrefix(nativeEvent)
-                let resolved = keyPrefix.resolved
-                let titleKeyboardText = keyPrefix.text
-                let sourceClick = keyInput.dispatchSourceClick(keyPrefix, detachedSourceReading,
-                    caretInput, textOwnerOperations)
-                if (sourceClick.consumed) { return result(isWindowOpen, didApply || sourceClick.applied) }
-                if (let CjguiKeyPrefixKind.SelectionInstallPending <- keyPrefix.kind) { continue }
-                // 统一普通文字意图（Astra Q5）：会话**拥有**的文字表面（source 绑定节点）的
-                // delete/move/Shift 扩选由框架文本会话共同处理器唯一裁决；presentation TEXT
-                // 仍先走产品语义层（SourceMap/reveal）。
-                if (let Some(session) <- textBinding.session) {
-                    let sessionSurface = cjguiPumpKeySessionSurface(nativeEvent, resolved,
-                        textBinding.surface.nodeId, textBinding.surface.resourceId, textBinding.surface.nodeKind)
-                    let shiftHeld = (nativeEvent.modifierFlags & 0x020000) != 0
-                    let plainIntent = cjguiPumpKeyPlainIntent(titleKeyboardText, sessionSurface, shiftHeld,
-                        nativeEvent.modifierFlags, resolved.nodeKind)
-                    // 水平/垂直箭头：会话表面的终态由视觉导航处理器唯一给出，只有
-                    // NotApplicable 才落到会话共同处理器或窗口级 accepted 排版路径。
-                    if ((titleKeyboardText == "left" || titleKeyboardText == "right") &&
-                        sessionSurface && internalRendererSelectionTransferSupported()) {
-                        let step = cjguiPumpKeyCaretStep(this.handlePlainHorizontalIntent(
-                            titleKeyboardText == "left", shiftHeld))
-                        if (step.terminate) {
-                            if (step.atBoundary) { let _ = this.finishMacCaretInput(2u32) }
-                            didApply = true
-                            return result(isWindowOpen, didApply)
-                        }
-                    }
-                    if (sessionSurface && plainIntent.isNone() &&
-                        (titleKeyboardText == "up" || titleKeyboardText == "down")) {
-                        let step = cjguiPumpKeyCaretStep(this.handlePlainVerticalIntent(
-                            titleKeyboardText == "down", shiftHeld))
-                        if (step.terminate) {
-                            if (step.atBoundary) { let _ = this.finishMacCaretInput(2u32) }
-                            didApply = true
-                            return result(isWindowOpen, didApply)
-                        }
-                    }
-                    if (!shiftHeld && plainIntent.isSome() && (titleKeyboardText == "left" ||
-                        titleKeyboardText == "right")) {
-                        this.resetPlainVerticalPreferredX()
-                    }
-                    let routed = keyInput.dispatchOwnedPlainIntent(session, plainIntent,
-                        sessionSurface, titleKeyboardText, textOwnerOperations, caretInput, nativeOutcome,
-                        textPositions, focusPublication)
-                    requiresProjection = requiresProjection || routed.requiresProjection ||
-                        (routed.handled && !routed.wroteOwner && routed.selectionChanged) || routed.wroteOwner
-                    if (routed.continuePump) { continue }
-                    if (routed.handled) {
-                        didApply = true
-                        if (!routed.wroteOwner) { continue }
-                        // End this FIFO batch, then settle its projection/restore below.
-                        break
-                    }
+                let routed = keyInput.dispatchPlainEvent35(nativeEvent, this)
+                if (routed.finishCaretAtBoundary) { let _ = this.finishMacCaretInput(2u32) }
+                didApply = didApply || routed.didApply
+                requiresProjection = requiresProjection || routed.requiresProjection
+                match (routed.action) {
+                    case CjguiKeyPumpAction.NextEvent => ()
+                    case CjguiKeyPumpAction.BreakDrain => break
+                    case CjguiKeyPumpAction.StopPump => return result(isWindowOpen, didApply)
+                    case CjguiKeyPumpAction.CloseWindow =>
+                        close()
+                        return result(isWindowOpen, didApply)
                 }
-                let (navigationApplied, navigationClose) = keyInput.dispatchUnclaimedNavigation(nativeEvent,
-                    keyPrefix, inputFeedback, pointerInput, scrollState, controller)
-                didApply = didApply || navigationApplied
-                if (navigationClose) { close(); return result(isWindowOpen, didApply) }
-                requiresProjection = true
             } else if (nativeEvent.eventKind == 36u32 && routeContextMenuDismiss(nativeEvent)) {
                 didApply = true
                 requiresProjection = true
@@ -2222,6 +2176,23 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return dispatch.didApply
     }
 
+    func testRouteKeyPrefixWithoutWindow(scene: CjguiComposableUiScene, event: InternalRendererPumpResult): ?CjguiKeyPrefix {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN || event.eventKind != 35u32) {
+            return None
+        }
+        scenes.setFixtureInput(scene)
+        return Some(keyInput.routePrefix(event))
+    }
+
+    func testDispatchPlainEvent35WithoutWindow(scene: CjguiComposableUiScene,
+        event: InternalRendererPumpResult): CjguiKeyPumpOutcome {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN || event.eventKind != 35u32) {
+            return CjguiKeyPumpOutcome(CjguiKeyPumpAction.StopPump)
+        }
+        scenes.setFixtureInput(scene)
+        return keyInput.dispatchPlainEvent35(event, this)
+    }
+
     func testRouteUnclaimedKeyWithoutWindow(scene: CjguiComposableUiScene,
         event: InternalRendererPumpResult, text: String): (Bool, Bool) {
         if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN ||
@@ -2230,7 +2201,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let resolved = keyInput.routePrefix(event)
         let prefix = CjguiKeyPrefix(resolved.kind, resolved.resolved, resolved.resolvedNavigate, text, resolved.nodeId,
             resolved.selectionStart, resolved.selectionEnd)
-        return keyInput.dispatchUnclaimedNavigation(event, prefix, inputFeedback, pointerInput, scrollState, controller)
+        return keyInput.dispatchUnclaimedNavigation(event, prefix)
     }
 
     func testSessionToken(): UInt64 {

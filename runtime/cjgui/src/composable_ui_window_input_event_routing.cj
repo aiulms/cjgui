@@ -155,6 +155,37 @@ enum CjguiKeyPrefixKind {
     | SelectionInstallPending
 }
 
+/// Synchronous bridge for the two visual navigation handlers already owned by
+/// the window. KeyInput borrows this interface for one dispatch and never stores it.
+interface CjguiWindowPlainKeyNavigation {
+    func handlePlainHorizontalIntent(left: Bool, shift: Bool): CjguiPlainIntentDisposition
+    func handlePlainVerticalIntent(down: Bool, shift: Bool): CjguiPlainIntentDisposition
+    func resetPlainVerticalPreferredX(): Unit
+}
+
+enum CjguiKeyPumpAction {
+    | NextEvent
+    | BreakDrain
+    | StopPump
+    | CloseWindow
+}
+
+/// Small stack result returned to the FIFO; no callback or event is retained.
+struct CjguiKeyPumpOutcome {
+    let action: CjguiKeyPumpAction
+    let didApply: Bool
+    let requiresProjection: Bool
+    let finishCaretAtBoundary: Bool
+
+    init(action: CjguiKeyPumpAction, didApply!: Bool = false, requiresProjection!: Bool = false,
+        finishCaretAtBoundary!: Bool = false) {
+        this.action = action
+        this.didApply = didApply
+        this.requiresProjection = requiresProjection
+        this.finishCaretAtBoundary = finishCaretAtBoundary
+    }
+}
+
 /// Immediate key prefix. Source-click decisions go back to the window because
 /// their concrete product/installed-source actions still live there; no scene
 /// snapshot crosses that single synchronous action.
@@ -210,24 +241,47 @@ class CjguiWindowKeyInput {
     private let textBinding: CjguiWindowTextBinding
     private let textSessionCounters: CjguiWindowTextSessionCounters
     private let composition: CjguiWindowComposition
+    private let detachedSourceReading: CjguiWindowDetachedSourceReading
+    private let inputFeedback: CjguiWindowInputFeedback
+    private let pointerInput: CjguiWindowPointerInput
+    private let scrollState: CjguiWindowScrollState
+    private let controller: CjguiComposableUiController
+    private let textOwnerOperations: CjguiWindowTextOwnerOperations
+    private let caretInput: CjguiWindowCaretInput
+    private let nativeOutcome: CjguiWindowNativeOutcome
+    private let textPositions: CjguiWindowTextPositions
+    private let focusPublication: CjguiWindowFocusPublication
 
     init(scenes: CjguiWindowScenePublication, nativeLifetime: CjguiWindowNativeLifetime,
         textBinding: CjguiWindowTextBinding, textSessionCounters: CjguiWindowTextSessionCounters,
-        composition: CjguiWindowComposition) {
+        composition: CjguiWindowComposition, detachedSourceReading: CjguiWindowDetachedSourceReading,
+        inputFeedback: CjguiWindowInputFeedback, pointerInput: CjguiWindowPointerInput,
+        scrollState: CjguiWindowScrollState, controller: CjguiComposableUiController,
+        textOwnerOperations: CjguiWindowTextOwnerOperations, caretInput: CjguiWindowCaretInput,
+        nativeOutcome: CjguiWindowNativeOutcome, textPositions: CjguiWindowTextPositions,
+        focusPublication: CjguiWindowFocusPublication) {
         this.scenes = scenes
         this.nativeLifetime = nativeLifetime
         this.textBinding = textBinding
         this.textSessionCounters = textSessionCounters
         this.composition = composition
+        this.detachedSourceReading = detachedSourceReading
+        this.inputFeedback = inputFeedback
+        this.pointerInput = pointerInput
+        this.scrollState = scrollState
+        this.controller = controller
+        this.textOwnerOperations = textOwnerOperations
+        this.caretInput = caretInput
+        this.nativeOutcome = nativeOutcome
+        this.textPositions = textPositions
+        this.focusPublication = focusPublication
     }
 
     /// Apply one already-classified owned-session intent. The host keeps its
     /// keyboard navigation and FIFO continue/break decisions, while the key
     /// owner controls caret admission, text mutation and position retirement.
     func dispatchOwnedPlainIntent(session: CjguiTextSession, plain: ?CjguiTextPlainIntent,
-        sessionSurface: Bool, titleKeyboardText: String, textOwnerOperations: CjguiWindowTextOwnerOperations,
-        caretInput: CjguiWindowCaretInput, nativeOutcome: CjguiWindowNativeOutcome,
-        textPositions: CjguiWindowTextPositions, focusPublication: CjguiWindowFocusPublication):
+        sessionSurface: Bool, titleKeyboardText: String):
         CjguiKeyPlainIntentOutcome {
         if (caretInput.isDispatching() && caretInput.prefix().isSome() &&
             (titleKeyboardText == "deleteBackward" || titleKeyboardText == "deleteForward")) {
@@ -244,9 +298,7 @@ class CjguiWindowKeyInput {
         return CjguiKeyPlainIntentOutcome(outcome.handled, outcome.wroteOwner, selectionChanged, false, false)
     }
 
-    func dispatchSourceClick(prefix: CjguiKeyPrefix, detachedSourceReading: CjguiWindowDetachedSourceReading,
-        caretInput: CjguiWindowCaretInput,
-        textOwnerOperations: CjguiWindowTextOwnerOperations): CjguiKeySourceClickOutcome {
+    func dispatchSourceClick(prefix: CjguiKeyPrefix): CjguiKeySourceClickOutcome {
         if (let CjguiKeyPrefixKind.SourceMirrorClick <- prefix.kind) {
             let applied = prefix.resolved.nodeId == prefix.nodeId && detachedSourceReading.applyInstalledSourceClick(
                 prefix.resolved, prefix.selectionStart, prefix.selectionEnd, caretInput, textOwnerOperations)
@@ -282,9 +334,8 @@ class CjguiWindowKeyInput {
     /// A tab title, bound divider or scrollbar can consume a navigation
     /// key after the owned text path declines. Re-read native text at each
     /// original read because an earlier focus callback can change it.
-    func dispatchUnclaimedNavigation(event: InternalRendererPumpResult, prefix: CjguiKeyPrefix,
-        inputFeedback: CjguiWindowInputFeedback, pointerInput: CjguiWindowPointerInput,
-        scrollState: CjguiWindowScrollState, controller: CjguiComposableUiController): (Bool, Bool) {
+    func dispatchUnclaimedNavigation(event: InternalRendererPumpResult,
+        prefix: CjguiKeyPrefix): (Bool, Bool) {
         let node = prefix.resolved
         let nodeId = prefix.nodeId
         let text = prefix.text
@@ -315,6 +366,77 @@ class CjguiWindowKeyInput {
             let rejection = controller.rejectUiEvent(35, nodeId)
             return (rejection.didApply, rejection.shouldClose)
         }
+    }
+
+    /// Dispatch the ordinary event-35 path in original order: freeze its text
+    /// prefix, settle source clicks, honor install deferral, route owned-session
+    /// navigation/editing, then give the live fallback to the product.
+    func dispatchPlainEvent35(event: InternalRendererPumpResult,
+        navigation: CjguiWindowPlainKeyNavigation): CjguiKeyPumpOutcome {
+        let prefix = this.routePrefix(event)
+        let sourceClick = this.dispatchSourceClick(prefix)
+        if (sourceClick.consumed) {
+            return CjguiKeyPumpOutcome(CjguiKeyPumpAction.StopPump, didApply: sourceClick.applied)
+        }
+        if (let CjguiKeyPrefixKind.SelectionInstallPending <- prefix.kind) {
+            return CjguiKeyPumpOutcome(CjguiKeyPumpAction.NextEvent)
+        }
+
+        if (let Some(session) <- textBinding.session) {
+            let sessionSurface = cjguiPumpKeySessionSurface(event, prefix.resolved,
+                textBinding.surface.nodeId, textBinding.surface.resourceId, textBinding.surface.nodeKind)
+            let shiftHeld = (event.modifierFlags & 0x020000) != 0
+            let plainIntent = cjguiPumpKeyPlainIntent(prefix.text, sessionSurface, shiftHeld,
+                event.modifierFlags, prefix.resolved.nodeKind)
+
+            // Keep the native support read behind the same key/session short
+            // circuit and at the same point after plain-intent classification.
+            let horizontalVisualSupported = ((prefix.text == "left" || prefix.text == "right") &&
+                sessionSurface) && internalRendererSelectionTransferSupported()
+            let visualStep = this.dispatchSessionVisualNavigation(sessionSurface, plainIntent,
+                prefix.text, shiftHeld, horizontalVisualSupported, navigation)
+            if (visualStep.terminate) {
+                return CjguiKeyPumpOutcome(CjguiKeyPumpAction.StopPump, didApply: true,
+                    finishCaretAtBoundary: visualStep.atBoundary)
+            }
+            if (!shiftHeld && plainIntent.isSome() &&
+                (prefix.text == "left" || prefix.text == "right")) {
+                navigation.resetPlainVerticalPreferredX()
+            }
+
+            let routed = this.dispatchOwnedPlainIntent(session, plainIntent, sessionSurface, prefix.text)
+            let requiresProjection = routed.requiresProjection ||
+                (routed.handled && !routed.wroteOwner && routed.selectionChanged) || routed.wroteOwner
+            if (routed.continuePump) {
+                return CjguiKeyPumpOutcome(CjguiKeyPumpAction.NextEvent,
+                    requiresProjection: requiresProjection)
+            }
+            if (routed.handled) {
+                return CjguiKeyPumpOutcome(
+                    if (routed.wroteOwner) { CjguiKeyPumpAction.BreakDrain }
+                    else { CjguiKeyPumpAction.NextEvent },
+                    didApply: true, requiresProjection: requiresProjection)
+            }
+        }
+
+        let (navigationApplied, navigationClose) = this.dispatchUnclaimedNavigation(event, prefix)
+        if (navigationClose) {
+            return CjguiKeyPumpOutcome(CjguiKeyPumpAction.CloseWindow, didApply: navigationApplied)
+        }
+        return CjguiKeyPumpOutcome(CjguiKeyPumpAction.NextEvent,
+            didApply: navigationApplied, requiresProjection: true)
+    }
+
+    func dispatchSessionVisualNavigation(sessionSurface: Bool, plainIntent: ?CjguiTextPlainIntent,
+        keyText: String, shiftHeld: Bool, horizontalVisualSupported: Bool,
+        navigation: CjguiWindowPlainKeyNavigation): CjguiPumpKeyCaretStep {
+        if (horizontalVisualSupported) {
+            return cjguiPumpKeyCaretStep(navigation.handlePlainHorizontalIntent(keyText == "left", shiftHeld))
+        }
+        if (sessionSurface && plainIntent.isNone() && (keyText == "up" || keyText == "down")) {
+            return cjguiPumpKeyCaretStep(navigation.handlePlainVerticalIntent(keyText == "down", shiftHeld))
+        }
+        return CjguiPumpKeyCaretStep(false, false)
     }
 }
 

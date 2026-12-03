@@ -158,23 +158,38 @@ func nodeEventDispatchOwnerRoutesAcceptedNodeAndRefusesStaleBindingWithoutWindow
 @Test
 func keyInputOwnerResolvesEventThirtyFiveAgainstAcceptedSceneWithoutWindow(): Unit {
     let node = routingTextNode()
-    let scenes = CjguiWindowScenePublication()
-    scenes.setFixtureInput(routingScene(node))
-    let lifetime = CjguiWindowNativeLifetime()
-    let input = CjguiWindowKeyInput(scenes, lifetime, CjguiWindowTextBinding(),
-        CjguiWindowTextSessionCounters(), CjguiWindowComposition())
-
-    let result = input.routePrefix(routingEvent(35u32, node, 17u64))
+    let window = CjguiComposableUiWindow(InputEventRoutingController())
+    let result = window.testRouteKeyPrefixWithoutWindow(routingScene(node),
+        routingEvent(35u32, node, 17u64)).getOrThrow()
     let isPlain = match (result.kind) {
         case CjguiKeyPrefixKind.ContinuePlainKey => true
         case _ => false
     }
-    @Assert(lifetime.sessionToken, CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
     @Assert(isPlain, true)
     @Assert(result.resolved.nodeId, node.nodeId)
     @Assert(result.resolvedNavigate.nodeId, node.nodeId)
     @Assert(result.selectionStart, 1)
     @Assert(result.selectionEnd, 2)
+}
+
+@Test
+func keyInputOwnerReturnsTheOrdinaryRejectedKeyStepWithoutOpeningWindow(): Unit {
+    let controller = InputEventRoutingController()
+    let window = CjguiComposableUiWindow(controller)
+    let node = routingBooleanNode()
+    let outcome = window.testDispatchPlainEvent35WithoutWindow(routingScene(node),
+        routingEvent(35u32, node, 17u64))
+    let advancesDrain = match (outcome.action) {
+        case CjguiKeyPumpAction.NextEvent => true
+        case _ => false
+    }
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(advancesDrain, true)
+    @Assert(outcome.didApply, false)
+    @Assert(outcome.requiresProjection, true)
+    @Assert(controller.rejected, 1)
+    @Assert(controller.rejectedKind, 35)
 }
 
 @Test

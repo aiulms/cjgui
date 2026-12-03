@@ -279,11 +279,6 @@ class CjguiWindowSelectionRestoreLifecycle {
         }
     }
 
-    private func traceModalReturn(stage: String, details: String): Unit {
-        cjguiCandidateTraceModalReturn(stage, details,
-            cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, lifetime, scenes, projectedFocus))
-    }
-
     func requestMapped(ticket: CjguiAcceptedSelectionTicket,
         sourceAnchor16: Int64, sourceFocus16: Int64, proxyStart16: Int64, proxyEnd16: Int64,
         publish: () -> Unit, sourceCoordinatesAreBytes!: Bool = false, proxyOnlyPaint!: Bool = false,

@@ -62,6 +62,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let layoutScenePreparation: CjguiWindowLayoutScenePreparation
     private let layoutCandidateInputs: CjguiWindowLayoutCandidateInputs
     private let sceneBatchPreparation: CjguiWindowSceneBatchPreparation
+    private let startupSequence: CjguiWindowStartupSequence
+    private let sessionRetirement: CjguiWindowSessionRetirement
     private let nativeSurface: CjguiWindowNativeSurface
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let focusPublication: CjguiWindowFocusPublication
@@ -306,11 +308,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return cjguiWindowActivate(sessionToken)
     }
 
-    /// Current drawable content allocation in logical points, excluding native
-    /// window chrome. Useful only when a public consumer needs a width before
-    /// building content (for example a width-aware editor surface). Ordinary
-    /// layouts should use grow/constraints. A read never accepts a scene or
-    /// requests a frame; None means closed or the viewport is unavailable.
     /// Experimental (additive_only). Run the system directory chooser on the
     /// owner thread. Returns the selected absolute path or an empty string.
     public func chooseDirectory(): String {
@@ -323,7 +320,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// Experimental (additive_only). Keep a cancelled choice distinct from a
     /// platform failure so the caller can offer another way to enter a path.
     public func chooseDirectoryResult(): CjguiDirectoryChoice {
-        return internalRendererChooseDirectory(sessionToken)
+        return fileChoice.chooseDirectory(nativeLifetime)
     }
 
     /// Experimental (additive_only), macOS. Admit one sheet for an existing
@@ -331,7 +328,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// completion is delivered during a normal owner pump, or the window
     /// retires. File contents and access policy remain the consumer's work.
     public func beginFileChoice(onCompleted: (CjguiFileChoiceResult) -> Unit): CjguiFileChoiceStart {
-        return beginFilePanel(None, "", onCompleted)
+        return fileChoice.begin(nativeLifetime, closeRequests, None, "", onCompleted)
     }
 
     /// Experimental (additive_only), macOS. Select a path for a new file.
@@ -339,26 +336,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// owner must perform the write and enforce its new-target policy.
     public func beginSaveFileChoice(suggestedName: String,
         onCompleted: (CjguiFileChoiceResult) -> Unit): CjguiFileChoiceStart {
-        return beginFilePanel(Some(suggestedName), "", onCompleted)
+        return fileChoice.begin(nativeLifetime, closeRequests, Some(suggestedName), "", onCompleted)
     }
 
     /// An absolute initial directory sets the starting location only.
     public func beginSaveFileChoice(suggestedName: String,
         onCompleted: (CjguiFileChoiceResult) -> Unit, initialDirectory!: String): CjguiFileChoiceStart {
-        return beginFilePanel(Some(suggestedName), initialDirectory, onCompleted)
-    }
-
-    private func beginFilePanel(suggestedSaveName: ?String, initialDirectory: String,
-        onCompleted: (CjguiFileChoiceResult) -> Unit): CjguiFileChoiceStart {
-        if (!isWindowOpen || closeIntentPending || closeRequests.deferred || closeRequests.hostDecisionPending) {
-            return CjguiFileChoiceStart.Failed("window_not_ready")
-        }
-        return fileChoice.begin(sessionToken, suggestedSaveName, initialDirectory, onCompleted)
-    }
-
-    private func finishFileChoice(): Bool {
-        if (!isWindowOpen || closeIntentPending || closeRequests.deferred || closeRequests.hostDecisionPending) { return false }
-        return fileChoice.deliver(sessionToken)
+        return fileChoice.begin(nativeLifetime, closeRequests, Some(suggestedName), initialDirectory, onCompleted)
     }
 
     /// Experimental (additive_only): write one UTF-8 string to the system
@@ -368,6 +352,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return internalRendererCopyToPasteboard(text)
     }
 
+    /// Current drawable content allocation in logical points, excluding native
+    /// window chrome. Useful only when a public consumer needs a width before
+    /// building content (for example a width-aware editor surface). Ordinary
+    /// layouts should use grow/constraints. A read never accepts a scene or
+    /// requests a frame; None means closed or the viewport is unavailable.
     public func contentBounds(): ?CjguiComposableUiRect {
         if (!isWindowOpen) { return None }
         let viewport = internalRendererComposableViewport(sessionToken)
@@ -630,6 +619,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             startup, commandState, modalFocus, dataTransferState, projectionFailure)
         this.sceneBatchPreparation = CjguiWindowSceneBatchPreparation(instanceToken, controller, diagnostics,
             sceneNodeWriter, nativeLifetime, projectedFocus, acceptedSemanticBindings, startup, nativeOutcome)
+        let sessionReset = CjguiWindowSessionReset(nativeLifetime, nativeOutcome, transferLedger, scenes,
+            acceptedSemanticBindings, scrollState, projectionFailure, refreshState, eventSchedule, startup,
+            displayEffects, windowBackground, diagnostics, closeRequests, passMetrics, layoutPreparation,
+            projectionRevisions, pointerCapture, hoverState, pressState, textMeasurerState, identityRegistry,
+            animationDriver, motionClock, interactionPaint, projectedFocus, localText, pointerInput,
+            pointerAccess, focusPublication, layerFocus, pageFocus)
+        this.sessionRetirement = CjguiWindowSessionRetirement(nativeLifetime, nativeOutcome, controller,
+            closeRequests, exitReadiness, fileChoice, selectionRestoration, candidateCancellation, projectionRefresh,
+            pointerInput, viewState, scrollState, transferLedger, textSessionLifecycle, sessionReset)
+        this.startupSequence = CjguiWindowStartupSequence(nativeLifetime, nativeOutcome, nativeSurface,
+            startup, ownerTurns, diagnostics, scenes, refreshState, presentSettlement, layoutPreparation,
+            projectionRefresh, sessionReset, sessionRetirement)
     }
 
     /// A1：启动受理与 Ready 结果分别可观察。首帧 PENDING 不是失败：
@@ -648,101 +649,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func startWithProjectionPolicy(deferInitialProjection: Bool): CjguiComposableUiWindowStartOutcome {
-        if (!nativeLifetime.canStart()) { return StartFailed }
-        if (isWindowOpen) {
-            if (isStartingPending()) { return StartAcceptedPending }
-            if (isStartingPreparing()) { return StartPreparing }
-            return StartReady
-        }
-        if (!nativeSurface.validConfiguration()) { return StartFailed }
-        let turn = CjguiWindowStartupTurn(ownerTurns, diagnostics)
-        if (!turn.available) {
-            startup.recordStartFailure("owner_turn_unavailable")
-            return StartFailed
+        if (let Some(outcome) <- startupSequence.existingStartOutcome()) { return outcome }
+        let turn = match (startupSequence.beginTurn()) {
+            case Some(value) => value
+            case None => return StartFailed
         }
         try {
-            turn.beginTrace(nativeLifetime)
-            match (nativeSurface.create()) {
-                case CjguiNativeSurfaceStart.Failed => return StartFailed
-                case CjguiNativeSurfaceStart.Discard(reason) => discardSession(reason); return StartFailed
-                case CjguiNativeSurfaceStart.Created => ()
-            }
-            // Native delivery ordinals belong to one renderer session. The
-            // retained receipts/revision remain on this window object so an old
-            // (session, event) can be read independently after restart.
-            transferLedger.resetDeliveryOrdinal()
-            // A reopened native session owns no prior scene snapshot. Retaining
-            // the old Cangjie scene here could make `sameRenderedScene` suppress
-            // the initial staging/submission into an empty new Metal view.
-            scenes.resetForOpen()
-            acceptedSemanticBindings.clear()
-            scrollState.clearWheelBindings()
-            lastNativeFailure = "none"
-            projectionFailure.rememberReportedReason("")
-            refreshState.recordReason("none")
-            eventSchedule.resetDeferredWork()
-            startup.clearFailure()
-            startupPhase = "viewport"
-            displayEffects.acceptScene(0)
-            windowBackground.reset()
-            displayEffects.clearSubmittedScene()
-            projectionFailure.clearEffectPath()
-            displayEffects.recordSubmittedFrame(-1)
-            displayEffects.reset()
-            diagnostics.resetForOpen()
-            closeRequests.resetObservation()
-            diagnostics.disableSceneWriteTrace()
-            displayEffects.clearFullSubmissionSnapshot()
-            passMetrics.reset()
-            layoutPreparation.resetWorkerStartCount()
-            projectionRevisions.resetForOpen()
-            pointerCapture.resetForSession()
-            hoverState.clearNode()
-            pressState.resetForOpen()
-            textMeasurerState.resetForSession(sessionToken)
-            layoutPreparation.resetCache()
-            identityRegistry.clear()
-            if (cjguiOrdinaryOwnerCostObservation.enabled) {
-                let _ = setWorkloadDiagnostics(true)
-                let _ = setTimingDiagnostics(true)
-            }
-            requestRefresh()
+            if (!startupSequence.openForStartup(turn)) { return StartFailed }
             var refreshedAtStart = false
             if (!deferInitialProjection) {
                 refreshedAtStart = refreshIfNeeded()
             }
-            if (!refreshedAtStart) {
-                // A1：首帧 PENDING 不是启动失败。native 已受理首帧票据（终态未定），
-                // 会话与原事务保留，宿主继续泵送至 Ready/失败；不得 discard——
-                // 那会让 native 票据变成不可寻址的孤儿。
-                var pendingNow = false
-                match (presentSettlement.pending()) {
-                    case Some(_) => pendingNow = true
-                    case None => pendingNow = false
-                }
-                if (isWindowOpen && pendingNow) {
-                    startup.acceptPendingFirstFrame()
-                    startupPhase = "starting_pending"
-                    startup.clearFailure()
-                    return StartAcceptedPending
-                }
-                // A cold layout may have yielded before any native scene ticket
-                // exists. This is a live empty initial surface, not an accepted
-                // first frame; normal owner turns continue the retained request.
-                if (isWindowOpen && refreshState.requested && startup.failure == "none" &&
-                    lastNativeFailure == "none") {
-                    startupPhase = if (layoutPreparation.staticLayout().isSome()) {
-                        "starting_preparation"
-                    } else {
-                        "starting_preparation_deferred"
-                    }
-                    return StartPreparing
-                }
-                startup.recordUnexplainedStartupFailure()
-                discardSession("start_refresh_failed")
-                return StartFailed
-            }
-            return StartReady
+            return startupSequence.finishInitialProjection(refreshedAtStart)
         } finally {
             turn.finish()
         }
@@ -760,14 +678,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// A1：首帧受理状态。native 已收下首帧票据但终态未定；真实 Ready 清零。
     public func isStartingPending(): Bool {
-        return isWindowOpen && startup.pending
+        return startupSequence.isStartingPending()
     }
 
     /// The empty renderer has not received an accepted first scene yet, but a
     /// budgeted startup projection is retained for later owner turns.
     public func isStartingPreparing(): Bool {
-        return isWindowOpen && scenes.rendered.version <= 0 && refreshState.requested &&
-            startup.failure == "none" && lastNativeFailure == "none" && !presentSettlement.hasPending()
+        return startupSequence.isStartingPreparing()
     }
 
     /// A1：最近一次「核心收尾未完整」的命名原因（终止收敛可观察出口）；
@@ -1889,7 +1806,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         cjguiOwnerTraceBoundary(sessionToken, 0u64, 307u32, 0u32, 0u32, 0u64, UInt64.Max)
         focusRegistration.finishPendingSourceHandoffIfAllowed(activationPrefixPending())
         cjguiOwnerTraceBoundary(sessionToken, 0u64, 308u32, 0u32, 0u32, 0u64, UInt64.Max)
-        if (!activationPrefixPending() && finishFileChoice()) {
+        if (!activationPrefixPending() && fileChoice.deliver(nativeLifetime, closeRequests)) {
             if (!isWindowOpen) { return result(false, didApply) }
             didApply = true
             requiresProjection = true
@@ -2015,11 +1932,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return nativeLifetime.markApplicationExit(token)
     }
 
+    // Only the already-committed managed retirement is driven here. No
+    // native window or destroy request is created by this fixture.
+    func testRetireCommittedWindowWithoutNativeWindow(): Bool {
+        if (isWindowOpen || sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN || !nativeLifetime.canStart()) {
+            return false
+        }
+        nativeLifetime.publishCreated(1u64)
+        nativeLifetime.publishWindowIdentity("fixture-closing-generation")
+        return this.retireCommittedApplicationExit(1u64)
+    }
+
     func finishCommittedApplicationExit(token: UInt64): Bool {
-        if (!nativeLifetime.matchesCommittedRetirement(token)) { return false }
-        retireAfterNativeDestroy("application_exit_committed")
-        nativeLifetime.completeCommittedRetirement()
-        return true
+        return sessionRetirement.finishCommittedApplicationExit(token)
     }
 
     func retireCommittedApplicationExit(token: UInt64): Bool {
@@ -2027,11 +1952,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     public func close() {
-        match (closeRequests.commitIfReady(exitReadiness)) {
-            case CjguiWindowCloseCommit.Wait => ()
-            case CjguiWindowCloseCommit.Discard => discardSession("close")
-            case CjguiWindowCloseCommit.Retire => retireAfterNativeDestroy("close")
-        }
+        sessionRetirement.close()
     }
     // The opt-in single Host keeps native-close and public local-close
     // requests until the original input/selection/present work settles.
@@ -2040,27 +1961,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     func serviceDeferredHostCloseDecision(): Bool {
-        return applyCloseDecision(closeRequests.serviceHostDecision(exitReadiness))
-    }
-
-    private func applyCloseDecision(decision: CjguiWindowCloseDecision): Bool {
-        match (decision) {
-            case CjguiWindowCloseDecision.Commit =>
-                close()
-                return true
-            case CjguiWindowCloseDecision.Refresh =>
-                requestRefresh()
-                return false
-            case CjguiWindowCloseDecision.Pending => return true
-            case CjguiWindowCloseDecision.Refused => return false
-        }
+        return sessionRetirement.serviceDeferredHostCloseDecision()
     }
 
     /// Ask the controller through the same close decision used by a native
     /// window-close event. A rejection leaves the Cangjie projection open;
     /// acceptance closes its session without exposing a platform object.
     public func requestCloseFromApplication(): Bool {
-        return applyCloseDecision(closeRequests.requestFromApplication())
+        return sessionRetirement.requestCloseFromApplication()
     }
     public func cancelComposition(): String {
         return presentationSurface.cancelComposition()
@@ -2257,18 +2165,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// completed refresh attempt and the session totals. Reads themselves never
     /// trigger a refresh, a clone or a submission.
     public func setWorkloadDiagnostics(enabled: Bool): Bool {
-        let configured = diagnostics.setWorkloadDiagnostics(sessionToken, isWindowOpen, enabled)
-        if (configured) { recordDiagnosticEnableTrace() }
-        return configured
+        return diagnostics.configureWorkload(nativeLifetime, ownerTurns, enabled)
     }
 
     /// Experimental: enables normal-build monotonic timing for the current native window.
     /// This only toggles fixed scalar diagnostics and never requests a refresh
     /// or frame. Disabled snapshots publish -1/unavailable for all timings.
     public func setTimingDiagnostics(enabled: Bool): Bool {
-        let configured = diagnostics.setTimingDiagnostics(sessionToken, isWindowOpen, enabled)
-        if (configured) { recordDiagnosticEnableTrace() }
-        return configured
+        return diagnostics.configureTiming(nativeLifetime, ownerTurns, enabled)
     }
 
     private func diagnosticTimerStart(): ?MonoTime {
@@ -2331,10 +2235,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     /// Captures the session totals at the start of one refresh attempt so its
     /// own cost can be attributed at the accept/reject terminal.
-    private func recordDiagnosticEnableTrace(): Unit {
-        diagnostics.recordEnableTrace(sessionToken, ownerTurns.ownerTraceTurnIdentity())
-    }
-
     private func beginWorkloadAttempt(): Unit {
         diagnostics.beginWorkloadAttempt(nativeLifetime, ownerTurns, scenes, passMetrics)
     }
@@ -2347,9 +2247,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             ownerTurns, scenes, passMetrics)
     }
 
-    /// Bounded immutable values from the currently accepted scene. Pagination
-    /// requires the same window session and accepted version on every page.
-    /// A read never invokes controller/build/layout/present or waits for GPU.
     /// Bounded, read-only location detail of the last REJECTED candidate
     /// layout. Returns "" when the last candidate was accepted. This is an
     /// additive observation path: it never refreshes, retries or changes the
@@ -2358,6 +2255,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return diagnostics.candidateLayoutIssue()
     }
 
+    /// Bounded immutable values from the currently accepted scene. Pagination
+    /// requires the same window session and accepted version on every page.
+    /// A read never invokes controller/build/layout/present or waits for GPU.
     public func diagnosticSnapshot(startIndex!: Int64 = 0, maximumNodes!: Int64 = 128,
         expectedSessionIdentity!: String = "", expectedAcceptedSceneVersion!: Int64 = -1,
         includeNonVisible!: Bool = false): CjguiComposableUiDiagnosticSnapshot {
@@ -2388,12 +2288,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// `stale_publication` instead of posing as current.
     public func diagnosticCommandSnapshot(maximumCommands!: Int64 = 64, startIndex!: Int64 = 0,
         expectedPublicationRevision!: Int64 = -1): CjguiComposableUiCommandDiagnosticSnapshot {
-        return diagnostics.commandSnapshot(isWindowOpen, liveWindowSessionIdentity().getOrDefault({=> "unavailable"}),
-            scenes.input.version, commandState.publicationRevision(), Int64(commandState.acceptedCount()),
-            maximumCommands, startIndex, expectedPublicationRevision,
-            { index => commandState.acceptedAt(index).declaration },
-            { declaration => commandState.commandTargetForAcceptedScene(scenes.input, declaration) },
-            { node, declaration => cjguiCommandTargetIsDeclared(node, declaration) })
+        return diagnostics.commandSnapshot(nativeLifetime, scenes, commandState,
+            maximumCommands, startIndex, expectedPublicationRevision)
     }
 
     /// Experimental macOS observation of the last published scalar facts.
@@ -2409,17 +2305,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func diagnosticSnapshotImpl(startIndex: Int64, maximumNodes: Int64, expectedSessionIdentity: String,
         expectedAcceptedSceneVersion: Int64, scalarOnly: Bool,
         includeNonVisible!: Bool = false): CjguiComposableUiDiagnosticSnapshot {
-        recordDiagnosticEnableTrace()
-        if (isWindowOpen && scenes.rendered.version > 0 && !scalarOnly) {
-            frameObservation.observeDisplayProgress(153u32)
-        }
-        let display = displayEffects.observation()
-        let facts = CjguiWindowDiagnosticSceneFacts(sessionToken, isWindowOpen, scenes.rendered, windowSessionIdentity,
-            displayEffects.submittedSceneVersion, displayEffects.submittedFrameIndex, display.metalCompletionFrameIndex, display.metalFailureFrameIndex,
-            display.metalGpuDurationMicros, passMetrics.buildPasses(), passMetrics.layoutPasses(),
-            passMetrics.nativeSubmissions(), displayEffects.lastGeometry)
-        return diagnostics.snapshot(facts, startIndex, maximumNodes, expectedSessionIdentity, expectedAcceptedSceneVersion,
-            scalarOnly, includeNonVisible, { node => inputFeedback.interactionStateFor(node) })
+        return diagnostics.snapshotWindow(nativeLifetime, ownerTurns, scenes, frameObservation, displayEffects,
+            passMetrics, inputFeedback, startIndex, maximumNodes, expectedSessionIdentity, expectedAcceptedSceneVersion,
+            scalarOnly, includeNonVisible)
     }
 
     /// Test-only: enable/disable the bounded per-write trace above.
@@ -5013,14 +4901,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return cjguiDrainSourceInstallRecoveryLog(nativeLifetime, controller)
     }
 
-    private func finishSelectionRestore(id: Int64, reason: String, preserveOwnerHandoff!: Bool = false,
-        preserveCaretInput!: Bool = false, preservePointerIdentity!: UInt64 = 0u64,
-        preservePresentationCommit!: Bool = false): Unit {
-        selectionRestoration.finish(id, reason, preserveOwnerHandoff: preserveOwnerHandoff,
-            preserveCaretInput: preserveCaretInput, preservePointerIdentity: preservePointerIdentity,
-            preservePresentationCommit: preservePresentationCommit)
-    }
-
     /// The host drives this after draining events and at accepted boundaries.
     /// Focus is part of installation, never inferred from the cached triple.
     public func pumpPendingSelectionRestore(): Unit {
@@ -5277,9 +5157,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func resumeDiscardAfterPresent(): Unit {
-        if (discardRetryReason == "") { return }
-        let reason = nativeLifetime.takeDiscardRetry()
-        discardSession(reason)
+        sessionRetirement.resumeDiscardAfterPresent()
     }
 
     /// A1：按原提交类型执行原接受链一次。
@@ -5424,104 +5302,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
 
     private func discardSession(reason: String) {
-        if (let Some(intent) <- modalReturns.carrier()) {
-            selectionRestoration.terminateModalCandidate(intent, "window_closed")
-        }
-        modalReturns.clearBookmarks()
-        candidateCancellation.cancel("window_close")
-        if (let Some(request) <- selectionRestore.pending()) {
-            this.finishSelectionRestore(request.id, "window_closed")
-            if (selectionRestore.pending().isSome()) {
-                nativeLifetime.deferDiscard(reason)
-                return
-            }
-        }
-        // Destroy is the commit boundary for closing. A rejected destroy still
-        // owns its accepted scene, mutable views, participant resources and
-        // native session; no other window may claim them until it succeeds.
-        if (sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
-            let _ = this.drainSourceInstallRecoveryLog()
-            let status = internalRendererDestroy(sessionToken)
-            if (status != CJGUI_INTERNAL_RENDERER_OK) {
-                let _ = this.drainSourceInstallRecoveryLog()
-                // A1：destroy 被拒绝（结算槽有未确认票据）。保留 session token
-                // 与窗口状态，记录重试原因；结算 + ACK 完成后重试本 discard。
-                // 不能无视拒绝清 token——那会让 native 会话变成不可寻址的孤儿。
-                lastNativeStatus = status
-                nativeLifetime.deferDiscard(reason)
-                return
-            }
-        }
-        retireAfterNativeDestroy(reason)
+        sessionRetirement.discardSession(reason)
     }
 
-    private func retireAfterNativeDestroy(reason: String): Unit {
-        fileChoice.retire()
-        closeRequests.clearDecisions()
-        nativeLifetime.completeDiscard()
-        closeRequests.recordFirstRetirement(reason)
-        nativeLifetime.retireNativeIdentity()
-        if (let Some(lifecycle) <- (controller as CjguiComposableUiWindowCloseLifecycle)) {
-            try {
-                lifecycle.windowCloseDidCommit()
-            } catch (error: Exception) {
-                lastNativeFailure = "window_close_lifecycle_exception"
-                closeRequests.recordLifecycleFailure()
-                getStdOut().writeln("CJGUI_WINDOW_CLOSE_LIFECYCLE_ERROR reason=window_close_lifecycle_exception")
-                getStdOut().flush()
-            }
-        }
-        pointerInput.retireBeginFrames()
-        viewState.discardStagedLayoutFacts()
-        // H2：窗口的滚动活动随窗口终结（Surface 退役 / 停机 / 正常关闭同一条
-        // 出口）。所有权与 native 销毁仍按既有规则释放。
-        stopWindowActivities()
-        scrollState.clearAcceptedActivities()
-        // The native session is gone: accepted view and participant holds may
-        // now be released exactly once, including the no-token startup path.
-        viewState.releaseOwnedViewStateOwnership()
-        let disposeParticipant = controller as CjguiComposableUiSceneRefreshParticipant
-        if (let Some(value) <- disposeParticipant) {
-            try {
-                value.disposeSceneRefreshResources()
-            } catch (error: Exception) {
-                lastNativeFailure = "participant_dispose_exception"
-            }
-        }
-        transferLedger.closeSession(windowSessionIdentity, isWindowOpen)
-        // 窗口的 native 会话已经销毁：正文会话随窗口失效（保留引用的一方之后
-        // 具名拒绝），声明与代次一并作废，不留任何对新会话有效的旧身份。
-        releaseTextSession()
-        // P2：窗口实例不再存在，所有动效绑定与帧请求在此终止；旧完成不会落
-        // 到任何后续实例。
-        animationDriver.cancelAll()
-        motionClock.setMotionTickHandler(None)
-        interactionPaint.retireSession()
-        nativeLifetime.publishWindowIdentity("")
-        scenes.retireInput()
-        acceptedSemanticBindings.clear()
-        scrollState.clearWheelBindings()
-        projectedFocus.clear()
-        localText.clearPending()
-        localText.clearContinuation()
-        pointerInput.clearPointerCapture(pointerContext())
-        hoverState.clearNode()
-        pressState.retire()
-        focusPublication.resetInteraction()
-        layerFocus.resetAcceptedLayers()
-        // The window's accepted pages end here, so their focus/selection bookmarks
-        // are released with the rest of its per-session view state.
-        pageFocus.clearPages()
-        refreshState.pause("none")
-        displayEffects.acceptScene(0)
-        displayEffects.clearSubmittedScene()
-        projectionFailure.clearEffectPath()
-        displayEffects.recordSubmittedFrame(-1)
-        displayEffects.reset()
-        textMeasurerState.resetForSession(CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
-        layoutPreparation.resetCache()
-        identityRegistry.clear()
-    }
 }
 
 /// Map a style weight onto the value the native renderer expects. The native

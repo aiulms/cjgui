@@ -370,6 +370,21 @@ class CjguiWindowSelectionRestoreLifecycle {
             state, textBinding.session)
     }
 
+    func retireModalForWindowClose(): Unit {
+        if (let Some(intent) <- modalReturns.carrier()) {
+            this.terminateModalCandidate(intent, "window_closed")
+        }
+        modalReturns.clearBookmarks()
+    }
+
+    func finishPendingForWindowClose(): Bool {
+        if (let Some(request) <- state.pending()) {
+            this.finish(request.id, "window_closed")
+            return state.pending().isNone()
+        }
+        return true
+    }
+
     func pendingId(): Int64 {
         return match (state.pending()) {
             case Some(request) => request.id

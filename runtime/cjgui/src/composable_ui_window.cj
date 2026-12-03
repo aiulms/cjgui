@@ -5,28 +5,8 @@ import std.collection.*
 import std.convert.*
 import std.env.*
 import std.overflow.*
-import std.random.*
 import std.sync.*
 import std.time.*
-
-// This identifier is deliberately separate from the renderer's session token:
-// clients may compare it in a window projection, but it grants no native
-// operation.  The process nonce prevents a restarted/rebound endpoint from
-// reusing a prior window name, while the locked counter makes concurrent
-// windows and reopened instances distinct in one process.
-private class CjguiComposableUiWindowSessionIdentityAllocator {
-    private static let allocationLock = Mutex()
-    private static let processNonce = Random().nextUInt64()
-    private static var nextWindowGeneration: Int64 = 1
-
-    public static func allocate(): String {
-        return synchronized(CjguiComposableUiWindowSessionIdentityAllocator.allocationLock) {
-            let generation = CjguiComposableUiWindowSessionIdentityAllocator.nextWindowGeneration
-            CjguiComposableUiWindowSessionIdentityAllocator.nextWindowGeneration += 1
-            return "cjgui_window_${CjguiComposableUiWindowSessionIdentityAllocator.processNonce}_${generation}"
-        }
-    }
-}
 
 /// Allocates the per-PROCESS identity of one window INSTANCE. Shared mutable view
 /// state (scroll viewport, split size, active tab page) belongs to exactly one
@@ -67,7 +47,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // Presentation selection changes the native declaration before the source
     // proxy is focused. Keep a separate future source basis armed across that
     // gap; it is not active until an actual TextKit install receipt is read back.
-    private let configuration: CjguiMacosApplicationWindowConfiguration
+    private let nativeSurface: CjguiWindowNativeSurface
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let focusPublication: CjguiWindowFocusPublication
     private let frameObservation: CjguiWindowFrameObservation
@@ -77,10 +57,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private prop sessionToken: UInt64 { get() { return nativeLifetime.sessionToken } }
     private prop isWindowOpen: Bool { get() { return nativeLifetime.isOpen } }
     private let fileChoice = CjguiComposableUiFileChoice()
-    /// The title the framework currently holds for this window: the startup
-    /// configuration title, following any successful runtime update. It is
-    /// presentation metadata, never an authorization or addressing identity.
-    private var currentWindowTitle: String
     /// True when this window asked the native renderer to deliver explicit
     /// edit deltas for text nodes (see `rangeTextEditDeltaDeliveryEnabled`).
     private mut prop textRangeEditDeltaDeliveryEnabled: Bool {
@@ -524,10 +500,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     ) {
         this.controller = controller
         this.viewState = CjguiWindowViewState(instanceToken)
-        this.configuration = configuration
         this.nativeLifetime = CjguiWindowNativeLifetime()
         this.presentSettlement = CjguiWindowPresentSettlement(nativeOutcome, refreshState, startup, displayEffects)
-        this.currentWindowTitle = configuration.title
+        this.nativeSurface = CjguiWindowNativeSurface(configuration, nativeLifetime, nativeOutcome, textBinding, startup)
         this.scenes = CjguiWindowScenePublication()
         this.pointerInput = CjguiWindowPointerInput(nativeLifetime, pointerCapture, layerFocus, textBinding,
             controller, scenes)
@@ -653,188 +628,97 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (isStartingPreparing()) { return StartPreparing }
             return StartReady
         }
-        if (!configuration.isValid()) {
-            lastNativeStatus = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
-            startup.recordStartFailure("invalid_configuration")
-            return StartFailed
-        }
-        // Charge all startup work, including renderer creation and native
-        // bootstrap, to one allowance. A host that already owns an active
-        // shared turn retains that turn and its trace envelope.
-        var ownsStartupTurn = false
-        var startupTurnAvailable = true
-        var startupTraceStarted = false
-        var startupTraceTurn: Int64 = 0
-        var startupTraceSpan: UInt64 = 0u64
-        var startupTraceSession: UInt64 = CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN
-        if (let Some(budget) <- ownerTurnBudget) {
-            if (!budget.isActive()) {
-                ownsStartupTurn = budget.begin()
-                startupTurnAvailable = ownsStartupTurn
-                if (ownsStartupTurn) { startupTraceTurn = budget.turnIdentity() }
-            }
-        }
-        if (!startupTurnAvailable) {
+        if (!nativeSurface.validConfiguration()) { return StartFailed }
+        let turn = CjguiWindowStartupTurn(ownerTurns, diagnostics)
+        if (!turn.available) {
             startup.recordStartFailure("owner_turn_unavailable")
             return StartFailed
         }
         try {
-        if (ownsStartupTurn) {
-            // The bootstrap has no renderer token yet. Keep that same trace
-            // identity through its end, so creation is included and pairing
-            // cannot silently switch to the newly created session.
-            startupTraceSession = sessionToken
-            startupTraceSpan = beginOwnerTraceTurn(startupTraceTurn)
-            startupTraceStarted = true
-        }
-        startupPhase = "renderer_create"
-        let created = internalRendererCreate(
-            CjguiInternalRendererConfig(
-                windowWidth: configuration.width,
-                windowHeight: configuration.height,
-                clearColorRed: 0.08,
-                clearColorGreen: 0.16,
-                clearColorBlue: 0.20,
-                clearColorAlpha: 1.0
-            )
-        )
-        if (created.status != CJGUI_INTERNAL_RENDERER_OK || created.token ==
-            CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
-            lastNativeStatus = created.status
-            startup.recordStartFailure(if (created.status == CJGUI_INTERNAL_RENDERER_OK) {
-                "renderer_create_invalid_token"
-            } else {
-                "renderer_create_${nativeStatusReason(created.status)}"
-            })
-            return StartFailed
-        }
-        nativeLifetime.publishCreated(created.token)
-        textRangeEditDeltaDeliveryEnabled = false
-        if (configuration.rangeTextEditDeltaDelivery) {
-            let deltaStatus = internalRendererSetComposableRangeEditDelta(sessionToken, true)
-            if (deltaStatus == CJGUI_INTERNAL_RENDERER_OK) {
-                textRangeEditDeltaDeliveryEnabled = true
-            } else {
-                lastNativeStatus = deltaStatus
-                startup.recordStartFailure("renderer_range_edit_${nativeStatusReason(deltaStatus)}")
-                discardSession("start_range_edit_failed")
-                return StartFailed
+            turn.beginTrace(nativeLifetime)
+            match (nativeSurface.create()) {
+                case CjguiNativeSurfaceStart.Failed => return StartFailed
+                case CjguiNativeSurfaceStart.Discard(reason) => discardSession(reason); return StartFailed
+                case CjguiNativeSurfaceStart.Created => ()
             }
-        }
-        lastNativeStatus = internalRendererSetWindowTitle(sessionToken, configuration.title)
-        if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-            startup.recordStartFailure("renderer_title_${nativeStatusReason(lastNativeStatus)}")
-            discardSession("start_title_failed")
-            return StartFailed
-        }
-        // 新 native 会话不继承旧会话的任何声明：已绑定的正文会话在这里重新声明，
-        // 否则该节点的组字相位不会以 kind 52 到达窗口。
-        if (textBinding.session.isSome()) {
-            let declarationStatus = this.declareOwnedTextSession()
-            if (declarationStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                lastNativeStatus = declarationStatus
-                startup.recordStartFailure("renderer_owned_text_session_${nativeStatusReason(declarationStatus)}")
-                discardSession("start_owned_text_session_failed")
-                return StartFailed
+            // Native delivery ordinals belong to one renderer session. The
+            // retained receipts/revision remain on this window object so an old
+            // (session, event) can be read independently after restart.
+            transferLedger.resetDeliveryOrdinal()
+            // A reopened native session owns no prior scene snapshot. Retaining
+            // the old Cangjie scene here could make `sameRenderedScene` suppress
+            // the initial staging/submission into an empty new Metal view.
+            scenes.resetForOpen()
+            acceptedSemanticBindings.clear()
+            scrollState.clearWheelBindings()
+            lastNativeFailure = "none"
+            lastReportedSceneRejection = ""
+            refreshState.recordReason("none")
+            eventSchedule.resetDeferredWork()
+            startup.clearFailure()
+            startupPhase = "viewport"
+            displayEffects.acceptScene(0)
+            windowBackground.reset()
+            displayEffects.clearSubmittedScene()
+            lastRefusedEffectPathValue = ""
+            displayEffects.recordSubmittedFrame(-1)
+            displayEffects.reset()
+            diagnostics.resetForOpen()
+            closeRequests.resetObservation()
+            diagnostics.disableSceneWriteTrace()
+            displayEffects.clearFullSubmissionSnapshot()
+            passMetrics.reset()
+            layoutPreparation.resetWorkerStartCount()
+            projectionRevisions.resetForOpen()
+            pointerCapture.resetForSession()
+            hoverState.clearNode()
+            pressState.resetForOpen()
+            textMeasurer = CjguiInternalRendererTextMeasurer(sessionToken)
+            layoutPreparation.resetCache()
+            identityRegistry.clear()
+            if (cjguiOrdinaryOwnerCostObservation.enabled) {
+                let _ = setWorkloadDiagnostics(true)
+                let _ = setTimingDiagnostics(true)
             }
-        }
-        nativeLifetime.publishWindowIdentity(CjguiComposableUiWindowSessionIdentityAllocator.allocate())
-        // Native delivery ordinals belong to one renderer session. The
-        // retained receipts/revision remain on this window object so an old
-        // (session, event) can be read independently after restart.
-        transferLedger.resetDeliveryOrdinal()
-        // A reopened native session owns no prior scene snapshot. Retaining
-        // the old Cangjie scene here could make `sameRenderedScene` suppress
-        // the initial staging/submission into an empty new Metal view.
-        scenes.resetForOpen()
-        acceptedSemanticBindings.clear()
-        scrollState.clearWheelBindings()
-        lastNativeFailure = "none"
-        lastReportedSceneRejection = ""
-        refreshState.recordReason("none")
-        eventSchedule.resetDeferredWork()
-        startup.clearFailure()
-        startupPhase = "viewport"
-        displayEffects.acceptScene(0)
-        windowBackground.reset()
-        displayEffects.clearSubmittedScene()
-        lastRefusedEffectPathValue = ""
-        displayEffects.recordSubmittedFrame(-1)
-        displayEffects.reset()
-        diagnostics.resetForOpen()
-        closeRequests.resetObservation()
-        diagnostics.disableSceneWriteTrace()
-        displayEffects.clearFullSubmissionSnapshot()
-        passMetrics.reset()
-        layoutPreparation.resetWorkerStartCount()
-        projectionRevisions.resetForOpen()
-        pointerCapture.resetForSession()
-        hoverState.clearNode()
-        pressState.resetForOpen()
-        textMeasurer = CjguiInternalRendererTextMeasurer(sessionToken)
-        layoutPreparation.resetCache()
-        identityRegistry.clear()
-        if (cjguiOrdinaryOwnerCostObservation.enabled) {
-            let _ = setWorkloadDiagnostics(true)
-            let _ = setTimingDiagnostics(true)
-        }
-        requestRefresh()
-        var refreshedAtStart = false
-        if (startupTurnAvailable && !deferInitialProjection) {
-            refreshedAtStart = refreshIfNeeded()
-        }
-        if (!refreshedAtStart) {
-            // A1：首帧 PENDING 不是启动失败。native 已受理首帧票据（终态未定），
-            // 会话与原事务保留，宿主继续泵送至 Ready/失败；不得 discard——
-            // 那会让 native 票据变成不可寻址的孤儿。
-            var pendingNow = false
-            match (presentSettlement.pending()) {
-                case Some(_) => pendingNow = true
-                case None => pendingNow = false
+            requestRefresh()
+            var refreshedAtStart = false
+            if (!deferInitialProjection) {
+                refreshedAtStart = refreshIfNeeded()
             }
-            if (isWindowOpen && pendingNow) {
-                startup.acceptPendingFirstFrame()
-                startupPhase = "starting_pending"
-                startup.clearFailure()
-                return StartAcceptedPending
-            }
-            // A cold layout may have yielded before any native scene ticket
-            // exists. This is a live empty initial surface, not an accepted
-            // first frame; normal owner turns continue the retained request.
-            if (isWindowOpen && refreshState.requested && startup.failure == "none" &&
-                lastNativeFailure == "none") {
-                startupPhase = if (layoutPreparation.staticLayout().isSome()) {
-                    "starting_preparation"
-                } else {
-                    "starting_preparation_deferred"
+            if (!refreshedAtStart) {
+                // A1：首帧 PENDING 不是启动失败。native 已受理首帧票据（终态未定），
+                // 会话与原事务保留，宿主继续泵送至 Ready/失败；不得 discard——
+                // 那会让 native 票据变成不可寻址的孤儿。
+                var pendingNow = false
+                match (presentSettlement.pending()) {
+                    case Some(_) => pendingNow = true
+                    case None => pendingNow = false
                 }
-                return StartPreparing
-            }
-            startup.recordUnexplainedStartupFailure()
-            discardSession("start_refresh_failed")
-            return StartFailed
-        }
-        return StartReady
-        } finally {
-            if (startupTraceStarted) {
-                let _ = cjguiOwnerTraceRecord(2u32, startupTraceSession, UInt64(startupTraceTurn),
-                    0u64, 0u64, UInt64.Max, 0u32, startupTraceSpan)
-            }
-            if (ownsStartupTurn) {
-                if (let Some(budget) <- ownerTurnBudget) {
-                    let elapsedUs = budget.elapsedWorkMicroseconds()
-                    if (diagnostics.timingEnabled() && elapsedUs > 16000) {
-                        getStdOut().writeln("CJGUI_STARTUP_TURN_OVERRUN turn=${startupTraceTurn} " +
-                            "elapsed_us=${elapsedUs} allowance_us=16000")
-                        getStdOut().flush()
+                if (isWindowOpen && pendingNow) {
+                    startup.acceptPendingFirstFrame()
+                    startupPhase = "starting_pending"
+                    startup.clearFailure()
+                    return StartAcceptedPending
+                }
+                // A cold layout may have yielded before any native scene ticket
+                // exists. This is a live empty initial surface, not an accepted
+                // first frame; normal owner turns continue the retained request.
+                if (isWindowOpen && refreshState.requested && startup.failure == "none" &&
+                    lastNativeFailure == "none") {
+                    startupPhase = if (layoutPreparation.staticLayout().isSome()) {
+                        "starting_preparation"
+                    } else {
+                        "starting_preparation_deferred"
                     }
-                    budget.end()
+                    return StartPreparing
                 }
+                startup.recordUnexplainedStartupFailure()
+                discardSession("start_refresh_failed")
+                return StartFailed
             }
-            if (startupTraceStarted) {
-                cjguiOwnerTraceBoundary(startupTraceSession, UInt64(startupTraceTurn),
-                    145u32, 0u32, 0u32, 0u64, UInt64.Max)
-            }
+            return StartReady
+        } finally {
+            turn.finish()
         }
     }
 
@@ -966,43 +850,18 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return refreshIfNeeded()
     }
 
-    private func imageResourceStatusFromNative(result: InternalRendererImageResourceResult): CjguiComposableUiImageResourceStatus {
-        if (result.status != CJGUI_INTERNAL_RENDERER_OK) {
-            return CjguiComposableUiImageResourceStatus("failed", result.status)
-        }
-        let state = if (result.stateCode == 2u32) {
-            "ready"
-        } else if (result.stateCode == 1u32) {
-            "loading"
-        } else if (result.stateCode == 3u32) {
-            "failed"
-        } else if (result.stateCode == 4u32) {
-            "busy"
-        } else {
-            "unrequested"
-        }
-        return CjguiComposableUiImageResourceStatus(state, result.status)
-    }
 
     /// Explicitly starts a bounded preparation before a component references
     /// it. This does not schedule a timer or create a second state machine;
     /// the next ordinary host turn notices a completed resource version.
     public func prepareImageResource(resourcePath: String, resourceId: String, resourceVersion: Int64): CjguiComposableUiImageResourceStatus {
-        if (!isWindowOpen) {
-            return CjguiComposableUiImageResourceStatus("failed", CJGUI_INTERNAL_RENDERER_INVALID_SESSION)
-        }
-        return imageResourceStatusFromNative(
-            internalRendererPrepareComposableImageResource(sessionToken, resourcePath, resourceId, resourceVersion))
+        return nativeSurface.prepareImageResource(resourcePath, resourceId, resourceVersion)
     }
 
     /// Reads existing preparation state only. It does not start I/O, redraw,
     /// or mutate Cangjie application state.
     public func imageResourceStatus(resourcePath: String, resourceId: String, resourceVersion: Int64): CjguiComposableUiImageResourceStatus {
-        if (!isWindowOpen) {
-            return CjguiComposableUiImageResourceStatus("failed", CJGUI_INTERNAL_RENDERER_INVALID_SESSION)
-        }
-        return imageResourceStatusFromNative(
-            internalRendererComposableImageResourceState(sessionToken, resourcePath, resourceId, resourceVersion))
+        return nativeSurface.imageResourceStatus(resourcePath, resourceId, resourceVersion)
     }
 
     /// Cheap invalidation check used from ordinary application loops. It reads
@@ -3000,13 +2859,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// The native window number of this window, so a capture can name the window it wants.
     /// Relying on "the frontmost window" silently produced all-black screenshots.
     func macosSystemWindowState(): ?CjguiMacosApplicationWindowState {
-        if (!isOpen()) { return None }
-        let (status, words) = internalRendererMacosWindowState(sessionToken)
-        return if (status == CJGUI_INTERNAL_RENDERER_OK) { Some(CjguiMacosApplicationWindowState(words)) } else { None }
+        return nativeSurface.macosSystemWindowState()
     }
 
     func requestMacosFullScreen(enabled: Bool): Bool {
-        return isOpen() && internalRendererRequestFullScreen(sessionToken, enabled) == CJGUI_INTERNAL_RENDERER_OK
+        return nativeSurface.requestMacosFullScreen(enabled)
     }
 
     public func windowNumber(): Int64 {
@@ -3014,16 +2871,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     public func probeImageTexture(nodeId: Int64): String {
-        var found: Int32 = 0
-        var hasTexture: Int32 = 0
-        var keyLength: Int32 = 0
-        var failed: Int32 = 0
-        var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
-        unsafe {
-            status = cjgui_internal_renderer_probe_image_texture(this.sessionToken, UInt64(nodeId), inout found,
-                inout hasTexture, inout keyLength, inout failed)
-        }
-        return "status=${status} found=${found} texture=${hasTexture} key_len=${keyLength} failed=${failed}"
+        return nativeSurface.probeImageTexture(nodeId)
     }
     public func isOpen(): Bool {
         return isWindowOpen
@@ -3035,21 +2883,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// (named failure) when the window is closed, the title is empty, or the
     /// native session rejects it; the previously held title is kept on failure.
     public func setWindowTitle(title: String): Bool {
-        if (!isWindowOpen || sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN || title.isEmpty()) {
-            return false
-        }
-        let status = internalRendererSetWindowTitle(sessionToken, title)
-        if (status != CJGUI_INTERNAL_RENDERER_OK) {
-            return false
-        }
-        currentWindowTitle = title
-        return true
+        return nativeSurface.setWindowTitle(title)
     }
 
     /// The title the framework currently holds for this window (the startup
     /// title until a runtime update succeeds).
     public func windowTitle(): String {
-        return currentWindowTitle
+        return nativeSurface.windowTitle()
     }
 
     /// Experimental value-only bookmark for a modal's existing restore anchor.

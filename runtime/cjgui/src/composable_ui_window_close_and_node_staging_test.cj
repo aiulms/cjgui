@@ -88,3 +88,20 @@ func interactionNodeStagingStopsAtTheManagedBatchLimitWithoutWindow(): Unit {
         CJGUI_NATIVE_SCENE_BATCH_CHUNK_FULL)
     @Assert(lifetime.isOpen, false)
 }
+
+@Test
+func invalidNativeSurfaceConfigurationFailsBeforeCreatingAWindow(): Unit {
+    let config = CjguiMacosApplicationWindowConfiguration("initial", 0u32, 260u32)
+    @Assert(config.isValid(), false)
+    let window = CjguiComposableUiWindow(ReentrantCloseDecisionController(), configuration: config)
+    let failed = match (window.startWithOutcome()) {
+        case StartFailed => true
+        case _ => false
+    }
+    @Assert(failed, true)
+    @Assert(window.isOpen(), false)
+    @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    @Assert(window.nativeStatus(), CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+    @Assert(window.setWindowTitle("next"), false)
+    @Assert(window.windowTitle(), "initial")
+}

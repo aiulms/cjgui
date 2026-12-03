@@ -200,69 +200,6 @@ func cjguiResolveInteractionTarget(scene: CjguiComposableUiScene, nodeIdValue: U
     return CjguiComposableUiLayoutNode.missing()
 }
 
-/// The bounded decision at one terminal pointer event for the admitted lease.
-/// The window applies it to the lease and the visual press slot; keeping it a
-/// value distinguishes "not this lease" from a rejected action.
-struct CjguiPressTerminalPlan {
-    let matched: Bool
-    let valid: Bool
-    let clearsVisualPress: Bool
-
-    init(matched: Bool, valid: Bool, clearsVisualPress: Bool) {
-        this.matched = matched
-        this.valid = valid
-        this.clearsVisualPress = clearsVisualPress
-    }
-}
-
-func cjguiPlanPressTerminal(lease: CjguiComposableUiPressLease, eventKind: UInt32, pressSequence: UInt64,
-    nodeId: Int64, resourceId: Int64, nodeKind: UInt32, continuous: Bool, downHitIdentity: Bool,
-    pressedInteractionNode: CjguiComposableUiLayoutNode): CjguiPressTerminalPlan {
-    if (lease.sequence != pressSequence || lease.ended || lease.node.nodeId != nodeId ||
-        lease.node.resourceId != resourceId || lease.node.nodeKind != Int64(nodeKind)) {
-        return CjguiPressTerminalPlan(false, false, false)
-    }
-    let valid = lease.valid && eventKind == 46u32 && continuous && downHitIdentity
-    return CjguiPressTerminalPlan(true, valid, cjguiSameInteractionSlot(pressedInteractionNode, lease.node))
-}
-
-/// The exact geometry and published epoch one admitted press-down must carry,
-/// or None when the same event cannot bind at all.
-struct CjguiPressDownBinding {
-    let geometry: CjguiComposableUiVisualGeometry
-    let epoch: UInt64
-
-    init(geometry: CjguiComposableUiVisualGeometry, epoch: UInt64) {
-        this.geometry = geometry
-        this.epoch = epoch
-    }
-}
-
-func cjguiPlanPressDownBinding(scene: CjguiComposableUiScene, resolved: CjguiComposableUiLayoutNode,
-    nodeId: Int64, pointX: Float64, pointY: Float64, epoch: UInt64): ?CjguiPressDownBinding {
-    if (let Some(geometry) <- scene.visualGeometryForId(nodeId)) {
-        if (!cjguiSamePressActivationIdentity(scene.hitTestVisual(pointX, pointY), resolved)) { return None }
-        if (epoch == 0u64) { return None }
-        return CjguiPressDownBinding(geometry, epoch)
-    }
-    return None
-}
-
-/// The predicate that authorizes one paired activation from an ended lease.
-/// Every fact it needs is explicit so a probe can evaluate the same decision
-/// without owning a window, a native scene or a lease cache.
-func cjguiEvaluatePressActivation(lease: CjguiComposableUiPressLease, continuous: Bool,
-    nativeInputScene: CjguiComposableUiScene, nodeId: Int64, resourceId: Int64, nodeKind: Int64,
-    eventKind: Int64, text: String, pointX: Float64, pointY: Float64): Bool {
-    let pairedKind = if (lease.node.nodeKind == CJGUI_COMPOSABLE_UI_BOOLEAN_INPUT) { 29 } else { 27 }
-    let expectedBoolean = if (lease.node.value == "true") { "false" } else { "true" }
-    return lease.valid && lease.ended && lease.node.nodeId == nodeId &&
-        lease.node.resourceId == resourceId && lease.node.nodeKind == nodeKind && eventKind == pairedKind &&
-        lease.endX == pointX && lease.endY == pointY && continuous &&
-        cjguiSamePressActivationIdentity(nativeInputScene.hitTestVisual(pointX, pointY), lease.node) &&
-        (eventKind != 29 || text == expectedBoolean)
-}
-
 /// One node's interaction bits. Hover/press/focus are compared against the
 /// snapshot identities the window still projects; this helper never mutates
 /// them, so a paint-only scene can be resolved repeatedly.

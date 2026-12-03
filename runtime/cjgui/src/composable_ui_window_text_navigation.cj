@@ -132,28 +132,9 @@ func cjguiResidentInstalledSelectionSourceIsCurrent(resident: CjguiResidentInsta
 /// source role. The accepted scroll binding must still own this window, the
 /// previous scene must describe the original source and container, and the
 /// coordinate origin must be committed for the same owner revision.
-func cjguiResidentSourceForCandidate(window: CjguiComposableUiWindow,
-    candidate: CjguiComposableUiPreparedCandidate, bindingEpoch: UInt64, focusedNodeId: Int64,
-    focusedResourceId: Int64, focusedNodeKind: Int64, instanceToken: Int64,
-    proofContext: ?CjguiSelectionTransferProofContext,
-    existingResident: ?CjguiResidentInstalledSelectionSource,
-    scrollState: CjguiWindowScrollState): ?CjguiResidentInstalledSelectionSource {
-    let completed = match (window.installedSelectionCompletion()) { case Some(value) => value; case None => return None }
-    let proof = match (proofContext) { case Some(value) => value; case None => return None }
-    if (!proof.active || completed.transferId != proof.candidate.transferId ||
-        completed.targetNodeKind != CJGUI_COMPOSABLE_UI_TEXT ||
-        completed.targetNodeId != focusedNodeId || completed.targetResourceId != focusedResourceId ||
-        completed.targetNodeKind != focusedNodeKind || completed.targetBindingEpoch != candidate.bindingEpoch ||
-        completed.targetProxyGeneration != proof.receipt.proxyGeneration ||
-        completed.targetSelectionRevision != proof.receipt.selectionRevision ||
-        candidate.paintScene.nodeForId(completed.targetNodeId).nodeId >= 0) { return None }
-    var oldResident: ?CjguiResidentInstalledSelectionSource = None
-    if (let Some(resident) <- existingResident) {
-        if (cjguiResidentInstalledSelectionSourceIsCurrent(resident, window.installedSelectionCompletion(),
-            bindingEpoch, focusedNodeId, focusedResourceId, focusedNodeKind, instanceToken)) {
-            oldResident = Some(resident)
-        }
-    }
+func cjguiResolveResidentSourceLayout(candidate: CjguiComposableUiPreparedCandidate,
+    completed: CjguiInstalledSelectionCompletion, oldResident: ?CjguiResidentInstalledSelectionSource,
+    instanceToken: Int64, scrollState: CjguiWindowScrollState): ?CjguiResidentInstalledSelectionSource {
     let oldSource = candidate.previousScene.nodeForId(completed.targetNodeId)
     if (oldResident.isNone() && (oldSource.nodeId != completed.targetNodeId ||
         oldSource.resourceId != completed.targetResourceId || oldSource.nodeKind != completed.targetNodeKind ||
@@ -218,77 +199,6 @@ func cjguiResidentSourceCandidateStillCurrent(resident: CjguiResidentInstalledSe
         focusedNodeKind == completed.targetNodeKind &&
         resident.viewport.requestGeneration() == residentSourceGeneration &&
         resident.viewport.canCommitCoordinateOrigin()
-}
-
-/// Resident-source check for a caller that already knows the optional source.
-/// An absent source is never current and must not query the completion.
-func cjguiOptionalResidentIsCurrent(resident: ?CjguiResidentInstalledSelectionSource,
-    window: CjguiComposableUiWindow, bindingEpoch: UInt64, focusedNodeId: Int64, focusedResourceId: Int64,
-    focusedNodeKind: Int64, instanceToken: Int64): Bool {
-    let source = match (resident) { case Some(value) => value; case None => return false }
-    return cjguiResidentInstalledSelectionSourceIsCurrent(source, window.installedSelectionCompletion(),
-        bindingEpoch, focusedNodeId, focusedResourceId, focusedNodeKind, instanceToken)
-}
-
-/// Presentation fragments legitimately carry resourceId=-1. The native query
-/// checks the exact installed identity and actual first responder; a numeric
-/// resource sign is not an input ownership test.
-func cjguiHasParkedOwnerTextFocus(window: CjguiComposableUiWindow,
-    resident: ?CjguiResidentInstalledSelectionSource, bindingEpoch: UInt64, focusedNodeId: Int64,
-    focusedResourceId: Int64, focusedNodeKind: Int64, instanceToken: Int64, sessionToken: UInt64,
-    caretEditApplied: Bool, handoffActive: Bool, ownedSession: ?CjguiTextSession,
-    ownedTextSessionNodeId: Int64): Bool {
-    if (focusedNodeId <= 0 || focusedNodeKind < 0 ||
-        (!caretEditApplied && !handoffActive &&
-            !cjguiOptionalResidentIsCurrent(resident, window, bindingEpoch, focusedNodeId, focusedResourceId,
-                focusedNodeKind, instanceToken))) { return false }
-    let session = match (ownedSession) { case Some(value) => value; case None => return false }
-    if (!session.isBound() || session.boundNode() != ownedTextSessionNodeId) { return false }
-    return internalRendererHasParkedTextFocus(sessionToken, instanceToken, session.contextEpochValue(),
-        focusedNodeId, focusedResourceId, focusedNodeKind)
-}
-
-/// Freeze the original input prefix and the exact native source of a physical
-/// installed-input intent. The proof is accepted only when every identity in
-/// the completion, session selection, transfer receipt and native provenance
-/// still describes this same event.
-func cjguiCaptureResidentTextIntent(window: CjguiComposableUiWindow, event: InternalRendererPumpResult,
-    resident: ?CjguiResidentInstalledSelectionSource, bindingEpoch: UInt64, focusedNodeId: Int64,
-    focusedResourceId: Int64, focusedNodeKind: Int64, instanceToken: Int64,
-    input: ?InternalRendererInputProvenance, sessionToken: UInt64, ownedSession: ?CjguiTextSession,
-    transferProof: ?CjguiSelectionTransferProofContext): ?CjguiInstalledTextIntentProof {
-    let residentSource = match (resident) { case Some(value) => value; case None => return None }
-    if (!cjguiResidentInstalledSelectionSourceIsCurrent(residentSource, window.installedSelectionCompletion(),
-        bindingEpoch, focusedNodeId, focusedResourceId, focusedNodeKind, instanceToken)) { return None }
-    let completed = residentSource.completed
-    let source = match (input) { case Some(value) => value; case None => return None }
-    let owner = match (ownedSession) { case Some(value) => value; case None => return None }
-    let selected = match (owner.sourceSelectionSnapshot()) { case Some(value) => value; case None => return None }
-    let context = match (transferProof) { case Some(value) => value; case None => return None }
-    let (status, meta, body) = internalRendererResidentCaretSource(sessionToken, source, completed.targetBody.size)
-    if (status != CJGUI_INTERNAL_RENDERER_OK || !context.active ||
-        !cjguiSameSourceChoice(selected, completed.sourceSelection) ||
-        completed.targetBindingEpoch != bindingEpoch ||
-        !owner.selectionTicketMatches(completed.semantic) ||
-        context.candidate.transferId != completed.transferId ||
-        context.receipt.proxyGeneration != completed.targetProxyGeneration ||
-        context.receipt.selectionRevision != completed.targetSelectionRevision ||
-        body != completed.targetBody || body != context.currentTargetBody ||
-        UInt64(meta[0]) != source.sessionGeneration || UInt64(meta[1]) != source.sequence ||
-        UInt64(meta[2]) != source.previousSequence || UInt64(meta[3]) != completed.transferId ||
-        UInt64(meta[4]) != completed.targetProxyGeneration ||
-        UInt64(meta[5]) != completed.windowInstanceToken || meta[6] != completed.semantic.contextEpoch ||
-        UInt64(meta[7]) != completed.targetBindingEpoch || UInt64(meta[8]) != completed.targetSelectionRevision ||
-        meta[9] != selected.version || meta[11] != completed.targetSceneVersion ||
-        meta[12] != completed.targetNodeId || meta[13] != completed.targetResourceId ||
-        meta[14] != completed.targetNodeKind || meta[15] != completed.targetSelectionStart16 ||
-        meta[16] != completed.targetSelectionEnd16 ||
-        Int64(event.nodeId) != completed.targetNodeId || event.resourceId != completed.targetResourceId ||
-        Int64(event.nodeKind) != completed.targetNodeKind || Int64(event.projectionVersion) != completed.targetSceneVersion) {
-        return None
-    }
-    return Some(CjguiInstalledTextIntentProof(completed, source,
-        internalRendererFormEventText(sessionToken), Int64(event.modifierFlags), meta))
 }
 
 /// A captured resident intent stays current only while the same physical key,

@@ -1,19 +1,5 @@
 package cjgui
 
-/// Result of one value-only platform color-scheme delivery. `needsRefresh`
-/// carries the window's own repaint request back to its caller, so this owner
-/// never reaches into refresh state. A plain value keeps the hot path free of
-/// closures and heap allocation.
-struct CjguiPlatformColorSchemeDelivery {
-    let delivered: Bool
-    let needsRefresh: Bool
-
-    init(delivered: Bool, needsRefresh: Bool) {
-        this.delivered = delivered
-        this.needsRefresh = needsRefresh
-    }
-}
-
 /// Result of one accent observation/selection step. `changed` is the value the
 /// public window methods report; `needsRefresh` is the refresh the window must
 /// request itself, because only the window owns repaint state.
@@ -52,43 +38,20 @@ class CjguiWindowPlatformAppearance {
     /// The host offers a value-only platform fact. A pending native candidate
     /// keeps its original controller projection; the new palette is delivered
     /// to the controller only after that ticket settles.
-    func offerColorScheme(scheme: CjguiComposableUiColorScheme, hasPendingPresent: Bool,
-        controller: CjguiComposableUiController,
-        acceptedWindowBackgroundToken: String): CjguiPlatformColorSchemeDelivery {
+    func offerColorScheme(scheme: CjguiComposableUiColorScheme): Bool {
         let token = CjguiComposableUiPlatformStateCodec.colorSchemeToken(scheme)
-        if (token == deliveredPlatformColorSchemeToken && pendingPlatformColorScheme.isNone()) {
-            return CjguiPlatformColorSchemeDelivery(false, false)
-        }
+        if (token == deliveredPlatformColorSchemeToken && pendingPlatformColorScheme.isNone()) { return false }
         pendingPlatformColorScheme = Some(scheme)
-        return deliverPendingColorScheme(hasPendingPresent, controller, acceptedWindowBackgroundToken)
+        return true
     }
 
-    func deliverPendingColorScheme(hasPendingPresent: Bool, controller: CjguiComposableUiController,
-        acceptedWindowBackgroundToken: String): CjguiPlatformColorSchemeDelivery {
-        if (hasPendingPresent) {
-            return CjguiPlatformColorSchemeDelivery(false, false)
-        }
-        let scheme = match (pendingPlatformColorScheme) {
-            case Some(value) => value
-            case None => return CjguiPlatformColorSchemeDelivery(false, false)
-        }
-        let token = CjguiComposableUiPlatformStateCodec.colorSchemeToken(scheme)
-        if (token == deliveredPlatformColorSchemeToken) {
-            pendingPlatformColorScheme = None
-            return CjguiPlatformColorSchemeDelivery(false, false)
-        }
-        var needsRefresh = false
-        if (let Some(consumer) <- (controller as CjguiComposableUiPlatformThemeConsumer)) {
-            let _ = consumer.applyPlatformColorScheme(scheme)
-            needsRefresh = true
-        } else if (acceptedWindowBackgroundToken == CjguiWindowBackgroundPolicy.SYSTEM_CONTENT_AREA) {
-            // The material host still needs the resolved system appearance
-            // even when this controller has no theme-specific content.
-            needsRefresh = true
-        }
+    func pendingColorScheme(): ?CjguiComposableUiColorScheme { return pendingPlatformColorScheme }
+
+    func clearPendingColorScheme(): Unit { pendingPlatformColorScheme = None }
+
+    func finishColorSchemeDelivery(token: String): Unit {
         deliveredPlatformColorSchemeToken = token
-        pendingPlatformColorScheme = None
-        return CjguiPlatformColorSchemeDelivery(true, needsRefresh)
+        clearPendingColorScheme()
     }
 
     /// The host samples the system on its AppKit turn. The tracker retains the

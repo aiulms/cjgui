@@ -196,53 +196,6 @@ func cjguiScrollOwnedMultilineViewport(window: CjguiComposableUiWindow,
         UInt64(viewport.nodeId), viewport.resourceId, viewport.bindingEpoch, offset)
 }
 
-/// Measure one detached reading lease against the renderer's current detached
-/// viewport. The reading only measures; installing the lease stays a window
-/// decision (`present` asks the renderer to publish the bounded slice).
-func cjguiMeasureDetachedSourceReading(window: CjguiComposableUiWindow,
-    reading: CjguiDetachedSourceReadingPane, byte: Int64, present: Bool, isWindowOpen: Bool,
-    closePending: Bool, retryPending: Bool, modalLayerId: String, sessionNodeId: Int64,
-    sessionResourceId: Int64, bindingEpoch: UInt64, session: ?CjguiTextSession, scene: Int64,
-    sessionToken: UInt64): ?CjguiOwnedMultilineSourceViewport {
-    if (!isWindowOpen || internalRendererCloseStopsNewOwnerWork(closePending, retryPending) ||
-        modalLayerId.size != 0 || reading.nodeId != sessionNodeId ||
-        reading.resourceId != sessionResourceId ||
-        reading.binding != bindingEpoch || window.liveWindowSessionIdentity() != Some(reading.window)) {
-        return None
-    }
-    let installed = match (window.installedSelectionCompletion()) {
-        case Some(value) => value
-        case None => return None
-    }
-    if (installed.transferId != reading.transfer ||
-        !cjguiSameSourceChoice(installed.sourceSelection, reading.selection)) { return None }
-    if (scene < 0) { return None }
-    let content = reading.slice.content
-    let reveal = if (byte < 0) { -1 } else {
-        match (cjguiUtf8OffsetToUtf16(content, byte - reading.slice.actualStart)) {
-            case Some(value) => value
-            case None => return None
-        }
-    }
-    let (offset, first16, last16) = match (internalRendererDetachedSourceViewport(sessionToken, UInt64(scene),
-        UInt64(reading.nodeId), reading.resourceId, reading.binding, reading.lease,
-        if (present) { Some(content) } else { None }, reveal)) {
-        case Some(value) => value
-        case None => return None
-    }
-    let first = match (cjguiUtf16OffsetToUtf8(content, first16)) {
-        case Some(value) => value
-        case None => return None
-    }
-    let last = match (cjguiUtf16OffsetToUtf8(content, last16)) {
-        case Some(value) => value
-        case None => return None
-    }
-    return Some(CjguiOwnedMultilineSourceViewport(reading.nodeId, reading.resourceId, scene, reading.binding,
-        reading.window, session.getOrThrow().mirrorSnapshot(), offset, first, last,
-        readingStart: reading.slice.actualStart, readingBytes: content.size, detachedLease: reading.lease))
-}
-
 /// Read the source byte span of the still-installed owned multiline mirror.
 /// `prior` must name the same window/scene/resource/binding/content revision or
 /// the measurement is refused as stale.

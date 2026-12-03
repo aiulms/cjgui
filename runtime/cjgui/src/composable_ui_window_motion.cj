@@ -1,6 +1,5 @@
 package cjgui
 
-import cjgui_shared_operation_core.*
 import std.collection.*
 
 // B4: 窗口动效与位移请求协调。这些方法原先内联在 CjguiComposableUiWindow 上，行为
@@ -17,16 +16,6 @@ struct CjguiWindowMotionOutcome {
     init(applied: Bool, count: Int64, needsPresent: Bool) {
         this.applied = applied
         this.count = count
-        this.needsPresent = needsPresent
-    }
-}
-
-struct CjguiWindowPositionMotionOutcome {
-    let decision: CjguiSharedOperationPositionMotionDecision
-    let needsPresent: Bool
-
-    init(decision: CjguiSharedOperationPositionMotionDecision, needsPresent: Bool) {
-        this.decision = decision
         this.needsPresent = needsPresent
     }
 }
@@ -274,71 +263,5 @@ class CjguiWindowMotionCoordinator {
                 state.originRevision, interactionPaint.requestRevision(identityKey)))
         }
         return None
-    }
-
-    func positionMotionSet(nodeId: Int64, casToken: String, x: Float64, y: Float64, motionReference: String,
-        isWindowOpen: Bool, nowMs: Float64, windowSessionIdentity: String,
-        nativeInputScene: CjguiComposableUiScene, pendingPaintScene: ?CjguiComposableUiScene,
-        submittedFrameIndex: Int64, interactionPaint: CjguiWindowInteractionPaint,
-        animationDriver: CjguiComposableUiAnimationDriver): CjguiWindowPositionMotionOutcome {
-        let current = interactionPaint.positionMotionRead(nodeId, isWindowOpen, nativeInputScene, windowSessionIdentity,
-            submittedFrameIndex, animationDriver)
-        let fact = match (current) {
-            case Some(value) => value
-            case None => return CjguiWindowPositionMotionOutcome(CjguiSharedOperationPositionMotionDecision(false,
-                if (isWindowOpen) { "target_unavailable" } else { "window_closed" }, None), false)
-        }
-        if (casToken != fact.casToken) {
-            return CjguiWindowPositionMotionOutcome(CjguiSharedOperationPositionMotionDecision(false,
-                "version_conflict", current), false)
-        }
-        let spec = match (CjguiGeneratedMotionRegistry.specFor(motionReference)) {
-            case Some(value) => value
-            case None => return CjguiWindowPositionMotionOutcome(CjguiSharedOperationPositionMotionDecision(false,
-                "unknown_motion_reference", current), false)
-        }
-        if (!cjguiAnimationIsFiniteScalar(x) || !cjguiAnimationIsFiniteScalar(y) ||
-            x < -1024.0 || x > 1024.0 || y < -1024.0 || y > 1024.0) {
-            return CjguiWindowPositionMotionOutcome(CjguiSharedOperationPositionMotionDecision(false,
-                "invalid_target_geometry", current), false)
-        }
-        let acceptedToken = interactionPaint.acceptedBinding(nativeInputScene.nodeForId(nodeId).identityKey)
-        let outcome = animateNodeTranslation(isWindowOpen, nativeInputScene.nodeForId(nodeId).identityKey, x, y,
-            spec, nowMs, acceptedToken, nativeInputScene, pendingPaintScene, interactionPaint, animationDriver)
-        if (!outcome.applied) {
-            return CjguiWindowPositionMotionOutcome(CjguiSharedOperationPositionMotionDecision(false,
-                "invalid_target_geometry", current), false)
-        }
-        return CjguiWindowPositionMotionOutcome(CjguiSharedOperationPositionMotionDecision(true, "none",
-            interactionPaint.positionMotionRead(nodeId, isWindowOpen, nativeInputScene, windowSessionIdentity,
-                submittedFrameIndex, animationDriver)), outcome.needsPresent)
-    }
-
-    func positionMotionClear(nodeId: Int64, casToken: String, isWindowOpen: Bool,
-        hasPendingPresent: Bool, windowSessionIdentity: String,
-        nativeInputScene: CjguiComposableUiScene, pendingPaintScene: ?CjguiComposableUiScene,
-        submittedFrameIndex: Int64, interactionPaint: CjguiWindowInteractionPaint,
-        animationDriver: CjguiComposableUiAnimationDriver): CjguiWindowPositionMotionOutcome {
-        let current = interactionPaint.positionMotionRead(nodeId, isWindowOpen, nativeInputScene, windowSessionIdentity,
-            submittedFrameIndex, animationDriver)
-        let fact = match (current) {
-            case Some(value) => value
-            case None => return CjguiWindowPositionMotionOutcome(CjguiSharedOperationPositionMotionDecision(false,
-                if (isWindowOpen) { "target_unavailable" } else { "window_closed" }, None), false)
-        }
-        if (casToken != fact.casToken) {
-            return CjguiWindowPositionMotionOutcome(CjguiSharedOperationPositionMotionDecision(false,
-                "version_conflict", current), false)
-        }
-        let cleared = cancelNodeTranslation(isWindowOpen, nativeInputScene.nodeForId(nodeId).identityKey,
-            nativeInputScene, pendingPaintScene, hasPendingPresent, interactionPaint, animationDriver)
-        if (!cleared.applied) {
-            let key = nativeInputScene.nodeForId(nodeId).identityKey
-            return CjguiWindowPositionMotionOutcome(CjguiSharedOperationPositionMotionDecision(false,
-                if (animationDriver.positionTargetFor(key).isSome()) { "invalid_target_geometry" } else { "motion_absent" }, current), false)
-        }
-        return CjguiWindowPositionMotionOutcome(CjguiSharedOperationPositionMotionDecision(true, "none",
-            interactionPaint.positionMotionRead(nodeId, isWindowOpen, nativeInputScene, windowSessionIdentity,
-                submittedFrameIndex, animationDriver)), cleared.needsPresent)
     }
 }

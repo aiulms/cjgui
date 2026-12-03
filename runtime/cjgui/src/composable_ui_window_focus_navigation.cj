@@ -9,11 +9,7 @@ import std.collection.*
 // applies the returned value, so no helper allocates a closure.
 
 /// Accepted window facts for locating or restoring one multiline selection.
-/// `available` merges open/close, `busy` merges the outstanding scene, input
-/// and prefix gates that were ORed at the call site.
 struct CjguiMultilineLocateFacts {
-    let available: Bool
-    let busy: Bool
     let scene: CjguiComposableUiScene
     let session: UInt64
     let ownedNodeId: Int64
@@ -24,11 +20,9 @@ struct CjguiMultilineLocateFacts {
     let focusedNodeKind: Int64
     let modalLayerId: String
 
-    init(available: Bool, busy: Bool, scene: CjguiComposableUiScene, session: UInt64,
+    init(scene: CjguiComposableUiScene, session: UInt64,
         ownedNodeId: Int64, ownedResourceId: Int64, ownedActive: Bool, focusedNodeId: Int64,
         focusedResourceId: Int64, focusedNodeKind: Int64, modalLayerId: String) {
-        this.available = available
-        this.busy = busy
         this.scene = scene
         this.session = session
         this.ownedNodeId = ownedNodeId
@@ -45,20 +39,20 @@ struct CjguiMultilineLocateFacts {
 /// UTF-16 range the window records after "installed".
 struct CjguiMultilineLocateOutcome {
     let status: String
-    let installed: Bool
+    let node: ?CjguiComposableUiLayoutNode
     let start16: Int64
     let end16: Int64
 
-    init(status: String, installed: Bool, start16: Int64, end16: Int64) {
+    init(status: String, node: ?CjguiComposableUiLayoutNode, start16: Int64, end16: Int64) {
         this.status = status
-        this.installed = installed
+        this.node = node
         this.start16 = start16
         this.end16 = end16
     }
 }
 
 func cjguiMultilineLocateFailure(status: String): CjguiMultilineLocateOutcome {
-    return CjguiMultilineLocateOutcome(status, false, -1, -1)
+    return CjguiMultilineLocateOutcome(status, None, -1, -1)
 }
 
 @When[os == "macOS"]
@@ -82,11 +76,6 @@ func cjguiMultilineLocateBoundary(value: String, offset: Int64): Bool { return t
 func cjguiInstallAcceptedMultilineSelection(facts: CjguiMultilineLocateFacts, nodeId: Int64,
     resourceId: Int64, sceneVersion: Int64, value: String, start: Int64, end: Int64,
     preserveViewport: Bool): CjguiMultilineLocateOutcome {
-    if (!facts.available) { return cjguiMultilineLocateFailure("window_unavailable") }
-    if (sceneVersion <= 0 || sceneVersion != facts.scene.version) {
-        return cjguiMultilineLocateFailure("stale_scene")
-    }
-    if (facts.busy) { return cjguiMultilineLocateFailure("selection_busy") }
     let node = facts.scene.nodeForId(nodeId)
     if (node.nodeId != nodeId || node.resourceId != resourceId || node.value != value ||
         node.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT || !node.canReceiveFocus() || node.isReadOnly ||
@@ -138,7 +127,7 @@ func cjguiInstallAcceptedMultilineSelection(facts: CjguiMultilineLocateFacts, no
     } else {
         "selection_native_refused"
     }
-    return CjguiMultilineLocateOutcome(status, installed, start16, end16)
+    return CjguiMultilineLocateOutcome(status, if (installed) { Some(node) } else { None }, start16, end16)
 }
 
 func cjguiIsSplitSizeNavigation(text: String): Bool {
@@ -184,44 +173,6 @@ func cjguiApplySplitStateKeyboardStep(node: CjguiComposableUiLayoutNode, text: S
         return state.firstSize() != before
     }
     return false
-}
-
-/// ONE tab view intent, shared by pointer activation and the keyboard: a title
-/// whose container bound shared tab view state is owned by the framework, so
-/// switching a page never invents a business write and never depends on which
-/// author built the container. `owned` means the intent is consumed by the
-/// framework; `bookmarkFocused` means the page being LEFT still owns the
-/// focused node, so the caller refreshes its bookmark before the selection.
-struct CjguiTabsActivationPlan {
-    let owned: Bool
-    let bookmarkFocused: Bool
-
-    init(owned: Bool, bookmarkFocused: Bool) {
-        this.owned = owned
-        this.bookmarkFocused = bookmarkFocused
-    }
-}
-
-func cjguiTabsActivationPlan(node: CjguiComposableUiLayoutNode, focusedNodeId: Int64,
-    scene: CjguiComposableUiScene): CjguiTabsActivationPlan {
-    if (!node.isTabTitle() || !node.isEnabled || node.tabsState.isNone()) {
-        return CjguiTabsActivationPlan(false, false)
-    }
-    if (focusedNodeId >= 0) {
-        let focused = scene.nodeForId(focusedNodeId)
-        if (focused.nodeId == focusedNodeId) {
-            return CjguiTabsActivationPlan(true, true)
-        }
-    }
-    return CjguiTabsActivationPlan(true, false)
-}
-
-/// The single page-selection step of the tab intent. The active page moves
-/// inside the shared view state; an already active page is simply consumed.
-func cjguiApplyTabsActivationSelection(node: CjguiComposableUiLayoutNode): Unit {
-    if (let Some(state) <- node.tabsState) {
-        let _ = state.select(node.tabsPageKey)
-    }
 }
 
 func cjguiNativeSceneBatchDeadlineNs(budget: ?CjguiOwnerTurnBudget): UInt64 {
@@ -365,110 +316,6 @@ func cjguiVirtualRevealCommit(declaration: CjguiComposableUiNode,
     let _ = viewport.requestOffset(state.scrollOffset())
     state.completeRevealViewportRequest(viewport)
     return true
-}
-
-/// Accepted window/binding facts for the joint installed-range query.
-struct CjguiJointSourceRegistrationFacts {
-    let session: UInt64
-    let instance: UInt64
-    let bindingEpoch: UInt64
-    let installedGeneration: UInt64
-    let sceneVersion: Int64
-    let transfer: ?CjguiSelectionTransferProofContext
-    let completed: ?CjguiInstalledSelectionCompletion
-
-    init(session: UInt64, instance: UInt64, bindingEpoch: UInt64, installedGeneration: UInt64,
-        sceneVersion: Int64, transfer: ?CjguiSelectionTransferProofContext,
-        completed: ?CjguiInstalledSelectionCompletion) {
-        this.session = session
-        this.instance = instance
-        this.bindingEpoch = bindingEpoch
-        this.installedGeneration = installedGeneration
-        this.sceneVersion = sceneVersion
-        this.transfer = transfer
-        this.completed = completed
-    }
-}
-
-// A committed common installation owns its native adapter. Legacy chain
-// absence cannot authorize replacing it. A stale common proof waits for
-// the common recovery path; it never falls through to first-focus arm.
-func cjguiJointSourceRegistrationStatus(node: CjguiComposableUiLayoutNode,
-    facts: CjguiJointSourceRegistrationFacts): ?Int32 {
-    if (!internalRendererInstalledRangeSupported()) { return None }
-    let context = match (facts.transfer) {
-        case Some(value) => value; case None => return None
-    }
-    let completed = match (facts.completed) {
-        case Some(value) => value; case None => return Some(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
-    }
-    if (!context.active || completed.transferId != context.candidate.transferId ||
-        context.receipt.transferId != completed.transferId ||
-        completed.windowSession != facts.session || completed.windowInstanceToken != facts.instance ||
-        completed.rendererSessionGeneration != facts.installedGeneration ||
-        completed.targetBindingEpoch != facts.bindingEpoch ||
-        completed.targetNodeId != node.nodeId || completed.targetResourceId != node.resourceId ||
-        completed.targetNodeKind != node.nodeKind || completed.targetBody != node.value ||
-        completed.targetSceneVersion != facts.sceneVersion ||
-        completed.targetProxyGeneration != context.receipt.proxyGeneration ||
-        completed.targetSelectionRevision != context.receipt.selectionRevision) {
-        return Some(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
-    }
-    let actual = match (internalRendererActiveInstalledRangeReceipt(facts.session, completed.transferId)) {
-        case Some(value) => value; case None => return Some(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
-    }
-    // This existing query verifies the actual adapter, body, unconsumed
-    // inputs and ACK boundary; it never arms, focuses or issues a receipt.
-    if (actual.nonce != completed.transferId ||
-        actual.rendererSessionGeneration != completed.rendererSessionGeneration ||
-        actual.windowInstanceToken != completed.windowInstanceToken ||
-        actual.bindingEpoch != completed.targetBindingEpoch ||
-        actual.contextEpoch != UInt64(completed.semantic.contextEpoch) ||
-        actual.ownerVersion != completed.sourceSelection.version ||
-        actual.acceptedVersion != completed.sourceSelection.version ||
-        actual.installedSceneVersion != UInt64(completed.targetSceneVersion) ||
-        actual.nodeId != UInt64(completed.targetNodeId) || actual.resourceId != completed.targetResourceId ||
-        actual.proxyGeneration != completed.targetProxyGeneration ||
-        actual.selectionRevision != completed.targetSelectionRevision ||
-        Int64(actual.actualSelectionStart16) != completed.targetSelectionStart16 ||
-        Int64(actual.actualSelectionEnd16) != completed.targetSelectionEnd16) {
-        return Some(CJGUI_INTERNAL_RENDERER_SCENE_STALE)
-    }
-    return Some(CJGUI_INTERNAL_RENDERER_OK)
-}
-
-/// True when this node is the accepted source-owned multiline editor, so the
-/// native focus must carry an installed range instead of a plain focus.
-func cjguiNativeFocusSourceOwned(node: CjguiComposableUiLayoutNode, nodeId: Int64, ownedNodeId: Int64,
-    ownedResourceId: Int64, deltaDelivery: Bool): Bool {
-    return internalRendererSourceRangeSupported() && deltaDelivery &&
-        nodeId == ownedNodeId && node.resourceId == ownedResourceId &&
-        node.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT
-}
-
-/// One armed first-focus basis: `status` is OK exactly when `basis` is present.
-struct CjguiNativeFocusArmedBasis {
-    let status: Int32
-    let basis: ?CjguiInstalledRangeBasis
-
-    init(status: Int32, basis: ?CjguiInstalledRangeBasis) {
-        this.status = status
-        this.basis = basis
-    }
-}
-
-func cjguiNativeFocusArmBasis(session: CjguiTextSession, node: CjguiComposableUiLayoutNode, nodeId: Int64,
-    windowSession: UInt64, sceneVersion: Int64, instance: UInt64, bindingEpoch: UInt64,
-    nonce: UInt64): CjguiNativeFocusArmedBasis {
-    let basis = match (session.freezeInstalledRangeBasis(nonce, instance, bindingEpoch)) {
-        case Some(value) => value
-        case None => return CjguiNativeFocusArmedBasis(CJGUI_INTERNAL_RENDERER_SCENE_STALE, None)
-    }
-    if (basis.text != node.value || internalRendererArmInstalledRange(windowSession, basis,
-        UInt64(sceneVersion), UInt64(nodeId), node.resourceId) != CJGUI_INTERNAL_RENDERER_OK) {
-        return CjguiNativeFocusArmedBasis(CJGUI_INTERNAL_RENDERER_SCENE_STALE, None)
-    }
-    return CjguiNativeFocusArmedBasis(CJGUI_INTERNAL_RENDERER_OK, Some(basis))
 }
 
 func cjguiInstalledRangeRegistrationApplies(node: CjguiComposableUiLayoutNode, ownedNodeId: Int64,

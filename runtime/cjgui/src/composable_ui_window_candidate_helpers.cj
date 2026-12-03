@@ -169,60 +169,6 @@ func cjguiCandidateSelectionIsCurrent(value: CjguiComposableUiCandidateSelection
         session.selectionTicketMatches(value.semantic)
 }
 
-func cjguiCandidateStagePointerPresentationProjection(candidate: CjguiComposableUiPreparedCandidate,
-    commit: ?CjguiPointerPresentationCommit, sessionToken: UInt64, instanceToken: Int64,
-    textSessionBindingEpoch: UInt64, nativeSceneVersion: Int64, focus: (Int64, Int64, Int64),
-    inputLinkTraceEnabled: Bool, ownedTextSession: ?CjguiTextSession, traceRows: UInt64): UInt64 {
-    let pendingCommit = match (commit) {
-        case Some(value) => value
-        case None => return traceRows
-    }
-    if (!candidate.nativeStaged || candidate.selectionTransfer.isSome() || candidate.modalReturn.isSome() ||
-        candidate.session != sessionToken || candidate.bindingEpoch != textSessionBindingEpoch ||
-        candidate.previousScene.version != nativeSceneVersion ||
-        candidate.focus != focus ||
-        pendingCommit.origin.session != candidate.session ||
-        pendingCommit.origin.window != UInt64(instanceToken)) { return traceRows }
-    var rows = traceRows
-    let proposed: ?CjguiComposableUiCandidateSelectionProjection = if (let Some(declaration) <- candidate.candidateSelection) {
-        declaration.projection
-    } else { None }
-    let projection = match (proposed) {
-        case Some(value) => value
-        case None =>
-            if (inputLinkTraceEnabled) {
-                rows = cjguiCandidateTraceInputLink("pointer_presentation_projection", "reason=no_projection " +
-                    "ticket=${pendingCommit.decision.ticket} preparation=${candidate.preparationId} " +
-                    "scene=${candidate.paintScene.version}", inputLinkTraceEnabled, sessionToken, rows)
-            }
-            return rows
-    }
-    if (!pendingCommit.matchesProjection(projection, candidate.bindingEpoch) ||
-        !cjguiCandidateSelectionIsCurrent(projection, ownedTextSession)) {
-        if (inputLinkTraceEnabled) {
-            rows = cjguiCandidateTraceInputLink("pointer_presentation_projection", "reason=selection_mismatch " +
-                "ticket=${pendingCommit.decision.ticket} preparation=${candidate.preparationId} " +
-                "scene=${candidate.paintScene.version} " +
-                "choice=${projection.selection.version}:${projection.selection.revision}:" +
-                "${projection.selection.anchorByte}:${projection.selection.focusByte} target=${projection.targetNodeId}",
-                inputLinkTraceEnabled, sessionToken, rows)
-        }
-        return rows
-    }
-    let target = candidate.paintScene.nodeForId(projection.targetNodeId)
-    if (target.nodeId != projection.targetNodeId || target.resourceId != projection.targetResourceId ||
-        target.nodeKind != projection.targetNodeKind || target.value != projection.targetBody) { return rows }
-    let status = internalRendererStagePointerPresentationProjection(pendingCommit, candidate.preparationId,
-        UInt64(candidate.previousScene.version), UInt64(candidate.paintScene.version))
-    if (inputLinkTraceEnabled) {
-        rows = cjguiCandidateTraceInputLink("pointer_presentation_projection", "status=${status} " +
-            "ticket=${pendingCommit.decision.ticket} terminal_scene=${pendingCommit.origin.scene} " +
-            "preparation=${candidate.preparationId} " +
-            "base_scene=${candidate.previousScene.version} scene=${candidate.paintScene.version} target=${target.nodeId}",
-            inputLinkTraceEnabled, sessionToken, rows)
-    }
-    return rows
-}
 
 func cjguiCandidateTracePassiveSelectionLeaf(leaf: String,
     value: CjguiComposableUiCandidateSelectionProjection, leaves: ArrayList<String>,
@@ -308,73 +254,7 @@ func cjguiCandidateSelectionCompletionStillCurrent(value: CjguiInstalledSelectio
         .targetSelectionRevision
 }
 
-func cjguiCandidateTraceSelectionDecoration(completion: CjguiInstalledSelectionCompletion, phase: String,
-    status: Int32, inputLinkTraceEnabled: Bool, sessionToken: UInt64, nativeSceneVersion: Int64,
-    traceRows: UInt64): UInt64 {
-    if (getVariable("CJGUI_SELECTION_DECORATION_TRACE").isSome()) {
-        return cjguiCandidateTraceInputLink("selection_decoration", "phase=${phase} status=${status} " +
-            "transfer=${completion.transferId} owner_revision=${completion.sourceSelection.revision} " +
-            "scene=${nativeSceneVersion} node=${completion.targetNodeId}",
-            inputLinkTraceEnabled, sessionToken, traceRows)
-    }
-    return traceRows
-}
 
-func cjguiCandidatePublishAcceptedSelectionDecoration(window: CjguiComposableUiWindow,
-    completion: CjguiInstalledSelectionCompletion,
-    acceptedCandidateSelection: ?CjguiCandidateSelectionDeclaration,
-    provider: ?CjguiComposableUiSelectionDecorationProvider, renderedScene: CjguiComposableUiScene,
-    sessionToken: UInt64, nativeSceneVersion: Int64, inputLinkTraceEnabled: Bool,
-    traceRows: UInt64): (Bool, UInt64) {
-    if (!cjguiCandidateSelectionCompletionStillCurrent(completion, window.installedSelectionCompletion())) {
-        return (false, traceRows)
-    }
-    var rows = traceRows
-    let prior = match (acceptedCandidateSelection) {
-        case Some(value) => match (value.projection) { case Some(p) => p; case None =>
-            rows = cjguiCandidateTraceSelectionDecoration(completion, "no_accepted_projection", -1,
-                inputLinkTraceEnabled, sessionToken, nativeSceneVersion, rows)
-            return (false, rows) }
-        case None =>
-            rows = cjguiCandidateTraceSelectionDecoration(completion, "no_accepted_candidate", -1,
-                inputLinkTraceEnabled, sessionToken, nativeSceneVersion, rows)
-            return (false, rows)
-    }
-    let activeProvider = match (provider) {
-        case Some(value) => value; case None => return (false, rows)
-    }
-    let decoration = match (activeProvider.acceptedSelectionDecoration(completion)) {
-        case Some(value) => value
-        case None =>
-            rows = cjguiCandidateTraceSelectionDecoration(completion, "provider_declined", -1,
-                inputLinkTraceEnabled, sessionToken, nativeSceneVersion, rows)
-            return (false, rows)
-    }
-    if (!cjguiCandidateSelectionCompletionStillCurrent(completion, window.installedSelectionCompletion())) {
-        return (false, rows)
-    }
-    let nodes = window.acceptedSceneNodes()
-    if (getVariable("CJGUI_SELECTION_DECORATION_TRACE").isSome()) {
-        for (fragment in decoration.fragments) {
-            let node = renderedScene.nodeForId(fragment.nodeId)
-            if (node.nodeId != fragment.nodeId || node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT ||
-                node.value != fragment.body) {
-                rows = cjguiCandidateTraceInputLink("selection_decoration_fragment",
-                    "transfer=${completion.transferId} " +
-                    "expected_node=${fragment.nodeId} actual_node=${node.nodeId} kind=${node.nodeKind} " +
-                    "expected_bytes=${fragment.body.size} actual_bytes=${node.value.size}",
-                    inputLinkTraceEnabled, sessionToken, rows)
-                break
-            }
-        }
-    }
-    let status = internalRendererStageAcceptedSelectionDecoration(sessionToken, completion, decoration,
-        nativeSceneVersion, prior.mappingIdentity, nodes)
-    rows = cjguiCandidateTraceSelectionDecoration(completion,
-        if (decoration.mappingIdentity == prior.mappingIdentity) { "stage" } else { "mapping_changed" }, status,
-        inputLinkTraceEnabled, sessionToken, nativeSceneVersion, rows)
-    return (status == CJGUI_INTERNAL_RENDERER_OK, rows)
-}
 
 func cjguiCandidateInstalledCaretOrigin(candidate: CjguiComposableUiPreparedCandidate,
     value: CjguiComposableUiCandidateSelectionProjection): Array<Int64> {

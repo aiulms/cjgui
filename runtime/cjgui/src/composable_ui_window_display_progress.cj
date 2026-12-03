@@ -131,7 +131,7 @@ func cjguiActiveWindowProgress(renderedScene: CjguiComposableUiScene, sessionTok
     lastNativeFailure: String, interactionVersion: Int64, focusedNodeId: Int64, focusedResourceId: Int64,
     focusedNodeKind: Int64, focusedSelectionStart: Int64, focusedSelectionEnd: Int64, activeLayerId: String,
     acceptedWindowBackgroundToken: String, displayEffects: CjguiWindowEffectObservationState,
-    windowWorkload: CjguiSharedOperationWindowWorkload): CjguiSharedOperationWindowProgress {
+    diagnostics: CjguiWindowDiagnostics): CjguiSharedOperationWindowProgress {
     let focused = renderedScene.nodeForId(focusedNodeId)
     let hasLiveFocusedIdentity = focused.nodeId == focusedNodeId && focused.resourceId == focusedResourceId &&
         focused.nodeKind == focusedNodeKind
@@ -274,6 +274,7 @@ func cjguiActiveWindowProgress(renderedScene: CjguiComposableUiScene, sessionTok
     } else {
         "unavailable"
     }
+    let windowWorkload = diagnostics.progressWorkload(sessionToken)
     return CjguiSharedOperationWindowProgress(
         true,
         renderedScene.version,

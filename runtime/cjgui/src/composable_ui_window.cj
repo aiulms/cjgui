@@ -1214,21 +1214,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let wheelBatch = scrollState.beginWheelBatch()
         var requiresInteractionPaint = eventSchedule.hasPaint
         eventSchedule.completePaint()
-        var waitMs = timeoutMs
-        if (let Some(budget) <- ownerTurnBudget) {
-            // Only a real retained preparation wakes the next turn. Stable
-            // windows keep their ordinary wait, so idle does not become a spin.
-            if (budget.hasPreparedWork()) { waitMs = 0u32 }
-            if (animationDriver.needsTick() || this.hasActiveWindowActivities()) {
-                budget.limitSchedulingWait(Int64(CJGUI_COMPOSABLE_UI_ANIMATION_FRAME_WAIT_MS) * 1000)
-            }
-        }
-        // P2：有活动动效时不长睡。把等待上限压到一个帧预算，让本窗（以及共享
-        // 宿主）每帧获得一次推进机会；无活动动效时保持原有休眠策略，静止后
-        // 帧请求自然收敛。
-        if (animationDriver.needsTick() && waitMs > CJGUI_COMPOSABLE_UI_ANIMATION_FRAME_WAIT_MS) {
-            waitMs = CJGUI_COMPOSABLE_UI_ANIMATION_FRAME_WAIT_MS
-        }
+        var waitMs = eventSchedule.inputDrainWait(timeoutMs)
         let drainBudget = CjguiComposableUiEventDrainBudget()
         // The input trace follows one native FIFO drain as a local batch. The
         // request epoch is sampled before pumping because projection requests
@@ -1249,7 +1235,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // Leave the next event in the native FIFO when the outer owner
             // allowance is nearly spent. Accepted callbacks finish atomically;
             // a fast producer cannot reopen a budget or discard an input.
-            if (!ownerTurns.ownerBudgetAdmits(4000, "input_event")) { break }
+            if (!eventSchedule.admitsNextInputEvent()) { break }
             // A route may have accepted its owner edit but failed native ACK
             // earlier in this same drain. Retry the held claim before asking
             // native for another event, which would replace its pump sideband.
@@ -1578,21 +1564,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 }
             } else if (nativeEvent.eventKind == 35u32) {
                 let keyPrefix = keyInput.routePrefix(nativeEvent)
-                let nodeId = keyPrefix.nodeId
                 let resolved = keyPrefix.resolved
                 let titleKeyboardText = keyPrefix.text
-                match (keyPrefix.kind) {
-                    case CjguiKeyPrefixKind.SourceMirrorClick =>
-                        let applied = resolved.nodeId == nodeId && detachedSourceReading.applyInstalledSourceClick(resolved,
-                            keyPrefix.selectionStart, keyPrefix.selectionEnd, caretInput, textOwnerOperations)
-                        return result(isWindowOpen, didApply || applied)
-                    case CjguiKeyPrefixKind.SourceReadingClick =>
-                        let applied = resolved.nodeId == nodeId && detachedSourceReading.applyDetachedSourceClick(titleKeyboardText,
-                            caretInput, textOwnerOperations)
-                        return result(isWindowOpen, didApply || applied)
-                    case CjguiKeyPrefixKind.SelectionInstallPending => continue
-                    case CjguiKeyPrefixKind.ContinuePlainKey => ()
-                }
+                let sourceClick = keyInput.dispatchSourceClick(keyPrefix, detachedSourceReading,
+                    caretInput, textOwnerOperations)
+                if (sourceClick.consumed) { return result(isWindowOpen, didApply || sourceClick.applied) }
+                if (let CjguiKeyPrefixKind.SelectionInstallPending <- keyPrefix.kind) { continue }
                 // 统一普通文字意图（Astra Q5）：会话**拥有**的文字表面（source 绑定节点）的
                 // delete/move/Shift 扩选由框架文本会话共同处理器唯一裁决；presentation TEXT
                 // 仍先走产品语义层（SourceMap/reveal）。
@@ -1628,30 +1605,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                         titleKeyboardText == "right")) {
                         this.resetPlainVerticalPreferredX()
                     }
-                    if (caretInput.isDispatching() && caretInput.prefix().isSome() && (titleKeyboardText ==
-                        "deleteBackward" || titleKeyboardText == "deleteForward")) {
-                        if (!textOwnerOperations.preparePlainCaretMutation(nativeOutcome)) {
-                            requiresProjection = true
-                            continue
-                        }
-                    }
-                    if (sessionSurface && plainIntent.isSome()) {
-                        let (outcome, plainSelectionChanged) = textOwnerOperations.applyPlainKeyIntent(
-                            session, plainIntent.getOrThrow(), titleKeyboardText,
-                            textSessionCounters, composition, focusPublication)
-                        if (outcome.handled && !outcome.wroteOwner) {
-                            requiresProjection = requiresProjection || plainSelectionChanged
-                        } else if (outcome.wroteOwner) {
-                            requiresProjection = true
-                            // 写入改变文字——旧位置分支失效，下次意图从新选择重解析。
-                            textPositions.invalidatePlainAffinity()
-                        }
-                        if (outcome.handled) {
-                            didApply = true
-                            if (!outcome.wroteOwner) { continue }
-                            // End this FIFO batch, then settle its projection/restore below.
-                            break
-                        }
+                    let routed = keyInput.dispatchOwnedPlainIntent(session, plainIntent,
+                        sessionSurface, titleKeyboardText, textOwnerOperations, caretInput, nativeOutcome,
+                        textPositions, focusPublication)
+                    requiresProjection = requiresProjection || routed.requiresProjection ||
+                        (routed.handled && !routed.wroteOwner && routed.selectionChanged) || routed.wroteOwner
+                    if (routed.continuePump) { continue }
+                    if (routed.handled) {
+                        didApply = true
+                        if (!routed.wroteOwner) { continue }
+                        // End this FIFO batch, then settle its projection/restore below.
+                        break
                     }
                 }
                 let (navigationApplied, navigationClose) = keyInput.dispatchUnclaimedNavigation(nativeEvent,

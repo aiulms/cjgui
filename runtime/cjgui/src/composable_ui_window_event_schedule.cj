@@ -103,6 +103,31 @@ class CjguiWindowEventSchedule {
     func beginDrain(): Unit { draining = true }
     func endDrain(): Unit { draining = false }
 
+    /// Pick the next native FIFO wait from live retained work and frame
+    /// activity. This is evaluated once before the drain; later callbacks may
+    /// still change the owner budget, so per-event admission stays separate.
+    func inputDrainWait(requestedMs: UInt32): UInt32 {
+        var waitMs = requestedMs
+        if (let Some(budget) <- ownerTurns.budget) {
+            if (budget.hasPreparedWork()) { waitMs = 0u32 }
+            if (animationDriver.needsTick() || scrollState.hasActiveWindowActivities()) {
+                budget.limitSchedulingWait(Int64(CJGUI_COMPOSABLE_UI_ANIMATION_FRAME_WAIT_MS) * 1000)
+            }
+        }
+        // Keep active animation turns bounded to one frame while allowing an
+        // idle window to retain its ordinary native wait.
+        if (animationDriver.needsTick() && waitMs > CJGUI_COMPOSABLE_UI_ANIMATION_FRAME_WAIT_MS) {
+            waitMs = CJGUI_COMPOSABLE_UI_ANIMATION_FRAME_WAIT_MS
+        }
+        return waitMs
+    }
+
+    /// Admission is checked at the start of each FIFO iteration. A callback
+    /// can consume the remaining budget, so callers must ask again per item.
+    func admitsNextInputEvent(): Bool {
+        return ownerTurns.ownerBudgetAdmits(4000, "input_event")
+    }
+
     func enterWaitTail(afterSharedWait: Bool): Bool {
         let previous = waitTail
         waitTail = previous || afterSharedWait

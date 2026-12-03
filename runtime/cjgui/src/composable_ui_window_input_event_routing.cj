@@ -179,6 +179,31 @@ struct CjguiKeyPrefix {
     }
 }
 
+struct CjguiKeyPlainIntentOutcome {
+    let handled: Bool
+    let wroteOwner: Bool
+    let selectionChanged: Bool
+    let requiresProjection: Bool
+    let continuePump: Bool
+    init(handled: Bool, wroteOwner: Bool, selectionChanged: Bool, requiresProjection: Bool,
+        continuePump: Bool) {
+        this.handled = handled
+        this.wroteOwner = wroteOwner
+        this.selectionChanged = selectionChanged
+        this.requiresProjection = requiresProjection
+        this.continuePump = continuePump
+    }
+}
+
+struct CjguiKeySourceClickOutcome {
+    let consumed: Bool
+    let applied: Bool
+    init(consumed: Bool, applied: Bool) {
+        this.consumed = consumed
+        this.applied = applied
+    }
+}
+
 class CjguiWindowKeyInput {
     private let scenes: CjguiWindowScenePublication
     private let nativeLifetime: CjguiWindowNativeLifetime
@@ -194,6 +219,45 @@ class CjguiWindowKeyInput {
         this.textBinding = textBinding
         this.textSessionCounters = textSessionCounters
         this.composition = composition
+    }
+
+    /// Apply one already-classified owned-session intent. The host keeps its
+    /// keyboard navigation and FIFO continue/break decisions, while the key
+    /// owner controls caret admission, text mutation and position retirement.
+    func dispatchOwnedPlainIntent(session: CjguiTextSession, plain: ?CjguiTextPlainIntent,
+        sessionSurface: Bool, titleKeyboardText: String, textOwnerOperations: CjguiWindowTextOwnerOperations,
+        caretInput: CjguiWindowCaretInput, nativeOutcome: CjguiWindowNativeOutcome,
+        textPositions: CjguiWindowTextPositions, focusPublication: CjguiWindowFocusPublication):
+        CjguiKeyPlainIntentOutcome {
+        if (caretInput.isDispatching() && caretInput.prefix().isSome() &&
+            (titleKeyboardText == "deleteBackward" || titleKeyboardText == "deleteForward")) {
+            if (!textOwnerOperations.preparePlainCaretMutation(nativeOutcome)) {
+                return CjguiKeyPlainIntentOutcome(false, false, false, true, true)
+            }
+        }
+        if (!sessionSurface || plain.isNone()) {
+            return CjguiKeyPlainIntentOutcome(false, false, false, false, false)
+        }
+        let (outcome, selectionChanged) = textOwnerOperations.applyPlainKeyIntent(session, plain.getOrThrow(),
+            titleKeyboardText, textSessionCounters, composition, focusPublication)
+        if (outcome.wroteOwner) { textPositions.invalidatePlainAffinity() }
+        return CjguiKeyPlainIntentOutcome(outcome.handled, outcome.wroteOwner, selectionChanged, false, false)
+    }
+
+    func dispatchSourceClick(prefix: CjguiKeyPrefix, detachedSourceReading: CjguiWindowDetachedSourceReading,
+        caretInput: CjguiWindowCaretInput,
+        textOwnerOperations: CjguiWindowTextOwnerOperations): CjguiKeySourceClickOutcome {
+        if (let CjguiKeyPrefixKind.SourceMirrorClick <- prefix.kind) {
+            let applied = prefix.resolved.nodeId == prefix.nodeId && detachedSourceReading.applyInstalledSourceClick(
+                prefix.resolved, prefix.selectionStart, prefix.selectionEnd, caretInput, textOwnerOperations)
+            return CjguiKeySourceClickOutcome(true, applied)
+        }
+        if (let CjguiKeyPrefixKind.SourceReadingClick <- prefix.kind) {
+            let applied = prefix.resolved.nodeId == prefix.nodeId && detachedSourceReading.applyDetachedSourceClick(
+                prefix.text, caretInput, textOwnerOperations)
+            return CjguiKeySourceClickOutcome(true, applied)
+        }
+        return CjguiKeySourceClickOutcome(false, false)
     }
 
     func routePrefix(event: InternalRendererPumpResult): CjguiKeyPrefix {

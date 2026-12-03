@@ -2,6 +2,7 @@ package cjgui
 
 import cjgui_shared_operation_core.*
 import std.collection.*
+import std.time.*
 
 struct CjguiWindowDisplayObservation {
     let metalCompletionFrameIndex: Int64
@@ -17,9 +18,13 @@ struct CjguiWindowDisplayObservation {
     }
 }
 
-/// The window's last observed completion, failure, overlay, effect and
-/// geometry. Each value describes a renderer receipt copied at its source.
-class CjguiWindowEffectObservationState {
+/// Accepted scene and native submission facts. The last copied renderer
+/// receipt supplies display observations independently of scene acceptance.
+class CjguiWindowDisplayProgressState {
+    private var acceptedVersion: Int64 = 0
+    private var submittedVersion: Int64 = -1
+    private var submittedFrame: Int64 = -1
+    private var nativeSubmission: ?CjguiComposableUiNativeSubmissionSnapshot = None
     private var observedMetalCompletionFrameIndex: Int64 = -1
     private var observedMetalFailureFrameIndex: Int64 = -1
     private var observedMetalGpuDurationMicros: Int64 = -1
@@ -31,6 +36,32 @@ class CjguiWindowEffectObservationState {
     var effectModeCode: UInt32 = 0u32
     var effectFallbackReasonCode: UInt32 = 0u32
     var effectCompletionCode: UInt32 = 0u32
+
+    prop acceptedSceneVersion: Int64 { get() { return acceptedVersion } }
+    prop submittedSceneVersion: Int64 { get() { return submittedVersion } }
+    prop submittedFrameIndex: Int64 { get() { return submittedFrame } }
+    prop lastFullSubmission: ?CjguiComposableUiNativeSubmissionSnapshot { get() { return nativeSubmission } }
+
+    func acceptScene(version: Int64): Unit { acceptedVersion = version }
+
+    func publishInteractionScene(version: Int64): Unit {
+        acceptedVersion = version
+        submittedVersion = version
+    }
+
+    func recordSubmittedFrame(index: Int64): Unit { submittedFrame = index }
+
+    func clearSubmittedScene(): Unit { submittedVersion = -1 }
+
+    func clearFullSubmissionSnapshot(): Unit { nativeSubmission = None }
+
+    func recordFullSubmission(version: Int64, frame: Int64, metrics: CjguiWindowPassMetrics): Unit {
+        submittedVersion = version
+        submittedFrame = frame
+        metrics.incrementNativeSubmissionCount()
+        nativeSubmission = Some(CjguiComposableUiNativeSubmissionSnapshot(MonoTime.now(), acceptedVersion,
+            submittedVersion, metrics.nativeSubmissions()))
+    }
 
     /// Restore what a freshly created state holds. The per-session reset paths
     /// (construction, projection-policy start, post-destroy retirement) never
@@ -56,6 +87,9 @@ class CjguiWindowEffectObservationState {
     /// recorded codes stay monotonic inputs to the projection below; they are
     /// never a readiness claim.
     func applyDisplayProgress(progress: InternalRendererComposableDisplayProgressResult): Unit {
+        if (progress.submittedFrameIndex > 0u64) {
+            submittedFrame = Int64(progress.submittedFrameIndex)
+        }
         if (progress.observedMetalCompletionFrameIndex > 0u64) {
             observedMetalCompletionFrameIndex = Int64(progress.observedMetalCompletionFrameIndex)
         }
@@ -168,7 +202,7 @@ func cjguiActiveWindowProgress(renderedScene: CjguiComposableUiScene, sessionTok
     submittedFrameIndex: Int64, observation: CjguiWindowDisplayObservation, pendingRefreshReason: String,
     lastNativeFailure: String, interactionVersion: Int64, focusedNodeId: Int64, focusedResourceId: Int64,
     focusedNodeKind: Int64, focusedSelectionStart: Int64, focusedSelectionEnd: Int64, activeLayerId: String,
-    acceptedWindowBackgroundToken: String, displayEffects: CjguiWindowEffectObservationState,
+    acceptedWindowBackgroundToken: String, displayEffects: CjguiWindowDisplayProgressState,
     diagnostics: CjguiWindowDiagnostics): CjguiSharedOperationWindowProgress {
     let focused = renderedScene.nodeForId(focusedNodeId)
     let hasLiveFocusedIdentity = focused.nodeId == focusedNodeId && focused.resourceId == focusedResourceId &&

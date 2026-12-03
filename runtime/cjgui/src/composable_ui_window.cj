@@ -323,8 +323,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // replace the cause that made start() return false.
     private var startupPhase: String
     private var windowSessionIdentity: String
-    private var acceptedSceneVersion: Int64
-    private var submittedSceneVersion: Int64
     /// 最近一次因手写非法效果被拒的声明路径；与 lastNativeFailure 的具名 reason
     /// 一起构成完整的拒绝证据。空串 = 无。
     private var lastRefusedEffectPathValue: String
@@ -333,8 +331,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// candidate was accepted or has no structured layout detail. The machine
     /// reason (`layoutError`) is unchanged.
     private var lastCandidateLayoutDiagnosticValue: String = ""
-    private var submittedFrameIndex: Int64
-    private let displayEffects = CjguiWindowEffectObservationState()
+    private let displayEffects = CjguiWindowDisplayProgressState()
     private let diagnostics = CjguiWindowDiagnostics()
     // Test-only: the FIRST reason this window stopped being open, so a bounded
     // scheduler probe can report why an instance retired instead of only that it
@@ -349,8 +346,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// and prints nothing.
     private var sceneWriteTraceEnabled: Bool
     private var tabsBindingTraceCount: Int64 = 0
-    /// The most recent successful native submission, on the monotonic clock.
-    private var lastNativeSubmissionSnapshotValue: ?CjguiComposableUiNativeSubmissionSnapshot
     /// 通过计数、投影耗时与布局复用事实归 CjguiWindowPassMetrics。它们只是真
     /// 实正常窗口路径的诊断观察，不描述领域延迟或像素可见性。
     private let passMetrics = CjguiWindowPassMetrics()
@@ -660,16 +655,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.lastReportedSceneRejection = ""
         this.startupPhase = "none"
         this.windowSessionIdentity = ""
-        this.acceptedSceneVersion = 0
-        this.submittedSceneVersion = -1
         this.lastRefusedEffectPathValue = ""
-        this.submittedFrameIndex = -1
         this.displayEffects.reset()
         testCloseReason = ""
         testCloseEventKind = -1
         testCloseNativeStatus = 0
         sceneWriteTraceEnabled = false
-        lastNativeSubmissionSnapshotValue = None
         this.passMetrics.reset()
         this.projectedFocus = CjguiWindowFocusState()
         this.hoverState = CjguiWindowHoverState()
@@ -805,11 +796,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         deferredEventWork = false
         startup.clearFailure()
         startupPhase = "viewport"
-        acceptedSceneVersion = 0
+        displayEffects.acceptScene(0)
         windowBackground.reset()
-        submittedSceneVersion = -1
+        displayEffects.clearSubmittedScene()
         lastRefusedEffectPathValue = ""
-        submittedFrameIndex = -1
+        displayEffects.recordSubmittedFrame(-1)
         displayEffects.reset()
         diagnostics.resetForOpen()
         testCloseReason = ""
@@ -817,7 +808,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         testCloseNativeStatus = 0
         windowCloseLifecycleFailure = ""
         sceneWriteTraceEnabled = false
-        lastNativeSubmissionSnapshotValue = None
+        displayEffects.clearFullSubmissionSnapshot()
         passMetrics.reset()
         layoutPreparation.resetWorkerStartCount()
         projectionRevisions.resetForOpen()
@@ -1514,7 +1505,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     public func animatedNodeTranslation(identityKey: String): ?CjguiComposableUiPositionStatus {
         return motionCoordinator.animatedNodeTranslation(identityKey, windowSessionIdentity, scenes.input,
-            submittedFrameIndex, projectionRevisions.acceptedResizeVersion, interactionPaint, animationDriver)
+            displayEffects.submittedFrameIndex, projectionRevisions.acceptedResizeVersion, interactionPaint, animationDriver)
     }
 
     /// Attach a coordinate compensation to the full candidate being built.
@@ -1540,7 +1531,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     public func positionMotionRead(nodeId: Int64): ?CjguiSharedOperationPositionMotionFact {
         return interactionPaint.positionMotionRead(nodeId, isWindowOpen, scenes.input, windowSessionIdentity,
-            submittedFrameIndex, animationDriver)
+            displayEffects.submittedFrameIndex, animationDriver)
     }
 
     public func positionMotionSet(nodeId: Int64, casToken: String, x: Float64, y: Float64,
@@ -3730,7 +3721,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         let display = displayEffects.observation()
         let facts = CjguiWindowDiagnosticSceneFacts(sessionToken, isWindowOpen, scenes.rendered, windowSessionIdentity,
-            submittedSceneVersion, submittedFrameIndex, display.metalCompletionFrameIndex, display.metalFailureFrameIndex,
+            displayEffects.submittedSceneVersion, displayEffects.submittedFrameIndex, display.metalCompletionFrameIndex, display.metalFailureFrameIndex,
             display.metalGpuDurationMicros, passMetrics.buildPasses(), passMetrics.layoutPasses(),
             passMetrics.nativeSubmissions(), displayEffects.lastGeometry)
         return diagnostics.snapshot(facts, startIndex, maximumNodes, expectedSessionIdentity, expectedAcceptedSceneVersion,
@@ -3764,7 +3755,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// probe uses it to attribute the submission that carried a value; it is not
     /// a presentation claim and changes no normal path.
     public func testLastNativeSubmissionSnapshot(): ?CjguiComposableUiNativeSubmissionSnapshot {
-        return lastNativeSubmissionSnapshotValue
+        return displayEffects.lastFullSubmission
     }
 
     /// The window's accepted scene nodes, so a caller can read the REAL accepted
@@ -4081,7 +4072,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             case None => selectionPaintState.retire(); return
         }
         let result = internalRendererStagePreviewSelectionDecorationForCurrentOwner(sessionToken,
-            completion, selected, decoration, acceptedSceneVersion, this.acceptedSceneNodes())
+            completion, selected, decoration, displayEffects.acceptedSceneVersion, this.acceptedSceneNodes())
         if (result != CJGUI_INTERNAL_RENDERER_OK) {
             // This scene already carries its application-authored selection runs.
             // Retire the stale fast path; a later accepted owner selection may stage
@@ -4135,7 +4126,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         if (let Some(value) <- decoration) {
             let status = internalRendererStagePreviewSelectionPaint(sessionToken, basis, value,
-                acceptedSceneVersion, this.acceptedSceneNodes())
+                displayEffects.acceptedSceneVersion, this.acceptedSceneNodes())
             if (status != CJGUI_INTERNAL_RENDERER_OK) {
                 lastNativeFailure = "selection_paint_retained:${status}"
             }
@@ -5069,8 +5060,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // 投影主体归 CjguiWindowPassMetrics：指标只从同一对象读取，因此投影里
         // 报出的计数不可能与产生它的通过不一致。
         return passMetrics.buildWindowProjection(scenes.root, scenes.rendered, projectedFocus.nodeId, projectedFocus.resourceId,
-            projectedFocus.nodeKind, projectedFocus.selectionStart, projectedFocus.selectionEnd, submittedSceneVersion,
-            windowSessionIdentity, acceptedSceneVersion, submittedFrameIndex, displayEffects.observation(),
+            projectedFocus.nodeKind, projectedFocus.selectionStart, projectedFocus.selectionEnd, displayEffects.submittedSceneVersion,
+            windowSessionIdentity, displayEffects.acceptedSceneVersion, displayEffects.submittedFrameIndex, displayEffects.observation(),
             refreshState.reason, lastNativeFailure)
     }
 
@@ -5084,8 +5075,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 interactionVersion)
         }
         observeDisplayProgress(155u32)
-        return cjguiActiveWindowProgress(scenes.rendered, sessionToken, windowSessionIdentity, acceptedSceneVersion,
-            submittedSceneVersion, submittedFrameIndex, displayEffects.observation(),
+        return cjguiActiveWindowProgress(scenes.rendered, sessionToken, windowSessionIdentity, displayEffects.acceptedSceneVersion,
+            displayEffects.submittedSceneVersion, displayEffects.submittedFrameIndex, displayEffects.observation(),
             refreshState.reason, lastNativeFailure, interactionVersion, projectedFocus.nodeId, projectedFocus.resourceId,
             projectedFocus.nodeKind, projectedFocus.selectionStart, projectedFocus.selectionEnd, layerFocus.topNonInlineLayer(),
             windowBackground.acceptedToken(), displayEffects, diagnostics)
@@ -5096,9 +5087,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let progress = internalRendererPublishedComposableDisplayProgress(sessionToken, UInt64(scenes.rendered.version))
         if (progress.status != CJGUI_INTERNAL_RENDERER_OK) {
             return
-        }
-        if (progress.submittedFrameIndex > 0u64) {
-            submittedFrameIndex = Int64(progress.submittedFrameIndex)
         }
         displayEffects.applyDisplayProgress(progress)
     }
@@ -5820,12 +5808,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 commandState.replaceCommandBindings(candidateCommands)
                 acceptedCandidateSelection = candidateSelection
                 dataTransferState.replaceBindings(candidateDataTransferBindings)
-                settleTransferSceneReceipts(candidateDataTransferBindings, scenes.rendered.version, submittedFrameIndex)
+                settleTransferSceneReceipts(candidateDataTransferBindings, scenes.rendered.version, displayEffects.submittedFrameIndex)
                 viewState.publishAcceptedLayout(root, { => pointerInput.retireAcceptedDragViewport() })
                 reconcileScrollActivitiesAfterAcceptance()
-                acceptedSceneVersion = scenes.rendered.version
+                displayEffects.acceptScene(scenes.rendered.version)
                 syncDiagnosticOverlayAfterAcceptance()
-                platformAppearance.promoteAcceptedAccent(acceptedSceneVersion)
+                platformAppearance.promoteAcceptedAccent(displayEffects.acceptedSceneVersion)
                 reconcileAnimationBindingsAfterAcceptedChange()
                 // 2026-09-26(B2):随 accept 一起发布三个几何版本 —— 此前三者恒为 1,
                 // 使 declareTextInteraction 的 stale_layout 守卫永不触发;写入后守卫才真正生效
@@ -7562,7 +7550,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 CJGUI_COMPOSABLE_UI_INTEGER_INPUT || node.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) {
                 let _ = controller.applyUiEvent(CjguiComposableUiEvent(
                     node, CJGUI_COMPOSABLE_UI_EVENT_FOCUS, "",
-                    projectedFocus.selectionStart, projectedFocus.selectionEnd, acceptedSceneVersion))
+                    projectedFocus.selectionStart, projectedFocus.selectionEnd, displayEffects.acceptedSceneVersion))
             }
         }
         if (rememberBookmark) {
@@ -7790,14 +7778,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (eventKind == 43u32) {
             if (hoverState.enter(resolved)) {
                 let dispatch = controller.applyUiEvent(CjguiComposableUiEvent(resolved,
-                    CJGUI_COMPOSABLE_UI_EVENT_HOVER_ENTER, "", 0, 0, acceptedSceneVersion))
+                    CJGUI_COMPOSABLE_UI_EVENT_HOVER_ENTER, "", 0, 0, displayEffects.acceptedSceneVersion))
                 if (dispatch.didApply) { hoverState.noteAppliedHelp() }
             }
         } else if (eventKind == 44u32) {
             let (notifyHelp, leaving) = hoverState.leave(resolved)
             if (notifyHelp) {
                 let dispatch = controller.applyUiEvent(CjguiComposableUiEvent(leaving,
-                    CJGUI_COMPOSABLE_UI_EVENT_HOVER_LEAVE, "", 0, 0, acceptedSceneVersion))
+                    CJGUI_COMPOSABLE_UI_EVENT_HOVER_LEAVE, "", 0, 0, displayEffects.acceptedSceneVersion))
                 if (dispatch.didApply) { hoverState.noteAppliedHelp() }
             }
         } else if (eventKind == 45u32) {
@@ -8176,12 +8164,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         reconcilePressLeaseAfterProjection()
         reconcilePresentationTextSessionSurface()
         dataTransferState.replaceBindings(interactionDataTransferBindings)
-        acceptedSceneVersion = paintScene.version
-        submittedSceneVersion = paintScene.version
+        displayEffects.publishInteractionScene(paintScene.version)
         // accepted 结构已成功切换：立即清理退役绑定，而不是等下一动画帧。
         reconcileAnimationBindingsAfterAcceptedChange()
-        submittedFrameIndex = Int64(frame.frameIndex)
-        this.traceViewportCommit("accepted", paintScene, scenes.previousInput.version, frame: submittedFrameIndex)
+        displayEffects.recordSubmittedFrame(Int64(frame.frameIndex))
+        this.traceViewportCommit("accepted", paintScene, scenes.previousInput.version, frame: displayEffects.submittedFrameIndex)
         if (inputLinkTrace.isActive()) {
             this.traceInputLink("accepted", "declared=unknown declared_base=${projectionRevisions.acceptedUiVersion} " +
                 "request_consumed=unknown request_current=${refreshState.epoch} " +
@@ -12633,15 +12620,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // switched to restores its own valid focus/selection now. It runs only
         // here, where `scenes.input` is the scene just accepted.
         restorePageFocusAfterAcceptedScene(allowRestore: !authorFocusSuperseded)
-        acceptedSceneVersion = paintScene.version
-        platformAppearance.promoteAcceptedAccent(acceptedSceneVersion)
+        displayEffects.acceptScene(paintScene.version)
+        platformAppearance.promoteAcceptedAccent(displayEffects.acceptedSceneVersion)
         windowBackground.adoptAccepted(windowBackgroundToken, windowBackgroundColorScheme)
-        submittedSceneVersion = paintScene.version
-        submittedFrameIndex = frameIndex
-        passMetrics.incrementNativeSubmissionCount()
-        lastNativeSubmissionSnapshotValue = Some(
-            CjguiComposableUiNativeSubmissionSnapshot(MonoTime.now(), acceptedSceneVersion, submittedSceneVersion,
-                passMetrics.nativeSubmissions()))
+        displayEffects.recordFullSubmission(paintScene.version, frameIndex, passMetrics)
         if (readbackCompleted != 0u8) {
             displayEffects.recordReadback(frameIndex)
         }
@@ -12765,12 +12747,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         reconcilePresentationTextSessionSurface()
         dataTransferState.replaceBindings(dataTransferBindings)
         settleTransferSceneReceipts(dataTransferBindings, paintScene.version, frameIndex)
-        acceptedSceneVersion = paintScene.version
-        submittedSceneVersion = paintScene.version
+        displayEffects.publishInteractionScene(paintScene.version)
         this.restageAcceptedPreviewSelectionDecoration()
         // accepted 结构已成功切换：立即清理退役绑定，而不是等下一动画帧。
         reconcileAnimationBindingsAfterAcceptedChange()
-        submittedFrameIndex = frameIndex
+        displayEffects.recordSubmittedFrame(frameIndex)
         this.traceViewportCommit("accepted", paintScene, scenes.previousInput.version, frame: frameIndex)
         if (inputLinkTrace.isActive()) {
             this.traceInputLink("accepted", "declared=unknown declared_base=${projectionRevisions.acceptedUiVersion} " +
@@ -13228,7 +13209,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func recordStartupFailure(reason: String): Unit {
-        startup.recordProjectionFailure(startupPhase, reason, acceptedSceneVersion)
+        startup.recordProjectionFailure(startupPhase, reason, displayEffects.acceptedSceneVersion)
     }
 
     /// 接受 scene 前拒绝含非法效果的候选：回滚 participant 与身份事务后，用既有
@@ -13431,10 +13412,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // are released with the rest of its per-session view state.
         pageFocus.clearPages()
         refreshState.pause("none")
-        acceptedSceneVersion = 0
-        submittedSceneVersion = -1
+        displayEffects.acceptScene(0)
+        displayEffects.clearSubmittedScene()
         lastRefusedEffectPathValue = ""
-        submittedFrameIndex = -1
+        displayEffects.recordSubmittedFrame(-1)
         displayEffects.reset()
         textMeasurer = CjguiInternalRendererTextMeasurer(CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
         layoutPreparation.resetCache()

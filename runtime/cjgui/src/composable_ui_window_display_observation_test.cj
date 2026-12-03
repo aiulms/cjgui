@@ -13,7 +13,7 @@ private func displayObservationTestProgress(completion: UInt64, failure: UInt64,
 
 @Test
 func windowDisplayObservationRetainsZeroAndAcceptsSmallerPositiveValues(): Unit {
-    let state = CjguiWindowEffectObservationState()
+    let state = CjguiWindowDisplayProgressState()
     state.applyDisplayProgress(displayObservationTestProgress(20u64, 18u64, 45, 16u64, 12u64, 14u64, 320.0))
     let first = state.observation()
     @Assert(first.metalCompletionFrameIndex, 20)
@@ -44,7 +44,7 @@ func windowDisplayObservationRetainsZeroAndAcceptsSmallerPositiveValues(): Unit 
 
 @Test
 func windowDisplayObservationResetPreservesGeometryUnlessRequested(): Unit {
-    let state = CjguiWindowEffectObservationState()
+    let state = CjguiWindowDisplayProgressState()
     state.applyDisplayProgress(displayObservationTestProgress(8u64, 7u64, 6, 5u64, 4u64, 3u64, 320.0))
     @Assert(state.lastGeometry.state, "available")
     @Assert(state.lastGeometry.currentWidthPoints, 320.0)
@@ -60,4 +60,56 @@ func windowDisplayObservationResetPreservesGeometryUnlessRequested(): Unit {
     @Assert(state.lastGeometry.currentWidthPoints, 320.0)
     state.reset(resetGeometry: true)
     @Assert(state.lastGeometry.state, "unavailable")
+}
+
+@Test
+func windowFramePublicationKeepsTheLastFullSubmissionAcrossPaintAndRetirement(): Unit {
+    let state = CjguiWindowDisplayProgressState()
+    let metrics = CjguiWindowPassMetrics()
+    state.acceptScene(7)
+    @Assert(state.acceptedSceneVersion, 7)
+    @Assert(state.submittedSceneVersion, -1)
+    @Assert(state.submittedFrameIndex, -1)
+    @Assert(state.lastFullSubmission.isNone(), true)
+
+    state.recordFullSubmission(7, 14, metrics)
+    let captured = state.lastFullSubmission.getOrThrow()
+    @Assert(captured.acceptedSceneVersion, 7)
+    @Assert(captured.submittedSceneVersion, 7)
+    @Assert(captured.submissionCount, 1)
+    @Assert(state.submittedFrameIndex, 14)
+    state.publishInteractionScene(8)
+    @Assert(state.acceptedSceneVersion, 8)
+    @Assert(state.submittedSceneVersion, 8)
+    @Assert(state.submittedFrameIndex, 14)
+    state.recordSubmittedFrame(15)
+    @Assert(state.submittedFrameIndex, 15)
+    @Assert(refEq(state.lastFullSubmission.getOrThrow(), captured), true)
+
+    state.acceptScene(0)
+    state.clearSubmittedScene()
+    state.recordSubmittedFrame(-1)
+    state.reset()
+    @Assert(state.acceptedSceneVersion, 0)
+    @Assert(state.submittedSceneVersion, -1)
+    @Assert(state.submittedFrameIndex, -1)
+    @Assert(refEq(state.lastFullSubmission.getOrThrow(), captured), true)
+    state.clearFullSubmissionSnapshot()
+    @Assert(state.lastFullSubmission.isNone(), true)
+}
+
+@Test
+func windowFrameReceiptPreservesZeroAndUsesExplicitPositive(): Unit {
+    let state = CjguiWindowDisplayProgressState()
+    state.publishInteractionScene(7)
+    state.recordSubmittedFrame(19)
+    let empty = InternalRendererComposableDisplayProgressResult(CJGUI_INTERNAL_RENDERER_OK, 0u64,
+        0u64, 0u64, -1, 0u64, 0u64, 0u64, 0u32, 0u32, 0u32, 0u32, CjguiInternalRendererComposableDisplayProgress())
+    state.applyDisplayProgress(empty)
+    @Assert(state.submittedFrameIndex, 19)
+    state.applyDisplayProgress(displayObservationTestProgress(0u64, 0u64, -1, 0u64, 0u64, 0u64, 320.0))
+    @Assert(state.submittedFrameIndex, 1)
+    @Assert(state.acceptedSceneVersion, 7)
+    @Assert(state.submittedSceneVersion, 7)
+    @Assert(state.lastFullSubmission.isNone(), true)
 }

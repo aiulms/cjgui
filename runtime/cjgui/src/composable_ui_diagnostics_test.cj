@@ -346,3 +346,38 @@ func layoutDiagnosticBelongsToCurrentCandidateAttempt(): Unit {
     @Assert(window.lastCandidateLayoutDiagnostic(), "")
     window.close()
 }
+
+@Test
+func closeLifecycleTraceDeduplicatesAndKeepsAnIndependentLimit(): Unit {
+    let window = CjguiCloseLifecycleTrace(enabled: true)
+    @Assert(window.recordIfNew(""), false)
+    @Assert(window.recordIfNew("A"), true)
+    @Assert(window.recordIfNew("A"), false)
+    @Assert(window.recordIfNew("B"), true)
+    @Assert(window.recordIfNew("A"), true)
+    for (index in 0..61) { @Assert(window.recordIfNew("row=${index}"), true) }
+    @Assert(window.recordIfNew("overflow"), false)
+
+    let host = CjguiCloseLifecycleTrace(enabled: true)
+    @Assert(host.recordIfNew("row=60"), true)
+    @Assert(host.recordIfNew("overflow"), true)
+    let disabled = CjguiCloseLifecycleTrace(enabled: false)
+    @Assert(disabled.isEnabled(), false)
+    @Assert(disabled.recordIfNew("disabled"), false)
+}
+
+@Test
+func projectionGateTraceDeduplicatesEachReasonAtTheCurrentBoundary(): Unit {
+    let diagnostics = CjguiWindowDiagnostics()
+    @Assert(diagnostics.hasProjectionGateTraceCapacity(), true)
+    diagnostics.traceProjectionGateIfChanged("request", "projection_probe=request")
+    diagnostics.traceProjectionGateIfChanged("closed", "projection_probe=closed")
+    diagnostics.traceProjectionGateIfChanged("request", "projection_probe=request")
+    for (index in 0..94) {
+        @Assert(diagnostics.hasProjectionGateTraceCapacity(), true)
+        diagnostics.traceProjectionGateIfChanged("budget", "projection_probe=budget_${index}")
+    }
+    @Assert(diagnostics.hasProjectionGateTraceCapacity(), false)
+    diagnostics.resetForOpen()
+    @Assert(diagnostics.hasProjectionGateTraceCapacity(), false)
+}

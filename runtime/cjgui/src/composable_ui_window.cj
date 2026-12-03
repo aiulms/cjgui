@@ -107,15 +107,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let preparation = CjguiWindowPreparationState()
     // Diagnostic-only bounded history. The first rejection freezes this ring
     // before the ordinary owner trace can overwrite the causal transition.
-    private let candidateFailureTraceEnabled: Bool = getVariable("CJGUI_CANDIDATE_FIRST_FAILURE").isSome()
+    private let candidateFailureTrace = CjguiWindowCandidateFailureTrace(
+        enabled: getVariable("CJGUI_CANDIDATE_FIRST_FAILURE").isSome())
     private let sourceStaleTraceEnabled: Bool = getVariable("CJGUI_SOURCE_SCENE_STALE_TRACE").isSome()
     private var tracedSourceStaleRequest: Int64 = -1
-    private let candidateFailureTrace: Array<String> = Array<String>(96, { _ => "" })
-    private var candidateFailureTraceCursor: Int64 = 0
-    private var candidateFailureTraceCount: Int64 = 0
-    private var candidateFailureTraceLatched: Bool = false
-    private var candidateFailureTraceOwnerHandoff: UInt64 = 0u64
-    private var candidateFailureTraceOperation: String = "operation=startup"
     private let layoutSliceTraceEnabled = getVariable("CJGUI_LAYOUT_SLICE_TRACE") == Some("1")
     private var layoutSliceTraceCount: Int64 = 0
     private var layoutSliceTraceWall: UInt64 = 0u64
@@ -160,22 +155,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func armOwnerCandidateFailureTrace(handoff: CjguiOwnerSelectionHandoff,
         selected: CjguiSourceSelectionSnapshot): Unit {
-        if (!candidateFailureTraceEnabled || candidateFailureTraceOwnerHandoff == handoff.identity) { return }
-        candidateFailureTraceOwnerHandoff = handoff.identity
-        candidateFailureTraceCursor = 0
-        candidateFailureTraceCount = 0
-        candidateFailureTraceLatched = false
-        candidateFailureTraceOperation = "operation=owner_after handoff=${handoff.identity} " +
+        if (!candidateFailureTrace.arm(handoff.identity)) { return }
+        let operation = "operation=owner_after handoff=${handoff.identity} " +
             "before=${handoff.before.version} after=${selected.version} choice_revision=${selected.revision} " +
             "source=${selected.anchorByte}:${selected.focusByte} operation_start_ns=${this.ownerPhaseStarted()}"
-        println("CJGUI_CANDIDATE_OPERATION_BEGIN session=${sessionToken} ${candidateFailureTraceOperation}")
+        candidateFailureTrace.beginOperation(operation, sessionToken)
         this.recordCandidateLifecycle("owner_after_sealed", "original_result_choice")
     }
 
     private func recordCandidateLifecycle(phase: String, reason: String,
         failure!: Bool = false): Unit {
-        if ((!candidateFailureTraceEnabled || candidateFailureTraceLatched) &&
-            !preparationCorrelation.isOpen()) { return }
+        if (!candidateFailureTrace.isActive() && !preparationCorrelation.isOpen()) { return }
         var basis = "candidate=none"
         var progress = "candidate=none"
         if (let Some(value) <- preparation.nativeCandidate()) {
@@ -217,26 +207,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 "${value.acceptedRequestGeneration()}:${value.offset()}:${value.acceptedOffset()}"
         }
         let remaining = if (let Some(value) <- ownerTurnBudget) { value.remainingMicroseconds() } else { -1 }
-        let record = "CJGUI_CANDIDATE_LIFECYCLE session=${sessionToken} ${candidateFailureTraceOperation} turn=${ownerTraceTurnIdentity()} " +
+        let record = "CJGUI_CANDIDATE_LIFECYCLE session=${sessionToken} ${candidateFailureTrace.operationDetails()} turn=${ownerTraceTurnIdentity()} " +
             "gesture=${gesture} phase=${phase} reason=${reason} native_status=${lastNativeStatus} startup=${startupPhase} " +
             "refresh=${refreshRequested} budget_us=${remaining} ${basis}${scroll}"
         recordPreparationCorrelation("${phase}:${reason}:${progress}",
             "turn=${ownerTraceTurnIdentity()} phase=${phase} reason=${reason} startup=${startupPhase} " +
                 "gesture=${gesture} refresh=${refreshRequested} budget_us=${remaining} ${basis}${scroll}")
-        if (!candidateFailureTraceEnabled || candidateFailureTraceLatched) { return }
-        candidateFailureTrace[candidateFailureTraceCursor] = record
-        candidateFailureTraceCursor = (candidateFailureTraceCursor + 1) % 96
-        if (candidateFailureTraceCount < 96) { candidateFailureTraceCount += 1 }
-        if (!failure) { return }
-        candidateFailureTraceLatched = true
-        println("CJGUI_CANDIDATE_FIRST_FAILURE session=${sessionToken} ${candidateFailureTraceOperation} phase=${phase} reason=${reason} " +
-            "records=${candidateFailureTraceCount} capacity=96")
-        var index: Int64 = 0
-        while (index < candidateFailureTraceCount) {
-            println(candidateFailureTrace[(candidateFailureTraceCursor + 96 - candidateFailureTraceCount + index) % 96])
-            index += 1
+        if (candidateFailureTrace.append(record, failure)) {
+            candidateFailureTrace.exportFirstFailure(sessionToken, phase, reason)
         }
-        getStdOut().flush()
     }
 
     /// Share one allowance across the consumer's complete serialized loop.
@@ -732,12 +711,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private var committedExitRetirementToken: UInt64 = 0u64
     private var applicationExitCommitted = false
     private var windowCloseLifecycleFailure = ""
-    private let closeLifecycleTraceEnabled = getVariable("CJGUI_CLOSE_LIFECYCLE_TRACE") == Some("1")
-    private var closeLifecycleTraceLast = ""
-    private var closeLifecycleTraceRows: Int64 = 0
-    // Default-off, bounded state-change observations; never an admission gate.
-    private let projectionGateTraceSignatures = HashMap<String, String>()
-    private var projectionGateTraceCount: Int64 = 0
+    private let closeLifecycleTrace = CjguiCloseLifecycleTrace(
+        enabled: getVariable("CJGUI_CLOSE_LIFECYCLE_TRACE") == Some("1"))
     // Package-only test seam for the post-stage/pre-present rollback path.
     private var testPositionPresentFailuresRemaining: Int64 = 0
     private let platformAppearance = CjguiWindowPlatformAppearance()
@@ -1111,7 +1086,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func traceProjectionGate(reason: String): Unit {
-        if (getVariable("CJGUI_PROJECTION_GATE_TRACE").isNone() || projectionGateTraceCount >= 96) { return }
+        if (getVariable("CJGUI_PROJECTION_GATE_TRACE").isNone() || !diagnostics.hasProjectionGateTraceCapacity()) { return }
         var restore: Int64 = -1; var requestBytes: Int64 = -1; var acceptedBytes: Int64 = -1
         var requestVersion: Int64 = -1
         if (let Some(request) <- selectionRestore.pending()) {
@@ -1126,9 +1101,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             "prepared=${preparation.nativeCandidate().isSome()} static=${layoutPreparation.staticLayout().isSome()} " +
             "restore=${restore} request_version=${requestVersion} request_bytes=${requestBytes} " +
             "accepted_bytes=${acceptedBytes} failure=${lastNativeFailure}"
-        if ((projectionGateTraceSignatures.get(reason) ?? "") == state) { return }
-        projectionGateTraceSignatures.add(reason, state); projectionGateTraceCount += 1
-        getStdOut().writeln("CJGUI_PROJECTION_GATE ${state}"); getStdOut().flush()
+        diagnostics.traceProjectionGateIfChanged(reason, state)
     }
 
     // A full layout has already frozen A, including its staged viewport solve.
@@ -1967,20 +1940,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return animationDriver.reduceMotion()
     }
 
-    private var observedReduceFactSeq: UInt64 = 0
-    private var observedReduceFactValue: Bool = false
-    private var hasObservedReduceFact: Bool = false
-
     func authoritativeReduceMotion(): Bool {
         var seq: UInt64 = 0
         var value: Int32 = 0
         let _ = unsafe { cjgui_internal_renderer_observed_reduce_motion(inout seq, inout value) }
-        if (seq > observedReduceFactSeq) {
-            observedReduceFactSeq = seq
-            observedReduceFactValue = value != 0
-            hasObservedReduceFact = true
-        }
-        if (hasObservedReduceFact) { return observedReduceFactValue }
+        if (let Some(reduce) <- platformAppearance.observeReduceMotion(seq, value)) { return reduce }
         return CjguiComposableUiPlatformFacts.reduceMotionEnabled()
     }
 
@@ -2083,7 +2047,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // A failed installation keeps its exact restoration identity. Repair A
         // before any further AppKit acquisition, owner input, or projection.
         if (!this.retrySelectionTransferRecovery()) {
-            if (closeLifecycleTraceEnabled && deferredSafeClose) { traceCloseLifecycle("stage=pump_blocked reason=selection_recovery") }
+            if (closeLifecycleTrace.isEnabled() && deferredSafeClose) { traceCloseLifecycle("stage=pump_blocked reason=selection_recovery") }
             return result(isWindowOpen, false)
         }
         // A captured range claim remains the native FIFO head until both its
@@ -2091,12 +2055,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // operation can dequeue or replace the native sideband.
         if (textSelectionTransfer.installedRangeSettlement().isSome()) {
             if (!this.retryHeldInstalledRangeSettlement()) {
-                if (closeLifecycleTraceEnabled && deferredSafeClose) { traceCloseLifecycle("stage=pump_blocked reason=range_ack") }
+                if (closeLifecycleTrace.isEnabled() && deferredSafeClose) { traceCloseLifecycle("stage=pump_blocked reason=range_ack") }
                 return result(isWindowOpen, false)
             }
         }
         if (!this.retryHeldCaretOwnerReceipt()) {
-            if (closeLifecycleTraceEnabled && deferredSafeClose) { traceCloseLifecycle("stage=pump_blocked reason=caret_ack") }
+            if (closeLifecycleTrace.isEnabled() && deferredSafeClose) { traceCloseLifecycle("stage=pump_blocked reason=caret_ack") }
             return result(isWindowOpen, false)
         }
         if (closeIntentPending || discardRetryReason.size > 0) {
@@ -2109,7 +2073,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (presentSettlement.hasPending()) {
             let _ = settlePendingPresent()
             if (!isWindowOpen || presentSettlement.hasPending()) {
-                if (closeLifecycleTraceEnabled && deferredSafeClose) { traceCloseLifecycle("stage=pump_blocked reason=pending_present") }
+                if (closeLifecycleTrace.isEnabled() && deferredSafeClose) { traceCloseLifecycle("stage=pump_blocked reason=pending_present") }
                 return result(isWindowOpen, false)
             }
         }
@@ -3294,9 +3258,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func traceCloseLifecycle(state: String): Unit {
-        if (!closeLifecycleTraceEnabled || closeLifecycleTraceRows >= 64 || state == closeLifecycleTraceLast) { return }
-        closeLifecycleTraceLast = state
-        closeLifecycleTraceRows += 1
+        if (!closeLifecycleTrace.recordIfNew(state)) { return }
         println("CJGUI_CLOSE_LIFECYCLE scope=window session=${sessionToken} ${state}")
         getStdOut().flush()
     }
@@ -3310,7 +3272,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             caretInput.prefix().isSome() || caretInput.isDispatching() || selectionRestore.pending().isSome() ||
             modalReturns.carrier().isSome() || activationPrefixPending() || hasUnclaimedCaretRecovery() ||
             presentSettlement.hasPending() || preparation.nativeCandidate().isSome() || layoutPreparation.staticLayout().isSome()) {
-            if (closeLifecycleTraceEnabled) {
+            if (closeLifecycleTrace.isEnabled()) {
                 let carrier = match (modalReturns.carrier()) {
                     case Some(value) => "${value.request}:${value.focusMode}:${value.scene}:${value.baseScene}:${value.binding}"
                     case None => "none"
@@ -3330,7 +3292,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         let (status, generation) = internalRendererExitPreflight(sessionToken)
         if (status != CJGUI_INTERNAL_RENDERER_OK || generation == 0u64) {
-            if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=preflight_native status=${status} generation=${generation}") }
+            if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=preflight_native status=${status} generation=${generation}") }
             return None
         }
         return Some((sessionToken, generation))
@@ -3370,7 +3332,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             discardSession("close")
             return
         }
-        if (closeLifecycleTraceEnabled && !deferredSafeClose) {
+        if (closeLifecycleTrace.isEnabled() && !deferredSafeClose) {
             traceCloseLifecycle("stage=close_attempt draining=${drainingInputEvents}")
         }
         // Single-window close uses the same atomic native preflight and commit
@@ -3384,14 +3346,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         let status = internalRendererExitCommit([token], [generation])
         if (status != CJGUI_INTERNAL_RENDERER_OK) {
-            if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=commit_refused status=${status}") }
+            if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=commit_refused status=${status}") }
             lastNativeStatus = status
             deferredSafeClose = true
             return
         }
         deferredSafeClose = false
         deferredSafeCloseDecision = None
-        if (closeLifecycleTraceEnabled) { traceCloseLifecycle("stage=commit_success") }
+        if (closeLifecycleTrace.isEnabled()) { traceCloseLifecycle("stage=commit_success") }
         retireAfterNativeDestroy("close")
     }
     // The opt-in single Host keeps native-close and public local-close
@@ -9360,7 +9322,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return CjguiWindowPointerContext({ => sessionToken }, instanceToken, controller, pointerCapture, scrollState,
             selectionRestore, layerFocus, { => nativeInputScene }, { => previousNativeInputScene }, { => renderedRoot },
             { => isWindowOpen }, { => ownedTextSession }, { => presentSettlement.hasPending() },
-            { => candidateFailureTraceEnabled }, { => candidateFailureTraceLatched },
+            { => candidateFailureTrace.isEnabled() }, { => candidateFailureTrace.isLatched() },
             { node => this.pointerCaptureVersionFor(node) }, { node => this.currentAcceptedBindingEpoch(node) },
             { => this.installedSelectionCompletion() }, { => this.requestRefresh() }, { id => this.nodeRect(id) },
             { node, kind, start, end => this.rememberInteraction(node, kind, start, end) },

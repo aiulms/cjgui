@@ -31,6 +31,18 @@ class CjguiWindowPlatformAppearance {
     private var adoptedPlatformAccentSource: String = "unconsumed"
     private var adoptedPlatformAccentSceneVersion: Int64 = 0
     private var platformAccentDeliveryFailure: String = ""
+    private var observedReduceMotionSequence: UInt64 = 0u64
+    private var observedReduceMotion: ?Bool = None
+
+    /// Retain the newest process observation. Without one, the window can
+    /// still query the platform fallback at the original call site.
+    func observeReduceMotion(sequence: UInt64, value: Int32): ?Bool {
+        if (sequence > observedReduceMotionSequence) {
+            observedReduceMotionSequence = sequence
+            observedReduceMotion = Some(value != 0)
+        }
+        return observedReduceMotion
+    }
 
     func deliveredColorSchemeToken(): String { return deliveredPlatformColorSchemeToken }
     func deliveredAccentToken(): String { return deliveredPlatformAccentToken }

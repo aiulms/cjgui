@@ -69,6 +69,9 @@ class CjguiWindowDiagnostics {
     private var workloadAttemptBaseValid: Bool = false
     private var workloadAttemptBase: CjguiInternalRendererWorkloadAttemptCounts = CjguiInternalRendererWorkloadAttemptCounts()
     private var workloadLastResult: String = "none"
+    // Default-off observations with a bounded number of changed signatures.
+    private let projectionGateTraceSignatures = HashMap<String, String>()
+    private var projectionGateTraceCount: Int64 = 0
     private var refreshCostRows: Int64 = 0
     private var refreshCostBeginNs: UInt64 = 0u64
     private var refreshCostBeginTurn: UInt64 = UInt64.Max
@@ -82,6 +85,17 @@ class CjguiWindowDiagnostics {
     private var totalBuildNanoseconds: Int64 = 0
     private var totalLayoutNanoseconds: Int64 = 0
     private var totalNativeStageAndSubmitNanoseconds: Int64 = 0
+
+    func hasProjectionGateTraceCapacity(): Bool { return projectionGateTraceCount < 96 }
+
+    /// Check the live signature after the window has sampled the controller.
+    func traceProjectionGateIfChanged(reason: String, state: String): Unit {
+        if ((projectionGateTraceSignatures.get(reason) ?? "") == state) { return }
+        projectionGateTraceSignatures.add(reason, state)
+        projectionGateTraceCount += 1
+        getStdOut().writeln("CJGUI_PROJECTION_GATE ${state}")
+        getStdOut().flush()
+    }
 
     func resetForOpen(): Unit {
         diagnosticOverlayOptions = CjguiComposableUiDiagnosticOverlayOptions(false)

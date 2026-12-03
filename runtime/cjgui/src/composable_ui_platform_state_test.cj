@@ -359,3 +359,14 @@ func platformStateTokensRoundTripAndDescribeIsStable(): Unit {
     @Assert(described.contains("window_minimized=1"), true)
     @Assert(described.contains("motion=converge"), true)
 }
+
+@Test
+func platformAppearanceObservesOnlyNewerReduceMotionFacts(): Unit {
+    let appearance = CjguiWindowPlatformAppearance()
+    @Assert(appearance.observeReduceMotion(0u64, 1).isNone(), true)
+    @Assert(appearance.observeReduceMotion(4u64, 1).getOrThrow(), true)
+    @Assert(appearance.observeReduceMotion(4u64, 0).getOrThrow(), true)
+    @Assert(appearance.observeReduceMotion(3u64, 0).getOrThrow(), true)
+    @Assert(appearance.observeReduceMotion(7u64, 0).getOrThrow(), false)
+    @Assert(appearance.observeReduceMotion(0u64, 1).getOrThrow(), false)
+}

@@ -94,8 +94,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // before the ordinary owner trace can overwrite the causal transition.
     private let candidateFailureTrace = CjguiWindowCandidateFailureTrace(
         enabled: getVariable("CJGUI_CANDIDATE_FIRST_FAILURE").isSome())
-    private let sourceStaleTraceEnabled: Bool = getVariable("CJGUI_SOURCE_SCENE_STALE_TRACE").isSome()
-    private var tracedSourceStaleRequest: Int64 = -1
+    private let selectionRestoreTrace = CjguiWindowSelectionRestoreTrace(
+        getVariable("CJGUI_SOURCE_SCENE_STALE_TRACE").isSome())
     private let layoutSliceTrace = CjguiWindowLayoutSliceTrace(
         getVariable("CJGUI_LAYOUT_SLICE_TRACE") == Some("1"))
     private let preparationCorrelation = CjguiWindowPreparationCorrelation(
@@ -11716,12 +11716,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             selectionRestore, textBinding.session)
     }
 
-    private var selectionRestoreTraceSerial: UInt64 = 0u64
     private func traceSelectionRestoreRequest(phase: String, origin: String, node: Int64,
         resource: Int64, kind: Int64, a: Int64, b: Int64): Unit {
-        selectionRestoreTraceSerial = cjguiTraceSelectionRestoreRequest(selectionRestoreTraceSerial, this,
-            ownerHandoff, selectionRestore, sessionToken, textBinding.nativeEpoch, phase, origin, node,
-            resource, kind, a, b)
+        selectionRestoreTrace.traceRequest(ownerHandoff, selectionRestore, sessionToken, textBinding.nativeEpoch,
+            phase, origin, node, resource, kind, a, b)
     }
 
     private func supersedePendingSelectionRestore(preserveOwnerHandoff!: Bool = false,
@@ -12265,18 +12263,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             getStdOut().flush()
         }
     }
-    private var selectionRestoreGateTrace = ""
-    private var selectionRestoreGateTraceCount: Int64 = 0
-
     private func traceSelectionRestoreGate(reason: String): Unit {
-        if (getVariable("CJGUI_TRACE_RESTORE_DEFER") != Some("1") || selectionRestoreGateTraceCount >= 48) { return }
-        if (let Some(request) <- selectionRestore.pending()) {
-            let key = "${request.id}:${reason}"
-            if (key == selectionRestoreGateTrace) { return }
-            selectionRestoreGateTrace = key
-            selectionRestoreGateTraceCount++
+        if (let Some(id) <- selectionRestoreTrace.admitGate(selectionRestore, reason,
+            getVariable("CJGUI_TRACE_RESTORE_DEFER") == Some("1"))) {
             let remaining = if (let Some(budget) <- ownerTurnBudget) { budget.remainingMicroseconds() } else { -1 }
-            println("CJGUI_SELECTION_RESTORE_GATE id=${request.id} reason=${reason} scene=${scenes.input.version} " +
+            println("CJGUI_SELECTION_RESTORE_GATE id=${id} reason=${reason} scene=${scenes.input.version} " +
                 "budget_us=${remaining} transfer=${selectionRestore.transferId()}")
         }
     }
@@ -13252,14 +13243,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func traceFirstSourceStale(status: Int32, stage: String, reason: String): Unit {
-        match (cjguiPlanFirstSourceStaleTrace(sourceStaleTraceEnabled, status, stage, reason,
-            selectionRestore.pending(), tracedSourceStaleRequest, sessionToken, scenes.input.version,
-            textBinding.nativeEpoch, selectionRestore.transferId(), preparation.nativeCandidate())) {
-            case Some(frame) =>
-                tracedSourceStaleRequest = frame.requestId
-                println(frame.line)
-            case None => ()
-        }
+        selectionRestoreTrace.observeFirstStale(status, stage, reason, selectionRestore.pending(), sessionToken,
+            scenes.input.version, textBinding.nativeEpoch, selectionRestore.transferId(), preparation.nativeCandidate())
     }
 
     private func rejectParticipantCandidate(participant: ?CjguiComposableUiSceneRefreshParticipant, status: Int32,

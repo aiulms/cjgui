@@ -1,8 +1,7 @@
 package cjgui
 
 /// Owned-text horizontal navigation, plain-selection proxy synchronisation,
-/// terminal Present selection-handoff retirement and the first source-stale
-/// trace, extracted from `CjguiComposableUiWindow`.
+/// and terminal Present selection-handoff retirement.
 ///
 /// The window supplies live input facts at the original call sites. It
 /// coordinates focus, native synchronization and owner callbacks.
@@ -202,44 +201,4 @@ func cjguiPlainSelectionChangedInBinding(session: CjguiTextSession, binding: UIn
         case (None, None) => true
         case _ => false
     }
-}
-
-// -------------------------------------------------------------------------
-// First source-stale trace.
-// -------------------------------------------------------------------------
-
-/// One bounded "first observation of this request going source-stale" frame.
-/// The window records `requestId` and prints `line`; building the line here
-/// keeps the trace decision free of window state.
-struct CjguiSourceStaleTraceFrame {
-    let requestId: Int64
-    let line: String
-
-    init(requestId: Int64, line: String) {
-        this.requestId = requestId
-        this.line = line
-    }
-}
-
-/// Trace exactly one source scene-stale observation per pending restore
-/// request. `prepared` is the window's current prepared candidate, if any.
-func cjguiPlanFirstSourceStaleTrace(enabled: Bool, status: Int32, stage: String, reason: String,
-    pending: ?CjguiPendingSelectionRestore, tracedRequest: Int64, sessionToken: UInt64,
-    sceneVersion: Int64, bindingEpoch: UInt64, transferId: UInt64,
-    prepared: ?CjguiComposableUiPreparedCandidate): ?CjguiSourceStaleTraceFrame {
-    if (!enabled || status != CJGUI_INTERNAL_RENDERER_SCENE_STALE) { return None }
-    let request = match (pending) {
-        case Some(value) => value
-        case None => return None
-    }
-    if (request.id == tracedRequest) { return None }
-    let preparation = match (prepared) {
-        case Some(candidate) => "${candidate.preparationId}:${candidate.paintScene.version}"
-        case None => "none"
-    }
-    return Some(CjguiSourceStaleTraceFrame(request.id,
-        "CJGUI_SOURCE_FIRST_MANAGED_STALE session=${sessionToken} request=${request.id} " +
-        "stage=${stage} reason=${reason} scene=${sceneVersion} prepared=${preparation} " +
-        "target=${request.nodeId}:${request.resourceId}:${request.nodeKind} " +
-        "binding=${request.bindingEpoch}:${bindingEpoch} transfer=${transferId}"))
 }

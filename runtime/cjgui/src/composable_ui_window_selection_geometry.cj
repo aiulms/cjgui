@@ -159,26 +159,63 @@ func cjguiPendingCaretSourceChoiceMatches(ticket: CjguiAcceptedSelectionTicket,
             caret.prefix().getOrThrow().sequence, sourceAnchorByte, sourceFocusByte)
 }
 
-/// Bounded (96 lines) diagnostic projection of one restore-request admission.
-/// The updated serial is returned so the window keeps the only counter; the
-/// helper reads the pending slot and the owner handoff without changing them.
-func cjguiTraceSelectionRestoreRequest(serial: UInt64, window: CjguiComposableUiWindow,
-    handoff: CjguiWindowOwnerHandoff, restore: CjguiWindowSelectionRestoreState,
-    sessionToken: UInt64, bindingEpoch: UInt64, phase: String, caller: String, node: Int64,
-    resource: Int64, kind: Int64, a: Int64, b: Int64): UInt64 {
-    if (getVariable("CJGUI_RESTORE_REQUEST_TRACE").isNone() || serial >= 96u64) { return serial }
-    let next = serial + 1u64
-    let pending = window.pendingSelectionRestoreId()
-    let handoffIdentity = match (handoff.current()) { case Some(value) => value.identity; case None => 0u64 }
-    let associated = match (handoff.current()) { case Some(value) => value.requestId; case None => -1 }
-    getStdOut().writeln("CJGUI_RESTORE_REQUEST serial=${next} phase=${phase} caller=${caller} window=${sessionToken} binding=${bindingEpoch} pending=${pending} handoff=${handoffIdentity} associated=${associated} transfer=${restore.transferId()} target=${node}:${resource}:${kind} proxy=${a}:${b}")
-    if (let Some(prior) <- restore.pending()) {
-        let t = prior.semantic
-        getStdOut().writeln("CJGUI_RESTORE_FROZEN serial=${next} id=${prior.id} context=${t.contextEpoch} mirror=${t.mirrorRevision} version=${t.contentVersion}:${t.sourceVersion} revision=${t.selectionRevision} mapped=${prior.commitSourceSelection} source=${prior.sourceAnchor16}:${prior.sourceFocus16} bytes=${prior.sourceCoordinatesAreBytes} foreground=${prior.foregroundOnly} paint=${prior.proxyOnlyPaint} caret=${prior.caretInputSequence}")
-        if (let Some(choice) <- prior.frozenSourceChoice) {
-            getStdOut().writeln("CJGUI_RESTORE_CHOICE serial=${next} document=[${choice.documentId}] epoch=${choice.sessionEpoch} view=${choice.viewGeneration} version=${choice.version} revision=${choice.revision} source=${choice.anchorByte}:${choice.focusByte}")
+/// Bounded diagnostics for the request, its deferral and its first stale source.
+class CjguiWindowSelectionRestoreTrace {
+    private let sourceStaleEnabled: Bool
+    private var requestSerial: UInt64 = 0u64
+    private var lastGate = ""
+    private var gateRows: Int64 = 0
+    private var firstStaleRequest: Int64 = -1
+
+    init(sourceStaleEnabled: Bool) { this.sourceStaleEnabled = sourceStaleEnabled }
+
+    func traceRequest(handoff: CjguiWindowOwnerHandoff, restore: CjguiWindowSelectionRestoreState,
+        sessionToken: UInt64, bindingEpoch: UInt64, phase: String, caller: String, node: Int64,
+        resource: Int64, kind: Int64, a: Int64, b: Int64): Unit {
+        if (getVariable("CJGUI_RESTORE_REQUEST_TRACE").isNone() || requestSerial >= 96u64) { return }
+        let next = requestSerial + 1u64
+        let pending = match (restore.pending()) { case Some(request) => request.id; case None => -1 }
+        let handoffIdentity = match (handoff.current()) { case Some(value) => value.identity; case None => 0u64 }
+        let associated = match (handoff.current()) { case Some(value) => value.requestId; case None => -1 }
+        getStdOut().writeln("CJGUI_RESTORE_REQUEST serial=${next} phase=${phase} caller=${caller} window=${sessionToken} binding=${bindingEpoch} pending=${pending} handoff=${handoffIdentity} associated=${associated} transfer=${restore.transferId()} target=${node}:${resource}:${kind} proxy=${a}:${b}")
+        if (let Some(prior) <- restore.pending()) {
+            let t = prior.semantic
+            getStdOut().writeln("CJGUI_RESTORE_FROZEN serial=${next} id=${prior.id} context=${t.contextEpoch} mirror=${t.mirrorRevision} version=${t.contentVersion}:${t.sourceVersion} revision=${t.selectionRevision} mapped=${prior.commitSourceSelection} source=${prior.sourceAnchor16}:${prior.sourceFocus16} bytes=${prior.sourceCoordinatesAreBytes} foreground=${prior.foregroundOnly} paint=${prior.proxyOnlyPaint} caret=${prior.caretInputSequence}")
+            if (let Some(choice) <- prior.frozenSourceChoice) {
+                getStdOut().writeln("CJGUI_RESTORE_CHOICE serial=${next} document=[${choice.documentId}] epoch=${choice.sessionEpoch} view=${choice.viewGeneration} version=${choice.version} revision=${choice.revision} source=${choice.anchorByte}:${choice.focusByte}")
+            }
         }
+        getStdOut().flush()
+        requestSerial = next
     }
-    getStdOut().flush()
-    return next
+
+    func admitGate(restore: CjguiWindowSelectionRestoreState, reason: String, enabled: Bool): ?Int64 {
+        if (!enabled || gateRows >= 48) { return None }
+        if (let Some(request) <- restore.pending()) {
+            let key = "${request.id}:${reason}"
+            if (key == lastGate) { return None }
+            lastGate = key
+            gateRows += 1
+            return Some(request.id)
+        }
+        return None
+    }
+
+    func observeFirstStale(status: Int32, stage: String, reason: String, pending: ?CjguiPendingSelectionRestore,
+        sessionToken: UInt64, sceneVersion: Int64, bindingEpoch: UInt64, transferId: UInt64,
+        prepared: ?CjguiComposableUiPreparedCandidate): Unit {
+        if (!sourceStaleEnabled || status != CJGUI_INTERNAL_RENDERER_SCENE_STALE) { return }
+        let request = match (pending) { case Some(value) => value; case None => return }
+        if (request.id == firstStaleRequest) { return }
+        let preparation = match (prepared) {
+            case Some(candidate) => "${candidate.preparationId}:${candidate.paintScene.version}"
+            case None => "none"
+        }
+        let line = "CJGUI_SOURCE_FIRST_MANAGED_STALE session=${sessionToken} request=${request.id} " +
+            "stage=${stage} reason=${reason} scene=${sceneVersion} prepared=${preparation} " +
+            "target=${request.nodeId}:${request.resourceId}:${request.nodeKind} " +
+            "binding=${request.bindingEpoch}:${bindingEpoch} transfer=${transferId}"
+        firstStaleRequest = request.id
+        println(line)
+    }
 }

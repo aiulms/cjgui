@@ -86,6 +86,13 @@ class CjguiWindowSelectionSubmission {
             acceptedSemanticBindings, projectionRevisions, projectionRefresh)
     }
 
+    func finishInput(deferAutomaticRestore: Bool, refresh: CjguiWindowRefreshState): Unit {
+        if (!deferAutomaticRestore) {
+            let _ = restoration.admitOwnedRestoreAfterAcceptedScene(refresh, projectionRefresh)
+        }
+        this.pump()
+    }
+
     func reinstallOwnedSelectionToProxyNow(): Bool {
         let requestId = match (restoration.enqueueOwnedProxyReinstall()) {
             case Some(value) => value

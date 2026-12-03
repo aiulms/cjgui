@@ -269,3 +269,71 @@ class CjguiWindowSelectionRestoreTrace {
         println(line)
     }
 }
+
+
+/// Observes one accepted selection. Binding, scene and transform are rechecked after the native sample.
+struct CjguiWindowSelectionGeometryReader {
+    private let selectionGeometry: CjguiWindowSelectionGeometryState
+    private let textBinding: CjguiWindowTextBinding
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let instanceToken: Int64
+    private let scenes: CjguiWindowScenePublication
+    private let projectionRevisions: CjguiWindowProjectionRevisions
+    private let acceptedBindings: CjguiWindowSemanticBindings
+
+    init(selectionGeometry: CjguiWindowSelectionGeometryState, textBinding: CjguiWindowTextBinding,
+        nativeLifetime: CjguiWindowNativeLifetime, instanceToken: Int64, scenes: CjguiWindowScenePublication,
+        projectionRevisions: CjguiWindowProjectionRevisions, acceptedBindings: CjguiWindowSemanticBindings) {
+        this.selectionGeometry = selectionGeometry
+        this.textBinding = textBinding
+        this.nativeLifetime = nativeLifetime
+        this.instanceToken = instanceToken
+        this.scenes = scenes
+        this.projectionRevisions = projectionRevisions
+        this.acceptedBindings = acceptedBindings
+    }
+
+    func selectionObservationForInteraction(versions: CjguiWindowGeometryVersions): ?CjguiSelectionGeometryRequest {
+        let old = match (selectionGeometry.accepted()) { case Some(value) => value; case None => return None }
+        return cjguiSelectionObservationForInteraction(old, scenes.input, projectionRevisions.acceptedResizeVersion,
+            versions.transformVersionForGeometry(), textBinding.nativeEpoch, acceptedBindings)
+    }
+
+    func readAcceptedSelectionGeometry(expected: CjguiSelectionGeometryRequest, localByte: Int64,
+        versions: CjguiWindowGeometryVersions): CjguiSelectionGeometryObservation {
+        let current = match (selectionGeometry.freezeSelectionGeometryRequest(textBinding, nativeLifetime, instanceToken)) {
+            case Some(value) => value
+            case None => return CjguiSelectionGeometryObservation("selection_unavailable", expected)
+        }
+        if (!cjguiSameSelectionGeometryRequest(expected, current)) {
+            return CjguiSelectionGeometryObservation("selection_superseded", expected)
+        }
+        let accepted = match (selectionGeometry.accepted()) {
+            case Some(value) => value
+            case None => return CjguiSelectionGeometryObservation("pending_selection_publication", expected)
+        }
+        if (!cjguiSameSelectionGeometryRequest(expected, accepted.request)) {
+            return CjguiSelectionGeometryObservation("pending_selection_publication", expected)
+        }
+        let node = scenes.input.nodeForId(expected.nodeId)
+        if (accepted.scene != scenes.input.version || accepted.resize != projectionRevisions.acceptedResizeVersion ||
+            accepted.transform != versions.transformVersionForGeometry() ||
+            accepted.nativeBinding != acceptedBindings.currentEpoch(node) || node.nodeId != expected.nodeId ||
+            node.resourceId != expected.resourceId || node.nodeKind != expected.nodeKind ||
+            node.value != expected.mirror.text) {
+            return CjguiSelectionGeometryObservation("accepted_selection_basis_changed", expected)
+        }
+        if (localByte < 0 || localByte > expected.mirror.text.size ||
+            cjguiUtf8OffsetToUtf16(expected.mirror.text, localByte).isNone()) {
+            return CjguiSelectionGeometryObservation("invalid_utf8_boundary", expected)
+        }
+        let sample = cjguiReadSelectionGeometryNative(nativeLifetime.sessionToken, accepted,
+            acceptedBindings.currentEpoch(node), localByte)
+        let after = selectionGeometry.freezeSelectionGeometryRequest(textBinding, nativeLifetime, instanceToken)
+        if (after.isNone() || !cjguiSameSelectionGeometryRequest(expected, after.getOrThrow()) ||
+            scenes.input.version != accepted.scene || versions.transformVersionForGeometry() != accepted.transform) {
+            return CjguiSelectionGeometryObservation("selection_superseded_during_query", expected)
+        }
+        return cjguiObservedSelectionPosition(expected, accepted, sample)
+    }
+}

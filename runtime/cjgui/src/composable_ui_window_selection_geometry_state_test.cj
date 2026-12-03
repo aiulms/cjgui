@@ -1,5 +1,6 @@
 package cjgui
 
+import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -92,4 +93,56 @@ func selectionObservationKeepsOnlyTheSampleFromItsAcceptedScene(): Unit {
     @Assert(observed.visibleBounds[3], 9.0)
     @Assert(observed.bodyHash, 3u64)
     @Assert(observed.nativeRange[1], 4u64)
+}
+
+private class GeometryReadVersions <: CjguiWindowGeometryVersions {
+    var reads: Int64 = 0
+    var changeAfterSample = false
+
+    public func layoutVersionForGeometry(): Int64 { return 1 }
+
+    public func transformVersionForGeometry(): Int64 {
+        reads += 1
+        return if (changeAfterSample && reads > 1) { 2 } else { 1 }
+    }
+}
+
+@When[os == "macOS"]
+@Test
+func geometryReaderSamplesTheLiveTransformAgainAfterThePlatformReadWithoutWindow(): Unit {
+    let lifetime = CjguiWindowNativeLifetime()
+    // A managed open flag permits selection lookup. The macOS sample for this API returns unsupported.
+    // Preserve the invalid native token throughout the test.
+    lifetime.publishCreated(CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
+    let binding = CjguiWindowTextBinding()
+    let session = makeSession(FakeTextOwner("abc"), nodeId: 41)
+    binding.publishSource(session, 41, 42, CJGUI_COMPOSABLE_UI_TEXT_INPUT)
+    let shape = CjguiComposableUiRect(0, 0, 180, 28)
+    let declaration = cjguiComposableTextInput(41, "geometry", "Geometry", "abc", 42,
+        CjguiComposableUiStyle(fixedWidth: 180, fixedHeight: 28))
+    let node = CjguiComposableUiLayoutNode(declaration, shape, shape)
+    let scene = CjguiComposableUiScene(17, shape, ArrayList<CjguiComposableUiLayoutNode>([node]))
+    let scenes = CjguiWindowScenePublication()
+    scenes.setFixtureInput(scene)
+    let bindings = CjguiWindowSemanticBindings()
+    bindings.publishAccepted(scene)
+    let geometry = CjguiWindowSelectionGeometryState()
+    let request = geometry.freezeSelectionGeometryRequest(binding, lifetime, 1).getOrThrow()
+    let reader = CjguiWindowSelectionGeometryReader(geometry, binding, lifetime, 1, scenes,
+        CjguiWindowProjectionRevisions(), bindings)
+    let versions = GeometryReadVersions()
+    @Assert(reader.readAcceptedSelectionGeometry(request, 0, versions).reason, "pending_selection_publication")
+    @Assert(versions.reads, 0)
+    geometry.publishAccepted(CjguiAcceptedSelectionGeometry(request, 17, 0u64, 1, bindings.currentEpoch(node)))
+    @Assert(reader.readAcceptedSelectionGeometry(request, -1, versions).reason, "invalid_utf8_boundary")
+    @Assert(versions.reads, 1)
+    versions.reads = 0
+    @Assert(reader.readAcceptedSelectionGeometry(request, 0, versions).reason,
+        cjguiTextGeometryReasonForStatus(CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED))
+    @Assert(versions.reads, 2)
+    versions.reads = 0
+    versions.changeAfterSample = true
+    @Assert(reader.readAcceptedSelectionGeometry(request, 0, versions).reason, "selection_superseded_during_query")
+    @Assert(versions.reads, 2)
+    @Assert(lifetime.sessionToken, CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)
 }

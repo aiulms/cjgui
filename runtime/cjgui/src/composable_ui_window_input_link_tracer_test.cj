@@ -114,13 +114,14 @@ func inputLinkPumpBatchKeepsItsOwnOrdinalRangeAndTailFacts(): Unit {
     @Assert(outer.lastEventOrdinal(), 4u64)
 
     refresh.requestRefresh()
-    tracer.tracePumpBatchTail(outer, refresh, 0u64, "refresh",
-        projectionRequired: true, interactionPaint: false, refreshNow: false,
-        wheelCount: 0, viewportRequestCount: 0)
+    tracer.tracePumpBatchTail(outer, refresh, CjguiWindowNativeLifetime(),
+        CjguiWindowWheelBatch((0, 0, 0u64, 0)),
+        projectionRequired: true, interactionPaint: false, refreshNow: false)
     let line = String.fromUtf8(output.bytes())
     @Assert(line.contains("first_ordinal=2 last_ordinal=4 input_count=2"), true)
     @Assert(line.contains("request_before=1 request_after=2"), true)
     @Assert(line.contains("projection_required=true projection_requested=true route=refresh"), true)
+    @Assert(line.contains("wheel_count=0 viewport_requests=0"), true)
 }
 
 @Test
@@ -128,9 +129,9 @@ func inputLinkPumpBatchDoesNotEmitWhenTracingIsDisabled(): Unit {
     let output = ByteBuffer()
     let tracer = CjguiWindowInputLinkTracer(enabled: false, output: Some(output))
     let batch = tracer.beginPumpBatch(CjguiWindowRefreshState()).recording(1u64)
-    tracer.tracePumpBatchTail(batch, CjguiWindowRefreshState(), 0u64, "none",
-        projectionRequired: false, interactionPaint: false, refreshNow: false,
-        wheelCount: 0, viewportRequestCount: 0)
+    tracer.tracePumpBatchTail(batch, CjguiWindowRefreshState(), CjguiWindowNativeLifetime(),
+        CjguiWindowWheelBatch((0, 0, 0u64, 0)),
+        projectionRequired: false, interactionPaint: false, refreshNow: false)
     @Assert(batch.eventCount(), 0u64)
     @Assert(output.bytes().size, 0)
 }

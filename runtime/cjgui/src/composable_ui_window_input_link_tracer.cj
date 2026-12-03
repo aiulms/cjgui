@@ -122,23 +122,25 @@ class CjguiWindowInputLinkTracer {
         return CjguiInputLinkPumpBatch(active, requestEpoch)
     }
 
-    func tracePumpBatchTail(batch: CjguiInputLinkPumpBatch,
-        refreshState: CjguiWindowRefreshState, sessionToken: UInt64, route: String,
-        projectionRequired!: Bool, interactionPaint!: Bool, refreshNow!: Bool,
-        wheelCount!: Int64, viewportRequestCount!: Int64): Unit {
+    func tracePumpBatchTail(batch: CjguiInputLinkPumpBatch, refreshState: CjguiWindowRefreshState,
+        lifetime: CjguiWindowNativeLifetime, wheel: CjguiWindowWheelBatch, projectionRequired!: Bool,
+        interactionPaint!: Bool, refreshNow!: Bool): Unit {
         if (!batch.isTraceActive() || !this.isActive() || batch.eventCount() == 0u64) { return }
         let requestEpochAfter = refreshState.epoch
         let projectionRequested = projectionRequired && requestEpochAfter > batch.requestEpochAtStart()
+        let route = if (projectionRequired) {
+            if (wheel.usesViewportRefresh(interactionPaint)) { "viewport" } else { "refresh" }
+        } else if (interactionPaint) { "interaction_paint" } else { "none" }
         var details = "first_ordinal=${batch.firstEventOrdinal()} last_ordinal=${batch.lastEventOrdinal()} " +
             "input_count=${batch.eventCount()} request_before=${batch.requestEpochAtStart()} " +
             "request_after=${requestEpochAfter} projection_required=${projectionRequired} " +
             "projection_requested=${projectionRequested} route=${route} " +
             "interaction_paint=${interactionPaint} refresh_now=${refreshNow} " +
             "refresh_requested=${refreshState.requested}"
-        if (route == "viewport") {
-            details = details + " wheel_count=${wheelCount} viewport_requests=${viewportRequestCount}"
+        if (projectionRequired) {
+            details = details + " wheel_count=${wheel.inputCount()} viewport_requests=${wheel.requestCount()}"
         }
-        this.trace("batch_tail", details, sessionToken)
+        this.trace("batch_tail", details, lifetime.sessionToken)
     }
 
     func trace(stage: String, details: String, sessionToken: UInt64): Unit {

@@ -26,7 +26,7 @@ private class CjguiComposableUiWindowInstanceAllocator {
 
 public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProvider &
     CjguiSharedOperationWindowProgressProvider & CjguiSharedOperationTransferReceiptProvider &
-    CjguiSharedOperationPositionMotionProvider & CjguiSharedOperationUiStructureProvider {
+    CjguiSharedOperationPositionMotionProvider & CjguiSharedOperationUiStructureProvider & CjguiWindowGeometryVersions {
     private let controller: CjguiComposableUiController
     private let candidateBasis: CjguiWindowCandidateBasis
     private let projectionDeclaration: CjguiWindowProjectionDeclaration
@@ -45,6 +45,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let selectionReceipts: CjguiWindowSelectionReceipts
     private let selectionInstallation: CjguiWindowSelectionInstallation
     private let acceptedInput: CjguiWindowAcceptedInput
+    private let geometryReader: CjguiWindowSelectionGeometryReader
     private let geometryQueries: CjguiWindowTextGeometryQueries
     private let pointerAccess: CjguiWindowPointerContext
     private let textSessionLifecycle: CjguiWindowTextSessionLifecycle
@@ -569,6 +570,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.acceptedInput = CjguiWindowAcceptedInput(scenes, acceptedSemanticBindings, scrollState, pointerInput,
             pointerAccess, inputFeedback, eventSchedule, presentationSurface, commandState, dataTransferState,
             transferLedger, nativeLifetime)
+        this.geometryReader = CjguiWindowSelectionGeometryReader(selectionGeometry, textBinding, nativeLifetime,
+            instanceToken, scenes, projectionRevisions, acceptedSemanticBindings)
         this.geometryQueries = CjguiWindowTextGeometryQueries(nativeLifetime, scenes, pointerInput, pointerAccess,
             inputLinkTrace, textPositions, textBinding, candidateSelectionState, instanceToken)
         this.layoutSliceWork = CjguiWindowLayoutSliceWork(nativeLifetime, ownerTurns, diagnostics, passMetrics,
@@ -1516,12 +1519,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             }
             inputLinkTrace.bindAccepted(ownerTraceTargetApplied, inputLinkBatch.eventCount(), refreshState.epoch,
                 inputLinkBatch.requestEpochAtStart(), sessionToken)
-            let requestRoute = if (wheelBatch.usesViewportRefresh(requiresInteractionPaint)) {
-                "viewport"
-            } else { "refresh" }
-            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, sessionToken, requestRoute,
-                projectionRequired: true, interactionPaint: requiresInteractionPaint, refreshNow: refreshNow,
-                wheelCount: wheelBatch.inputCount(), viewportRequestCount: wheelBatch.requestCount())
+            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, nativeLifetime, wheelBatch,
+                projectionRequired: true, interactionPaint: requiresInteractionPaint, refreshNow: refreshNow)
             if (!refreshNow) {
                 eventSchedule.deferEvents()
             }
@@ -1533,9 +1532,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 if (refreshed) { reconcileContextMenuAfterAcceptedScene() }
             }
         } else if (requiresInteractionPaint) {
-            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, sessionToken, "interaction_paint",
-                projectionRequired: false, interactionPaint: true, refreshNow: refreshNow,
-                wheelCount: 0, viewportRequestCount: 0)
+            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, nativeLifetime, wheelBatch,
+                projectionRequired: false, interactionPaint: true, refreshNow: refreshNow)
             if (refreshNow) {
                 let _ = refreshInteractionPaintIfNeeded()
             } else {
@@ -1543,9 +1541,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 eventSchedule.deferEvents()
             }
         } else {
-            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, sessionToken, "none",
-                projectionRequired: false, interactionPaint: false, refreshNow: refreshNow,
-                wheelCount: 0, viewportRequestCount: 0)
+            inputLinkTrace.tracePumpBatchTail(inputLinkBatch, refreshState, nativeLifetime, wheelBatch,
+                projectionRequired: false, interactionPaint: false, refreshNow: refreshNow)
         }
         // The FIFO is drained for this turn. Only now is it safe to roll a
         // refused range edit's proxy back: every queued delta has been judged
@@ -3128,7 +3125,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 return false
             case CjguiWindowInteractionStageResult.Ready(scene, version, bindings, started) => (scene, version, bindings, started)
         }
-        let selectionObservation = selectionObservationForInteraction()
+        let selectionObservation = geometryReader.selectionObservationForInteraction(this)
         let frame = match (interactionStage.submit(paintScene, interactionDataTransferBindings, stageStarted,
             selectionObservation, presentSettlement, eventSchedule, projectionFailure)) {
             case CjguiWindowInteractionSubmitResult.Accepted(value) => value
@@ -3140,19 +3137,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func result(open: Bool, didApply: Bool): CjguiComposableUiWindowPumpResult {
-        if (open && !this.closeStopsNewOwnerWork()) {
-            // Automatic restore checks compare against the accepted body.
-            // Let this paced candidate reach acceptance before signing another
-            // automatic request against its still-old projection. Existing
-            // tickets retain their original identity and continue pumping.
-            let deferAutomaticRestore = ownerTurnBudget.isSome() &&
-                (preparation.nativeCandidate().isSome() || layoutPreparation.staticLayout().isSome())
-            if (!deferAutomaticRestore) {
-                let _ = selectionRestoration.admitOwnedRestoreAfterAcceptedScene(refreshState, projectionRefresh)
-            }
-            this.pumpPendingSelectionRestore()
-        }
-        return CjguiComposableUiWindowPumpResult(open, didApply, lastNativeStatus, scenes.rendered.version)
+        return eventSchedule.completeInput(open, didApply, selectionSubmission)
     }
 
     /// Stage only scalar menu projection data. Native copies every string,
@@ -3867,11 +3852,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             currentAcceptedBindingEpoch(node), nativeLayoutLease: revealLease))
     }
 
-    private func selectionObservationForInteraction(): ?CjguiSelectionGeometryRequest {
-        let old = match (selectionGeometry.accepted()) { case Some(value) => value; case None => return None }
-        return cjguiSelectionObservationForInteraction(old, scenes.input, projectionRevisions.acceptedResizeVersion,
-            geometryTransformVersion, textBinding.nativeEpoch, acceptedSemanticBindings)
-    }
 
     @When[os == "Windows"]
     private func semanticSelectionGeometryVersion(candidate: Int64): Int64 { return scenes.input.version }
@@ -3883,40 +3863,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// cannot acknowledge native installation or authorize input.
     public func readAcceptedSelectionGeometry(expected: CjguiSelectionGeometryRequest,
         localByte: Int64): CjguiSelectionGeometryObservation {
-        let current = match (freezeSelectionGeometryRequest()) {
-            case Some(value) => value
-            case None => return CjguiSelectionGeometryObservation("selection_unavailable", expected)
-        }
-        if (!cjguiSameSelectionGeometryRequest(expected, current)) {
-            return CjguiSelectionGeometryObservation("selection_superseded", expected)
-        }
-        let accepted = match (selectionGeometry.accepted()) {
-            case Some(value) => value
-            case None => return CjguiSelectionGeometryObservation("pending_selection_publication", expected)
-        }
-        if (!cjguiSameSelectionGeometryRequest(expected, accepted.request)) {
-            return CjguiSelectionGeometryObservation("pending_selection_publication", expected)
-        }
-        let node = scenes.input.nodeForId(expected.nodeId)
-        if (accepted.scene != scenes.input.version || accepted.resize != projectionRevisions.acceptedResizeVersion ||
-            accepted.transform != geometryTransformVersion ||
-            accepted.nativeBinding != currentAcceptedBindingEpoch(node) || node.nodeId != expected.nodeId ||
-            node.resourceId != expected.resourceId || node.nodeKind != expected.nodeKind ||
-            node.value != expected.mirror.text) {
-            return CjguiSelectionGeometryObservation("accepted_selection_basis_changed", expected)
-        }
-        if (localByte < 0 || localByte > expected.mirror.text.size ||
-            cjguiUtf8OffsetToUtf16(expected.mirror.text, localByte).isNone()) {
-            return CjguiSelectionGeometryObservation("invalid_utf8_boundary", expected)
-        }
-        let sample = cjguiReadSelectionGeometryNative(sessionToken, accepted,
-            currentAcceptedBindingEpoch(node), localByte)
-        let after = freezeSelectionGeometryRequest()
-        if (after.isNone() || !cjguiSameSelectionGeometryRequest(expected, after.getOrThrow()) ||
-            scenes.input.version != accepted.scene || geometryTransformVersion != accepted.transform) {
-            return CjguiSelectionGeometryObservation("selection_superseded_during_query", expected)
-        }
-        return cjguiObservedSelectionPosition(expected, accepted, sample)
+        return geometryReader.readAcceptedSelectionGeometry(expected, localByte, this)
     }
 
 

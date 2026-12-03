@@ -103,6 +103,19 @@ class CjguiWindowEventSchedule {
     func beginDrain(): Unit { draining = true }
     func endDrain(): Unit { draining = false }
 
+    func completeInput(open: Bool, didApply: Bool, submission: CjguiWindowSelectionSubmission): CjguiComposableUiWindowPumpResult {
+        if (open && !nativeLifetime.closeStopsNewOwnerWork()) {
+            // Automatic restore checks compare against the accepted body.
+            // Let this paced candidate reach acceptance before signing another
+            // automatic request against its still-old projection. Existing
+            // tickets retain their original identity and continue pumping.
+            let deferAutomaticRestore = ownerTurns.budget.isSome() &&
+                (preparation.nativeCandidate().isSome() || layoutPreparation.staticLayout().isSome())
+            submission.finishInput(deferAutomaticRestore, refreshState)
+        }
+        return CjguiComposableUiWindowPumpResult(open, didApply, nativeOutcome.status, scenes.rendered.version)
+    }
+
     /// Pick the next native FIFO wait from live retained work and frame
     /// activity. This is evaluated once before the drain; later callbacks may
     /// still change the owner budget, so per-event admission stays separate.

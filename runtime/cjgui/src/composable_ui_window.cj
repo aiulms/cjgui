@@ -53,6 +53,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let projectionDeclaration: CjguiWindowProjectionDeclaration
     private let candidateObserver: CjguiWindowCandidateObserver
     private let candidateConfiguration: CjguiWindowCandidateConfiguration
+    private let semanticEligibility: CjguiWindowSemanticEligibility
     private let candidateRollback: CjguiWindowCandidateRollback
     private let candidateCancellation: CjguiWindowCandidateCancellation
     private let projectionRefresh: CjguiWindowProjectionRefresh
@@ -589,6 +590,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             textSelectionTransfer, ownerHandoff, preparationHandoffTraceEnabled)
         this.candidateConfiguration = CjguiWindowCandidateConfiguration(nativeLifetime, startup, nativeOutcome,
             ownerTurns, commandState, diagnostics, candidateObserver, composition, scenes, textBinding)
+        this.semanticEligibility = CjguiWindowSemanticEligibility(projectionRevisions, scenes, diagnostics,
+            candidateSelectionState, selectionGeometry, candidateBasis, textSelectionTransfer, textBinding,
+            installedSource, windowBackground, dataTransferState)
         this.selectionRestoration = CjguiWindowSelectionRestoreLifecycle(selectionRestore, selectionRestoreTrace,
             nativeLifetime, ownerTurns, nativeOutcome, textBinding, textSelectionTransfer, caretInput, ownerHandoff,
             controller, composition, initialTextFocus, modalReturns, layerFocus, scenes, projectedFocus, instanceToken,
@@ -4823,62 +4827,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             } else {
                 -1
             }
-            // `refresh()` is deliberately conservative for compatibility. Once a
-            // real invalidation reaches this point, compare the resolved scene as
-            // the correctness gate: a Cangjie UI revision may describe an
-            // hierarchy-only change that does not require a native resubmission.
-            // Equal output keeps the prior native input snapshot intact.
-            // Image completion is invisible in the controller's structural scene:
-            // the path/id/version are unchanged while native now owns a texture.
-            // Treat that completion epoch as a real refresh invalidation so a
-            // loading placeholder cannot remain permanently accepted.
-            let resourceCompletionChanged = viewport.resourceCompletionVersion != projectionRevisions.acceptedResourceCompletion
-            // A same-point backing-scale transition leaves Cangjie's logical
-            // scene equal but changes the native drawable and scale-keyed derived
-            // text resources. It shares the resize revision with ordinary size
-            // changes, so it must reach configure/present rather than publish a
-            // semantic-only refresh with former-scale textures still accepted.
-            let geometryChanged = viewport.resizeVersion != projectionRevisions.acceptedResizeVersion
-            let sameSceneComparisonStarted = diagnosticTimerStart()
-            let matchesRenderedScene = sameRenderedScene(paintScene)
-            diagnostics.recordSameSceneComparisonNanoseconds(diagnosticElapsedNanoseconds(sameSceneComparisonStarted))
-            let candidateSelectionMatchesAccepted = candidateSelectionState.matchesAccepted(candidateSelection) && cjguiSelectionGeometryCanReuse(
-                selectionGeometry.currentRequest(),
-                selectionObservation)
-            // Same pixels do not prove the text owner is unchanged. A same-value
-            // external write still needs a native generation with hint=0 so its
-            // old editing context cannot survive a semantic-only acceptance.
-            let ownerRevisionRequiresNativeTextReconcile = projectedFocus.nodeId >= 0 &&
-                cjguiOwnerRevisionRequiresNativeTextReconcile(
-                projectionRevisions.acceptedOwnerRevision, candidateBusinessOwnerRevision,
-                scenes.input.nodeForId(projectedFocus.nodeId), projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
-            let focusedTextBindingRequiresNativeReconcile = projectedFocus.nodeId >= 0 &&
-                cjguiFocusedTextBindingRequiresNativeReconcile(scenes.input.nodeForId(projectedFocus.nodeId),
-                paintScene.nodeForId(projectedFocus.nodeId), projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
-            // The transfer changed native paint before this owner declaration
-            // was published. Even equal declarations need one newer native
-            // scene, otherwise non-focus fragments remain suppressed as old
-            // selection geometry. Reuse the live receipt; no second selection
-            // revision or independent publication state is introduced.
-            let selectionRequiresNativePublication = match (textSelectionTransfer.active()) {
-                case Some(proof) => proof.active &&
-                    proof.candidate.targetSceneVersion == UInt64(scenes.input.version) &&
-                    proof.receipt.sceneVersion == proof.candidate.targetSceneVersion &&
-                    proof.receipt.bindingEpoch == textBinding.nativeEpoch &&
-                    installedSource.generation() != 0u64 &&
-                    installedSource.generation() == proof.candidate.sourceRendererSessionGeneration
-                case None => false
-            }
-            if (!resourceCompletionChanged && !geometryChanged && !windowBackground.recoveryRequested() &&
-                interactionPaint.rebaseCount() == 0 &&
-                !viewState.stagedScrollOriginHandoffPending() &&
-                matchesRenderedScene && candidateSelectionMatchesAccepted && !ownerRevisionRequiresNativeTextReconcile &&
-                !focusedTextBindingRequiresNativeReconcile && !selectionRequiresNativePublication &&
-                scrollState.candidateWheelBindingsMatchAccepted(paintScene) &&
-                candidateWindowBackgroundToken == windowBackground.acceptedToken() &&
-                candidateWindowBackgroundColorScheme == windowBackground.acceptedColorScheme() &&
-                interactionPaint.stagedInteractionTargetsMatchAccepted(animationDriver) &&
-                dataTransferState.matchesAcceptedBindings(candidateDataTransferBindings)) {
+            if (semanticEligibility.allows(paintScene, viewport, candidateBusinessOwnerRevision,
+                candidateSelection, selectionObservation, candidateWindowBackgroundToken,
+                candidateWindowBackgroundColorScheme, candidateDataTransferBindings)) {
                 // Transparent non-interactive grouping nodes can change only their
                 // containment while leaving every rendered/hit-testable node
                 // identical. Their native bounds are not pixels, but their tree
@@ -5808,10 +5759,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return readingLayoutFocus.consume(declaredVersion, instanceToken, scenes.input,
             (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind), textBinding.session, textBinding.nativeEpoch,
             layerFocus, focusRequests)
-    }
-
-   private func sameRenderedScene(candidate: CjguiComposableUiScene): Bool {
-        return cjguiSameRenderedScene(scenes.rendered, candidate)
     }
 
     private func traceTabsCandidateTree(node: CjguiComposableUiNode): Unit {

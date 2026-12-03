@@ -1,5 +1,7 @@
 package cjgui
 
+import std.collection.*
+
 /// Reads live window-owned state at each candidate admission boundary.
 class CjguiWindowCandidateBasis {
     func matchesProxyRecovery(candidate: CjguiComposableUiPreparedCandidate, declared: Int64): Bool {
@@ -50,6 +52,31 @@ class CjguiWindowCandidateBasis {
             "animation=${animationDriver.hasActive()} presentation=${animationDriver.hasPendingPresentation()} " +
             "origin_rebases=${interactionPaint.rebaseCount()} activities=${scrollState.hasActiveWindowActivities()} " +
             "capacity=16 first_for_reason=true")
+    }
+
+    func semanticOwnerNeedsNative(revisions: CjguiWindowProjectionRevisions, candidateRevision: Int64): Bool {
+        return projectedFocus.nodeId >= 0 && cjguiOwnerRevisionRequiresNativeTextReconcile(
+            revisions.acceptedOwnerRevision, candidateRevision, scenes.input.nodeForId(projectedFocus.nodeId),
+            projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
+    }
+
+    func semanticFocusNeedsNative(paintScene: CjguiComposableUiScene): Bool {
+        return projectedFocus.nodeId >= 0 && cjguiFocusedTextBindingRequiresNativeReconcile(
+            scenes.input.nodeForId(projectedFocus.nodeId), paintScene.nodeForId(projectedFocus.nodeId),
+            projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
+    }
+
+    func semanticTailAllows(paintScene: CjguiComposableUiScene, matchesScene: Bool, matchesSelection: Bool,
+        ownerNeedsNative: Bool, focusNeedsNative: Bool, selectionNeedsNative: Bool,
+        background: CjguiWindowBackgroundState, backgroundToken: String, backgroundScheme: UInt32,
+        dataTransfers: CjguiWindowDataTransferState, bindings: ArrayList<CjguiComposableUiDataTransferBinding>): Bool {
+        return !background.recoveryRequested() && interactionPaint.rebaseCount() == 0 &&
+            !viewState.stagedScrollOriginHandoffPending() && matchesScene && matchesSelection &&
+            !ownerNeedsNative && !focusNeedsNative && !selectionNeedsNative &&
+            scrollState.candidateWheelBindingsMatchAccepted(paintScene) &&
+            backgroundToken == background.acceptedToken() && backgroundScheme == background.acceptedColorScheme() &&
+            interactionPaint.stagedInteractionTargetsMatchAccepted(animationDriver) &&
+            dataTransfers.matchesAcceptedBindings(bindings)
     }
 
     func staticLayoutSelectionBasis(): ?CjguiTextSelectionTicket {

@@ -584,6 +584,10 @@ class CjguiWindowNodeInput {
                 wheelDispatch.recordRequest(wheelBatch)
             }
             if (viewportScrollApplied || viewportFocusRevealed) { requiresProjection = true }
+            if (dispatch.shouldClose) {
+                return CjguiNodeEventDispatchOutcome(didApply, requiresProjection,
+                    requiresInteractionPaint, ownerTraceTargetApplied, true)
+            }
             if (cjguiPumpRefusedEditableTextEdit(event.eventKind, dispatch.didApply, continuation)) {
                 localText.clearPending()
             }
@@ -605,7 +609,7 @@ class CjguiWindowNodeInput {
                 requiresProjection = true
             }
             return CjguiNodeEventDispatchOutcome(didApply, requiresProjection,
-                requiresInteractionPaint, ownerTraceTargetApplied, dispatch.shouldClose)
+                requiresInteractionPaint, ownerTraceTargetApplied, false)
         } else {
             let rejection = cjguiPumpRejectUngatedNodeEvent(event, nodeId, continuation, scenes.input,
                 gestureBindingReady, rejectsReboundPressActivation, tabsIntentConsumed, controller)

@@ -53,6 +53,18 @@ func candidateBasisReadsFocusAfterOwnerRevisionCallbackWithoutWindow(): Unit {
     @Assert(basis.staticLayoutBasisChangeReason(candidate, viewport, 1), "focus")
     @Assert(owner.calls, 1)
     @Assert(focus.nodeId, -1)
+
+    // A native candidate's ownership query can also change focus during admission.
+    let _ = focus.project(node, None)
+    let rows = ArrayList<CjguiComposableUiLayoutNode>()
+    let native = CjguiComposableUiPreparedCandidate(None, field, scenes.input, scenes.input, 1, 5,
+        viewport, ArrayList<CjguiComposableUiCommand>(), ArrayList<CjguiComposableUiDataTransferBinding>(),
+        "opaque", 0u32, refresh.epoch, lifetime.sessionToken, binding.nativeEpoch,
+        (9701, 9801, CJGUI_COMPOSABLE_UI_TEXT_INPUT), rows, rows, CjguiComposableUiNativeInputScopeTable(),
+        None, ArrayList<CjguiStaticLayoutViewportBasis>())
+    @Assert(basis.retainedCandidateChanged(native, viewport, 1), true)
+    @Assert(owner.calls, 2)
+    @Assert(focus.nodeId, -1)
 }
 
 @Test

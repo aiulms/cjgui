@@ -1,12 +1,8 @@
 package cjgui
 
+import cjgui_shared_operation_core.*
 import std.collection.*
-
-// B4: 窗口动效与位移请求协调。这些方法原先内联在 CjguiComposableUiWindow 上，行为
-// 逐字搬出；协调器自身无状态，窗口状态（isWindowOpen / 场景 / 绑定 / 驱动 / 交互
-// paint / 会话身份 / 帧序号）全部作为参数传入。原先直接提交视觉投影的位置改为
-// 用 needsPresent 标记返回，由窗口按原来的时机执行，保持提交与读取的先后顺序。
-// 不构造闭包，不额外分配。
+import std.time.*
 
 struct CjguiWindowMotionOutcome {
     let applied: Bool
@@ -20,11 +16,277 @@ struct CjguiWindowMotionOutcome {
     }
 }
 
+struct CjguiWindowAnimationSample {
+    let changed: Bool
+    let hadActive: Bool
+    let needsPresent: Bool
+
+    init(changed: Bool, hadActive: Bool, needsPresent: Bool) {
+        this.changed = changed
+        this.hadActive = hadActive
+        this.needsPresent = needsPresent
+    }
+}
+
+enum CjguiWindowAnimationAdvance {
+    | Stopped(Bool)
+    | Advanced(CjguiWindowAnimationSample)
+}
+
+enum CjguiWindowPositionMutation {
+    | Refused(CjguiSharedOperationPositionMotionDecision)
+    | Set(CjguiWindowMotionOutcome, ?CjguiSharedOperationPositionMotionFact)
+    | Clear(CjguiWindowMotionOutcome, ?CjguiSharedOperationPositionMotionFact)
+}
+
+/// Steps and reports animation time across the synchronous paint boundary.
+class CjguiWindowAnimationClock {
+    private let animationEpoch: MonoTime
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let animationDriver: CjguiComposableUiAnimationDriver
+    private let interactionPaint: CjguiWindowInteractionPaint
+
+    init(animationEpoch: MonoTime, nativeLifetime: CjguiWindowNativeLifetime,
+        animationDriver: CjguiComposableUiAnimationDriver, interactionPaint: CjguiWindowInteractionPaint) {
+        this.animationEpoch = animationEpoch
+        this.nativeLifetime = nativeLifetime
+        this.animationDriver = animationDriver
+        this.interactionPaint = interactionPaint
+    }
+
+    private var motionTickHandler: ?(Float64) -> Unit = None
+    private var dispatchingMotionTick = false
+    prop dispatching: Bool { get() { return dispatchingMotionTick } }
+
+    func animationNowMs(now: MonoTime): Float64 {
+        let elapsed = now - animationEpoch
+        return Float64(elapsed.toMicroseconds()) / 1000.0
+    }
+
+    func setMotionTickHandler(handler: ?(Float64) -> Unit): Unit {
+        this.motionTickHandler = handler
+    }
+
+    func advance(nowMs: Float64): CjguiWindowAnimationAdvance {
+        if (!nativeLifetime.isOpen || nativeLifetime.closeStopsNewOwnerWork()) {
+            return CjguiWindowAnimationAdvance.Stopped(false)
+        }
+        if (animationDriver.isPaused()) {
+            return CjguiWindowAnimationAdvance.Stopped(false)
+        }
+        if (dispatchingMotionTick) { return CjguiWindowAnimationAdvance.Stopped(animationDriver.needsTick()) }
+        let hadActive = animationDriver.hasActive()
+        let changed = animationDriver.advance(nowMs)
+
+        // 仅在活动期间或刚静止的那一帧校验绑定存活：静止后不再每帧重建身份
+        // 表，也不产生无关分配。只有 accepted 场景能判定绑定是否仍存活，被拒
+        // 候选不改变 scenes.input，因此不会取消或污染当前动画。
+        if (animationDriver.boundCount() > 0 && (changed || hadActive)) {
+            interactionPaint.reconcileDriverBindings(animationDriver)
+        }
+        // 提交条件不止“本帧数值变了”：reduce-motion 收敛、零时长补间，以及上一
+        // 帧提交失败的终值都靠 pending 标记驱动，保证终值一定落到画面（失败则
+        // 保留脏标记并在后续帧重试，旧画面保持有效）。
+        return CjguiWindowAnimationAdvance.Advanced(CjguiWindowAnimationSample(changed, hadActive,
+            changed || animationDriver.hasPendingPresentation()))
+    }
+
+    func finishTick(nowMs: Float64, sample: CjguiWindowAnimationSample): Bool {
+        if (!animationDriver.reduceMotion() && (sample.changed || sample.hadActive)) {
+            if (let Some(handler) <- motionTickHandler) {
+                dispatchingMotionTick = true
+                try {
+                    handler(nowMs)
+                } finally {
+                    dispatchingMotionTick = false
+                }
+            }
+        }
+        return animationDriver.needsTick()
+    }
+}
+
+/// Validates motion commands against accepted and pending geometry.
 class CjguiWindowMotionCoordinator {
-    func animateNodeOpacity(isWindowOpen: Bool, identityKey: String, targetOpacity: Float64,
-        spec: CjguiComposableUiAnimationSpec, nowMs: Float64,
-        acceptedToken: ?CjguiComposableUiAnimationBinding, interactionPaint: CjguiWindowInteractionPaint,
-        animationDriver: CjguiComposableUiAnimationDriver): CjguiWindowMotionOutcome {
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let identityRegistry: CjguiComposableUiIdentityRegistry
+    private let projectionRevisions: CjguiWindowProjectionRevisions
+    private let presentSettlement: CjguiWindowPresentSettlement
+    private let displayEffects: CjguiWindowDisplayProgressState
+    private let interactionPaint: CjguiWindowInteractionPaint
+    private let animationDriver: CjguiComposableUiAnimationDriver
+    private let eventSchedule: CjguiWindowEventSchedule
+    private let clock: CjguiWindowAnimationClock
+
+    init(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        identityRegistry: CjguiComposableUiIdentityRegistry,
+        projectionRevisions: CjguiWindowProjectionRevisions, presentSettlement: CjguiWindowPresentSettlement,
+        displayEffects: CjguiWindowDisplayProgressState, interactionPaint: CjguiWindowInteractionPaint,
+        animationDriver: CjguiComposableUiAnimationDriver, eventSchedule: CjguiWindowEventSchedule,
+        clock: CjguiWindowAnimationClock) {
+        this.nativeLifetime = nativeLifetime
+        this.scenes = scenes
+        this.identityRegistry = identityRegistry
+        this.projectionRevisions = projectionRevisions
+        this.presentSettlement = presentSettlement
+        this.displayEffects = displayEffects
+        this.interactionPaint = interactionPaint
+        this.animationDriver = animationDriver
+        this.eventSchedule = eventSchedule
+        this.clock = clock
+    }
+
+    private func pendingMotionPaintScene(): ?CjguiComposableUiScene {
+        return match (presentSettlement.pending()) {
+            case Some(p) => Some(p.paintScene)
+            case None => None
+        }
+    }
+
+    func animateNodeOpacity(reference: CjguiComposableUiNodeReference, targetOpacity: Float64,
+        spec: CjguiComposableUiAnimationSpec, atTime: MonoTime): CjguiWindowMotionOutcome {
+        if (!nativeLifetime.isOpen || !reference.isValid()) {
+            return CjguiWindowMotionOutcome(false, 0, false)
+        }
+        let nodeId = identityRegistry.acceptedNodeIdForReference(reference)
+        if (nodeId < 0) {
+            return CjguiWindowMotionOutcome(false, 0, false)
+        }
+        let node = scenes.input.nodeForId(nodeId)
+        if (node.nodeId != nodeId) {
+            return CjguiWindowMotionOutcome(false, 0, false)
+        }
+        return this.animateNodeOpacity(node.identityKey, targetOpacity, spec, atTime, None)
+    }
+
+    func animateNodeTranslation(reference: CjguiComposableUiNodeReference, targetX: Float64,
+        targetY: Float64, spec: CjguiComposableUiAnimationSpec,
+        atTime: MonoTime): CjguiWindowMotionOutcome {
+        if (!nativeLifetime.isOpen || !reference.isValid()) { return CjguiWindowMotionOutcome(false, 0, false) }
+        let nodeId = identityRegistry.acceptedNodeIdForReference(reference)
+        if (nodeId < 0) { return CjguiWindowMotionOutcome(false, 0, false) }
+        let node = scenes.input.nodeForId(nodeId)
+        if (node.nodeId != nodeId) { return CjguiWindowMotionOutcome(false, 0, false) }
+        return this.animateNodeTranslation(node.identityKey, targetX, targetY, spec, atTime, None)
+    }
+
+    func positionMotionRead(nodeId: Int64): ?CjguiSharedOperationPositionMotionFact {
+        return interactionPaint.positionMotionRead(nodeId, nativeLifetime.isOpen, scenes.input, nativeLifetime.windowIdentity,
+            displayEffects.submittedFrameIndex, animationDriver)
+    }
+
+    func positionMotionTargets(): ArrayList<Int64> {
+        return interactionPaint.positionMotionTargets(nativeLifetime.isOpen, scenes.input)
+    }
+
+    func stageNodeTranslationOriginRebase(ticket: CjguiComposableUiPositionOriginTicket,
+        compensationX: Float64, compensationY: Float64): String {
+        return interactionPaint.stageOriginRebase(ticket, compensationX, compensationY, nativeLifetime.isOpen,
+            presentSettlement.hasPending(), nativeLifetime.windowIdentity, scenes.input.version, animationDriver)
+    }
+
+    func exposeAcceptedPositionMotionTarget(identityKey: String): Bool {
+        return interactionPaint.exposeTarget(identityKey, nativeLifetime.isOpen)
+    }
+
+    func interactionPaintPresented(identityKey: String): ?CjguiComposableUiPaintColorSet {
+        if (let Some(binding) <- interactionPaint.acceptedBinding(identityKey)) {
+            return animationDriver.paintColorFor(identityKey, binding.nodeId, resourceId: binding.resourceId,
+                nodeKind: binding.nodeKind, actionName: binding.actionName,
+                operationActionName: binding.operationActionName, operationResourceId: binding.operationResourceId,
+                fieldId: binding.fieldId, acceptedBindingEpoch: binding.acceptedBindingEpoch)
+        }
+        return None
+    }
+
+    func interactionPaintTarget(identityKey: String): ?CjguiComposableUiPaintColorSet {
+        if (let Some(binding) <- interactionPaint.acceptedBinding(identityKey)) {
+            return animationDriver.paintColorTargetFor(identityKey, binding.nodeId, resourceId: binding.resourceId,
+                nodeKind: binding.nodeKind, actionName: binding.actionName,
+                operationActionName: binding.operationActionName, operationResourceId: binding.operationResourceId,
+                fieldId: binding.fieldId, acceptedBindingEpoch: binding.acceptedBindingEpoch)
+        }
+        return None
+    }
+
+    func interactionPaintActive(identityKey: String): Bool {
+        if (let Some(binding) <- interactionPaint.acceptedBinding(identityKey)) {
+            return animationDriver.isColorActiveFor(identityKey, binding.nodeId, resourceId: binding.resourceId,
+                nodeKind: binding.nodeKind, actionName: binding.actionName,
+                operationActionName: binding.operationActionName, operationResourceId: binding.operationResourceId,
+                fieldId: binding.fieldId, acceptedBindingEpoch: binding.acceptedBindingEpoch)
+        }
+        return false
+    }
+
+    func preparePositionSet(nodeId: Int64, casToken: String, x: Float64, y: Float64,
+        motionReference: String): CjguiWindowPositionMutation {
+        let current = positionMotionRead(nodeId)
+        let fact = match (current) {
+            case Some(value) => value
+            case None => return CjguiWindowPositionMutation.Refused(CjguiSharedOperationPositionMotionDecision(false,
+                if (nativeLifetime.isOpen) { "target_unavailable" } else { "window_closed" }, None))
+        }
+        if (casToken != fact.casToken) {
+            return CjguiWindowPositionMutation.Refused(CjguiSharedOperationPositionMotionDecision(false, "version_conflict", current))
+        }
+        let spec = match (CjguiGeneratedMotionRegistry.specFor(motionReference)) {
+            case Some(value) => value
+            case None => return CjguiWindowPositionMutation.Refused(CjguiSharedOperationPositionMotionDecision(false, "unknown_motion_reference", current))
+        }
+        if (!cjguiAnimationIsFiniteScalar(x) || !cjguiAnimationIsFiniteScalar(y) ||
+            x < -1024.0 || x > 1024.0 || y < -1024.0 || y > 1024.0) {
+            return CjguiWindowPositionMutation.Refused(CjguiSharedOperationPositionMotionDecision(false, "invalid_target_geometry", current))
+        }
+        let acceptedToken = interactionPaint.acceptedBinding(scenes.input.nodeForId(nodeId).identityKey)
+        return CjguiWindowPositionMutation.Set(this.animateNodeTranslation(scenes.input.nodeForId(nodeId).identityKey,
+            x, y, spec, MonoTime.now(), acceptedToken), current)
+    }
+
+    func preparePositionClear(nodeId: Int64, casToken: String): CjguiWindowPositionMutation {
+        let current = positionMotionRead(nodeId)
+        let fact = match (current) {
+            case Some(value) => value
+            case None => return CjguiWindowPositionMutation.Refused(CjguiSharedOperationPositionMotionDecision(false,
+                if (nativeLifetime.isOpen) { "target_unavailable" } else { "window_closed" }, None))
+        }
+        if (casToken != fact.casToken) {
+            return CjguiWindowPositionMutation.Refused(CjguiSharedOperationPositionMotionDecision(false, "version_conflict", current))
+        }
+        return CjguiWindowPositionMutation.Clear(this.cancelNodeTranslation(scenes.input.nodeForId(nodeId).identityKey), current)
+    }
+
+    func clearedPosition(nodeId: Int64, outcome: CjguiWindowMotionOutcome, previous: ?CjguiSharedOperationPositionMotionFact):
+        CjguiSharedOperationPositionMotionDecision {
+        if (!outcome.applied) {
+            let key = scenes.input.nodeForId(nodeId).identityKey
+            return CjguiSharedOperationPositionMotionDecision(false,
+                if (animationDriver.positionTargetFor(key).isSome()) { "invalid_target_geometry" } else { "motion_absent" }, previous)
+        }
+        return CjguiSharedOperationPositionMotionDecision(true, "none", positionMotionRead(nodeId))
+    }
+
+    func canPresent(): Bool {
+        if (!nativeLifetime.isOpen || scenes.input.version <= 0 || clock.dispatching) {
+            return false
+        }
+        if (eventSchedule.isDraining) {
+            eventSchedule.deferPaint()
+            return false
+        }
+        // A mutation can be queued while the old native ticket is unresolved.
+        // Do not settle it as a side effect of the new request; the next pump
+        // settles the original picture, then presents the current intent.
+        if (presentSettlement.hasPending()) { return false }
+        return true
+    }
+
+    func animateNodeOpacity(identityKey: String, targetOpacity: Float64,
+        spec: CjguiComposableUiAnimationSpec, atTime: MonoTime,
+        acceptedToken: ?CjguiComposableUiAnimationBinding): CjguiWindowMotionOutcome {
+        let isWindowOpen = nativeLifetime.isOpen
+        let nowMs = clock.animationNowMs(atTime)
         if (!isWindowOpen || identityKey.size == 0) {
             return CjguiWindowMotionOutcome(false, 0, false)
         }
@@ -52,11 +314,12 @@ class CjguiWindowMotionCoordinator {
         return CjguiWindowMotionOutcome(false, 0, false)
     }
 
-    func animateEffectGroupOpacity(isWindowOpen: Bool, identityKey: String, targetOpacity: Float64,
-        spec: CjguiComposableUiAnimationSpec, nowMs: Float64,
-        acceptedToken: ?CjguiComposableUiAnimationBinding, nativeInputScene: CjguiComposableUiScene,
-        interactionPaint: CjguiWindowInteractionPaint,
-        animationDriver: CjguiComposableUiAnimationDriver): CjguiWindowMotionOutcome {
+    func animateEffectGroupOpacity(identityKey: String, targetOpacity: Float64,
+        spec: CjguiComposableUiAnimationSpec, atTime: MonoTime,
+        acceptedToken: ?CjguiComposableUiAnimationBinding): CjguiWindowMotionOutcome {
+        let isWindowOpen = nativeLifetime.isOpen
+        let nowMs = clock.animationNowMs(atTime)
+        let nativeInputScene = scenes.input
         if (!isWindowOpen || identityKey.size == 0) { return CjguiWindowMotionOutcome(false, 0, false) }
         if (let Some(binding) <- interactionPaint.acceptedEffectBinding(identityKey)) {
             if (let Some(expected) <- acceptedToken) {
@@ -80,11 +343,13 @@ class CjguiWindowMotionCoordinator {
         return CjguiWindowMotionOutcome(false, 0, false)
     }
 
-    func animateNodeTranslation(isWindowOpen: Bool, identityKey: String, targetX: Float64, targetY: Float64,
-        spec: CjguiComposableUiAnimationSpec, nowMs: Float64,
-        acceptedToken: ?CjguiComposableUiAnimationBinding, nativeInputScene: CjguiComposableUiScene,
-        pendingPaintScene: ?CjguiComposableUiScene, interactionPaint: CjguiWindowInteractionPaint,
-        animationDriver: CjguiComposableUiAnimationDriver): CjguiWindowMotionOutcome {
+    func animateNodeTranslation(identityKey: String, targetX: Float64, targetY: Float64,
+        spec: CjguiComposableUiAnimationSpec, atTime: MonoTime,
+        acceptedToken: ?CjguiComposableUiAnimationBinding): CjguiWindowMotionOutcome {
+        let isWindowOpen = nativeLifetime.isOpen
+        let nowMs = clock.animationNowMs(atTime)
+        let nativeInputScene = scenes.input
+        let pendingPaintScene = pendingMotionPaintScene()
         if (!isWindowOpen || identityKey.size == 0) { return CjguiWindowMotionOutcome(false, 0, false) }
         if (let Some(binding) <- interactionPaint.acceptedBinding(identityKey)) {
             if (let Some(expected) <- acceptedToken) {
@@ -105,10 +370,12 @@ class CjguiWindowMotionCoordinator {
         return CjguiWindowMotionOutcome(false, 0, false)
     }
 
-    func animateNodeTranslations(isWindowOpen: Bool, requests: Array<CjguiComposableUiTranslationRequest>,
-        spec: CjguiComposableUiAnimationSpec, nowMs: Float64, nativeInputScene: CjguiComposableUiScene,
-        pendingPaintScene: ?CjguiComposableUiScene, interactionPaint: CjguiWindowInteractionPaint,
-        animationDriver: CjguiComposableUiAnimationDriver): CjguiWindowMotionOutcome {
+    func animateNodeTranslations(requests: Array<CjguiComposableUiTranslationRequest>,
+        spec: CjguiComposableUiAnimationSpec, atTime: MonoTime): CjguiWindowMotionOutcome {
+        let isWindowOpen = nativeLifetime.isOpen
+        let nowMs = clock.animationNowMs(atTime)
+        let nativeInputScene = scenes.input
+        let pendingPaintScene = pendingMotionPaintScene()
         if (!isWindowOpen || requests.size == 0) { return CjguiWindowMotionOutcome(false, 0, false) }
         let replacements = HashMap<String, CjguiComposableUiPositionValue>()
         for (request in requests) {
@@ -176,10 +443,12 @@ class CjguiWindowMotionCoordinator {
         return true
     }
 
-    func stopNodeTranslation(isWindowOpen: Bool, identityKey: String, nowMs: Float64,
-        nativeInputScene: CjguiComposableUiScene, pendingPaintScene: ?CjguiComposableUiScene,
-        hasPendingPresent: Bool, interactionPaint: CjguiWindowInteractionPaint,
-        animationDriver: CjguiComposableUiAnimationDriver): CjguiWindowMotionOutcome {
+    func stopNodeTranslation(identityKey: String, atTime: MonoTime): CjguiWindowMotionOutcome {
+        let isWindowOpen = nativeLifetime.isOpen
+        let nowMs = clock.animationNowMs(atTime)
+        let nativeInputScene = scenes.input
+        let pendingPaintScene = pendingMotionPaintScene()
+        let hasPendingPresent = presentSettlement.hasPending()
         if (hasPendingPresent && interactionPaint.rebaseFor(identityKey).isSome()) { return CjguiWindowMotionOutcome(false, 0, false) }
         let accepted = match (animationDriver.positionAcceptedFor(identityKey)) {
             case Some(value) => value
@@ -194,10 +463,11 @@ class CjguiWindowMotionCoordinator {
         return CjguiWindowMotionOutcome(true, 0, true)
     }
 
-    func cancelNodeTranslation(isWindowOpen: Bool, identityKey: String,
-        nativeInputScene: CjguiComposableUiScene, pendingPaintScene: ?CjguiComposableUiScene,
-        hasPendingPresent: Bool, interactionPaint: CjguiWindowInteractionPaint,
-        animationDriver: CjguiComposableUiAnimationDriver): CjguiWindowMotionOutcome {
+    func cancelNodeTranslation(identityKey: String): CjguiWindowMotionOutcome {
+        let isWindowOpen = nativeLifetime.isOpen
+        let nativeInputScene = scenes.input
+        let pendingPaintScene = pendingMotionPaintScene()
+        let hasPendingPresent = presentSettlement.hasPending()
         if (!isWindowOpen || animationDriver.positionTargetFor(identityKey).isNone()) { return CjguiWindowMotionOutcome(false, 0, false) }
         if (hasPendingPresent && interactionPaint.rebaseFor(identityKey).isSome()) { return CjguiWindowMotionOutcome(false, 0, false) }
         if (!positionTargetGeometryAllowed(nativeInputScene, pendingPaintScene, interactionPaint,
@@ -207,10 +477,11 @@ class CjguiWindowMotionCoordinator {
         return CjguiWindowMotionOutcome(true, 0, true)
     }
 
-    func cancelNodeMotion(isWindowOpen: Bool, identities: Array<String>,
-        nativeInputScene: CjguiComposableUiScene, pendingPaintScene: ?CjguiComposableUiScene,
-        hasPendingPresent: Bool, interactionPaint: CjguiWindowInteractionPaint,
-        animationDriver: CjguiComposableUiAnimationDriver): CjguiWindowMotionOutcome {
+    func cancelNodeMotion(identities: Array<String>): CjguiWindowMotionOutcome {
+        let isWindowOpen = nativeLifetime.isOpen
+        let nativeInputScene = scenes.input
+        let pendingPaintScene = pendingMotionPaintScene()
+        let hasPendingPresent = presentSettlement.hasPending()
         if (!isWindowOpen || identities.size == 0) { return CjguiWindowMotionOutcome(false, 0, false) }
         let unique = HashSet<String>(identities)
         let positions = HashSet<String>()
@@ -235,10 +506,11 @@ class CjguiWindowMotionCoordinator {
         return CjguiWindowMotionOutcome(cleared > 0, cleared, cleared > 0)
     }
 
-    func animatedNodeTranslation(identityKey: String, windowSessionIdentity: String,
-        nativeInputScene: CjguiComposableUiScene, submittedFrameIndex: Int64,
-        lastViewportResizeVersion: UInt64, interactionPaint: CjguiWindowInteractionPaint,
-        animationDriver: CjguiComposableUiAnimationDriver): ?CjguiComposableUiPositionStatus {
+    func animatedNodeTranslation(identityKey: String): ?CjguiComposableUiPositionStatus {
+        let windowSessionIdentity = nativeLifetime.windowIdentity
+        let nativeInputScene = scenes.input
+        let submittedFrameIndex = displayEffects.submittedFrameIndex
+        let lastViewportResizeVersion = projectionRevisions.acceptedResizeVersion
         if (let Some(binding) <- interactionPaint.acceptedBinding(identityKey)) {
             if (let Some(target) <- animationDriver.positionTargetFor(identityKey)) {
                 if (let Some(presented) <- animationDriver.positionAcceptedFor(identityKey)) {

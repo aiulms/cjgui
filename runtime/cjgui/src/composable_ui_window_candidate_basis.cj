@@ -4,6 +4,19 @@ import std.collection.*
 
 /// Reads live window-owned state at each candidate admission boundary.
 class CjguiWindowCandidateBasis {
+    func retainedCandidateChanged(candidate: CjguiComposableUiPreparedCandidate,
+        viewport: InternalRendererViewportResult, declaredVersion: Int64): Bool {
+        return candidate.session != lifetime.sessionToken || candidate.previousScene.version != scenes.input.version ||
+            !this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declaredVersion) ||
+            candidate.businessOwnerRevision != currentBusinessOwnerRevision() ||
+            (candidate.requestEpoch != refreshState.epoch && candidate.viewportDemandEpoch != refreshState.epoch) ||
+            candidate.bindingEpoch != textBinding.nativeEpoch ||
+            candidate.focus != (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind) ||
+            candidate.viewport.resizeVersion != viewport.resizeVersion ||
+            candidate.viewport.resourceCompletionVersion != viewport.resourceCompletionVersion ||
+            !this.preparedSelectionAndViewportBasisMatches(candidate)
+    }
+
     func matchesProxyRecovery(candidate: CjguiComposableUiPreparedCandidate, declared: Int64): Bool {
         return candidate.session == lifetime.sessionToken && candidate.previousScene.version == scenes.input.version &&
             this.preparationDeclarationMatches(candidate.declaredVersion, candidate.preparationDependency, declared) &&

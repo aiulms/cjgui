@@ -41,7 +41,7 @@ class EvidenceSeparationTests(unittest.TestCase):
         # These stand-ins only mark the build boundary. No compiler or window runs.
         for use_consumer in (False, True):
             with self.subTest(consumer=use_consumer), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
+                root = Path(tmp).resolve()
                 runtime = root / 'runtime'
                 include = runtime / 'native/cjgui_macos_session_creation_and_controls.inc'
                 renderer = runtime / 'native/cjgui_internal_renderer.m'

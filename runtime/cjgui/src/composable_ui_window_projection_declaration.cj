@@ -2,6 +2,12 @@ package cjgui
 
 import std.time.*
 
+enum CjguiProjectionBeginResult {
+    | Ready
+    | ParticipantRefused
+    | IdentityRefused(String)
+}
+
 /// Builds the declaration and resolves its identities in the current refresh.
 /// Transaction rollback and promotion remain with the window.
 class CjguiWindowProjectionDeclaration {
@@ -70,4 +76,52 @@ class CjguiWindowProjectionDeclaration {
         diagnostics.recordIdentityResolutionNanoseconds(elapsedNanoseconds(started))
         return issue
     }
+    func begin(participant: ?CjguiComposableUiSceneRefreshParticipant): CjguiProjectionBeginResult {
+        if (let Some(value) <- participant) {
+            startup.recordPhase("participant_begin")
+            if (!value.beginSceneRefresh()) { return CjguiProjectionBeginResult.ParticipantRefused }
+        }
+        startup.recordPhase("identity_begin")
+        if (!registry.beginCandidate()) {
+            if (let Some(value) <- participant) { value.rollbackSceneRefresh(registry.lastIssue()) }
+            registry.rollbackCandidate()
+            return CjguiProjectionBeginResult.IdentityRefused(registry.lastIssue())
+        }
+        return CjguiProjectionBeginResult.Ready
+    }
+
+    func validateAndReplace(root: CjguiComposableUiNode,
+        participant: ?CjguiComposableUiSceneRefreshParticipant, views: CjguiWindowViewState,
+        cloneStarted: ?MonoTime): ?String {
+        startup.recordPhase("view_state_ownership")
+        let ownershipIssue = views.validateCandidateViewStateOwnership(root)
+        if (ownershipIssue.size > 0) {
+            views.discardStagedViewStateOwnership()
+            if (let Some(value) <- participant) { value.rollbackSceneRefresh(ownershipIssue) }
+            registry.rollbackCandidate()
+            return Some(ownershipIssue)
+        }
+        startup.recordPhase("identity_replace_root")
+        let issue = registry.replaceCandidateRoot(root)
+        diagnostics.recordCandidateCloneNanoseconds(elapsedNanoseconds(cloneStarted))
+        if (issue.size > 0) {
+            if (let Some(value) <- participant) { value.rollbackSceneRefresh(issue) }
+            registry.rollbackCandidate()
+            return Some(issue)
+        }
+        return None
+    }
+
+    func prepare(participant: ?CjguiComposableUiSceneRefreshParticipant): Bool {
+        if (let Some(value) <- participant) {
+            let started = timerStart()
+            startup.recordPhase("participant_prepare")
+            let prepared = value.prepareSceneRefresh()
+            diagnostics.recordParticipantPreparationNanoseconds(elapsedNanoseconds(started))
+            return prepared
+        }
+        diagnostics.recordParticipantPreparationNanoseconds(if (diagnostics.timingEnabled()) { 0 } else { -1 })
+        return true
+    }
+
 }

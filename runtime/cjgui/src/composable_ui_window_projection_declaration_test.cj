@@ -1,5 +1,6 @@
 package cjgui
 
+import std.collection.*
 import std.unittest.*
 import std.unittest.testmacro.*
 
@@ -15,6 +16,29 @@ private class CandidateBasisFixtureController <: CjguiComposableUiController {
         return CjguiComposableUiDispatchResult(false)
     }
     public func requestWindowClose(): CjguiComposableUiDispatchResult { return CjguiComposableUiDispatchResult(false) }
+}
+
+private class ProjectionBeginReentryParticipant <: CjguiComposableUiSceneRefreshParticipant {
+    let startup: CjguiWindowStartupProgress
+    let registry: CjguiComposableUiIdentityRegistry
+    var rollbacks: Int64 = 0
+    var seenPhase = ""
+    var seenReason = ""
+    init(startup: CjguiWindowStartupProgress, registry: CjguiComposableUiIdentityRegistry) {
+        this.startup = startup; this.registry = registry
+    }
+    public func beginSceneRefresh(): Bool { return true }
+    public func prepareSceneRefresh(): Bool { return true }
+    public func candidateSceneCommands(): ArrayList<CjguiComposableUiCommand> { return ArrayList() }
+    public func commitSceneRefresh(): Unit {}
+    public func rollbackSceneRefresh(): Unit {}
+    public func rollbackSceneRefresh(reason: String): Unit {
+        rollbacks += 1
+        seenPhase = startup.phase
+        seenReason = reason
+        registry.rollbackCandidate()
+        let _ = registry.beginCandidate()
+    }
 }
 
 private class ProjectionReentryController <: CjguiComposableUiController &
@@ -98,4 +122,15 @@ func projectionDeclarationKeepsCallbackPhaseAndLiveBudgetWithoutWindow(): Unit {
     try { let _ = declaration.build() } catch (_: Exception) { threw = true }
     @Assert(threw, true)
     @Assert(startup.phase, "controller_build")
+    let participant = ProjectionBeginReentryParticipant(startup, registry)
+    @Assert(registry.beginCandidate(), true)
+    let beginResult = declaration.begin(Some(participant))
+    let afterRollback = match (beginResult) {
+        case CjguiProjectionBeginResult.IdentityRefused(issue) => issue
+        case _ => "unexpected"
+    }
+    @Assert(participant.rollbacks, 1)
+    @Assert(participant.seenPhase, "identity_begin")
+    @Assert(participant.seenReason, "identity_candidate_already_open")
+    @Assert(afterRollback, "")
 }

@@ -3817,21 +3817,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         var acceptedCandidate = false
         interactionPaint.openRebaseCandidate(viewport.resizeVersion)
         try {
-            if (let Some(value) <- participant) {
-                startupPhase = "participant_begin"
-                let began = value.beginSceneRefresh()
-                if (!began) {
+            match (projectionDeclaration.begin(participant)) {
+                case CjguiProjectionBeginResult.Ready => ()
+                case CjguiProjectionBeginResult.ParticipantRefused =>
                     return noteRefreshFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-                }
-            }
-            startupPhase = "identity_begin"
-            let identityBegan = identityRegistry.beginCandidate()
-            if (!identityBegan) {
-                if (let Some(value) <- participant) {
-                    value.rollbackSceneRefresh(identityRegistry.lastIssue())
-                }
-                identityRegistry.rollbackCandidate()
-                return noteIdentityRefreshFailure(identityRegistry.lastIssue())
+                case CjguiProjectionBeginResult.IdentityRefused(issue) => return noteIdentityRefreshFailure(issue)
             }
             let (ownerRevisionBeforeBuild, selectionPaint, declaredRoot, candidateSelection, effectRejection) =
                 projectionDeclaration.build()
@@ -3865,36 +3855,12 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // letting either window move the other's accepted geometry. Ownership
             // is only VALIDATED here and published with the accepted scene, so a
             // candidate that fails later leaves nothing claimed.
-            startupPhase = "view_state_ownership"
-            let ownershipIssue = viewState.validateCandidateViewStateOwnership(root)
-            if (ownershipIssue.size > 0) {
-                viewState.discardStagedViewStateOwnership()
-                if (let Some(value) <- participant) {
-                    value.rollbackSceneRefresh(ownershipIssue)
-                }
-                identityRegistry.rollbackCandidate()
-                return noteIdentityRefreshFailure(ownershipIssue)
+            if (let Some(issue) <- projectionDeclaration.validateAndReplace(root, participant, viewState,
+                candidateCloneStarted)) {
+                return noteIdentityRefreshFailure(issue)
             }
-            startupPhase = "identity_replace_root"
-            let candidateRootIssue = identityRegistry.replaceCandidateRoot(root)
-            diagnostics.recordCandidateCloneNanoseconds(diagnosticElapsedNanoseconds(candidateCloneStarted))
-            if (candidateRootIssue.size > 0) {
-                if (let Some(value) <- participant) {
-                    value.rollbackSceneRefresh(candidateRootIssue)
-                }
-                identityRegistry.rollbackCandidate()
-                return noteIdentityRefreshFailure(candidateRootIssue)
-            }
-            if (let Some(value) <- participant) {
-                let participantPreparationStarted = diagnosticTimerStart()
-                startupPhase = "participant_prepare"
-                let prepared = value.prepareSceneRefresh()
-                diagnostics.recordParticipantPreparationNanoseconds(diagnosticElapsedNanoseconds(participantPreparationStarted))
-                if (!prepared) {
-                    return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-                }
-            } else {
-                diagnostics.recordParticipantPreparationNanoseconds(if (diagnostics.timingEnabled()) { 0 } else { -1 })
+            if (!projectionDeclaration.prepare(participant)) {
+                return rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
             }
             let emittedMinimum = ArrayList<Int64>([0])
             layoutPreparation.collectKnownEmittedNodeMinimum(root, 0, emittedMinimum)

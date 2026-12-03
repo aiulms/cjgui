@@ -49,6 +49,11 @@ class CjguiWindowCandidateObserver {
         return -1
     }
 
+    func logInternalRefreshFailure(): Unit {
+        getStdOut().writeln("CJGUI_REFRESH_INTERNAL_ERROR startup_phase=${startup.phase} " +
+            "prepared=${preparation.nativeCandidate().isSome()} static=${layoutPreparation.staticLayout().isSome()}")
+    }
+
     func recordSelectionInstallation(completed: CjguiInstalledSelectionCompletion,
         selected: CjguiSourceSelectionSnapshot): Unit {
         // Diagnostic arming consumes only this actual common completion. It

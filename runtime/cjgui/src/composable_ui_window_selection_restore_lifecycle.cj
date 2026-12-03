@@ -63,6 +63,12 @@ class CjguiWindowSelectionRestoreLifecycle {
         this.completionPublication = completionPublication
     }
 
+    func traceFirstSourceStale(status: Int32, stage: String, reason: String,
+        preparation: CjguiWindowPreparationState): Unit {
+        trace.observeFirstStale(status, stage, reason, state.pending(), lifetime.sessionToken,
+            scenes.input.version, textBinding.nativeEpoch, state.transferId(), preparation.nativeCandidate())
+    }
+
     func traceModalReturn(stage: String, details: String): Unit {
         cjguiCandidateTraceModalReturn(stage, details,
             cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, lifetime, scenes, projectedFocus))

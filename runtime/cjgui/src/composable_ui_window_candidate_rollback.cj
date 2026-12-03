@@ -24,10 +24,45 @@ class CjguiWindowCandidateRollback {
         this.scenes = scenes; this.metrics = metrics; this.refresh = refresh; this.restoration = restoration
     }
 
-    private func discardStaged(): Unit {
+    func discardStaged(): Unit {
         paint.discardStagedAnimationPaint()
         layout.discardPass()
         views.discardCandidateLayout()
+    }
+
+    func discardNativeStage(): Unit {
+        if (lifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN && lifetime.isOpen) {
+            let _ = internalRendererDiscardComposableSceneCandidate(lifetime.sessionToken)
+        }
+    }
+
+    func discardRejectedPaint(status: Int32): Unit {
+        paint.recordRejectedPosition(scenes.input, nativeStatusReason(status))
+        discardNativeStage()
+        paint.discardStagedAnimationPaint()
+    }
+
+    func discardRefreshPaintAndLayout(): Unit {
+        paint.discardStagedAnimationPaint()
+        layout.discardPass()
+    }
+
+    func rollbackRejectedParticipant(participant: ?CjguiComposableUiSceneRefreshParticipant,
+        status: Int32, reason: String): Unit {
+        if (let Some(value) <- participant) {
+            value.rollbackSceneRefresh(if (reason.size > 0) { reason } else { nativeStatusReason(status) })
+        }
+        registry.rollbackCandidate()
+    }
+
+    func rollbackRejectedEffect(rejection: CjguiComposableUiEffectRejection,
+        participant: ?CjguiComposableUiSceneRefreshParticipant): Unit {
+        if (let Some(value) <- participant) { value.rollbackSceneRefresh(rejection.reason) }
+        registry.rollbackCandidate()
+    }
+
+    func finishRejectedAttempt(): Unit {
+        diagnostics.finalizeWorkloadAttempt(lifetime.sessionToken, "rejected", -1, -1, turns, scenes, metrics)
     }
 
     private func finish(participant: ?CjguiComposableUiSceneRefreshParticipant, reason: String): Unit {

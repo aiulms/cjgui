@@ -281,7 +281,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let textSessionCounters = CjguiWindowTextSessionCounters()
     /// kind 52 组字相位的判决计数与最近原因（更新/提交/取消各计一次）。
     /// 组合重锚实验开关（0=关闭，-1=安装后重装 marked，-2=安装后保持未标记）。
-    private var lastNativeStatus: Int32
+    private let nativeOutcome = CjguiWindowNativeOutcome()
+    private mut prop lastNativeStatus: Int32 {
+        get() { return nativeOutcome.status }
+        set(value) { nativeOutcome.recordStatus(value) }
+    }
     // Standard AppKit Quit is admitted as one process-level native intent.
     // It never becomes a controller action: the enclosing
     // `CjguiMacosApplication` consumes it and asks its established exit
@@ -311,7 +315,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     // A1：destroy 被拒绝（未确认票据在结算槽）时保留会话，待结算后重试 discard。
     private var discardRetryReason: String
     private var deferredEventWork: Bool
-    private var lastNativeFailure: String
+    private mut prop lastNativeFailure: String {
+        get() { return nativeOutcome.failure }
+        set(value) { nativeOutcome.recordFailure(value) }
+    }
     // A rejected candidate names its reason in the progress fact; this mirror
     // exists so the SAME named reason is also visible in the process log
     // without a consumer polling windowProgress. Deduped per reason and reset
@@ -631,7 +638,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.nativeLifetime = CjguiWindowNativeLifetime()
         this.currentWindowTitle = configuration.title
         this.textRangeEditDeltaDeliveryEnabled = false
-        this.lastNativeStatus = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
         this.applicationExitRequested = false
         this.scenes = CjguiWindowScenePublication()
         this.deferredInteractionPaint = false
@@ -639,7 +645,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.lastSettlementFault = ""
         this.discardRetryReason = ""
         this.deferredEventWork = false
-        this.lastNativeFailure = "none"
         this.lastReportedSceneRejection = ""
         this.startupPhase = "none"
         this.windowSessionIdentity = ""

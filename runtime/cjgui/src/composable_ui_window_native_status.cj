@@ -1,6 +1,17 @@
 package cjgui
 
-// 窗口 native 状态码与效果拒绝的纯判定，无状态。
+/// A renderer return code and its last reported failure change independently.
+/// Focus retry and reentrant application callbacks consult the live values.
+class CjguiWindowNativeOutcome {
+    private var lastStatus = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+    private var lastFailure = "none"
+
+    prop status: Int32 { get() { return lastStatus } }
+    prop failure: String { get() { return lastFailure } }
+
+    func recordStatus(value: Int32): Unit { lastStatus = value }
+    func recordFailure(reason: String): Unit { lastFailure = reason }
+}
 
 func isRecoverableNativeStatus(status: Int32): Bool {
         return status == CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE || status ==

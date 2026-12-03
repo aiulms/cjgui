@@ -83,8 +83,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let _ = cjguiOwnerTraceRecord(4u32, sessionToken, ownerTraceTurnIdentity(), prefix.nonce,
             0u64, prefix.sessionGeneration, phase, span)
     }
-    private var detachedSourceReading: ?CjguiDetachedSourceReadingPane = None
-    private var detachedSourceReadingSequence: UInt64 = 0u64
+    private let detachedSourceReading = CjguiWindowDetachedSourceReading()
     private let composition = CjguiWindowComposition()
     private var staleOwnedSelectionEvents: Int64 = 0
     private var ownerTurnBudget: ?CjguiOwnerTurnBudget = None
@@ -3804,7 +3803,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// The result is limited to the current mirror. It never installs a choice.
     /// Stability: experimental, macOS only.
     public func ownedMultilineSourceViewport(nodeId: Int64): ?CjguiOwnedMultilineSourceViewport {
-        if (let Some(reading) <- detachedSourceReading) {
+        if (let Some(reading) <- detachedSourceReading.current()) {
             if (reading.nodeId == nodeId) {
                 if (let Some(view) <- this.measureDetachedSourceReading(reading, -1, false)) { return Some(view) }
                 this.clearDetachedSourceReading()
@@ -3820,7 +3819,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func scrollOwnedMultilineToSourceByte(viewport: CjguiOwnedMultilineSourceViewport,
         sourceByte: Int64, preferInstalled!: Bool = false): ?CjguiOwnedMultilineSourceViewport {
         if (viewport.detached) {
-            if (let Some(reading) <- detachedSourceReading) {
+            if (let Some(reading) <- detachedSourceReading.current()) {
                 if (viewport.detachedLease == reading.lease && viewport.sceneVersion == scenes.input.version &&
                     viewport.bindingEpoch == textBinding.nativeEpoch &&
                     this.liveWindowSessionIdentity() == Some(viewport.windowIdentity)) {
@@ -3842,17 +3841,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         reading: CjguiDetachedSourceReadingPane, sourceByte: Int64): ?CjguiOwnedMultilineSourceViewport {
         let session = match (textBinding.session) { case Some(value) => value; case None => return None }
         let mirror = session.mirrorSnapshot()
-        if (viewport.nodeId != reading.nodeId || viewport.resourceId != reading.resourceId ||
-            viewport.contentVersion != mirror.contentVersion || viewport.contextEpoch != mirror.contextEpoch ||
-            viewport.mirrorRevision != mirror.mirrorRevision || sourceByte < mirror.startByte ||
-            sourceByte - mirror.startByte > mirror.text.size ||
-            (sourceByte - mirror.startByte == mirror.text.size && sourceByte != mirror.sourceByteLength) ||
+        if (!detachedSourceReading.canRestoreInstalledViewport(viewport, reading, mirror, sourceByte) ||
             this.measureDetachedSourceReading(reading, -1, false).isNone()) { return None }
         let revealed = this.measureOwnedMultilineSourceViewport(reading.nodeId, sourceByte, None)
         if (let Some(view) <- revealed) {
-            if (view.visibleStartByte <= sourceByte &&
-                (sourceByte < view.visibleEndByte ||
-                 (sourceByte == view.visibleEndByte && sourceByte == mirror.sourceByteLength))) {
+            if (detachedSourceReading.viewportContainsSourceByte(view, sourceByte, mirror.sourceByteLength)) {
                 this.clearDetachedSourceReading()
                 return Some(view)
             }
@@ -3871,20 +3864,17 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             slice.contentVersion != viewport.contentVersion || !slice.complete || slice.actualStart < 0 ||
             slice.content.size == 0 || slice.content.size > 32768 ||
             sourceByte < slice.actualStart || sourceByte - slice.actualStart > slice.content.size ||
-            detachedSourceReadingSequence == UInt64.Max || this.textOwnerSelectionInstallationPending()) { return None }
+            !detachedSourceReading.hasLeaseCapacity() || this.textOwnerSelectionInstallationPending()) { return None }
         let session = match (textBinding.session) { case Some(value) => value; case None => return None }
         let installed = match (this.installedSelectionCompletion()) {
             case Some(value) => value; case None => return None
         }
-        let mirror = session.mirrorSnapshot()
-        if (installed.targetNodeId != viewport.nodeId || installed.targetResourceId != viewport.resourceId ||
-            installed.targetNodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT ||
-            installed.targetBody != mirror.text || slice.byteLength != mirror.sourceByteLength ||
-            slice.actualStart > slice.byteLength - slice.content.size) { return None }
-        detachedSourceReadingSequence += 1u64
-        let reading = CjguiDetachedSourceReadingPane(detachedSourceReadingSequence, viewport, installed, slice)
+        let reading = match (detachedSourceReading.preparePresentation(viewport, session, installed, slice)) {
+            case Some(value) => value
+            case None => return None
+        }
         let result = this.measureDetachedSourceReading(reading, sourceByte, true)
-        if (result.isSome()) { detachedSourceReading = Some(reading) }
+        if (result.isSome()) { detachedSourceReading.publish(reading) }
         return result
     }
 
@@ -3898,35 +3888,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let installed = match (this.installedSelectionCompletion()) {
             case Some(value) => value; case None => return None
         }
-        if (installed.transferId != reading.transfer ||
-            !cjguiSameSourceChoice(installed.sourceSelection, reading.selection)) { return None }
-        let scene = scenes.input.version
-        if (scene < 0) { return None }
-        let content = reading.slice.content
-        let reveal = if (byte < 0) { -1 } else {
-            match (cjguiUtf8OffsetToUtf16(content, byte - reading.slice.actualStart)) {
-                case Some(value) => value
-                case None => return None
-            }
-        }
-        let (offset, first16, last16) = match (internalRendererDetachedSourceViewport(sessionToken, UInt64(scene),
-            UInt64(reading.nodeId), reading.resourceId, reading.binding, reading.lease,
-            if (present) { Some(content) } else { None }, reveal)) {
-            case Some(value) => value
-            case None => return None
-        }
-        let first = match (cjguiUtf16OffsetToUtf8(content, first16)) { case Some(value) => value; case None => return None }
-        let last = match (cjguiUtf16OffsetToUtf8(content, last16)) { case Some(value) => value; case None => return None }
-        return Some(CjguiOwnedMultilineSourceViewport(reading.nodeId, reading.resourceId, scene, reading.binding,
-            reading.window, textBinding.session.getOrThrow().mirrorSnapshot(), offset, first, last,
-            readingStart: reading.slice.actualStart, readingBytes: content.size, detachedLease: reading.lease))
+        return detachedSourceReading.measure(reading, byte, present, installed, nativeLifetime, scenes, textBinding)
     }
 
     private func clearDetachedSourceReading(): Unit {
-        if (let Some(reading) <- detachedSourceReading) {
-            internalRendererClearDetachedSourceViewport(sessionToken, reading.lease)
-            detachedSourceReading = None
-        }
+        detachedSourceReading.clear(nativeLifetime)
     }
 
     // The native hit was captured against the still-installed choice. Bind the
@@ -3955,7 +3921,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     }
 
     private func applyDetachedSourceClick(intent: String): Bool {
-        let reading = match (detachedSourceReading) { case Some(value) => value; case None => return false }
+        let reading = match (detachedSourceReading.current()) { case Some(value) => value; case None => return false }
         let fields = intent.split(":")
         if (fields.size != 3 || UInt64.tryParse(fields[1]) != Some(reading.lease) ||
             reading.binding != textBinding.nativeEpoch || this.liveWindowSessionIdentity() != Some(reading.window) ||
@@ -3972,14 +3938,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (!cjguiSameSourceChoice(reading.selection, selection) || !session.selectionTicketMatches(before) ||
             installation.isNone() || installation.getOrThrow().transferId != reading.transfer) { return false }
         let applied = this.performSourceSelectionMove({ =>
-            let _ = session.revealByte(sourceByte)
-            if (session.prepareSourceRange(selection.version, sourceByte, sourceByte).isNone()) { return false }
-            let mirror = session.mirrorSnapshot()
-            let caret = match (cjguiUtf8OffsetToUtf16(mirror.text, sourceByte - mirror.startByte)) {
-                case Some(value) => value; case None => return false
-            }
-            session.setSelection16(caret, caret)
-            return true
+            detachedSourceReading.applyClickChoice(session, selection.version, sourceByte)
         }, clickSequence: caretInput.prefix().getOrThrow().sequence)
         if (!applied) { this.clearDetachedSourceReading() }
         if (getVariable("CJGUI_SOURCE_VIEWPORT_TRACE").isSome()) {
@@ -8735,19 +8694,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         materializeLimit!: Int64 = 65536, compositionArbitration!: Bool = false,
         materializeUtf16Limit!: Int64 = 0): CjguiTextSession {
         releaseTextSession()
-        if (let Some(previous) <- textBinding.session) { return previous }
-        let mirror = CjguiRangeTextWindow(nodeId, semanticId, source, sink, materializeLimit: materializeLimit,
-            materializeUtf16Limit: materializeUtf16Limit)
-        let compositionSink: ?CjguiRangeTextCompositionSink = match (sink as CjguiRangeTextCompositionSink) {
-            case Some(wired) => Some(wired)
-            case None => None
-        }
-        let session = CjguiTextSession(mirror, compositionSink: compositionSink,
-            compositionArbitration: compositionArbitration)
-        session.bind()
-        textBinding.publishSource(session, nodeId, resourceId, nodeKind)
-        this.declareOwnedTextSession()
-        return session
+        return textBinding.bindSource(nativeLifetime, nativeOutcome, nodeId, semanticId, source, sink, resourceId,
+            nodeKind, materializeLimit, compositionArbitration, materializeUtf16Limit)
     }
 
     /// Adopt one focused presentation TEXT node as an input surface of the
@@ -8790,14 +8738,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             refreshPageFocusBookmark(node)
             interactionVersion += 1
         }
-        if (textBinding.stagePresentationTarget(nodeId, resourceId)) {
-            if (this.declareOwnedTextSession() != CJGUI_INTERNAL_RENDERER_OK) {
-                textBinding.refusePresentationTarget()
-                this.declareOwnedTextSession()
-                return false
-            }
+        if (!textBinding.publishPresentationTarget(nativeLifetime, nativeOutcome, nodeId, resourceId, sceneVersion)) {
+            return false
         }
-        textBinding.recordPresentationScene(sceneVersion)
         if (internalRendererInstalledRangeSupported() && textRangeEditDeltaDeliveryEnabled) {
             this.preparePendingSourceHandoff()
         }
@@ -8884,21 +8827,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.clearPendingSourceHandoff()
         internalRendererReleaseInstalledRange(sessionToken, UInt64(instanceToken), textBinding.nativeEpoch)
         installedSource.resetBinding()
-        // 释放前终局快照：最后已结算事件后的完整计数，带绑定身份；活计数随后
-        // 照常清零（换绑/关窗语义不变）。
-        if (textBinding.surface.nodeId >= 0) {
-            textSessionCounters.captureTerminal(textBinding.surface.nodeId, UInt32(textBinding.surface.resourceId),
-                textBinding.surface.nodeKind, textBinding.nativeEpoch, composition.decisions(),
-                composition.refusals())
-        }
-        if (let Some(previous) <- textBinding.session) {
-            // 旧平台组合先显式取消：否则它的 preedit 会在代理里活着，以旧代次
-            // 走普通路径落到新会话的镜像上。取消产生的事件带旧代次，被路由具名吞掉。
-            this.cancelOwnedComposition()
-            caretInput.rememberRetiredRecovery(previous)
-            previous.invalidate()
-        }
-        textBinding.retireSession()
+        textBinding.retireBoundSource(nativeLifetime, textSessionCounters, composition, caretInput)
         selectionGeometry.resetBinding()
         textBinding.clearSourceIdentity()
         textBinding.clearPresentation()
@@ -8913,31 +8842,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     /// 把当前所有权（或撤回）声明给 native。事件身份取自同一个声明，所以这里的
     /// 失败必须留痕：声明没生效时该节点退回 ordinary 路径，组字不会以 kind 52 到达。
     private func declareOwnedTextSession(): Int32 {
-        if (sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
-            return CJGUI_INTERNAL_RENDERER_INVALID_SESSION
-        }
-        let (enabled, nodeId, resourceId, kind) = textBinding.nativeDeclaration()
-        let status = internalRendererSetComposableOwnedTextSession(sessionToken, nodeId, resourceId,
-            kind, textBinding.nativeEpoch, enabled)
-        if (status != CJGUI_INTERNAL_RENDERER_OK) {
-            lastNativeStatus = status
-        }
-        return status
+        return textBinding.declareNative(nativeLifetime, nativeOutcome)
     }
 
     /// 显式结束平台侧进行中的组合（换绑/释放前调用）。返回 native 状态；
     /// 未开启窗口或无组合时是安全的 no-op。
     private func cancelOwnedComposition(): Int32 {
-        if (sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
-            return CJGUI_INTERNAL_RENDERER_INVALID_SESSION
-        }
-        var hadMarked: Int32 = 0
-        var returned: Int32 = 0
-        var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
-        unsafe {
-            status = cjgui_internal_renderer_cancel_composition(sessionToken, inout hadMarked, inout returned)
-        }
-        return status
+        return composition.cancelNative(nativeLifetime)
     }
 
     /// 组合重锚的**显式实验开关**（默认 0=关闭）。`-1` 安装后重装客户端 marked 状态，
@@ -11246,22 +11157,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let context = match (textSelectionTransfer.active()) {
             case Some(value) => value; case None => return None
         }
-        if (!context.active) { return None }
-        let selected = match (session.sourceSelectionSnapshot()) {
-            case Some(value) => value; case None => return None
-        }
-        let semantic = session.freezeSelectionTicket()
-        let completed = CjguiInstalledSelectionCompletion(requestId, sessionToken, selected, semantic,
-            context.candidate, context.receipt, context.sourceBody, context.currentTargetBody,
-            sourceSemantic: context.sourceSemantic)
-        if (!selectionCompletionPublication.record(completed, selected, semantic,
-            textBinding.nativeEpoch, sessionToken)) { return None }
-        lastNativeStatus = internalRendererPublishInstalledSelectionOwner(completed)
-        if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-            lastNativeFailure = "installed_owner_publication:${lastNativeStatus}"
-            return None
-        }
-        selectionCompletionPublication.rememberNativeSourceLease(completed, textBinding.surface)
+        let receipt = selectionCompletionPublication.adoptInstalledReceipt(requestId, session, context,
+            textBinding, nativeLifetime, nativeOutcome)
+        let completed = match (receipt) { case Some(value) => value; case None => return None }
+        let selected = completed.sourceSelection
         // Diagnostic arming consumes only this actual common completion. It
         // never requests a choice or supplies authority to the input path.
         if (preparationCorrelation.shouldArmSelection() && pointerInput.activeTextCapture().isSome() &&
@@ -11273,37 +11172,16 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     "source=${selected.anchorByte}:${selected.focusByte} target=${completed.targetNodeId} " +
                     "scene=${completed.targetSceneVersion} binding=${completed.targetBindingEpoch}")
         }
-        this.recordInstalledScrollOriginSource(session, completed.targetNodeId)
-        selectionCompletionPublication.recordInstallation()
-        if (CjguiSelectionCompletionPublication.targetsOwnedSource(completed, textBinding.surface) &&
-            session.needsNativeSelectionRestore()) {
-            let mirror = session.mirrorSnapshot()
-            if (mirror.prepared && mirror.contentVersion == selected.version && mirror.sourceVersion == selected.version &&
-                mirror.contextEpoch == completed.sourceContextEpoch && mirror.text == completed.targetBody &&
-                !session.confirmNativeSelectionRestored(selected.version, completed.targetSelectionStart16,
-                    completed.targetSelectionEnd16)) {
-                lastNativeFailure = "installed_source_selection_confirmation_failed"
-                return None
-            }
-        }
+        if (!selectionCompletionPublication.confirmInstalledSource(completed, session,
+            textBinding, scenes, scrollState, nativeOutcome)) { return None }
         if (getVariable("CJGUI_OWNER_RETURN_SOURCE_TRACE") == Some("1")) {
             cjguiTraceSelectionOwnerReturn(this.ownerTraceTurnIdentity(), sessionToken, completed, selected)
         }
         cjguiTraceInstalledSelectionReceipt(completed, selected)
-        if (let Some(original) <- context.pointerDispatch) {
-            if (original.nativeIdentity != 0u64) {
-                let pointerStatus = internalRendererCompletePointerSelectionDispatch(original.nativeIdentity,
-                    completed, if (original.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_END) { 1u8 } else { 0u8 })
-                if (pointerStatus == CJGUI_INTERNAL_RENDERER_OK) {
-                    pointerInput.completeDispatch(original.nativeIdentity)
-                } else {
-                    lastNativeFailure = "pointer_completion:${pointerStatus}"
-                    let _ = internalRendererRefusePointerSelectionDispatch(sessionToken, original.nativeIdentity)
-                }
-            }
-        }
+        selectionCompletionPublication.completeInstalledPointerDispatch(completed, context.pointerDispatch,
+            pointerInput, nativeLifetime, nativeOutcome)
         pointerInput.rememberMacTextPointerSelection(pointerContext(), context.pointerDispatch, completed)
-        return Some(completed)
+        return receipt
     }
 
     private func notifyInstalledSelectionCompletion(completed: ?CjguiInstalledSelectionCompletion): Unit {
@@ -11313,7 +11191,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let current = this.installedSelectionCompletion()
         if (current.isNone() || current.getOrThrow().transferId != value.transferId ||
             current.getOrThrow().targetProxyGeneration != value.targetProxyGeneration) { return }
-        if (let Some(reading) <- detachedSourceReading) {
+        if (let Some(reading) <- detachedSourceReading.current()) {
             if (reading.transfer != value.transferId) { this.clearDetachedSourceReading() }
         }
         if (let Some(provider) <- (controller as CjguiComposableUiSelectionCompletionProvider)) {

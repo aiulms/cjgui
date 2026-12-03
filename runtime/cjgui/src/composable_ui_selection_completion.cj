@@ -230,4 +230,66 @@ class CjguiSelectionCompletionPublication {
         }
         return completion
     }
+
+    // Adopt only a native receipt for the exact owner choice. The binding and
+    // renderer are live across the source snapshot and ticket callbacks.
+    func adoptInstalledReceipt(requestId: Int64, session: CjguiTextSession,
+        context: CjguiSelectionTransferProofContext, textBinding: CjguiWindowTextBinding,
+        lifetime: CjguiWindowNativeLifetime, outcome: CjguiWindowNativeOutcome): ?CjguiInstalledSelectionCompletion {
+        if (!context.active) { return None }
+        let selected = match (session.sourceSelectionSnapshot()) {
+            case Some(value) => value; case None => return None
+        }
+        let semantic = session.freezeSelectionTicket()
+        let completed = CjguiInstalledSelectionCompletion(requestId, lifetime.sessionToken, selected, semantic,
+            context.candidate, context.receipt, context.sourceBody, context.currentTargetBody,
+            sourceSemantic: context.sourceSemantic)
+        if (!this.record(completed, selected, semantic,
+            textBinding.nativeEpoch, lifetime.sessionToken)) { return None }
+        outcome.recordStatus(internalRendererPublishInstalledSelectionOwner(completed))
+        if (outcome.status != CJGUI_INTERNAL_RENDERER_OK) {
+            outcome.recordFailure("installed_owner_publication:${outcome.status}")
+            return None
+        }
+        this.rememberNativeSourceLease(completed, textBinding.surface)
+        return Some(completed)
+    }
+
+    func confirmInstalledSource(completed: CjguiInstalledSelectionCompletion, session: CjguiTextSession,
+        textBinding: CjguiWindowTextBinding, scenes: CjguiWindowScenePublication, scroll: CjguiWindowScrollState,
+        outcome: CjguiWindowNativeOutcome): Bool {
+        cjguiRecordInstalledScrollOriginSource(scenes.input, scroll, session, completed.targetNodeId,
+            textBinding.sourceEpoch)
+        this.recordInstallation()
+        if (CjguiSelectionCompletionPublication.targetsOwnedSource(completed, textBinding.surface) &&
+            session.needsNativeSelectionRestore()) {
+            let mirror = session.mirrorSnapshot()
+            let version = completed.sourceSelection.version
+            if (mirror.prepared && mirror.contentVersion == version && mirror.sourceVersion == version &&
+                mirror.contextEpoch == completed.sourceContextEpoch && mirror.text == completed.targetBody &&
+                !session.confirmNativeSelectionRestored(version, completed.targetSelectionStart16,
+                    completed.targetSelectionEnd16)) {
+                outcome.recordFailure("installed_source_selection_confirmation_failed")
+                return false
+            }
+        }
+        return true
+    }
+
+    func completeInstalledPointerDispatch(completed: CjguiInstalledSelectionCompletion,
+        origin: ?CjguiMacTextPointerSelectionDispatch, pointerInput: CjguiWindowPointerInput,
+        lifetime: CjguiWindowNativeLifetime, outcome: CjguiWindowNativeOutcome): Unit {
+        if (let Some(original) <- origin) {
+            if (original.nativeIdentity != 0u64) {
+                let pointerStatus = internalRendererCompletePointerSelectionDispatch(original.nativeIdentity,
+                    completed, if (original.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_END) { 1u8 } else { 0u8 })
+                if (pointerStatus == CJGUI_INTERNAL_RENDERER_OK) {
+                    pointerInput.completeDispatch(original.nativeIdentity)
+                } else {
+                    outcome.recordFailure("pointer_completion:${pointerStatus}")
+                    let _ = internalRendererRefusePointerSelectionDispatch(lifetime.sessionToken, original.nativeIdentity)
+                }
+            }
+        }
+    }
 }

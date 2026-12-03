@@ -735,4 +735,17 @@ class CjguiWindowComposition {
         noteExternalDisruption(lifetime, node, scenes.input, binding)
         armReanchor(lifetime.sessionToken, node, scenes.input, binding)
     }
+
+    func cancelNative(lifetime: CjguiWindowNativeLifetime): Int32 {
+        if (lifetime.sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
+            return CJGUI_INTERNAL_RENDERER_INVALID_SESSION
+        }
+        var hadMarked: Int32 = 0
+        var returned: Int32 = 0
+        var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+        unsafe {
+            status = cjgui_internal_renderer_cancel_composition(lifetime.sessionToken, inout hadMarked, inout returned)
+        }
+        return status
+    }
 }

@@ -146,6 +146,72 @@ class CjguiWindowTextBinding {
         }
         let _ = session.refreshMirrorForAcceptedScene(node.value)
     }
+
+    func declareNative(lifetime: CjguiWindowNativeLifetime, outcome: CjguiWindowNativeOutcome): Int32 {
+        if (lifetime.sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
+            return CJGUI_INTERNAL_RENDERER_INVALID_SESSION
+        }
+        let (enabled, nodeId, resourceId, kind) = this.nativeDeclaration()
+        let status = internalRendererSetComposableOwnedTextSession(lifetime.sessionToken, nodeId, resourceId,
+            kind, this.nativeEpoch, enabled)
+        if (status != CJGUI_INTERNAL_RENDERER_OK) {
+            outcome.recordStatus(status)
+        }
+        return status
+    }
+
+    // The release can be refused or can reenter the binding API. Inspect the
+    // current owner only after the release, then publish this exact successful bind.
+    func bindSource(lifetime: CjguiWindowNativeLifetime, outcome: CjguiWindowNativeOutcome,
+        nodeId: Int64, semanticId: String, source: CjguiRangeTextSource, sink: CjguiRangeTextEditSink,
+        resourceId: Int64, nodeKind: Int64, materializeLimit: Int64, compositionArbitration: Bool,
+        materializeUtf16Limit: Int64): CjguiTextSession {
+        if (let Some(previous) <- this.session) { return previous }
+        let mirror = CjguiRangeTextWindow(nodeId, semanticId, source, sink, materializeLimit: materializeLimit,
+            materializeUtf16Limit: materializeUtf16Limit)
+        let compositionSink: ?CjguiRangeTextCompositionSink = match (sink as CjguiRangeTextCompositionSink) {
+            case Some(wired) => Some(wired)
+            case None => None
+        }
+        let session = CjguiTextSession(mirror, compositionSink: compositionSink,
+            compositionArbitration: compositionArbitration)
+        session.bind()
+        this.publishSource(session, nodeId, resourceId, nodeKind)
+        this.declareNative(lifetime, outcome)
+        return session
+    }
+
+    func retireBoundSource(lifetime: CjguiWindowNativeLifetime, textSessionCounters: CjguiWindowTextSessionCounters,
+        composition: CjguiWindowComposition, caretInput: CjguiWindowCaretInput): Unit {
+        // 释放前终局快照：最后已结算事件后的完整计数，带绑定身份；活计数随后
+        // 照常清零（换绑/关窗语义不变）。
+        if (this.surface.nodeId >= 0) {
+            textSessionCounters.captureTerminal(this.surface.nodeId, UInt32(this.surface.resourceId),
+                this.surface.nodeKind, this.nativeEpoch, composition.decisions(),
+                composition.refusals())
+        }
+        if (let Some(previous) <- this.session) {
+            // 旧平台组合先显式取消：否则它的 preedit 会在代理里活着，以旧代次
+            // 走普通路径落到新会话的镜像上。取消产生的事件带旧代次，被路由具名吞掉。
+            composition.cancelNative(lifetime)
+            caretInput.rememberRetiredRecovery(previous)
+            previous.invalidate()
+        }
+        this.retireSession()
+    }
+
+    func publishPresentationTarget(lifetime: CjguiWindowNativeLifetime, outcome: CjguiWindowNativeOutcome,
+        nodeId: Int64, resourceId: Int64, sceneVersion: Int64): Bool {
+        if (this.stagePresentationTarget(nodeId, resourceId)) {
+            if (this.declareNative(lifetime, outcome) != CJGUI_INTERNAL_RENDERER_OK) {
+                this.refusePresentationTarget()
+                this.declareNative(lifetime, outcome)
+                return false
+            }
+        }
+        this.recordPresentationScene(sceneVersion)
+        return true
+    }
 }
 
 // -------------------------------------------------------------------------

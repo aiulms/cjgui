@@ -77,10 +77,8 @@ class CjguiWindowNativeEventDispatch {
 
     func beginCaretDispatch(event: InternalRendererPumpResult,
         target: CjguiComposableUiLayoutNode): ?CjguiWindowNativeEventEffect {
-        if ((event.eventKind == 35u32 || event.eventKind == 34u32) && event.inputSequence != 0u64) {
-            caretInput.beginPumpedDispatch(event, target)
-        }
-        if (event.eventKind == 35u32 && event.inputSequence != 0u64 && target.nodeId != Int64(event.nodeId)) {
+        caretInput.beginPumpedDispatch(event, target)
+        if (event.eventKind == 35u32 && target.nodeId != Int64(event.nodeId)) {
             if (let Some(result) <- caretInput.dispatchResidentTextIntent(event, controller)) {
                 return Some(CjguiWindowNativeEventEffect(applied: result.didApply, close: result.shouldClose))
             }

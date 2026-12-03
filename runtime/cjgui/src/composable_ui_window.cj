@@ -172,6 +172,27 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         enabled: getVariable("CJGUI_CLOSE_LIFECYCLE_TRACE") == Some("1"))
     private let interactionStage: CjguiWindowInteractionStage
     private let platformAppearance = CjguiWindowPlatformAppearance()
+    /// Content version of the accepted full projection used to validate text-geometry queries.
+    public var geometryContentVersion: Int64 = 1
+    /// Layout version used by accepted geometry requests.
+    public var geometryLayoutVersion: Int64 = 1
+    /// Transform revision used to detect geometry changes during a query.
+    public var geometryTransformVersion: Int64 = 1
+    private let sceneNodeWriter: CjguiWindowSceneNodeWriter
+    private let preparationHandoffTraceEnabled: Bool = getVariable("CJGUI_PREPARATION_SOURCE_FIRST_REFUSAL") == Some("1")
+    private let ownerHandoff: CjguiWindowOwnerHandoff
+    private let installedSource = CjguiWindowInstalledSource()
+    private let localText = CjguiWindowLocalTextState()
+    private let caretInput: CjguiWindowCaretInput
+    private let selectionRestoration: CjguiWindowSelectionRestoreLifecycle
+    private let textSelectionTransfer = CjguiWindowSelectionTransfer()
+    private let textPositions = CjguiWindowTextPositions()
+    private let selectionGeometry = CjguiWindowSelectionGeometryState()
+    private let selectionRestore = CjguiWindowSelectionRestoreState()
+    private let selectionCompletionPublication = CjguiSelectionCompletionPublication()
+    private let selectionPaintState = CjguiWindowSelectionPaintState()
+    private let candidateSelectionState = CjguiWindowCandidateSelectionState()
+    private let initialTextFocus = CjguiWindowInitialTextFocus()
 
     /// Connect the controller, renderer session and per-window owners in dependency order.
     public init(
@@ -380,33 +401,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.nativeCandidateConstruction = CjguiWindowNativeCandidateConstruction(viewState, selectionRestoration,
             textBinding, scenes, refreshState, nativeLifetime, projectedFocus, inputLinkTrace)
         this.scrollOrigin = CjguiWindowScrollOriginRebase(nativeLifetime, presentSettlement, textBinding, projectedFocus, instanceToken)
-        let fifoPoll = CjguiWindowNativeInputPoll(nativeOutcome, nativeLifetime, ownerTurns, inputLinkTrace, focusScrollTrace,
-            refreshState, diagnostics, inputFeedback)
-        this.inputDrain = CjguiWindowInputDrain(fifoPoll, inputReceipts, keyInput, nodeInput, nativeEvents,
+        this.inputDrain = CjguiWindowInputDrain(inputReceipts, keyInput, nodeInput, nativeEvents,
             eventSchedule, ownerTurns, nativeLifetime, wheelPreparation, candidateCancellation, diagnostics,
-            contextMenu, focusRequests, scrollState, selectionSubmission, sessionRetirement)
+            contextMenu, focusRequests, scrollState, selectionSubmission, sessionRetirement, inputLinkTrace,
+            focusScrollTrace, refreshState, nativeOutcome, inputFeedback)
     }
-    /// Content version of the accepted full projection used to validate text-geometry queries.
-    public var geometryContentVersion: Int64 = 1
-    /// Layout version used by accepted geometry requests.
-    public var geometryLayoutVersion: Int64 = 1
-    /// Transform revision used to detect geometry changes during a query.
-    public var geometryTransformVersion: Int64 = 1
-    private let sceneNodeWriter: CjguiWindowSceneNodeWriter
-    private let preparationHandoffTraceEnabled: Bool = getVariable("CJGUI_PREPARATION_SOURCE_FIRST_REFUSAL") == Some("1")
-    private let ownerHandoff: CjguiWindowOwnerHandoff
-    private let installedSource = CjguiWindowInstalledSource()
-    private let localText = CjguiWindowLocalTextState()
-    private let caretInput: CjguiWindowCaretInput
-    private let selectionRestoration: CjguiWindowSelectionRestoreLifecycle
-    private let textSelectionTransfer = CjguiWindowSelectionTransfer()
-    private let textPositions = CjguiWindowTextPositions()
-    private let selectionGeometry = CjguiWindowSelectionGeometryState()
-    private let selectionRestore = CjguiWindowSelectionRestoreState()
-    private let selectionCompletionPublication = CjguiSelectionCompletionPublication()
-    private let selectionPaintState = CjguiWindowSelectionPaintState()
-    private let candidateSelectionState = CjguiWindowCandidateSelectionState()
-    private let initialTextFocus = CjguiWindowInitialTextFocus()
 
     // Opening, closing and owner turns
 
@@ -954,12 +953,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 pointerInput.offerMacTextCaptureContinuation(pointerContext(), paintScene)
             }
             if (!modalFocus.stageCandidateReturn(candidate, projectionFailure)) { return false }
-            let frame = sceneBatchPreparation.present(candidate, stageAndSubmitStarted, composition, textBinding,
-                scenes, inputLinkTrace, candidateObserver, passMetrics, preparation, presentSettlement, projectionFailure)
-            if (frame.status == CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING ||
-                frame.status == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING ||
-                (frame.status != CJGUI_INTERNAL_RENDERER_OK && frame.status != CJGUI_INTERNAL_RENDERER_READBACK_FAILED &&
-                    frame.status != CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE)) { return false }
+            composition.stagePointerPresentationProjection(candidate, nativeLifetime, instanceToken, textBinding,
+                scenes, projectedFocus, inputLinkTrace)
+            let frame = internalRendererPresentComposableScene(sessionToken)
+            if (!sceneBatchPreparation.settleSubmittedFrame(candidate, stageAndSubmitStarted, frame.status,
+                frame.ticketId, candidateObserver, passMetrics, preparation, presentSettlement, projectionFailure)) {
+                return false
+            }
             if (frame.status == CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE) {
                 acceptedCandidate = true
                 candidateObserver.traceFallbackCandidate(11u32, lastNativeStatus, candidate, 0u64)

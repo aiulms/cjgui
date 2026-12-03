@@ -31,7 +31,11 @@ enum CjguiInputDrainOutcome {
 /// Consumes the native FIFO against its original displayed scene. Publication starts only after the
 /// complete drain, except when a callback or native failure has already produced a terminal result.
 class CjguiWindowInputDrain {
-    private let polling: CjguiWindowNativeInputPoll
+    private let inputLinkTrace: CjguiWindowInputLinkTracer
+    private let focusScrollTrace: CjguiWindowFocusScrollTracer
+    private let refreshState: CjguiWindowRefreshState
+    private let nativeOutcome: CjguiWindowNativeOutcome
+    private let inputFeedback: CjguiWindowInputFeedback
     private let inputReceipts: CjguiWindowInputReceipts
     private let keyInput: CjguiWindowKeyInput
     private let nodeInput: CjguiWindowNodeInput
@@ -48,7 +52,7 @@ class CjguiWindowInputDrain {
     private let selectionSubmission: CjguiWindowSelectionSubmission
     private let retirement: CjguiWindowSessionRetirement
 
-    init(polling: CjguiWindowNativeInputPoll, inputReceipts: CjguiWindowInputReceipts,
+    init(inputReceipts: CjguiWindowInputReceipts,
         keyInput: CjguiWindowKeyInput, nodeInput: CjguiWindowNodeInput,
         nativeEvents: CjguiWindowNativeEventDispatch, eventSchedule: CjguiWindowEventSchedule,
         ownerTurns: CjguiWindowOwnerTurns, lifetime: CjguiWindowNativeLifetime,
@@ -56,8 +60,14 @@ class CjguiWindowInputDrain {
         candidateCancellation: CjguiWindowCandidateCancellation, diagnostics: CjguiWindowDiagnostics,
         contextMenu: CjguiWindowContextMenu, focusRequests: CjguiWindowFocusRequests,
         scrollState: CjguiWindowScrollState, selectionSubmission: CjguiWindowSelectionSubmission,
-        retirement: CjguiWindowSessionRetirement) {
-        this.polling = polling
+        retirement: CjguiWindowSessionRetirement, inputLinkTrace: CjguiWindowInputLinkTracer,
+        focusScrollTrace: CjguiWindowFocusScrollTracer, refreshState: CjguiWindowRefreshState,
+        nativeOutcome: CjguiWindowNativeOutcome, inputFeedback: CjguiWindowInputFeedback) {
+        this.inputLinkTrace = inputLinkTrace
+        this.focusScrollTrace = focusScrollTrace
+        this.refreshState = refreshState
+        this.nativeOutcome = nativeOutcome
+        this.inputFeedback = inputFeedback
         this.inputReceipts = inputReceipts
         this.keyInput = keyInput
         this.nodeInput = nodeInput
@@ -90,8 +100,7 @@ class CjguiWindowInputDrain {
         // The input trace follows one native FIFO drain as a local batch. The
         // request epoch is sampled before pumping because projection requests
         // are issued only after this drain completes.
-        var poll = polling
-        poll.beginBatch()
+        var inputLinkBatch = inputLinkTrace.beginPumpBatch(refreshState)
         var ownerTraceTargetApplied = false
         // Consume the complete FIFO against its original rendered snapshot,
         // then publish once. Rebuilding after each event used to invalidate
@@ -105,8 +114,35 @@ class CjguiWindowInputDrain {
                 // a fast producer cannot reopen a budget or discard an input.
                 if (!eventSchedule.admitsNextInputEvent()) { break }
                 if (!inputReceipts.mayDequeueNext()) { break }
-                let nativeEvent = poll.next(waitMs)
-                let inputLinkOrdinal = poll.ordinal
+                let pollStarted = ownerTurns.ownerPhaseStarted()
+                let nativeEvent = internalRendererPumpEvent(lifetime.sessionToken, waitMs, budget: ownerTurns.budget,
+                    inputLinkTrace: inputLinkTrace.isEnabled())
+                if (focusScrollTrace.isFocusScrollEnabled()) {
+                    focusScrollTrace.onInterveningEvent(nativeEvent.eventKind, nativeEvent.traceRawId,
+                        lifetime.windowIdentity, lifetime.sessionToken, cjguiFocusScrollTurnIdentity(ownerTurns.budget),
+                        refreshState.epoch)
+                }
+                let inputLinkOrdinal = inputLinkTrace.nextPumpOrdinal(nativeEvent.eventKind)
+                if (inputLinkTrace.canRecordPumpRow(inputLinkOrdinal)) {
+                    inputLinkTrace.recordPumpEvent(nativeEvent, inputLinkOrdinal, lifetime.sessionToken)
+                } else if (inputLinkTrace.canRecordPumpTruncation(inputLinkOrdinal)) {
+                    inputLinkTrace.recordPumpTruncation(lifetime.sessionToken)
+                }
+                inputLinkBatch = inputLinkBatch.recording(inputLinkOrdinal)
+                inputLinkTrace.tryBeginTarget(nativeEvent.traceRawId, nativeEvent.traceReceivedNs, lifetime.sessionToken)
+                if (inputLinkTrace.isEnabled() && nativeEvent.status != CJGUI_INTERNAL_RENDERER_OK) {
+                    inputLinkTrace.trace("failure", "kind=pump status=${nativeEvent.status}", lifetime.sessionToken)
+                }
+                cjguiOwnerTraceBoundary(lifetime.sessionToken, 0u64, 305u32, nativeEvent.eventKind, 0u32,
+                    nativeEvent.inputSequence, UInt64.Max)
+                ownerTurns.traceOwnerPhase("pump_native_poll", pollStarted)
+                cjguiOwnerTraceBoundary(lifetime.sessionToken, 0u64, 306u32, nativeEvent.eventKind, 0u32,
+                    nativeEvent.inputSequence, UInt64.Max)
+                if ((nativeEvent.eventKind == 27u32 || (nativeEvent.eventKind >= 45u32 && nativeEvent.eventKind <= 47u32)) &&
+                    diagnostics.sceneWriteTraceEnabled()) {
+                    inputFeedback.traceConsumedTabPointer(diagnostics, nativeEvent)
+                }
+                nativeOutcome.recordStatus(nativeEvent.status)
                 waitMs = 0u32
                 if (nativeEvent.eventKind == 1u32 || nativeEvent.status != CJGUI_INTERNAL_RENDERER_OK) {
                     let open = retirement.finishNativePumpFailure(nativeEvent.eventKind, nativeEvent.status)
@@ -133,10 +169,12 @@ class CjguiWindowInputDrain {
                 }
                 var dragEdgeFractionConsumed = false
                 try {
-                    if (let Some(resident) <- nativeEvents.beginCaretDispatch(nativeEvent, prefixTarget)) {
-                        didApply = didApply || resident.didApply
-                        if (resident.shouldClose) { surface.close() }
-                        return this.returned(lifetime.isOpen, didApply)
+                    if ((nativeEvent.eventKind == 35u32 || nativeEvent.eventKind == 34u32) && nativeEvent.inputSequence != 0u64) {
+                        if (let Some(resident) <- nativeEvents.beginCaretDispatch(nativeEvent, prefixTarget)) {
+                            didApply = didApply || resident.didApply
+                            if (resident.shouldClose) { surface.close() }
+                            return this.returned(lifetime.isOpen, didApply)
+                        }
                     }
                     if (inputReceipts.retireCommandIfRequired(admitted.retiredCommand, nativeEvent.eventKind,
                         nativeEvent.projectionVersion)) { continue }
@@ -226,6 +264,6 @@ class CjguiWindowInputDrain {
             ownerTurns.traceOwnerPhase("pump_fifo_drain", drainStarted)
         }
         return CjguiInputDrainOutcome.Drained(CjguiDrainedInput(didApply, requiresProjection,
-            requiresInteractionPaint, wheelBatch, poll.batch, ownerTraceTargetApplied))
+            requiresInteractionPaint, wheelBatch, inputLinkBatch, ownerTraceTargetApplied))
     }
 }

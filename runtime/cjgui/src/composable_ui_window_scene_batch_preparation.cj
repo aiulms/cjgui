@@ -192,40 +192,37 @@ class CjguiWindowSceneBatchPreparation {
         return true
     }
 
-    func present(candidate: CjguiComposableUiPreparedCandidate, stageStarted: ?MonoTime,
-        composition: CjguiWindowComposition, binding: CjguiWindowTextBinding, scenes: CjguiWindowScenePublication,
-        inputTrace: CjguiWindowInputLinkTracer, observer: CjguiWindowCandidateObserver,
+    func settleSubmittedFrame(candidate: CjguiComposableUiPreparedCandidate, stageStarted: ?MonoTime,
+        status: Int32, ticketId: UInt64, observer: CjguiWindowCandidateObserver,
         metrics: CjguiWindowPassMetrics, preparation: CjguiWindowPreparationState,
-        settlement: CjguiWindowPresentSettlement, failure: CjguiWindowProjectionFailure): InternalRendererFrameResult {
-        composition.stagePointerPresentationProjection(candidate, lifetime, instanceToken, binding, scenes, focus, inputTrace)
-        let frame = internalRendererPresentComposableScene(lifetime.sessionToken)
-        if (candidate.packet.syncFallback) { observer.traceFallbackCandidate(9u32, frame.status, candidate, 0u64) }
+        settlement: CjguiWindowPresentSettlement, failure: CjguiWindowProjectionFailure): Bool {
+        if (candidate.packet.syncFallback) { observer.traceFallbackCandidate(9u32, status, candidate, 0u64) }
         let elapsed = if (let Some(begin) <- stageStarted) {
             let value = (MonoTime.now() - begin).toNanoseconds()
             if (value < 0) { 0 } else { value }
         } else { -1 }
         metrics.setLastStageAndSubmitElapsedMs(if (elapsed >= 0) { elapsed / 1000000 } else { -1 })
         diagnostics.recordNativeStageAndSubmitNanoseconds(elapsed)
-        outcome.recordStatus(frame.status)
+        outcome.recordStatus(status)
         if (outcome.status == CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING) {
             preparation.retainNativeCandidate(candidate)
             observer.recordCandidateLifecycle("retain", "original_A_input")
-            return frame
+            return false
         }
         if (outcome.status == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) {
-            let _ = settlement.retainFullCandidate(candidate, frame.ticketId)
-            return frame
+            let _ = settlement.retainFullCandidate(candidate, ticketId)
+            return false
         }
         if (outcome.status != CJGUI_INTERNAL_RENDERER_OK && outcome.status != CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
             if (outcome.status == CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE) {
-                return frame
+                return true
             }
             let _ = failure.rejectParticipantCandidate(candidate.participant, outcome.status,
                 selectionTransfer: candidate.selectionTransfer, reason: "present_settlement_rejected",
                 terminalPresentRejected: true)
-            return frame
+            return false
         }
-        return frame
+        return true
     }
 
 }

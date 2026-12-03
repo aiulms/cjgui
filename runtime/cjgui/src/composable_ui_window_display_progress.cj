@@ -1,0 +1,344 @@
+package cjgui
+
+import cjgui_shared_operation_core.*
+import std.collection.*
+
+/// One window's published display-progress observation: the newest committed
+/// effect decision and the last observed window geometry. It owns only copied
+/// scalars; the native host remains the authority for the frame and GPU
+/// lifecycle, and nothing here requests a render, retry or refresh.
+class CjguiWindowEffectObservationState {
+    var lastGeometry: CjguiSharedOperationWindowGeometry = CjguiSharedOperationWindowGeometry.unavailable()
+    var effectSubmittedSceneVersion: Int64 = -1
+    var effectSubmittedFrameIndex: Int64 = -1
+    var effectSubmittedRadiusPoints: Int64 = 0
+    var effectModeCode: UInt32 = 0u32
+    var effectFallbackReasonCode: UInt32 = 0u32
+    var effectCompletionCode: UInt32 = 0u32
+
+    /// Restore what a freshly created state holds. The per-session reset paths
+    /// (construction, projection-policy start, post-destroy retirement) never
+    /// restored the observed geometry, so `lastGeometry` keeps its last value
+    /// unless a caller explicitly asks for it with `resetGeometry`.
+    func reset(resetGeometry!: Bool = false): Unit {
+        if (resetGeometry) {
+            lastGeometry = CjguiSharedOperationWindowGeometry.unavailable()
+        }
+        effectSubmittedSceneVersion = -1
+        effectSubmittedFrameIndex = -1
+        effectSubmittedRadiusPoints = 0
+        effectModeCode = 0u32
+        effectFallbackReasonCode = 0u32
+        effectCompletionCode = 0u32
+    }
+
+    /// Copy this published committed effect decision and geometry. The
+    /// recorded codes stay monotonic inputs to the projection below; they are
+    /// never a readiness claim.
+    func applyDisplayProgress(progress: InternalRendererComposableDisplayProgressResult): Unit {
+        effectSubmittedSceneVersion = if (progress.effectSubmittedSceneVersion > 0u64) {
+            Int64(progress.effectSubmittedSceneVersion)
+        } else {
+            -1
+        }
+        effectSubmittedFrameIndex = if (progress.effectSubmittedFrameIndex > 0u64) {
+            Int64(progress.effectSubmittedFrameIndex)
+        } else {
+            -1
+        }
+        effectSubmittedRadiusPoints = Int64(progress.effectRequestedRadiusPoints)
+        effectModeCode = progress.effectMode
+        effectFallbackReasonCode = progress.effectFallbackReason
+        effectCompletionCode = progress.effectCompletion
+        lastGeometry = cjguiWindowGeometryFromDisplayProgress(progress)
+    }
+}
+
+/// Project the copied native display-progress geometry. `committed` describes
+/// the last submitted frame only; it is not a claim about display.
+func cjguiWindowGeometryFromDisplayProgress(progress: InternalRendererComposableDisplayProgressResult):
+    CjguiSharedOperationWindowGeometry {
+    let geometry = progress.geometry
+    let committed = progress.submittedFrameIndex > 0u64 && geometry.submittedBackingScale > 0.0
+    return CjguiSharedOperationWindowGeometry("available", geometry.currentPointWidth,
+        geometry.currentPointHeight, geometry.currentBackingScale, Int64(geometry.currentDrawableWidthPixels),
+        Int64(geometry.currentDrawableHeightPixels), Int64(geometry.currentGeometryRevision),
+        if (committed) {
+            "committed"
+        } else {
+            "none"
+        }, if (committed) {
+            geometry.submittedPointWidth
+        } else {
+            0.0
+        }, if (committed) {
+            geometry.submittedPointHeight
+        } else {
+            0.0
+        }, if (committed) {
+            geometry.submittedBackingScale
+        } else {
+            0.0
+        }, if (committed) {
+            Int64(geometry.submittedDrawableWidthPixels)
+        } else {
+            0
+        }, if (committed) {
+            Int64(geometry.submittedDrawableHeightPixels)
+        } else {
+            0
+        }, if (committed) {
+            Int64(geometry.submittedGeometryRevision)
+        } else {
+            -1
+        }, if (committed) {
+            Int64(geometry.submittedSceneVersion)
+        } else {
+            -1
+        }, if (committed) {
+            Int64(progress.submittedFrameIndex)
+        } else {
+            -1
+        })
+}
+
+/// Inactive windows publish one fixed shape: no scene, no geometry, and the
+/// first startup failure named instead of a later teardown status.
+func cjguiInactiveWindowProgress(firstStartupFailure: String, lastNativeFailure: String,
+    pendingRefreshReason: String, interactionVersion: Int64): CjguiSharedOperationWindowProgress {
+    let failure = if (firstStartupFailure != "none") {
+        firstStartupFailure
+    } else {
+        lastNativeFailure
+    }
+    let pending = if (firstStartupFailure != "none") {
+        "start_${firstStartupFailure}"
+    } else {
+        pendingRefreshReason
+    }
+    return CjguiSharedOperationWindowProgress(false, 0, -1, "unavailable", "", 0, -1, -1, -1, -1, -1, -1,
+        pending, failure, interactionVersion, "none", false, 0, 0, "none")
+}
+
+/// Compact active observation. It reads the accepted scene, the copied native
+/// background/appearance snapshot and the effect observation; it never builds a
+/// scene tree, emits field values or resource IDs, and never requests a
+/// refresh.
+func cjguiActiveWindowProgress(renderedScene: CjguiComposableUiScene, sessionToken: UInt64,
+    windowSessionIdentity: String, acceptedSceneVersion: Int64, submittedSceneVersion: Int64,
+    submittedFrameIndex: Int64, observedMetalCompletionFrameIndex: Int64, observedMetalFailureFrameIndex: Int64,
+    observedMetalGpuDurationMicros: Int64, overlayDrawnSceneVersion: Int64, pendingRefreshReason: String,
+    lastNativeFailure: String, interactionVersion: Int64, focusedNodeId: Int64, focusedResourceId: Int64,
+    focusedNodeKind: Int64, focusedSelectionStart: Int64, focusedSelectionEnd: Int64, activeLayerId: String,
+    acceptedWindowBackgroundToken: String, displayEffects: CjguiWindowEffectObservationState,
+    windowWorkload: CjguiSharedOperationWindowWorkload): CjguiSharedOperationWindowProgress {
+    let focused = renderedScene.nodeForId(focusedNodeId)
+    let hasLiveFocusedIdentity = focused.nodeId == focusedNodeId && focused.resourceId == focusedResourceId &&
+        focused.nodeKind == focusedNodeKind
+    // Three DIFFERENT facts, never collapsed: nothing focused, a live focus,
+    // and a focus whose accepted identity can no longer be confirmed. The last
+    // one must not publish the stale control id, and must not pretend the
+    // window is simply unfocused.
+    let focusState = if (focusedNodeId <= 0) {
+        CJGUI_WINDOW_FOCUS_STATE_UNFOCUSED
+    } else if (hasLiveFocusedIdentity) {
+        CJGUI_WINDOW_FOCUS_STATE_VALID
+    } else {
+        CJGUI_WINDOW_FOCUS_STATE_UNKNOWN
+    }
+    let focusedControlId = if (hasLiveFocusedIdentity) {
+        focused.semanticId
+    } else {
+        "none"
+    }
+    let hasTextSelection = hasLiveFocusedIdentity && (focused.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT ||
+        focused.nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT || focused.nodeKind ==
+        CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+    var viewportFacts = ArrayList<String>()
+    var effectRequestedRadiusPoints: Int64 = 0
+    for (node in renderedScene.nodes()) {
+        if (let Some(group) <- node.style.effectGroup) {
+            if (group.backdropBlurRadiusPoints > 0) {
+                effectRequestedRadiusPoints = group.backdropBlurRadiusPoints
+            }
+        }
+        if (node.nodeKind != CJGUI_COMPOSABLE_UI_SCROLL_AREA) {
+            continue
+        }
+        if (viewportFacts.size >= 4) {
+            break
+        }
+        if (let Some(viewport) <- node.scrollViewport) {
+            let pending = if (viewport.hasPendingRequest()) {
+                1
+            } else {
+                0
+            }
+            viewportFacts.add(
+                "WINDOW_VIEWPORT ${node.semanticId} offset=${viewport.offset()} " +
+                    "accepted=${viewport.acceptedOffset()} content=${viewport.contentExtent()} " +
+                    "viewport=${viewport.viewportExtent()} pending=${pending} solves=${viewport.acceptedSolveCount()}")
+        }
+    }
+    let effectMode = if (displayEffects.effectModeCode == 1u32) {
+        "none"
+    } else if (displayEffects.effectModeCode == 2u32) {
+        "blurred"
+    } else if (displayEffects.effectModeCode == 3u32) {
+        "unblurred"
+    } else {
+        "unavailable"
+    }
+    let effectFallbackReason = if (displayEffects.effectFallbackReasonCode == 1u32) {
+        "not_requested"
+    } else if (displayEffects.effectFallbackReasonCode == 2u32) {
+        "empty_roi"
+    } else if (displayEffects.effectFallbackReasonCode == 3u32) {
+        "non_opaque_clear"
+    } else if (displayEffects.effectFallbackReasonCode == 4u32) {
+        "kernel_limit"
+    } else if (displayEffects.effectFallbackReasonCode == 5u32) {
+        "resource_budget"
+    } else if (displayEffects.effectFallbackReasonCode == 6u32) {
+        "allocation_failed"
+    } else if (displayEffects.effectFallbackReasonCode == 7u32) {
+        "pipeline_unavailable"
+    } else if (displayEffects.effectFallbackReasonCode == 8u32) {
+        "encode_failed"
+    } else {
+        "none"
+    }
+    let effectCompletion = if (displayEffects.effectCompletionCode == 1u32) {
+        "pending"
+    } else if (displayEffects.effectCompletionCode == 2u32) {
+        "succeeded"
+    } else if (displayEffects.effectCompletionCode == 3u32) {
+        "failed"
+    } else {
+        "unavailable"
+    }
+    // The native host owns environment changes and GPU completion. Query
+    // its copied scalar snapshot without asking for a render or retry.
+    let backgroundResult = internalRendererWindowBackgroundSnapshot(sessionToken)
+    let background = backgroundResult.snapshot
+    let backgroundReadable = backgroundResult.status == CJGUI_INTERNAL_RENDERER_OK
+    // The requested value is the scene-accepted declaration. Native stage
+    // may already hold the next candidate while the old scene is visible.
+    let backgroundRequested = acceptedWindowBackgroundToken
+    let backgroundBackend = if (backgroundReadable && background.backend == 1u32) {
+        "appkit_behind_window"
+    } else {
+        "unavailable"
+    }
+    let backgroundActual = if (!backgroundReadable) {
+        "unavailable"
+    } else if (background.actualMode == 1u32) {
+        "system_host_installed"
+    } else if (background.actualMode == 2u32) {
+        "opaque_fallback"
+    } else {
+        "opaque"
+    }
+    let backgroundReason = if (!backgroundReadable) {
+        "backend_unavailable"
+    } else if (background.fallbackReason == 0u32) {
+        "not_requested"
+    } else if (background.fallbackReason == 2u32) {
+        "reduce_transparency"
+    } else if (background.fallbackReason == 3u32) {
+        "unsupported"
+    } else if (background.fallbackReason == 4u32) {
+        "material_prepare_failed"
+    } else if (background.fallbackReason == 5u32) {
+        "host_apply_failed"
+    } else if (background.fallbackReason == 6u32) {
+        "render_failed"
+    } else {
+        "none"
+    }
+    let backgroundCompletion = if (!backgroundReadable) {
+        "unavailable"
+    } else if (background.completion == 1u32) {
+        "succeeded"
+    } else if (background.completion == 2u32) {
+        "failed"
+    } else {
+        "pending"
+    }
+    let backgroundColorScheme = if (!backgroundReadable) {
+        "unavailable"
+    } else if (background.colorScheme == 1u32) {
+        CJGUI_COMPOSABLE_UI_PLATFORM_COLOR_SCHEME_LIGHT
+    } else if (background.colorScheme == 2u32) {
+        CJGUI_COMPOSABLE_UI_PLATFORM_COLOR_SCHEME_DARK
+    } else {
+        "unavailable"
+    }
+    return CjguiSharedOperationWindowProgress(
+        true,
+        renderedScene.version,
+        submittedSceneVersion,
+        "unavailable",
+        windowSessionIdentity,
+        acceptedSceneVersion,
+        submittedSceneVersion,
+        submittedFrameIndex,
+        observedMetalCompletionFrameIndex,
+        observedMetalFailureFrameIndex,
+        observedMetalGpuDurationMicros,
+        overlayDrawnSceneVersion,
+        pendingRefreshReason,
+        lastNativeFailure,
+        interactionVersion,
+        focusedControlId,
+        hasTextSelection,
+        if (hasTextSelection) {
+            focusedSelectionStart
+        } else {
+            0
+        },
+        if (hasTextSelection) {
+            focusedSelectionEnd
+        } else {
+            0
+        },
+        activeLayerId,
+        focusState: focusState,
+        geometry: displayEffects.lastGeometry,
+        workload: windowWorkload,
+        viewportFacts: viewportFacts,
+        effectIdentity: if (effectRequestedRadiusPoints > 0) { "root_backdrop" } else { "none" },
+        effectRequestedRadiusPoints: effectRequestedRadiusPoints,
+        effectSubmittedSceneVersion: displayEffects.effectSubmittedSceneVersion,
+        effectSubmittedFrameIndex: displayEffects.effectSubmittedFrameIndex,
+        effectSubmittedRadiusPoints: displayEffects.effectSubmittedRadiusPoints,
+        effectSubmittedMode: effectMode,
+        effectFallbackReason: effectFallbackReason,
+        effectCompletion: effectCompletion,
+        windowBackgroundRequested: backgroundRequested,
+        windowBackgroundBackend: backgroundBackend,
+        windowBackgroundActual: backgroundActual,
+        windowBackgroundFallbackReason: backgroundReason,
+        windowBackgroundAcceptedSceneVersion: if (backgroundReadable) {
+            Int64(background.acceptedSceneVersion)
+        } else {
+            -1
+        },
+        windowBackgroundFrameIndex: if (backgroundReadable) { Int64(background.frameIndex) } else { -1 },
+        windowBackgroundRequestRevision: if (backgroundReadable) { Int64(background.requestRevision) } else { 0 },
+        windowBackgroundEnvironmentRevision: if (backgroundReadable) {
+            Int64(background.environmentRevision)
+        } else {
+            0
+        },
+        windowBackgroundObservationRevision: if (backgroundReadable) {
+            Int64(background.observationRevision)
+        } else {
+            0
+        },
+        windowBackgroundCompletion: backgroundCompletion,
+        windowBackgroundReduceTransparency: backgroundReadable && background.reduceTransparency != 0u32,
+        windowBackgroundActive: backgroundReadable && background.windowActive != 0u32,
+        windowBackgroundColorScheme: backgroundColorScheme
+    )
+}

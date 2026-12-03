@@ -2513,25 +2513,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 nativeEvent.eventKind == 53u32 || nativeEvent.eventKind == 54u32) {
                 let eventSessionIdentity = windowSessionIdentity
                 let deliveryOrdinal = internalRendererDataTransferEventDeliveryOrdinal(sessionToken)
-                // Match the receiver's accepted incarnation rather than the
-                // global scene version: unrelated redraws do not revoke it,
-                // while disable/rebind/re-add invalidates an older FIFO item.
                 let nodeId = Int64(nativeEvent.nodeId)
-                let nativeFormat = internalRendererDataTransferEventFormat(sessionToken)
-                var resolved = CjguiComposableUiLayoutNode.missing()
-                var receiptFormat = nativeFormat
-                let wantedRole = if (nativeEvent.eventKind == 48u32) { "SOURCE" } else { "TARGET" }
-                for (binding in dataTransferState.acceptedBindings()) {
-                    if (binding.bindingEpoch == nativeEvent.bindingEpoch &&
-                        binding.declaration.role == wantedRole && binding.nativeFormat == nativeFormat &&
-                        binding.node.nodeId == nodeId && binding.node.resourceId == nativeEvent.resourceId &&
-                        binding.node.nodeKind == Int64(nativeEvent.nodeKind)) {
-                        resolved = binding.node
-                        receiptFormat = binding.declaration.format.identifier
-                        break
-                    }
-                }
-                if (resolved.nodeId == nodeId) {
+                let binding = cjguiPumpDataTransferBinding(nativeEvent, nodeId, dataTransferState, sessionToken)
+                if (binding.node.nodeId == nodeId) {
                     let eventKind = Int64(nativeEvent.eventKind)
                     let eventId = nativeEvent.dataTransferEventId
                     let dropCompletion = if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_DROP ||
@@ -2541,80 +2525,35 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     } else { 0u64 }
                     let sourceKind = internalRendererDataTransferEventSourceKind(sessionToken)
                     let capturedOwnerVersion = internalRendererDataTransferEventExpectedOwnerVersion(sessionToken)
-                    var receiptAdmission = "copy"
-                    if (eventKind != CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY) {
-                        let originKind = if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_FILE_TRANSFER_BEGIN ||
-                            eventKind == CJGUI_COMPOSABLE_UI_EVENT_FILE_TRANSFER_REJECTED) {
-                            Int64(nativeEvent.recordIndex)
-                        } else { eventKind }
-                        receiptAdmission = beginTransferReceipt(eventSessionIdentity, eventId,
-                            deliveryOrdinal, originKind, resolved, nativeEvent.bindingEpoch,
-                            sourceKind, capturedOwnerVersion,
-                            if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_FILE_TRANSFER_BEGIN) {
-                                "reading"
-                            } else { "queued" }, format: receiptFormat)
-                        if (receiptAdmission == "capacity_rejected") {
-                            internalRendererFinishDrop(sessionToken, dropCompletion, false)
+                    let admission = cjguiPumpDataTransferReceipt(nativeEvent, transferLedger, binding.node,
+                        binding.receiptFormat, eventKind, eventId, dropCompletion, sourceKind,
+                        capturedOwnerVersion, deliveryOrdinal, sessionToken, eventSessionIdentity,
+                        windowSessionIdentity, isWindowOpen)
+                    match (admission) {
+                        case Consumed => continue
+                        case NotifyRejection(reason) =>
                             if (let Some(provider) <- dataTransferProvider()) {
-                                let _ = provider.rejectDataTransfer(nodeId, eventKind,
-                                    "receipt_capacity_exceeded")
+                                let _ = provider.rejectDataTransfer(nodeId, eventKind, reason)
                             }
                             requiresProjection = true
                             continue
-                        }
-                        if (receiptAdmission == "replayed" || receiptAdmission == "invalid_delivery" ||
-                            receiptAdmission == "capacity_unobservable") {
-                            internalRendererFinishDrop(sessionToken, dropCompletion, false)
-                            continue
-                        }
+                        case Dispatch => ()
                     }
-                    if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_FILE_TRANSFER_BEGIN) {
-                        continue
-                    }
-                    if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_FILE_TRANSFER_REJECTED) {
-                        let prior = transferReceipt(eventSessionIdentity, eventId)
-                        if (let Some(value) <- prior.receipt) {
-                            if (CjguiComposableUiTransferLedger.isFinal(value)) { continue }
-                        }
-                        let reason = internalRendererFormEventText(sessionToken)
-                        settleTransferReceipt(eventSessionIdentity, eventId, "rejected", reason, "", None)
-                        if (let Some(provider) <- dataTransferProvider()) {
-                            let _ = provider.rejectDataTransfer(nodeId, eventKind, reason)
-                        }
-                        requiresProjection = true
-                        continue
-                    }
-                    let existingReceipt = transferReceipt(eventSessionIdentity, eventId)
-                    if (let Some(prior) <- existingReceipt.receipt) {
-                        if (prior.state == "owner_accepted" || CjguiComposableUiTransferLedger.isFinal(prior)) {
-                            internalRendererFinishDrop(sessionToken, dropCompletion, false)
-                            continue
-                        }
-                    }
-                    if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_DROP &&
-                        !internalRendererDropCanDispatch(sessionToken, eventId, sourceKind)) {
-                        settleTransferReceipt(eventSessionIdentity, eventId, "cancelled",
-                            "drop_retired", "", None)
-                        internalRendererFinishDrop(sessionToken, dropCompletion, false)
-                        continue
-                    }
-                    if (eventKind != CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY &&
-                        !transferLedger.beginDispatch(eventSessionIdentity, eventId)) { continue }
-                    let binaryBytes: ?Array<Byte> = if ((nativeFormat == "image/png" ||
-                        nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT) && eventKind !=
+                    let binaryBytes: ?Array<Byte> = if ((binding.nativeFormat == "image/png" ||
+                        binding.nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT) && eventKind !=
                         CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY) {
                         internalRendererDataTransferEventBinary(sessionToken, eventId,
-                            maximumBytes: if (nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT) {
+                            maximumBytes: if (binding.nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT) {
                                 UInt32(CJGUI_LOCAL_IMAGE_BATCH_MAX_BYTES)
                             } else { 512u32 * 1024u32 })
                     } else { None }
-                    let dropOffset = if (nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT &&
+                    let dropOffset = if (binding.nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT &&
                         eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_DROP &&
                         nativeEvent.selectionStart != UInt32.Max) { Int64(nativeEvent.selectionStart) } else { -1 }
                     let outcome = try {
-                        dataTransferState.apply(controller, sessionToken, isWindowOpen, resolved, eventKind,
+                        dataTransferState.apply(controller, sessionToken, isWindowOpen, binding.node, eventKind,
                             internalRendererFormEventText(sessionToken),
-                            binaryBytes, nativeFormat,
+                            binaryBytes, binding.nativeFormat,
                             sourceKind,
                             internalRendererDataTransferEventSourceIdentity(sessionToken),
                             internalRendererDataTransferEventSourceId(sessionToken), Int64(nativeEvent.projectionVersion),
@@ -2659,37 +2598,11 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     requiresProjection = true
                 } else {
                     if (nativeEvent.eventKind >= 49u32 && nativeEvent.eventKind <= 54u32) {
-                        let eventId = nativeEvent.dataTransferEventId
-                        internalRendererFinishDrop(sessionToken, eventId, false)
-                        var staleAdmission = "unbound"
-                        for (captured in dataTransferState.bindingHistory()) {
-                            if (captured.bindingEpoch == nativeEvent.bindingEpoch &&
-                                captured.node.nodeId == nodeId &&
-                                captured.node.resourceId == nativeEvent.resourceId &&
-                                captured.node.nodeKind == Int64(nativeEvent.nodeKind)) {
-                                let originKind = if (nativeEvent.eventKind == 53u32 ||
-                                    nativeEvent.eventKind == 54u32) {
-                                    Int64(nativeEvent.recordIndex)
-                                } else { Int64(nativeEvent.eventKind) }
-                                staleAdmission = beginTransferReceipt(eventSessionIdentity, eventId,
-                                    deliveryOrdinal, originKind, captured.node,
-                                    nativeEvent.bindingEpoch,
-                                    internalRendererDataTransferEventSourceKind(sessionToken),
-                                    internalRendererDataTransferEventExpectedOwnerVersion(sessionToken),
-                                    "queued", format: captured.declaration.format.identifier)
-                                break
-                            }
+                        if (cjguiPumpDataTransferStaleDelivery(nativeEvent, nodeId, dataTransferState,
+                            transferLedger, deliveryOrdinal, sessionToken, eventSessionIdentity,
+                            windowSessionIdentity, isWindowOpen)) {
+                            continue
                         }
-                        if (staleAdmission == "replayed" || staleAdmission == "invalid_delivery" ||
-                            staleAdmission == "capacity_unobservable") { continue }
-                        if (staleAdmission == "existing") {
-                            let prior = transferReceipt(eventSessionIdentity, eventId)
-                            if (let Some(value) <- prior.receipt) {
-                                if (CjguiComposableUiTransferLedger.isFinal(value)) { continue }
-                            }
-                        }
-                        settleTransferReceipt(eventSessionIdentity, eventId,
-                            "cancelled", "stale_target", "", None)
                     }
                     let rejection = controller.rejectUiEvent(Int64(nativeEvent.eventKind), nodeId)
                     didApply = didApply || rejection.didApply
@@ -2720,45 +2633,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                     if (resolved.nodeId == ownedTextSessionNodeId &&
                         resolved.resourceId == ownedTextSessionResourceId) {
                         if (let Some(session) <- ownedTextSession) {
-                            let pendingNative = session.needsNativeSelectionRestore()
-                            let pacedSource = ownerTurnBudget.isSome() &&
-                                resolved.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT
-                            let humanSourceSelection = pacedSource && nativeEvent.pointerGeometryAccepted
-                            if (!pacedSource) {
-                                // Preserve the existing recovery path for consumers
-                                // that have not opted into source installation pacing.
-                                if (pendingNative) {
-                                    acceptSelection = false
-                                } else {
-                                    let current = internalRendererReadComposableSelection(sessionToken,
-                                        resolved.nodeId, resolved.resourceId, resolved.nodeKind,
-                                        nativeInputScene.version, resolved.value)
-                                    if (current[0] != CJGUI_INTERNAL_RENDERER_OK ||
-                                        current[1] != Int64(nativeEvent.selectionStart) ||
-                                        current[2] != Int64(nativeEvent.selectionEnd) ||
-                                        session.contentVersion() != session.mirrorSnapshot().sourceVersion) {
-                                        acceptSelection = false
-                                    } else {
-                                        session.setSelection16(current[1], current[2])
-                                    }
-                                }
-                            } else if ((pendingNative && !humanSourceSelection) || session.hasComposition() ||
-                                session.awaitingCalibration() || session.mirrorText() != resolved.value ||
-                                session.contentVersion() != session.mirrorSnapshot().sourceVersion) {
-                                // Named attribution: a refused selection adoption also skips
-                                // `registerInstalledRangeForNativeFocus`, so the NEXT keystroke is
-                                // refused as an unclaimed range callback. Which sub-condition said no?
-                                if (getVariable("CJGUI_SELECTION_ADOPT_TRACE").isSome()) {
-                                    getStdOut().writeln("CJGUI_SELECTION_ADOPT_REFUSED pendingNative=${pendingNative} " +
-                                        "humanSource=${humanSourceSelection} composition=${session.hasComposition()} " +
-                                        "calibration=${session.awaitingCalibration()} " +
-                                        "mirrorTextMatch=${session.mirrorText() == resolved.value} " +
-                                        "versionMatch=${session.contentVersion() == session.mirrorSnapshot().sourceVersion} " +
-                                        "sessionVersion=${session.contentVersion()} mirrorSource=${session.mirrorSnapshot().sourceVersion}")
-                                    getStdOut().flush()
-                                }
-                                acceptSelection = false
-                            } else {
+                            let adoption = cjguiAdoptNativeSelection(nativeEvent, session, resolved,
+                                nativeInputScene, sessionToken, ownerTurnBudget.isSome())
+                            acceptSelection = adoption.accepted
+                            if (adoption.needsPacedCommit) {
                                 // The exact readback is inside the same owner-version
                                 // guard that publishes the new selection revision.
                                 // A proven fresh pointer can supersede a pending
@@ -2766,7 +2644,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                                 let semantic = session.freezeSelectionTicket()
                                 let start16 = Int64(nativeEvent.selectionStart)
                                 let end16 = Int64(nativeEvent.selectionEnd)
-                                let reversed = humanSourceSelection && this.nativeSourceDragIsReversed(nativeEvent)
+                                let reversed = adoption.humanSourceSelection &&
+                                    this.nativeSourceDragIsReversed(nativeEvent)
                                 let anchor16 = if (reversed) { end16 } else { start16 }
                                 let focus16 = if (reversed) { start16 } else { end16 }
                                 acceptSelection = session.commitSelectionTicket(semantic, anchor16, focus16, { =>
@@ -2777,7 +2656,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                                             current[1] == Int64(nativeEvent.selectionStart) &&
                                             current[2] == Int64(nativeEvent.selectionEnd)
                                     })
-                                if (acceptSelection && humanSourceSelection) {
+                                if (acceptSelection && adoption.humanSourceSelection) {
                                     if (let Some(request) <- selectionRestore.pending()) {
                                         this.finishSelectionRestore(request.id, "human_selection_superseded")
                                     }

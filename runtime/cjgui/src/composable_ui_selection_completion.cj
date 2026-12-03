@@ -300,3 +300,273 @@ class CjguiSelectionCompletionPublication {
             this.installedSelectionCompletion(textBinding, lifetime, textSelectionTransfer))
     }
 }
+
+/// Records the accepted native receipt and notifies the current source owner
+/// after the caller has published the choice. The publication holds the proof.
+class CjguiWindowSelectionReceipts {
+    private let selectionCompletionPublication: CjguiSelectionCompletionPublication
+    private let textSelectionTransfer: CjguiWindowSelectionTransfer
+    private let textBinding: CjguiWindowTextBinding
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let nativeOutcome: CjguiWindowNativeOutcome
+    private let scenes: CjguiWindowScenePublication
+    private let pointerInput: CjguiWindowPointerInput
+    private let scrollState: CjguiWindowScrollState
+    private let controller: CjguiComposableUiController
+    private let ownerTurns: CjguiWindowOwnerTurns
+    private let preparationCorrelation: CjguiWindowPreparationCorrelation
+    private let detachedSourceReading: CjguiWindowDetachedSourceReading
+    private let composition: CjguiWindowComposition
+    private let projectionRefresh: CjguiWindowProjectionRefresh
+    private let displayEffects: CjguiWindowDisplayProgressState
+    private let selectionPaintState: CjguiWindowSelectionPaintState
+    private let candidateSelectionState: CjguiWindowCandidateSelectionState
+    private let frameObservation: CjguiWindowFrameObservation
+    private let inputLinkTrace: CjguiWindowInputLinkTracer
+    private let commandState: CjguiWindowCommandState
+    private let textPositions: CjguiWindowTextPositions
+    private let focusPublication: CjguiWindowFocusPublication
+    private let projectedFocus: CjguiWindowFocusState
+    private let layerFocus: CjguiWindowLayerFocus
+    private let modalReturns: CjguiWindowModalReturn
+    private let ownerHandoff: CjguiWindowOwnerHandoff
+    private let caretInput: CjguiWindowCaretInput
+
+    init(selectionCompletionPublication: CjguiSelectionCompletionPublication, textSelectionTransfer: CjguiWindowSelectionTransfer,
+        textBinding: CjguiWindowTextBinding, nativeLifetime: CjguiWindowNativeLifetime,
+        nativeOutcome: CjguiWindowNativeOutcome, scenes: CjguiWindowScenePublication,
+        pointerInput: CjguiWindowPointerInput, scrollState: CjguiWindowScrollState,
+        controller: CjguiComposableUiController, ownerTurns: CjguiWindowOwnerTurns,
+        preparationCorrelation: CjguiWindowPreparationCorrelation, detachedSourceReading: CjguiWindowDetachedSourceReading,
+        composition: CjguiWindowComposition,
+        projectionRefresh: CjguiWindowProjectionRefresh, displayEffects: CjguiWindowDisplayProgressState,
+        selectionPaintState: CjguiWindowSelectionPaintState,
+        candidateSelectionState: CjguiWindowCandidateSelectionState, frameObservation: CjguiWindowFrameObservation,
+        inputLinkTrace: CjguiWindowInputLinkTracer, commandState: CjguiWindowCommandState,
+        textPositions: CjguiWindowTextPositions, focusPublication: CjguiWindowFocusPublication,
+        projectedFocus: CjguiWindowFocusState, layerFocus: CjguiWindowLayerFocus,
+        modalReturns: CjguiWindowModalReturn, ownerHandoff: CjguiWindowOwnerHandoff,
+        caretInput: CjguiWindowCaretInput) {
+        this.selectionCompletionPublication = selectionCompletionPublication
+        this.textSelectionTransfer = textSelectionTransfer
+        this.textBinding = textBinding
+        this.nativeLifetime = nativeLifetime
+        this.nativeOutcome = nativeOutcome
+        this.scenes = scenes
+        this.pointerInput = pointerInput
+        this.scrollState = scrollState
+        this.controller = controller
+        this.ownerTurns = ownerTurns
+        this.preparationCorrelation = preparationCorrelation
+        this.detachedSourceReading = detachedSourceReading
+        this.composition = composition
+        this.projectionRefresh = projectionRefresh
+        this.displayEffects = displayEffects
+        this.selectionPaintState = selectionPaintState
+        this.candidateSelectionState = candidateSelectionState
+        this.frameObservation = frameObservation
+        this.inputLinkTrace = inputLinkTrace
+        this.commandState = commandState
+        this.textPositions = textPositions
+        this.focusPublication = focusPublication
+        this.projectedFocus = projectedFocus
+        this.layerFocus = layerFocus
+        this.modalReturns = modalReturns
+        this.ownerHandoff = ownerHandoff
+        this.caretInput = caretInput
+    }
+
+    func recordInstalledSelectionCompletion(requestId: Int64, session: CjguiTextSession):
+        ?CjguiInstalledSelectionCompletion {
+        let context = match (textSelectionTransfer.active()) {
+            case Some(value) => value; case None => return None
+        }
+        let receipt = selectionCompletionPublication.adoptInstalledReceipt(requestId, session, context,
+            textBinding, nativeLifetime, nativeOutcome)
+        let completed = match (receipt) { case Some(value) => value; case None => return None }
+        let selected = completed.sourceSelection
+        // Diagnostic arming consumes only this actual common completion. It
+        // never requests a choice or supplies authority to the input path.
+        if (preparationCorrelation.shouldArmSelection() && pointerInput.activeTextCapture().isSome() &&
+            selected.anchorByte != selected.focusByte) {
+            preparationCorrelation.armSelection(completed.transferId, completed.targetNodeId)
+            ownerTurns.recordPreparationCorrelation("selection:${completed.transferId}",
+                "turn=${ownerTurns.ownerTraceTurnIdentity()} phase=selection_installed transfer=${completed.transferId} " +
+                    "owner_version=${selected.version} owner_revision=${selected.revision} " +
+                    "source=${selected.anchorByte}:${selected.focusByte} target=${completed.targetNodeId} " +
+                    "scene=${completed.targetSceneVersion} binding=${completed.targetBindingEpoch}")
+        }
+        if (!selectionCompletionPublication.confirmInstalledSource(completed, session,
+            textBinding, scenes, scrollState, nativeOutcome)) { return None }
+        if (getVariable("CJGUI_OWNER_RETURN_SOURCE_TRACE") == Some("1")) {
+            cjguiTraceSelectionOwnerReturn(ownerTurns.ownerTraceTurnIdentity(), nativeLifetime.sessionToken, completed, selected)
+        }
+        cjguiTraceInstalledSelectionReceipt(completed, selected)
+        selectionCompletionPublication.completeInstalledPointerDispatch(completed, context.pointerDispatch,
+            pointerInput, nativeLifetime, nativeOutcome)
+        pointerInput.rememberMacTextPointerSelection(context.pointerDispatch, completed)
+        return receipt
+    }
+
+    func notifyInstalledSelectionCompletion(completed: ?CjguiInstalledSelectionCompletion): Unit {
+        let value = match (completed) { case Some(result) => result; case None => return }
+        // The existing product publication can change the choice. Revalidate
+        // before notifying, so a late completion cannot overwrite that authority.
+        let current = selectionCompletionPublication.installedSelectionCompletion(textBinding, nativeLifetime, textSelectionTransfer)
+        if (current.isNone() || current.getOrThrow().transferId != value.transferId ||
+            current.getOrThrow().targetProxyGeneration != value.targetProxyGeneration) { return }
+        if (let Some(reading) <- detachedSourceReading.current()) {
+            if (reading.transfer != value.transferId) { detachedSourceReading.clear() }
+        }
+        if (let Some(provider) <- (controller as CjguiComposableUiSelectionCompletionProvider)) {
+            provider.selectionInstallationCompleted(value)
+        }
+        if (selectionCompletionPublication.isCurrentCompletion(value, textBinding, nativeLifetime, textSelectionTransfer)) { composition.completePointerPresentationRestore(value) }
+    }
+
+    private func selectionCompletionStillCurrent(value: CjguiInstalledSelectionCompletion): Bool {
+        return selectionCompletionPublication.isCurrentCompletion(value, textBinding, nativeLifetime, textSelectionTransfer)
+    }
+
+    private func traceModalReturn(stage: String, details: String): Unit {
+        cjguiCandidateTraceModalReturn(stage, details,
+            cjguiLiveCandidateModalTraceBasis(modalReturns, layerFocus, textBinding, nativeLifetime, scenes, projectedFocus))
+    }
+
+    private func finishInlineDismissalReturnFromReceipt(value: CjguiInstalledSelectionCompletion,
+        commandDeclarationsReady: Bool): Unit {
+        modalReturns.finishInlineRestore(value, commandDeclarationsReady, nativeLifetime.sessionToken,
+            { completion => this.selectionCompletionStillCurrent(completion) }, { stage, detail => this.traceModalReturn(stage, detail) })
+    }
+
+    private func stageCommittedSelectionPaint(value: CjguiInstalledSelectionCompletion,
+        ticket: CjguiAcceptedSelectionTicket, session: CjguiTextSession, proxyOnlyPaint: Bool): Unit {
+        if (!this.selectionCompletionStillCurrent(value)) {
+            return
+        }
+        let result = internalRendererFinishSelectionPaint(value,
+            proxyOnlyPaint || ticket.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT)
+        if (!this.selectionCompletionStillCurrent(value)) {
+            return
+        }
+        if (result[0] == CJGUI_INTERNAL_RENDERER_OK) {
+            let decorated = selectionPaintState.publishAcceptedDecoration(nativeLifetime, scenes, textBinding,
+                textSelectionTransfer, selectionCompletionPublication, candidateSelectionState, controller, inputLinkTrace, value)
+            if (!this.selectionCompletionStillCurrent(value)) {
+                return
+            }
+            if (decorated) {
+                if (let Some(origin) <- pointerInput.selectionDispatch()) {
+                    if (origin.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE) {
+                        pointerInput.selectionPaintHandled()
+                    }
+                }
+                selectionPaintState.publishTransfer(
+                    selectionPaintPublicationForAcceptedPreview(value,
+                        internalRendererSupportsStagedPreviewSelectionPaint()))
+            } else {
+                selectionPaintState.publishTransfer(
+                    if (result[1] || internalRendererSupportsStagedPreviewSelectionPaint()) { Some(value) } else { None })
+                var refreshForCommit = result[1]
+                if (!result[1] && !internalRendererSupportsProxySelectionPaint()) {
+                    // Text preview selections are mapped by the application from
+                    // the accepted source owner across every accepted display
+                    // fragment. The framework validates those bodies against its
+                    // accepted scene before staging one atomic numeric batch.
+                    var stagedPaint = Int32(-1)
+                    if (ticket.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
+                        if (let Some(provider) <- (controller as CjguiComposableUiSelectionDecorationProvider)) {
+                            if (let Some(decoration) <- provider.acceptedSelectionDecoration(value)) {
+                                if (!this.selectionCompletionStillCurrent(value)) {
+                                    return
+                                }
+                                let scene = frameObservation.windowProjection().acceptedSceneVersion
+                                if (let Some(selected) <- session.sourceSelectionSnapshot()) {
+                                    stagedPaint = internalRendererStagePreviewSelectionDecorationForCurrentOwner(
+                                        nativeLifetime.sessionToken, value, selected, decoration, scene, cjguiAcceptedSceneNodes(nativeLifetime.isOpen, scenes.rendered))
+                                }
+                            }
+                        }
+                    }
+                    refreshForCommit = stagedPaint != CJGUI_INTERNAL_RENDERER_OK
+                }
+                if (refreshForCommit) {
+                    projectionRefresh.request()
+                }
+            }
+        } else {
+            selectionPaintState.publishTransfer(Some(value))
+            nativeOutcome.recordFailure("selection_paint_publication:${result[0]}")
+            selectionPaintState.traceSelectionDecoration(nativeLifetime, scenes, inputLinkTrace, value, "native_finish", result[0])
+            projectionRefresh.request()
+        }
+    }
+
+    func publishExplicitSelection(ticket: CjguiAcceptedSelectionTicket, proxyStart16: Int64,
+        proxyEnd16: Int64, restoreRequestId: Int64, session: CjguiTextSession,
+        candidate: ?CjguiAcceptedTextPosition, publish: () -> Unit, proxyOnlyPaint: Bool): Unit {
+        // The receipt includes actual native focus. Publish that same
+        // target to the window before the next scene: a restore may
+        // have started from a toolbar button, whose old focus would
+        // otherwise clear the just-installed source caret on refresh.
+        focusPublication.recordProjectedFocus(scenes.input.nodeForId(ticket.nodeId),
+            rememberBookmark: false, installedRange: Some((proxyStart16, proxyEnd16)))
+        projectedFocus.recordSelection(proxyStart16, proxyEnd16)
+        focusPublication.refreshPageFocusBookmark(scenes.input.nodeForId(ticket.nodeId))
+        focusPublication.recordInteraction()
+        textPositions.commit(ticket.nodeId, candidate)
+        // Capture the actual installed receipt and adopted owner choice
+        // while they still belong to this commit. Pending lifetime is
+        // unrelated: AUTO may clear it before the consumer's next turn.
+        let completed = this.recordInstalledSelectionCompletion(restoreRequestId, session)
+        let canPaintAcceptedText = ticket.nodeKind == CJGUI_COMPOSABLE_UI_TEXT &&
+            internalRendererSupportsProxySelectionPaint()
+        if (canPaintAcceptedText) {
+            if (let Some(value) <- completed) {
+                // This paint uses the already adopted source and the
+                // current layout. Give it a frame opportunity while
+                // the new command declarations are being republished.
+                this.stageCommittedSelectionPaint(value, ticket, session, proxyOnlyPaint)
+            }
+        }
+        let commandDeclarationsReady = match (completed) {
+            case Some(value) => commandState.republishInstalledSelectionCommands(value, selectionCompletionPublication, textSelectionTransfer, projectionRefresh)
+            case None => false
+        }
+        publish()
+        this.notifyInstalledSelectionCompletion(completed)
+        if (let Some(value) <- completed) {
+            this.finishInlineDismissalReturnFromReceipt(value, commandDeclarationsReady)
+        }
+        // Only this actual common terminal publishes paint. Pending
+        // lifetime and later mirror/scene readback are irrelevant.
+        if (let Some(value) <- completed) {
+            if (!canPaintAcceptedText) {
+                this.stageCommittedSelectionPaint(value, ticket, session, proxyOnlyPaint)
+            }
+            // Complete owner handoff after commands and callbacks as
+            // before. The painted choice does not settle input.
+            if (this.selectionCompletionStillCurrent(value)) {
+                ownerHandoff.complete(value, ticket.semantic)
+            }
+        } else { projectionRefresh.request() }
+        if (caretInput.isDispatching() || caretInput.editApplied()) {
+            let _ = caretInput.finish(1u32, ownerHandoff)
+        }
+    }
+
+    @When[os == "Windows"]
+    func restageAcceptedPreviewSelectionDecoration(): Unit {
+        let publication = match (selectionPaintState.current()) { case Some(value) => value; case None => return }
+        match (publication) {
+            case CjguiPreviewSelectionPaintPublication.Restore(basis, clearPending) =>
+                selectionPaintState.restageOrdinaryRestore(nativeLifetime, scenes, textBinding, textSelectionTransfer,
+                    controller, displayEffects, nativeOutcome, basis, clearPending)
+            case _ => selectionPaintState.restageTransferredPreviewPaint(nativeLifetime, scenes, textBinding,
+                controller, displayEffects, publication)
+        }
+    }
+
+    @When[os != "Windows"]
+    func restageAcceptedPreviewSelectionDecoration(): Unit {}
+}

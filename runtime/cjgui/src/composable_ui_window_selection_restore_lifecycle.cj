@@ -689,4 +689,110 @@ class CjguiWindowSelectionRestoreLifecycle {
             this.traceWait(requestId, "resource_retirement_retained")
         }
     }
+
+    func pump(installation: CjguiWindowSelectionInstallation, activationPrefixGate: CjguiMacActivationPrefixGate,
+        pressState: CjguiWindowPressState, acceptedSemanticBindings: CjguiWindowSemanticBindings,
+        projectionRevisions: CjguiWindowProjectionRevisions, projectionRefresh: CjguiWindowProjectionRefresh): Unit {
+        ownerHandoff.validate()
+        let phaseStarted = turns.ownerPhaseStarted()
+        try {
+            if (transfer.installInProgress() || lifetime.closeStopsNewOwnerWork()) {
+                this.traceGate("selection_commit_or_close"); return
+            }
+            // A prefix may already be checked out of the native pump. Keep its
+            // binding until the original activation or cancellation runs here.
+            if (activationPrefixGate.pending()) { this.traceGate("activation_prefix"); return }
+            if (let Some(returning) <- modalReturns.inlineRestore()) {
+                if (returning.closedScene >= 0 && (!modalReturns.inlineSourceCurrent(returning, focusRegistration.installedSourceFacts()) ||
+                    scenes.input.version != returning.closedScene)) {
+                    modalReturns.retireInline(returning, "inline_owned_return_source_changed", lifetime.sessionToken)
+                }
+            }
+            if (pressState.hasContinuousLease(scenes.input, layerFocus, acceptedSemanticBindings)) {
+                this.traceGate("press_lease"); return
+            }
+            this.pumpInitialFocus()
+            let request = match (state.pending()) { case Some(r) => r; case None => return }
+            let session = match (textBinding.session) {
+                case Some(s) => s
+                case None => this.finish(request.id, "binding_changed"); return
+            }
+            if (request.bindingEpoch != textBinding.nativeEpoch || !session.selectionTicketMatches(request.semantic)) {
+                this.finish(request.id, "identity_superseded")
+                return
+            }
+            let isInitialTextFocus = initialTextFocus.ownsRequest(request.id)
+            if (isInitialTextFocus) {
+                if (projectedFocus.nodeId > 0 && (projectedFocus.nodeId != textBinding.surface.nodeId ||
+                    projectedFocus.resourceId != textBinding.surface.resourceId || projectedFocus.nodeKind != textBinding.surface.nodeKind)) {
+                    this.finish(request.id, "human_selection_superseded")
+                    return
+                }
+                if (!this.initialWindowIsEligible()) { this.traceGate("initial_window"); return }
+            }
+            if (request.foregroundOnly) {
+                if (projectedFocus.nodeId > 0 && (projectedFocus.nodeId != request.nodeId ||
+                    projectedFocus.resourceId != request.resourceId || projectedFocus.nodeKind != request.nodeKind)) {
+                    this.finish(request.id, "human_selection_superseded")
+                    return
+                }
+                if (!this.initialWindowIsEligible()) { this.traceGate("foreground_window"); return }
+            }
+            let node = scenes.input.nodeForId(request.nodeId)
+            if (node.nodeId != request.nodeId || node.resourceId != request.resourceId ||
+                node.nodeKind != request.nodeKind || node.value != request.value) {
+                projectionRefresh.traceGate("restore_wait_body")
+                if (request.commitSourceSelection) {
+                    this.traceRequest("mapping", "accepted_node_changed", node.nodeId, node.resourceId,
+                        node.nodeKind, Int64(request.value.size), Int64(node.value.size))
+                    this.finish(request.id, "source_mapping_superseded")
+                }
+                return
+            }
+            // Equal text does not prove an equal source range. Reuse the existing
+            // capture revision, whose consumer contract includes the accepted map,
+            // before allowing this already admitted request onto a newer scene.
+            if (request.commitSourceSelection) {
+                let currentCaptureRevision = cjguiPointerCaptureVersion(controller, node)
+                if (currentCaptureRevision != request.targetCaptureRevision) {
+                    this.traceRequest("mapping", "capture_revision_changed", node.nodeId, node.resourceId,
+                        node.nodeKind, request.targetCaptureRevision, currentCaptureRevision)
+                    this.finish(request.id, "source_mapping_superseded")
+                    return
+                }
+            }
+            if (state.waitsForViewport(request.id) && state.transferId() == 0u64) {
+                let viewport = internalRendererComposableViewport(lifetime.sessionToken)
+                if (viewport.status != CJGUI_INTERNAL_RENDERER_OK || viewport.resizeVersion != projectionRevisions.acceptedResizeVersion) {
+                    this.traceGate("accepted_viewport"); return
+                }
+                state.clearViewportRetry()
+            }
+            // An owned-source restore can follow Undo or a public selection while
+            // native still owns a presentation proxy. It needs the same A -> B
+            // decision as a pointer choice; legacy arm requires B already active.
+            // The frozen owner ticket, not this request's local proxy intersection,
+            // supplies the directed global source range. This settles selection
+            // and input ownership only; it never replays the accepted body edit.
+            let ownerSelection = session.sourceSelectionSnapshot()
+            if (this.advanceMapped(request, session, ownerSelection,
+                { ticket, anchor, focus, sourceBytes, transfer => pointerInput.withSelectionRestorePointer(request.pointerDispatch, { =>
+                    if (sourceBytes) {
+                        installation.commitAcceptedSourceSelectionAttempt(ticket, anchor, focus, request.anchor16, request.focus16,
+                            request.publish, selectionTransferId: transfer, restoreRequestId: request.id,
+                            proxyOnlyPaint: request.proxyOnlyPaint)
+                    } else {
+                        installation.commitAcceptedSelectionAttempt(ticket, request.sourceAnchor16, request.sourceFocus16,
+                            request.anchor16, request.focus16, request.publish, selectionTransferId: transfer,
+                            restoreRequestId: request.id, proxyOnlyPaint: request.proxyOnlyPaint)
+                    }
+                }) }, { selectionStart, selectionEnd =>
+                    focusRegistration.registerInstalledRangeForNativeFocus(projectionRefresh, node, acceptedSourceSelection: true,
+                        selectionStart16: selectionStart, selectionEnd16: selectionEnd, traceOrigin: "restore_success")
+                })) { return }
+            installation.installOrdinary(request, session, node, ownerSelection)
+        } finally {
+            turns.traceOwnerPhase("selection_restore", phaseStarted)
+        }
+    }
 }

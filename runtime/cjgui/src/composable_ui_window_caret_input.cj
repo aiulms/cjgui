@@ -327,7 +327,7 @@ class CjguiWindowCaretInput {
 
     func performRetainedMutation(sequence: UInt64, mutation: () -> Unit,
         ownerHandoff: CjguiWindowOwnerHandoff, observer: CjguiWindowCandidateObserver,
-        counters: CjguiWindowTextSessionCounters, requestRefresh: () -> Unit): Bool {
+        counters: CjguiWindowTextSessionCounters, projectionRefresh: CjguiWindowProjectionRefresh): Bool {
         let head = match (visualInputQueue.pending()) { case Some(v) => v; case None => return false }
         if (head.sequence != sequence || head.installedSource.isNone() ||
             !this.visualHeadIsCurrent(ownerHandoff)) { return false }
@@ -336,7 +336,7 @@ class CjguiWindowCaretInput {
             mutation()
             if (this.recordAppliedEdit(ownerHandoff, observer, counters)) {
                 visualInputQueue.pop()
-                requestRefresh()
+                projectionRefresh.request()
                 return true
             }
             return this.settleVisual(sequence, CjguiVisualInputIntentOutcome.AtBoundary, None, -1.0, ownerHandoff)
@@ -527,7 +527,8 @@ class CjguiWindowCaretInput {
         return settled
     }
 
-    func retryOwnerReceipt(ownerHandoff: CjguiWindowOwnerHandoff, refreshForAcceptedReceipt: () -> Unit): Bool {
+    func retryOwnerReceipt(ownerHandoff: CjguiWindowOwnerHandoff,
+        selectionRestoration: CjguiWindowSelectionRestoreLifecycle, projectionRefresh: CjguiWindowProjectionRefresh): Bool {
         let sessionToken = lifetime.sessionToken
         let ownedTextSession = textBinding.session
         let held = match (heldCaretOwnerReceipt) {
@@ -572,7 +573,10 @@ class CjguiWindowCaretInput {
         heldCaretOwnerReceipt = None
         cjguiTraceCaretInputSettlement("CJGUI_CARET_HISTORY_ACK_CONFIRMED seq=${held.input.sequence} " +
             "before=${held.before.contentVersion} after=${held.afterVersion} owner_reapplied=false")
-        refreshForAcceptedReceipt()
+        if (cjguiOwnedSelectionRestoreRequired(textBinding.surface.nodeKind, textBinding.presentation.nodeId)) {
+            let _ = (selectionRestoration.enqueueOwned(false, traceOrigin: "owner_receipt") >= 0)
+        }
+        projectionRefresh.request()
         return true
     }
 

@@ -427,4 +427,61 @@ class CjguiWindowFocusRegistration {
         scene: Int64, node: Int64, resource: Int64): Bool {
         return installedSource.finishInstallation(nativeLifetime.sessionToken, session, basis, scene, node, resource)
     }
+
+    private func pendingRestoreId(): Int64 {
+        return match (selectionRestore.pending()) { case Some(request) => request.id; case None => -1 }
+    }
+
+    func registerInstalledRangeForNativeFocus(projectionRefresh: CjguiWindowProjectionRefresh,
+        node: CjguiComposableUiLayoutNode,
+        acceptedSourceSelection!: Bool = false, selectionStart16!: Int64 = -1,
+        selectionEnd16!: Int64 = -1, traceOrigin!: String = "native_selection_or_focus"): Unit {
+        if (!cjguiInstalledRangeRegistrationApplies(node, textBinding.surface.nodeId, textBinding.surface.resourceId,
+            textBinding.rangeDeltaDeliveryEnabled)) { return }
+        let session = match (textBinding.session) { case Some(s) => s; case None => return }
+        if (getVariable("CJGUI_RESTORE_REQUEST_TRACE").isSome()) {
+            let transfer = match (textSelectionTransfer.active()) {
+                case Some(value) => value.candidate.transferId; case None => 0u64
+            }
+            let proxy = match (textSelectionTransfer.active()) {
+                case Some(value) => value.receipt.proxyGeneration; case None => 0u64
+            }
+            println(cjguiInstallRegisterTraceLine(traceOrigin, this.pendingRestoreId(), transfer, proxy,
+                session.installedRangeExpectedVersion(), textBinding.nativeEpoch, node.nodeId))
+        }
+        // 跨选择 source-handoff 仍是 macOS-only 能力；Windows 走直接安装路径。
+        if (textBinding.presentation.nodeId >= 0 && internalRendererInstalledRangeSupported()) {
+            // The candidate is normally armed when the presentation declaration
+            // is published, before native can move the proxy to this source.
+            // A late registration may prepare only; without its actual receipt
+            // this path never certifies an already-installed adapter by equality.
+            if (!installedSource.hasPendingHandoff()) { this.preparePendingSourceHandoff() }
+            if (acceptedSourceSelection) {
+                if (!installedSource.confirmSourceHandoffSelection(nativeLifetime.sessionToken, session,
+                    selectionStart16, selectionEnd16)) {
+                    this.clearPendingSourceHandoff()
+                    return
+                }
+            }
+            this.finishPendingSourceHandoffIfAllowed(activationPrefixGate.pending())
+            return
+        }
+        if (let Some(status) <- this.jointSourceRegistrationStatus(node)) {
+            if (status != CJGUI_INTERNAL_RENDERER_OK) {
+                nativeOutcome.recordStatus(status)
+                nativeOutcome.recordFailure("joint_source_registration_not_current")
+                projectionRefresh.request()
+            }
+            return
+        }
+        // A live prefix belongs to its actual adapter and must not be reset by
+        // selection callbacks. New source installation remains on the existing
+        // restoration path; this only closes the first native-focus connection.
+        if (installedSource.generation() != 0u64 && session.installedRangeExpectedVersion() >= 0) { return }
+        let status = this.focusNativeStatus(node.nodeId)
+        if (status != CJGUI_INTERNAL_RENDERER_OK) {
+            nativeOutcome.recordStatus(status)
+            nativeOutcome.recordFailure("installed_range_native_focus_unconfirmed")
+        }
+    }
 }

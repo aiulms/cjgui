@@ -109,11 +109,11 @@ func cjguiRememberScopedFocus(window: CjguiComposableUiWindow, requests: CjguiWi
 /// Remember one accepted focus target for the commit that makes it reachable,
 /// then request that commit. Every deferred entry uses the same sequence so a
 /// reveal and a scene refresh cannot be ordered differently per caller.
-func cjguiRememberDeferredFocus(window: CjguiComposableUiWindow, requests: CjguiWindowFocusRequests,
+func cjguiRememberDeferredFocus(projectionRefresh: CjguiWindowProjectionRefresh, requests: CjguiWindowFocusRequests,
     node: CjguiComposableUiLayoutNode, bindingEpoch: UInt64, fresh!: Bool = false): Unit {
     requests.rememberSemanticFocus(node, bindingEpoch, fresh: fresh)
     requests.clearScopedFocus()
-    window.requestRefresh()
+    projectionRefresh.request()
 }
 
 /// Satisfy a scoped focus request whose row was not in the accepted scene yet.

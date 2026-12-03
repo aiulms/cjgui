@@ -334,6 +334,7 @@ func cjguiInstallRegisterTraceLine(origin: String, pendingRestoreId: Int64, tran
 class CjguiWindowFocusNavigation {
     private let focusPublication: CjguiWindowFocusPublication
     private let focusRegistration: CjguiWindowFocusRegistration
+    private let focusRequests: CjguiWindowFocusRequests
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let nativeOutcome: CjguiWindowNativeOutcome
     private let pageFocus: CjguiWindowPageFocus
@@ -343,9 +344,10 @@ class CjguiWindowFocusNavigation {
     init(focusPublication: CjguiWindowFocusPublication, focusRegistration: CjguiWindowFocusRegistration,
         nativeLifetime: CjguiWindowNativeLifetime, nativeOutcome: CjguiWindowNativeOutcome,
         pageFocus: CjguiWindowPageFocus, projectedFocus: CjguiWindowFocusState,
-        scenes: CjguiWindowScenePublication) {
+        scenes: CjguiWindowScenePublication, focusRequests: CjguiWindowFocusRequests) {
         this.focusPublication = focusPublication
         this.focusRegistration = focusRegistration
+        this.focusRequests = focusRequests
         this.nativeLifetime = nativeLifetime
         this.nativeOutcome = nativeOutcome
         this.pageFocus = pageFocus
@@ -430,5 +432,32 @@ class CjguiWindowFocusNavigation {
         // Publish only the selection actually accepted by the native input proxy.
         focusPublication.refreshPageFocusBookmark(current)
         focusPublication.recordInteraction()
+    }
+
+    func focusAcceptedNodeById(nodeId: Int64, ownerTurns: CjguiWindowOwnerTurns,
+        candidateCancellation: CjguiWindowCandidateCancellation, scrollState: CjguiWindowScrollState,
+        acceptedSemanticBindings: CjguiWindowSemanticBindings, projectionRefresh: CjguiWindowProjectionRefresh): Bool {
+        let phaseStarted = ownerTurns.ownerPhaseStarted()
+        try {
+        focusRequests.clearSemanticTarget()
+        if (!nativeLifetime.isOpen || nodeId < 0) {
+            nativeOutcome.recordFailure("focus_request_invalid")
+            return false
+        }
+        let target = cjguiFocusTargetPlan(scenes.input, nodeId, missingFailure: "focus_target_missing")
+        if (target.failure.size > 0) {
+            nativeOutcome.recordFailure(target.failure)
+            return false
+        }
+        candidateCancellation.cancel("accepted_focus")
+        if (scrollState.revealAcceptedNodeIfNeeded(scenes.input, target.node.nodeId)) {
+            cjguiRememberDeferredFocus(projectionRefresh, focusRequests, target.node,
+                acceptedSemanticBindings.currentEpoch(target.node))
+            return true
+        }
+        return this.focusProjectedNode(target.node.nodeId)
+        } finally {
+            ownerTurns.traceOwnerPhase("focus_accepted", phaseStarted)
+        }
     }
 }

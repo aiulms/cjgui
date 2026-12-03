@@ -47,7 +47,7 @@ func candidateObserverDisabledDoesNotReadControllerWithoutWindow(): Unit {
         CjguiWindowSelectionRestoreState(), completion, reading)
     let observer = CjguiWindowCandidateObserver(controller, lifetime, outcome,
         CjguiWindowStartupProgress(), turns, basis, CjguiWindowPreparationState(), layout, scenes, refresh,
-        binding, focus, CjguiWindowPointerInput(lifetime, CjguiWindowPointerCapture(), layerFocus, binding),
+        binding, focus, CjguiWindowPointerInput(lifetime, CjguiWindowPointerCapture(), layerFocus, binding, controller, scenes),
         scroll, CjguiWindowCandidateFailureTrace(enabled: false),
         correlation, transfer, handoff, false)
     observer.recordCandidateLifecycle("cancel", "test", failure: true)

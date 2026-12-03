@@ -8,6 +8,7 @@ private class TextBindingReentryController <: CjguiComposableUiController & Cjgu
     var window: ?CjguiComposableUiWindow = None
     var priorRequest: Int64 = -1
     var captureReads: Int64 = 0
+    var captureRevisionDelta: Int64 = 1
     var publications: Int64 = 0
     var pendingDuringCapture: Int64 = -2
     var priorDuringCapture = "unread"
@@ -18,7 +19,7 @@ private class TextBindingReentryController <: CjguiComposableUiController & Cjgu
             pendingDuringCapture = value.pendingSelectionRestoreId()
             priorDuringCapture = value.selectionRestoreState(priorRequest)
         }
-        return node.nodeId + 1
+        return node.nodeId + captureRevisionDelta
     }
 
     public func uiSceneVersion(): Int64 { return 1 }
@@ -94,6 +95,7 @@ func textBindingSourceReentryPublishesOuterAfterInnerWithoutWindow(): Unit {
     @Assert(window.textSessionMirrorText(), "outer")
 }
 
+@When[os == "macOS"]
 @Test
 func selectionRestoreSettlementRejectsStaleRequestWithoutWindow(): Unit {
     let window = CjguiComposableUiWindow(TextBindingReentryController())
@@ -122,6 +124,7 @@ func selectionRestoreSettlementRejectsStaleRequestWithoutWindow(): Unit {
     @Assert(window.textSessionMirrorText(), "original")
 }
 
+@When[os == "macOS"]
 @Test
 func mappedSelectionRestoreCapturesAfterRetiringPredecessorWithoutWindow(): Unit {
     let controller = TextBindingReentryController()
@@ -158,6 +161,15 @@ func mappedSelectionRestoreCapturesAfterRetiringPredecessorWithoutWindow(): Unit
         @Assert(controller.pendingDuringCapture, -1)
         @Assert(controller.priorDuringCapture, "superseded")
         @Assert(window.pendingSelectionRestoreId(), current)
+
+        // A capture revision change is observed by the actual pump before it
+        // can arm a new native installation from that expired source mapping.
+        controller.captureRevisionDelta = 2
+        window.pumpPendingSelectionRestore()
+        @Assert(controller.captureReads, 2)
+        @Assert(controller.pendingDuringCapture, current)
+        @Assert(window.selectionRestoreState(current), "source_mapping_superseded")
+        @Assert(window.pendingSelectionRestoreId(), -1)
         @Assert(controller.publications, 0)
         @Assert(source.writeCalls, 0)
         @Assert(window.testSessionToken(), CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN)

@@ -504,4 +504,40 @@ class CjguiWindowCommandState {
     private func ownerCommandBusinessConversion(declared: Int64, actual: Int64): Bool {
         return ownerHandoff.ownerCommandBusinessConversion(declared, actual, textBinding.session, textBinding.nativeEpoch)
     }
+
+    // An explicit B install can advance the text binding without presenting
+    // another scene. Publish new declarations for that actual completion;
+    // never rewrite an old identity at command admission.
+    @When[os == "macOS"]
+    private func stageInstalledHistoryContinuity(value: CjguiInstalledSelectionCompletion): Unit {
+        cjguiStageInstalledHistoryContinuity(nativeLifetime.sessionToken, value, this)
+    }
+    @When[os != "macOS"]
+    private func stageInstalledHistoryContinuity(value: CjguiInstalledSelectionCompletion): Unit {}
+
+    func republishInstalledSelectionCommands(value: CjguiInstalledSelectionCompletion,
+        completion: CjguiSelectionCompletionPublication, transfer: CjguiWindowSelectionTransfer,
+        projectionRefresh: CjguiWindowProjectionRefresh): Bool {
+        if (!completion.isCurrentCompletion(value, textBinding, nativeLifetime, transfer)) { return false }
+        let declarations = match (cjguiSelectionCommandsToRepublish(this, value.targetBindingEpoch)) {
+            case Some(items) => items
+            case None => return true
+        }
+        nativeOutcome.recordStatus(this.stageNativeCommandMenu(declarations, UInt64(scenes.input.version),
+            cjguiNativeInputScopesFor(scenes.input), scenes.input, false, cjguiCurrentBusinessOwnerRevision(controller)))
+        if (nativeOutcome.status == CJGUI_INTERNAL_RENDERER_OK) {
+            this.stageInstalledHistoryContinuity(value)
+            nativeOutcome.recordStatus(internalRendererCommitInstalledSelectionCommands(value))
+        }
+        if (nativeOutcome.status == CJGUI_INTERNAL_RENDERER_OK) {
+            this.replaceCommandBindings(declarations)
+        } else {
+            // The selection already committed. Keep old declarations fail
+            // closed and let the existing refresh obligation republish them.
+            nativeOutcome.recordFailure("selection_command_publication:${nativeOutcome.status}")
+            projectionRefresh.request()
+            return false
+        }
+        return true
+    }
 }

@@ -12,14 +12,20 @@ class CjguiWindowPointerInput {
     private let nativeLifetime: CjguiWindowNativeLifetime
     private let capture: CjguiWindowPointerCapture
     private let layerFocus: CjguiWindowLayerFocus
+
     private let textBinding: CjguiWindowTextBinding
+    private let controller: CjguiComposableUiController
+    private let scenes: CjguiWindowScenePublication
 
     init(nativeLifetime: CjguiWindowNativeLifetime, capture: CjguiWindowPointerCapture,
-        layerFocus: CjguiWindowLayerFocus, textBinding: CjguiWindowTextBinding) {
+        layerFocus: CjguiWindowLayerFocus, textBinding: CjguiWindowTextBinding,
+        controller: CjguiComposableUiController, scenes: CjguiWindowScenePublication) {
         this.nativeLifetime = nativeLifetime
         this.capture = capture
         this.layerFocus = layerFocus
         this.textBinding = textBinding
+        this.controller = controller
+        this.scenes = scenes
     }
 
     private var macTextCapture: ?CjguiMacTextCaptureFacts = None
@@ -768,56 +774,56 @@ class CjguiWindowPointerInput {
         }
         let _ = internalRendererRefusePointerSelectionDispatch(context.session(), identity)
     }
-    func rememberMacTextPointerSelection(context: CjguiWindowPointerContext, basis: ?CjguiMacTextPointerSelectionDispatch,
+    func rememberMacTextPointerSelection(basis: ?CjguiMacTextPointerSelectionDispatch,
         completed: CjguiInstalledSelectionCompletion): Unit {
         let origin = match (basis) { case Some(value) => value; case None =>
-            this.traceMacTextContinuation(context, "remember_refused", "missing_dispatch", completed.transferId); return }
+            this.traceMacTextContinuation("remember_refused", "missing_dispatch", completed.transferId); return }
         let live = match (macTextCapture) { case Some(value) => value; case None =>
-            this.traceMacTextContinuation(context, "remember_refused", "missing_capture", completed.transferId); return }
+            this.traceMacTextContinuation("remember_refused", "missing_capture", completed.transferId); return }
         let before = origin.previousChoice
         let chosen = completed.sourceSelection
         let installedCapture = origin.installedCapture ?? origin.capture
         if (live.serial != installedCapture.serial || live.gestureEpoch != origin.capture.gestureEpoch ||
-            origin.sequence != macTextPointerDispatchSequence || !context.windowOpen() ||
-            completed.windowSession != context.session() || completed.rendererSessionGeneration != live.nativeGeneration ||
+            origin.sequence != macTextPointerDispatchSequence || !nativeLifetime.isOpen ||
+            completed.windowSession != nativeLifetime.sessionToken || completed.rendererSessionGeneration != live.nativeGeneration ||
             before.documentId != chosen.documentId || before.sessionEpoch != chosen.sessionEpoch ||
             before.viewGeneration != chosen.viewGeneration || before.version != chosen.version) {
-            this.traceMacTextContinuation(context, "remember_refused", "dispatch_or_source_lifetime", completed.transferId); return
+            this.traceMacTextContinuation("remember_refused", "dispatch_or_source_lifetime", completed.transferId); return
         }
         if (origin.eventKind != CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN || origin.reinstallationSource.isSome()) {
             let expected = match (macTextCaptureSourceChoice) { case Some(value) => value; case None =>
-                this.traceMacTextContinuation(context, "remember_refused", "missing_previous_choice", completed.transferId); return }
-            if (!context.capture.isActive() || !cjguiSameSourceChoice(before, expected) ||
+                this.traceMacTextContinuation("remember_refused", "missing_previous_choice", completed.transferId); return }
+            if (!capture.isActive() || !cjguiSameSourceChoice(before, expected) ||
                 chosen.anchorByte != before.anchorByte) {
-                this.traceMacTextContinuation(context, "remember_refused", "previous_choice_or_anchor", completed.transferId); return
+                this.traceMacTextContinuation("remember_refused", "previous_choice_or_anchor", completed.transferId); return
             }
         }
         if (let Some(predecessor) <- origin.reinstallationSource) {
             let retained = match (macTextPointerContinuation) { case Some(value) => value; case None =>
-                this.traceMacTextContinuation(context, "remember_refused", "reinstall_predecessor_retired", completed.transferId); return }
+                this.traceMacTextContinuation("remember_refused", "reinstall_predecessor_retired", completed.transferId); return }
             if (retained.capture.serial != installedCapture.serial ||
                 retained.completed.transferId != predecessor.transferId ||
                 retained.completed.targetProxyGeneration != predecessor.targetProxyGeneration ||
                 !cjguiSameSourceChoice(before, predecessor.sourceSelection) || chosen.focusByte != before.focusByte) {
-                this.traceMacTextContinuation(context, "remember_refused", "reinstall_choice_or_receipt", completed.transferId); return
+                this.traceMacTextContinuation("remember_refused", "reinstall_choice_or_receipt", completed.transferId); return
             }
         }
         macTextCaptureSourceChoice = Some(chosen)
-        if (context.capture.isActive() || (origin.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN &&
+        if (capture.isActive() || (origin.eventKind == CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN &&
             origin.reinstallationSource.isNone())) {
             // Synchronous BEGIN completion precedes managed admission. Hold
             // this actual receipt provisionally; currentness still requires
             // the accepted BEGIN, and refusal clears the matching capture.
-            let target = context.scene().nodeForId(completed.targetNodeId)
+            let target = scenes.input.nodeForId(completed.targetNodeId)
             macTextPointerContinuation = Some(CjguiMacTextPointerContinuation(origin, completed,
-                context.ownerVersion(target)))
-            this.traceMacTextContinuation(context, "remembered", "installed_receipt", completed.transferId)
+                cjguiPointerCaptureVersion(controller, target)))
+            this.traceMacTextContinuation("remembered", "installed_receipt", completed.transferId)
         }
     }
-    func traceMacTextContinuation(context: CjguiWindowPointerContext, phase: String, reason: String, transfer: UInt64): Unit {
+    func traceMacTextContinuation(phase: String, reason: String, transfer: UInt64): Unit {
         if (getVariable("CJGUI_TRACE_IME_PUMP") != Some("1")) { return }
         println("CJGUI_MAC_TEXT_CONTINUATION phase=${phase} reason=${reason} transfer=${transfer} " +
-            "sequence=${macTextPointerDispatchSequence} scene=${context.scene().version}")
+            "sequence=${macTextPointerDispatchSequence} scene=${scenes.input.version}")
     }
     func macTextContinuationIsCurrent(value: CjguiMacTextPointerContinuation): Bool {
         let live = match (macTextCapture) { case Some(result) => result; case None => return false }
@@ -918,7 +924,7 @@ class CjguiWindowPointerInput {
     func offerMacTextCaptureContinuation(context: CjguiWindowPointerContext, scene: CjguiComposableUiScene): Unit {
         let value = match (macTextPointerContinuation) { case Some(result) => result; case None => return }
         if (!this.macTextContinuationIsCurrent(value)) {
-            this.traceMacTextContinuation(context, "offer_refused", "source_choice_or_lifetime", value.completed.transferId)
+            this.traceMacTextContinuation("offer_refused", "source_choice_or_lifetime", value.completed.transferId)
             this.discardMacTextCaptureContinuation(context); return
         }
         let capture = value.capture
@@ -964,7 +970,7 @@ class CjguiWindowPointerInput {
             else if (!CjguiComposableUiProjectionComparison.sameRect(scene.viewport, capture.viewport)) { focusMismatch = "window_viewport" }
         }
         if (focusMismatch.size > 0) {
-            this.traceMacTextContinuation(context, "offer_refused", focusMismatch, selected.transferId)
+            this.traceMacTextContinuation("offer_refused", focusMismatch, selected.transferId)
             var textRunMismatch = ""
             if (focusMismatch == "focus_text_runs" && context.captureTraceEnabled() &&
                 !context.captureTraceLatched()) {
@@ -980,7 +986,7 @@ class CjguiWindowPointerInput {
             this.discardMacTextCaptureContinuation(context)
             let offered = internalRendererOfferTextCaptureContinuation(context.session(), capture, selected, record, oldTarget,
                 context.scene().version, scene.version)
-            this.traceMacTextContinuation(context, "native_offer", "status_${offered}", selected.transferId)
+            this.traceMacTextContinuation("native_offer", "status_${offered}", selected.transferId)
             if (offered != CJGUI_INTERNAL_RENDERER_OK) {
                 context.recordLifecycle("capture_native_offer",
                     "status_${offered}:transfer_${selected.transferId}:" +
@@ -997,7 +1003,7 @@ class CjguiWindowPointerInput {
         let value = match (macTextPointerContinuation) { case Some(result) => result; case None => return }
         if (value.offeredScene != context.scene().version) { return }
         if (!this.macTextContinuationIsCurrent(value)) {
-            this.traceMacTextContinuation(context, "complete_refused", "source_choice_or_lifetime", value.completed.transferId)
+            this.traceMacTextContinuation("complete_refused", "source_choice_or_lifetime", value.completed.transferId)
             context.recordLifecycle("capture_complete", "source_choice_or_lifetime", failure: true)
             this.discardMacTextCaptureContinuation(context); return
         }
@@ -1005,20 +1011,20 @@ class CjguiWindowPointerInput {
         let target = context.scene().nodeForId(value.completed.targetNodeId)
         if (target.nodeId < 0 || target.value != value.completed.targetBody ||
             context.ownerVersion(target) != value.targetRevision) {
-            this.traceMacTextContinuation(context, "complete_refused", "accepted_target_basis", value.completed.transferId)
+            this.traceMacTextContinuation("complete_refused", "accepted_target_basis", value.completed.transferId)
             context.recordLifecycle("capture_complete", "accepted_target_basis", failure: true)
             this.discardMacTextCaptureContinuation(context); return
         }
         let successor = match (freezeMacTextCaptureTarget(context, target, original.gestureEpoch,
             original.nativeGeneration, original.coordinateGeneration)) {
             case Some(result) => result; case None =>
-                this.traceMacTextContinuation(context, "complete_refused", "successor_capture_freeze", value.completed.transferId)
+                this.traceMacTextContinuation("complete_refused", "successor_capture_freeze", value.completed.transferId)
                 context.recordLifecycle("capture_complete", "successor_capture_freeze", failure: true)
                 this.discardMacTextCaptureContinuation(context); return
         }
         let completedStatus = internalRendererCompleteTextCaptureContinuation(context.session(), value)
         if (completedStatus != CJGUI_INTERNAL_RENDERER_OK) {
-            this.traceMacTextContinuation(context, "complete_refused", "native_status_${completedStatus}", value.completed.transferId)
+            this.traceMacTextContinuation("complete_refused", "native_status_${completedStatus}", value.completed.transferId)
             context.recordLifecycle("capture_complete", "native_status_${completedStatus}", failure: true)
             this.discardMacTextCaptureContinuation(context); return
         }

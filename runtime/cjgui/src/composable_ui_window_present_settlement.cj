@@ -17,17 +17,154 @@ enum CjguiWindowPresentAdvance {
 class CjguiWindowPresentSettlement {
     private var transaction: ?CjguiComposableUiPendingPresentTransaction = None
     private var attemptSequence: Int64 = 0
+    private var settlementFault = ""
+    private let outcome: CjguiWindowNativeOutcome
+    private let refresh: CjguiWindowRefreshState
+    private let startup: CjguiWindowStartupProgress
+    private let display: CjguiWindowDisplayProgressState
+
+    init(outcome: CjguiWindowNativeOutcome, refresh: CjguiWindowRefreshState,
+        startup: CjguiWindowStartupProgress, display: CjguiWindowDisplayProgressState) {
+        this.outcome = outcome
+        this.refresh = refresh
+        this.startup = startup
+        this.display = display
+    }
+
+    prop lastFault: String { get() { return settlementFault } }
 
     func hasPending(): Bool { return transaction.isSome() }
     func pending(): ?CjguiComposableUiPendingPresentTransaction { return transaction }
 
-    func nextAttempt(): Int64 {
+    private func nextAttempt(): Int64 {
         attemptSequence += 1
         return attemptSequence
     }
 
-    func retain(value: CjguiComposableUiPendingPresentTransaction): Unit { transaction = Some(value) }
-    func retire(): Unit { transaction = None }
+    private func retain(value: CjguiComposableUiPendingPresentTransaction): Unit { transaction = Some(value) }
+    private func retire(): Unit { transaction = None }
+
+    /// A1：把一次 PENDING 的完整刷新收进事务，并请求下一轮结算。候选与 staged
+    /// 事实全部保留（不回滚、不丢弃视口/所有权）；native 的一次性 commit/rollback
+    /// 仍是唯一的 accepted 裁决点。
+    func retainFull(participant!: ?CjguiComposableUiSceneRefreshParticipant,
+        root!: CjguiComposableUiNode, paintScene!: CjguiComposableUiScene,
+        previouslySubmittedScene!: CjguiComposableUiScene, declaredVersion!: Int64,
+        candidateBusinessOwnerRevision!: Int64,
+        viewport!: InternalRendererViewportResult, candidateCommands!: ArrayList<CjguiComposableUiCommand>,
+        candidateDataTransferBindings!: ArrayList<CjguiComposableUiDataTransferBinding>, ticketId!: UInt64,
+        windowBackgroundToken!: String, windowBackgroundColorScheme!: UInt32,
+        consumedRequestEpoch!: Int64,
+        selectionTransfer!: ?CjguiCandidateSelectionTransfer = None,
+        candidateSelection!: ?CjguiCandidateSelectionDeclaration = None,
+        selectionObservation!: ?CjguiSelectionGeometryRequest = None,
+        residentSource!: ?CjguiResidentInstalledSelectionSource = None,
+        modalReturn!: ?CjguiCandidateModalReturn = None): Bool {
+        return recordPendingTransaction(0, ticketId, consumedRequestEpoch, paintScene, root: root,
+            previouslySubmittedScene: previouslySubmittedScene, participant: participant,
+            candidateCommands: candidateCommands, candidateDataTransferBindings: candidateDataTransferBindings,
+            declaredVersion: declaredVersion, candidateBusinessOwnerRevision: candidateBusinessOwnerRevision,
+            viewportResizeVersion: viewport.resizeVersion,
+            viewportResourceCompletionVersion: viewport.resourceCompletionVersion,
+            windowBackgroundToken: windowBackgroundToken,
+            windowBackgroundColorScheme: windowBackgroundColorScheme,
+            selectionTransfer: selectionTransfer, candidateSelection: candidateSelection, selectionObservation: selectionObservation, residentSource: residentSource, modalReturn: modalReturn)
+    }
+
+    /// A1：把一次 PENDING 的交互投影收进事务。
+    func retainInteraction(paintScene!: CjguiComposableUiScene,
+        dataTransferBindings!: ArrayList<CjguiComposableUiDataTransferBinding>, ticketId!: UInt64,
+        consumedRequestEpoch!: Int64,
+        selectionObservation!: ?CjguiSelectionGeometryRequest = None): Bool {
+        return recordPendingTransaction(1, ticketId, consumedRequestEpoch, paintScene,
+            interactionDataTransferBindings: dataTransferBindings, selectionObservation: selectionObservation)
+    }
+
+    /// A1：事务登记的唯一实现点。ticketId == 0 说明 native 声称“未定”却没有给出
+    /// 票据编号——核心无从查询，这是协议缺口，不得伪造成事务无限重试。
+    private func recordPendingTransaction(kind: Int64, ticketId: UInt64, consumedRequestEpoch: Int64,
+        paintScene: CjguiComposableUiScene, root!: ?CjguiComposableUiNode = None,
+        previouslySubmittedScene!: ?CjguiComposableUiScene = None,
+        participant!: ?CjguiComposableUiSceneRefreshParticipant = None,
+        candidateCommands!: ?ArrayList<CjguiComposableUiCommand> = None,
+        candidateDataTransferBindings!: ?ArrayList<CjguiComposableUiDataTransferBinding> = None,
+        declaredVersion!: Int64 = 0, candidateBusinessOwnerRevision!: Int64 = -1,
+        viewportResizeVersion!: UInt64 = 0u64,
+        viewportResourceCompletionVersion!: UInt64 = 0u64,
+        windowBackgroundToken!: String = CjguiWindowBackgroundPolicy.OPAQUE,
+        windowBackgroundColorScheme!: UInt32 = 2u32,
+        interactionDataTransferBindings!: ?ArrayList<CjguiComposableUiDataTransferBinding> = None,
+        selectionTransfer!: ?CjguiCandidateSelectionTransfer = None,
+        candidateSelection!: ?CjguiCandidateSelectionDeclaration = None,
+        selectionObservation!: ?CjguiSelectionGeometryRequest = None,
+        residentSource!: ?CjguiResidentInstalledSelectionSource = None,
+        modalReturn!: ?CjguiCandidateModalReturn = None): Bool {
+        outcome.recordStatus(CJGUI_INTERNAL_RENDERER_PRESENT_PENDING)
+        refresh.recordReason("refresh_present_pending")
+        refresh.retain()
+        let attempt = nextAttempt()
+        if (ticketId == 0) {
+            outcome.recordFailure("present_pending_without_ticket")
+            startup.recordPhase("pending_without_ticket")
+            startup.recordProjectionFailure(startup.phase, "present_pending_without_ticket", display.acceptedSceneVersion)
+            refresh.pause("refresh_present_pending_without_ticket")
+            return false
+        }
+        outcome.recordFailure("present_pending")
+        retain(
+            CjguiComposableUiPendingPresentTransaction(kind, attempt, ticketId, consumedRequestEpoch,
+                paintScene, root: root, previouslySubmittedScene: previouslySubmittedScene, participant: participant,
+                candidateCommands: candidateCommands, candidateDataTransferBindings: candidateDataTransferBindings,
+                declaredVersion: declaredVersion, candidateBusinessOwnerRevision: candidateBusinessOwnerRevision,
+                viewportResizeVersion: viewportResizeVersion,
+                viewportResourceCompletionVersion: viewportResourceCompletionVersion,
+                windowBackgroundToken: windowBackgroundToken,
+                windowBackgroundColorScheme: windowBackgroundColorScheme,
+                interactionDataTransferBindings: interactionDataTransferBindings,
+                selectionTransfer: selectionTransfer, candidateSelection: candidateSelection, selectionObservation: selectionObservation, residentSource: residentSource, modalReturn: modalReturn))
+        return false
+    }
+
+    /// A retired ticket can release a deferred destroy. Its value records whether this turn
+    /// must stop before submitting again. A pending or failed query still owns its slot.
+    func recordAdvance(result: CjguiWindowPresentAdvance): ?Bool {
+        match (result) {
+            case CjguiWindowPresentAdvance.QueryFailed(status) =>
+                outcome.recordStatus(status)
+                outcome.recordFailure("present_query_${nativeStatusReason(status)}")
+                refresh.recordReason("refresh_present_query_failed")
+            case CjguiWindowPresentAdvance.Pending =>
+                outcome.recordStatus(CJGUI_INTERNAL_RENDERER_PRESENT_PENDING)
+                outcome.recordFailure("present_pending")
+            case CjguiWindowPresentAdvance.AckFailed(status, retry) =>
+                outcome.recordStatus(status)
+                outcome.recordFailure(if (retry) { "present_ack_retry" } else { "present_ack_failed" })
+                refresh.recordReason("present_ack_retry")
+            case CjguiWindowPresentAdvance.CoreIncomplete(fault, acknowledged) =>
+                if (acknowledged) {
+                    outcome.recordStatus(CJGUI_INTERNAL_RENDERER_OK)
+                    settlementFault = fault
+                }
+                outcome.recordFailure(fault)
+                refresh.recordReason("refresh_settlement_incomplete")
+            case CjguiWindowPresentAdvance.TicketLost =>
+                outcome.recordStatus(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+                outcome.recordFailure("present_ticket_lost")
+                refresh.recordReason("refresh_present_ticket_lost")
+            case CjguiWindowPresentAdvance.Drained =>
+                retire()
+                return Some(false)
+            case CjguiWindowPresentAdvance.Accepted =>
+                startup.settleAcceptedFirstFrame()
+                retire()
+                return Some(true)
+            case CjguiWindowPresentAdvance.Rejected =>
+                retire()
+                refresh.retainFor("refresh_after_present_rejected")
+                return Some(true)
+        }
+        return None
+    }
 }
 
 class CjguiComposableUiPendingPresentTransaction {

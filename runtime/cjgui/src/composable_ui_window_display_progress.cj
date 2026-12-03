@@ -415,3 +415,74 @@ func cjguiActiveWindowProgress(renderedScene: CjguiComposableUiScene, sessionTok
         windowBackgroundColorScheme: backgroundColorScheme
     )
 }
+
+/// Reads the published frame at the point a consumer asks for its projection or progress.
+class CjguiWindowFrameObservation {
+    private let nativeLifetime: CjguiWindowNativeLifetime
+    private let scenes: CjguiWindowScenePublication
+    private let displayEffects: CjguiWindowDisplayProgressState
+    private let passMetrics: CjguiWindowPassMetrics
+    private let projectedFocus: CjguiWindowFocusState
+    private let focusPublication: CjguiWindowFocusPublication
+    private let refreshState: CjguiWindowRefreshState
+    private let nativeOutcome: CjguiWindowNativeOutcome
+    private let startup: CjguiWindowStartupProgress
+    private let layerFocus: CjguiWindowLayerFocus
+    private let windowBackground: CjguiWindowBackgroundState
+    private let diagnostics: CjguiWindowDiagnostics
+
+    init(nativeLifetime: CjguiWindowNativeLifetime, scenes: CjguiWindowScenePublication,
+        displayEffects: CjguiWindowDisplayProgressState, passMetrics: CjguiWindowPassMetrics,
+        projectedFocus: CjguiWindowFocusState, focusPublication: CjguiWindowFocusPublication,
+        refreshState: CjguiWindowRefreshState, nativeOutcome: CjguiWindowNativeOutcome,
+        startup: CjguiWindowStartupProgress, layerFocus: CjguiWindowLayerFocus,
+        windowBackground: CjguiWindowBackgroundState, diagnostics: CjguiWindowDiagnostics) {
+        this.nativeLifetime = nativeLifetime
+        this.scenes = scenes
+        this.displayEffects = displayEffects
+        this.passMetrics = passMetrics
+        this.projectedFocus = projectedFocus
+        this.focusPublication = focusPublication
+        this.refreshState = refreshState
+        this.nativeOutcome = nativeOutcome
+        this.startup = startup
+        this.layerFocus = layerFocus
+        this.windowBackground = windowBackground
+        this.diagnostics = diagnostics
+    }
+
+    func windowProjection(): CjguiSharedOperationWindowProjection {
+        if (!nativeLifetime.isOpen || scenes.rendered.version <= 0) {
+            return CjguiSharedOperationWindowProjection.inactive()
+        }
+        observeDisplayProgress(154u32)
+        // 投影主体归 CjguiWindowPassMetrics：指标只从同一对象读取，因此投影里
+        // 报出的计数不可能与产生它的通过不一致。
+        return passMetrics.buildWindowProjection(scenes.root, scenes.rendered, projectedFocus.nodeId, projectedFocus.resourceId,
+            projectedFocus.nodeKind, projectedFocus.selectionStart, projectedFocus.selectionEnd, displayEffects.submittedSceneVersion,
+            nativeLifetime.windowIdentity, displayEffects.acceptedSceneVersion, displayEffects.submittedFrameIndex, displayEffects.observation(),
+            refreshState.reason, nativeOutcome.failure)
+    }
+
+    func windowProgress(): CjguiSharedOperationWindowProgress {
+        if (!nativeLifetime.isOpen || scenes.rendered.version <= 0) {
+            return cjguiInactiveWindowProgress(startup.failure, nativeOutcome.failure, refreshState.reason,
+                focusPublication.revision)
+        }
+        observeDisplayProgress(155u32)
+        return cjguiActiveWindowProgress(scenes.rendered, nativeLifetime.sessionToken, nativeLifetime.windowIdentity, displayEffects.acceptedSceneVersion,
+            displayEffects.submittedSceneVersion, displayEffects.submittedFrameIndex, displayEffects.observation(),
+            refreshState.reason, nativeOutcome.failure, focusPublication.revision, projectedFocus.nodeId, projectedFocus.resourceId,
+            projectedFocus.nodeKind, projectedFocus.selectionStart, projectedFocus.selectionEnd, layerFocus.topNonInlineLayer(),
+            windowBackground.acceptedToken(), displayEffects, diagnostics)
+    }
+
+    func observeDisplayProgress(caller: UInt32) {
+        cjguiOwnerTraceBoundary(nativeLifetime.sessionToken, 0u64, caller, 0u32, 75u32, 0u64, UInt64.Max)
+        let progress = internalRendererPublishedComposableDisplayProgress(nativeLifetime.sessionToken, UInt64(scenes.rendered.version))
+        if (progress.status != CJGUI_INTERNAL_RENDERER_OK) {
+            return
+        }
+        displayEffects.applyDisplayProgress(progress)
+    }
+}

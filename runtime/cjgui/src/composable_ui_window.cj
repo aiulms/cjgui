@@ -8150,16 +8150,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         if (previousNodes.size != nextNodes.size) {
             return noteInteractionPaintFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
         }
-        var samePaint = true
         let comparisonStarted = MonoTime.now()
-        var compareIndex: Int64 = 0
-        while (compareIndex < nextNodes.size) {
-            if (!CjguiComposableUiProjectionComparison.sameLayoutNode(previousNodes[compareIndex], nextNodes[compareIndex])) {
-                samePaint = false
-                break
-            }
-            compareIndex += 1
-        }
+        let samePaint = interactionPaintNodesUnchanged(previousNodes, nextNodes)
         diagnostics.recordInteractionPaintComparisonNanoseconds(elapsedNanoseconds(comparisonStarted))
         if (observePaintCost) {
             let paintEndCpu = unsafe { cjgui_internal_renderer_owner_thread_cpu_ns() }
@@ -8197,23 +8189,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         // over-budget paint keeps the live accepted scene and its animation
         // responsibility untouched.
         let preflightStarted = MonoTime.now()
-        let previousInputScopes = CjguiComposableUiNativeInputScopeTable()
-        let nextInputScopes = CjguiComposableUiNativeInputScopeTable()
-        for (node in previousNodes) {
-            let _ = previousInputScopes.codeFor(node.inputScopeId)
-        }
-        for (node in nextNodes) {
-            let _ = nextInputScopes.codeFor(node.inputScopeId)
-        }
+        let (previousInputScopes, nextInputScopes) = interactionPaintInputScopes(previousNodes, nextNodes)
         let interactionDataTransferBindings = if (let Some(bindings) <- dataTransferState.bindingsForAcceptedScene(paintScene)) {
             bindings
         } else {
             diagnostics.recordNativeStageAndSubmitNanoseconds(elapsedNanoseconds(preflightStarted))
             return noteInteractionPaintFailure(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
         }
-        let nativeBatch = CjguiComposableUiNativeSceneBatch()
-        nativeBatch.configureChunk(sceneBatchChunkNodeLimit(),
-            CJGUI_NATIVE_SCENE_BATCH_CHUNK_STRING_BYTES, CJGUI_NATIVE_SCENE_BATCH_CHUNK_PAYLOAD_BYTES)
+        let nativeBatch = interactionPaintSceneBatch()
         var interactionBatchFull = false
         var index: Int64 = 0
         while (index < nextNodes.size) {
@@ -8232,32 +8215,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (!CjguiComposableUiProjectionComparison.sameLayoutNode(previousNodes[index], node) || previousNativeInputScope != nativeInputScope ||
                 (node.nodeId == focusedNodeId && cjguiEditableTextFocusKind(node.nodeKind))) {
                 if (sceneWriteTraceEnabled) {
-                    var reason = "focused_editor"
-                    if (!CjguiComposableUiProjectionComparison.sameLayoutNode(previousNodes[index], node)) {
-                        let previousNode = previousNodes[index]
-                        if (CjguiComposableUiProjectionComparison.isVisuallyNeutralGroup(previousNode) && CjguiComposableUiProjectionComparison.isVisuallyNeutralGroup(node)) {
-                            reason = "identity"
-                        } else if (!CjguiComposableUiProjectionComparison.sameRect(previousNode.bounds, node.bounds)) {
-                            reason = "rect"
-                        } else if (!CjguiComposableUiProjectionComparison.sameRect(previousNode.clip, node.clip)) {
-                            reason = "clip"
-                        } else if (!CjguiComposableUiProjectionComparison.sameStyle(previousNode.style, node.style)) {
-                            reason = "style"
-                        } else {
-                            reason = "runs"
-                        }
-                    } else if (previousNativeInputScope != nativeInputScope) {
-                        reason = "scope"
-                    }
-                    let previousNode = previousNodes[index]
-                    println("CJGUI_SCENE_WRITE path=interaction index=${index} nodeId=${node.nodeId} " +
-                        "kind=${node.nodeKind} layerKind=[${node.layerKind}] reason=${reason} " +
-                        "prev=[${previousNode.bounds.x},${previousNode.bounds.y},${previousNode.bounds.width}," +
-                        "${previousNode.bounds.height}] cur=[${node.bounds.x},${node.bounds.y},${node.bounds.width}," +
-                        "${node.bounds.height}] prev_clip=[${previousNode.clip.x},${previousNode.clip.y}," +
-                        "${previousNode.clip.width},${previousNode.clip.height}] cur_clip=[${node.clip.x}," +
-                        "${node.clip.y},${node.clip.width},${node.clip.height}] neutral=${CjguiComposableUiProjectionComparison.isVisuallyNeutralGroup(node)} " +
-                        "scope=${previousNativeInputScope}->${nativeInputScope}")
+                    interactionPaintWriteTrace(index, previousNodes[index], node, previousNativeInputScope,
+                        nativeInputScope)
                 }
                 lastNativeStatus = stageComposableSceneNode(node, candidateVersion, index, nativeInputScope,
                     candidateBusinessOwnerRevision, preservesOwnerStableText, nativeBatch, nativeGeometry.value)

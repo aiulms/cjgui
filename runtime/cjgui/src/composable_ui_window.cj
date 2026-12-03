@@ -5357,9 +5357,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private let textPositions = CjguiWindowTextPositions()
 
-    private func recordPositionCandidate(position: CjguiAcceptedTextPosition): Unit {
-        textPositions.recordPositionCandidate(textBinding, position)
-    }
 
 
     private func traceOwnerBoundaryDecision(stage: String, changeCalled: Bool): Unit {
@@ -5659,9 +5656,6 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             screenX: rect[4], screenY: rect[5], dpi: dpi, bodyHash: bodyHash, nativeRange: nativeRange, visibleBounds: rect[6..10])
     }
 
-    private func acceptedPosition(nodeId: Int64, byte: Int64, affinity: UInt32): CjguiAcceptedTextPosition {
-        return textPositions.acceptedPosition(nativeLifetime, scenes, nodeId, byte, affinity)
-    }
 
     public func acceptedTextPosition(nodeId: Int64, byte: Int64,
         affinity!: UInt32 = CJGUI_TEXT_AFFINITY_AUTO): CjguiAcceptedTextPosition {

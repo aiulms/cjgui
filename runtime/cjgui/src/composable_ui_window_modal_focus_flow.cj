@@ -202,7 +202,8 @@ class CjguiWindowModalFocus {
     }
 
     /// Stages the candidate's modal return at the native submission boundary.
-    func stageCandidateReturn(candidate: CjguiComposableUiPreparedCandidate, failure: CjguiWindowProjectionFailure): Bool {
+    func stageCandidateReturn(candidate: CjguiComposableUiPreparedCandidate, failure: CjguiWindowProjectionFailure,
+        contextMenu: CjguiWindowContextMenu): Bool {
         if (let Some(intent) <- candidate.modalReturn) {
             if (getVariable("CJGUI_MODAL_RETURN_TRACE").isSome()) {
                 println("CJGUI_MODAL_SUBMIT request=${intent.request} scene=${intent.scene} refusal=${intent.refusal} current=${this.candidateIsCurrent(intent)}")
@@ -212,6 +213,11 @@ class CjguiWindowModalFocus {
                     reason: if (intent.refusal.size > 0) { intent.refusal } else { "modal_return_superseded" },
                     selectionTransfer: candidate.selectionTransfer)
             }
+            // The normal candidate transfer still has to pass native
+            // installation and return its own receipt. Staging the previous
+            // menu anchor as another focus owner would overwrite that transfer.
+            intent.contextMenuSelectionTransfer = contextMenu.selectionClosingTransfer(candidate)
+            if (intent.contextMenuSelectionTransfer != 0u64) { return true }
             nativeOutcome.recordStatus(internalRendererStageModalReturn(nativeLifetime.sessionToken,
                 intent.wire(candidate.preparationId), if (intent.focusMode == 4u64) { "" } else { intent.target.value }))
             if (nativeOutcome.status != CJGUI_INTERNAL_RENDERER_OK) {
@@ -223,7 +229,8 @@ class CjguiWindowModalFocus {
     }
 
     func updateAcceptedLayers(root: CjguiComposableUiNode,
-        modalReturn!: ?CjguiCandidateModalReturn = None, focusAlreadyChosen!: Bool = false): Unit {
+        modalReturn!: ?CjguiCandidateModalReturn = None, focusAlreadyChosen!: Bool = false,
+        installedSelection!: ?CjguiInstalledSelectionCompletion = None): Unit {
         let traceTransition = modalReturns.traceEnabled() &&
             (layerFocus.modalLayerId().size > 0 || cjguiTopModalFocusLayer(root).isSome())
         if (traceTransition) { selectionRestoration.traceModalCandidate("update_modal_before", root, scenes.input) }
@@ -234,7 +241,7 @@ class CjguiWindowModalFocus {
         var attemptedReturn = false
         if (let Some(intent) <- modalReturn) {
             attemptedReturn = true
-            let acceptedReturn = this.consumeCandidateModalReturn(intent)
+            let acceptedReturn = this.consumeCandidateModalReturn(intent, installedSelection: installedSelection)
             didSetFocus = didSetFocus || acceptedReturn
         }
         match (layerFocus.updateModal(cjguiTopModalFocusLayer(root))) {
@@ -249,7 +256,7 @@ class CjguiWindowModalFocus {
                     attemptedReturn = true
                     if (!didSetFocus) {
                         didSetFocus = if (let Some(intent) <- modalReturn) {
-                            this.consumeCandidateModalReturn(intent)
+                            this.consumeCandidateModalReturn(intent, installedSelection: installedSelection)
                         } else { this.restoreModalReturnPosition(restoreNodeId) }
                     }
                 }
@@ -282,10 +289,23 @@ class CjguiWindowModalFocus {
             "attempted=${attemptedReturn} did_focus=${didSetFocus} layers=${layerFocus.acceptedLayerCount()}") }
     }
 
-    private func consumeCandidateModalReturn(intent: CjguiCandidateModalReturn): Bool {
+    private func consumeCandidateModalReturn(intent: CjguiCandidateModalReturn,
+        installedSelection!: ?CjguiInstalledSelectionCompletion = None): Bool {
         // Old rolled-back carriers cannot consume or terminate a replacement,
         // and a late cancellation cannot overwrite an already installed fact.
         if (!modalReturns.carrierMatches(intent)) { return false }
+        if (intent.contextMenuSelectionTransfer != 0u64) {
+            if (let Some(actual) <- installedSelection) {
+                if (actual.transferId == intent.contextMenuSelectionTransfer &&
+                    actual.windowSession == nativeLifetime.sessionToken && actual.targetSceneVersion == intent.scene &&
+                    actual.targetBindingEpoch == focusRegistration.installedSourceFacts().bindingEpoch) {
+                    modalReturns.completeWithContextMenuSelection(actual.targetNodeId)
+                    return true
+                }
+            }
+            selectionRestoration.terminateModalCandidate(intent, "context_menu_selection_receipt_mismatch")
+            return false
+        }
         let (status, receipt) = internalRendererModalReturnReceipt(nativeLifetime.sessionToken,
             UInt64(intent.scene), UInt64(intent.request))
         if (modalReturns.traceEnabled()) { selectionRestoration.traceModalReturn("native_receipt",

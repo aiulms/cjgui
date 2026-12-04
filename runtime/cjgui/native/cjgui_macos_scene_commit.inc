@@ -180,6 +180,32 @@ CjguiInternalRendererStatus cjgui_internal_renderer_settle_modal_exit(uint64_t s
         if(!exit || !identity || exit.identity!=identity || !exit.dequeued)
             return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         if(decision==2) {CjguiTerminateModalExitInput(ctx,reason);return CJGUI_INTERNAL_RENDERER_OK;}
+        if (exit.menuVisualSelection) {
+            // The accepted action can decline before it requests an actual selection.
+            // A generic decision closes that unbound dependency, never a bound restore.
+            if (!exit.request && !exit.ready && (decision==0 || (decision==1 && !request))) {
+                CjguiRetireContextMenuReturn(ctx,exit,reason);
+                return CJGUI_INTERNAL_RENDERER_OK;
+            }
+            if (decision==1) {
+                if (!request || (exit.request && exit.request!=request) || exit.ready ||
+                    !CjguiVisualContextMenuExitMatches(ctx,exit) ||
+                    !CjguiModalExitSourceMatches(ctx,exit) || !CjguiVisualContextMenuInitialReceiptMatches(ctx,exit))
+                    return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+                exit.request=request;exit.decided=YES;exit.exits=YES;
+                CjguiOwnerPumpTicketNoteWork(ctx);
+                return CJGUI_INTERNAL_RENDERER_OK;
+            }
+            if (decision!=5) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+            CjguiSelectionTransferCapsule *candidate=ctx.selectionTransferCapsule;
+            if (!request || candidate.transferId!=request ||
+                (exit.inlineOwnedTransfer && (exit.inlineOwnedTransfer!=request ||
+                    exit.menuSelectionTargetBasis!=candidate.bInputBasis)) ||
+                !CjguiVisualContextMenuPreparedTransferMatches(ctx,exit,candidate))
+                return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+            exit.inlineOwnedTransfer=request;exit.menuSelectionTargetBasis=candidate.bInputBasis;
+            return CJGUI_INTERNAL_RENDERER_OK;
+        }
         if(decision==5) {
             CjguiCandidateModalReturn *fact=ctx.acceptedModalReturn;
             CjguiSelectionTransferCapsule *c=ctx.selectionTransferCapsule;
@@ -293,7 +319,8 @@ CjguiInternalRendererStatus cjgui_internal_renderer_bind_context_menu_return_han
         CjguiOwnerSelectionHandoff *h=ctx.ownerSelectionHandoff;
         CjguiCaretInputSnapshot *a=h.initialA;
         if (!interactionId || !menuRequestId || !handoffId || exit.identity!=interactionId ||
-            exit.menuRequest!=menuRequestId || !exit.dequeued || !exit.exits || exit.ready || exit.refusalReason ||
+            exit.menuRequest!=menuRequestId || exit.menuVisualSelection ||
+            !exit.dequeued || !exit.exits || exit.ready || exit.refusalReason ||
             exit.window!=ctx.window || !ctx.window.isKeyWindow || ctx.closeRequested ||
             h.identity!=handoffId || h.generation!=ctx.sessionGeneration || h.completed ||
             !CjguiOriginalKeyHasStructuralEdit(h) || ctx.caretInputBranch!=h.branch || !h.branch.valid ||
@@ -338,8 +365,9 @@ CjguiInternalRendererStatus cjgui_internal_renderer_finish_context_menu_return(
             CjguiRetireContextMenuReturn(ctx,exit,reason);
             return CJGUI_INTERNAL_RENDERER_OK;
         }
-        // The existing owner handoff owns interpretation. This callback
-        // acknowledges only the already verified B and never opens the queue.
+        if (exit.menuVisualSelection)
+            return CjguiFinishVisualContextMenuSelection(ctx,exit,installedTransferId);
+        // The existing history handoff already owns interpretation.
         if (exit!=ctx.contextMenuHandoffReturn || installedTransferId!=exit.menuConfirmedTransfer)
             return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         return CJGUI_INTERNAL_RENDERER_OK;

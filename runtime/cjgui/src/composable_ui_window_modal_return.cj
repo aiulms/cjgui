@@ -14,6 +14,7 @@ class CjguiWindowModalReturn {
     private var pendingModalDismissalInteraction: UInt64 = 0u64
     private var ownedMultilineModalRestore: ?(Int64, UInt64, UInt64) = None
     private var inlineDismissalReturn: ?CjguiInlineDismissalReturn = None
+    private var contextMenuSelection: ?CjguiContextMenuSelectionAction = None
     private let modalReturnTraceEnabled: Bool = getVariable("CJGUI_MODAL_RETURN_TRACE").isSome()
     private var modalReturnTraceSequence: UInt64 = 0u64
     private var modalTextFocusBookmark: ?CjguiComposableUiPageFocusBookmark = None
@@ -35,6 +36,11 @@ class CjguiWindowModalReturn {
     func clearSelectionCoordinates(): Unit { modalSelectionCoordinates = None }
     func clearBookmarks(): Unit { modalTextFocusBookmark = None; modalSelectionCoordinates = None }
     func resetCarrier(): Unit { modalReturnCarrier = None; modalReturnRestoreId = -1 }
+    func completeWithContextMenuSelection(nodeId: Int64): Unit {
+        this.resetCarrier()
+        modalReturnNodeId = nodeId
+        modalReturnResult = "installed"
+    }
     func seedTestOutcome(nodeId: Int64, result: String): Unit { modalReturnNodeId = nodeId; modalReturnResult = result }
     func updateTestOutcome(result: String): Unit { modalReturnResult = result }
 
@@ -45,8 +51,58 @@ class CjguiWindowModalReturn {
         }
     }
 
+    func bindContextMenuSelection(action: CjguiContextMenuSelectionAction, sessionToken: UInt64): Bool {
+        if (action.interaction == 0u64) { return true }
+        if (pendingModalExitInteraction != action.interaction || contextMenuSelection.isSome()) { return false }
+        let status = internalRendererSettleModalExit(sessionToken, action.interaction, 1u32,
+            UInt64(action.restoreId), "context_menu_selection_request")
+        pendingModalExitInteraction = 0u64
+        if (status != CJGUI_INTERNAL_RENDERER_OK) {
+            internalRendererCancelContextMenuReturn(sessionToken, action.interaction,
+                UInt64(action.request.requestId), "context_menu_selection_request_refused")
+            return false
+        }
+        contextMenuSelection = Some(action)
+        return true
+    }
+
+    func finishContextMenuSelection(action: CjguiContextMenuSelectionAction, sessionToken: UInt64): Unit {
+        let waiting = match (contextMenuSelection) { case Some(value) => value; case None => return }
+        if (waiting.interaction != action.interaction || waiting.restoreId != action.restoreId || !action.accepted) { return }
+        let actual = match (action.installed) { case Some(value) => value; case None => return }
+        let status = internalRendererFinishContextMenuSelection(sessionToken, action.interaction,
+            UInt64(action.request.requestId), actual.transferId)
+        if (status == CJGUI_INTERNAL_RENDERER_OK) {
+            contextMenuSelection = None
+        } else {
+            this.cancelContextMenuSelection(action, sessionToken, "context_menu_selection_installation_refused")
+        }
+    }
+
+    func cancelContextMenuSelection(action: CjguiContextMenuSelectionAction, sessionToken: UInt64, reason: String): Unit {
+        if (let Some(waiting) <- contextMenuSelection) {
+            if (waiting.interaction == action.interaction && waiting.restoreId == action.restoreId) {
+                contextMenuSelection = None
+            }
+        }
+        if (action.interaction != 0u64) {
+            if (pendingModalExitInteraction == action.interaction) { pendingModalExitInteraction = 0u64 }
+            internalRendererCancelContextMenuReturn(sessionToken, action.interaction,
+                UInt64(action.request.requestId), reason)
+        }
+    }
+
     func selectionRestoreSettled(id: Int64, reason: String, sessionToken: UInt64,
         selectionRestore: CjguiWindowSelectionRestoreState): Unit {
+        if (let Some(waiting) <- contextMenuSelection) {
+            if (waiting.restoreId == id) {
+                if (reason == "installed" && waiting.installed.isSome()) {
+                    this.finishContextMenuSelection(waiting, sessionToken)
+                } else {
+                    this.cancelContextMenuSelection(waiting, sessionToken, "context_menu_selection_${reason}")
+                }
+            }
+        }
         if (let Some(returning) <- inlineDismissalReturn) {
             if (returning.restore == id) {
                 retireInline(returning,
@@ -790,6 +846,12 @@ class CjguiWindowModalReturn {
     }
 
     func associateInlineRestore(request: Int64, transfer: UInt64, sessionToken: UInt64): Bool {
+        if (let Some(waiting) <- contextMenuSelection) {
+            if (waiting.restoreId == request) {
+                return transfer != 0u64 && internalRendererSettleModalExit(sessionToken, waiting.interaction,
+                    5u32, transfer, "context_menu_selection_transfer") == CJGUI_INTERNAL_RENDERER_OK
+            }
+        }
         if (let Some(returning) <- inlineDismissalReturn) {
             if (returning.restore == request) {
                 if (transfer == 0u64 || (returning.transfer != 0u64 && returning.transfer != transfer) ||

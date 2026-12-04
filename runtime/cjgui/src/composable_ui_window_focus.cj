@@ -146,6 +146,7 @@ class CjguiCandidateModalReturn {
     // nontext focus and 3 is initial text focus, with no selection ticket.
     let focusMode: UInt64
     let opensInlineLayer: Bool
+    var contextMenuSelectionTransfer: UInt64 = 0u64
     init(request: Int64, preparation: UInt64, layer: String, scene: Int64, baseScene: Int64, binding: UInt64,
         target: CjguiComposableUiLayoutNode, start: Int64, end: Int64,
         semantic: ?CjguiTextSelectionTicket, refusal: String, focusMode!: UInt64 = 0u64,

@@ -117,7 +117,7 @@ class CjguiWindowSelectionSubmission {
 
     func submitSource(ticket: CjguiAcceptedSelectionTicket, sourceAnchorByte: Int64, sourceFocusByte: Int64,
         proxyStart16: Int64, proxyEnd16: Int64, publish: () -> Unit, proxyOnlyPaint!: Bool,
-        retainedInputSequence!: UInt64): CjguiSelectionSubmission {
+        retainedInputSequence!: UInt64, admitRestore!: (Int64) -> Bool = { _ => true }): CjguiSelectionSubmission {
         if (let Some(completed) <- this.unchangedCapturedSourceSelection(ticket,
             sourceAnchorByte, sourceFocusByte, proxyStart16, proxyEnd16, proxyOnlyPaint && retainedInputSequence == 0u64)) {
             let original = pointerInput.selectionDispatch().getOrThrow()
@@ -151,15 +151,17 @@ class CjguiWindowSelectionSubmission {
         // choice while its original caret prefix still awaits installation.
         // Carry that exact captured prefix through the existing restore path;
         // the immediate-transfer path would cancel it as a competing choice.
-        if (restoration.pendingCaretSourceChoiceMatches(ticket, sourceAnchorByte, sourceFocusByte)) {
-            let id = restoration.requestMapped(ticket, sourceAnchorByte, sourceFocusByte,
-                proxyStart16, proxyEnd16, publish, sourceCoordinatesAreBytes: true,
-                proxyOnlyPaint: proxyOnlyPaint, retainedInputSequence: retainedInputSequence)
+        let caretRemap = restoration.pendingCaretSourceChoiceMatches(ticket, sourceAnchorByte, sourceFocusByte)
+        let id = restoration.requestMapped(ticket, sourceAnchorByte, sourceFocusByte,
+            proxyStart16, proxyEnd16, publish, sourceCoordinatesAreBytes: true, proxyOnlyPaint: proxyOnlyPaint, retainedInputSequence: retainedInputSequence)
+        if (id >= 0 && !admitRestore(id)) {
+            restoration.finish(id, "context_menu_selection_restore_refused")
+            return CjguiSelectionSubmission.NotAdmitted("context_menu_selection_restore_refused")
+        }
+        if (caretRemap) {
             return if (id >= 0) { CjguiSelectionSubmission.Retained(id) }
                 else { CjguiSelectionSubmission.NotAdmitted("source_caret_restore_remap") }
         }
-        let id = restoration.requestMapped(ticket, sourceAnchorByte, sourceFocusByte,
-            proxyStart16, proxyEnd16, publish, sourceCoordinatesAreBytes: true, proxyOnlyPaint: proxyOnlyPaint, retainedInputSequence: retainedInputSequence)
         return this.advanceSelectionSubmission(id, ticket, "source_selection_ticket_or_restore_admission")
     }
 

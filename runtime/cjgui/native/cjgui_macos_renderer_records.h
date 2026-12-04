@@ -513,6 +513,9 @@ typedef NS_ENUM(uint8_t,CjguiOriginalKeyDependency) {
 @property(nonatomic) uint64_t identity,generation,binding,scope,request,chargedBytes,dequeueSerial;
 @property(nonatomic) uint64_t inlineOwnedTransfer;
 @property(nonatomic) uint64_t menuRequest,menuInitialTransfer,menuConfirmedTransfer;
+@property(nonatomic) BOOL menuVisualSelection;
+@property(nonatomic) int64_t menuInitialOwnerRevision;
+@property(nonatomic, weak) CjguiInstalledRangeState *menuSelectionTargetBasis;
 @property(nonatomic) CjguiInternalInstalledRangeCandidate menuSource;
 @property(nonatomic, strong) NSData *menuSourceBody;
 @property(nonatomic, strong) CjguiOwnerSelectionHandoff *menuHandoff;

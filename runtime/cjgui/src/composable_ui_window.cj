@@ -955,7 +955,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             if (candidate.selectionTransfer.isNone()) {
                 pointerInput.offerMacTextCaptureContinuation(pointerContext(), paintScene)
             }
-            if (!modalFocus.stageCandidateReturn(candidate, projectionFailure)) { return false }
+            if (!modalFocus.stageCandidateReturn(candidate, projectionFailure, contextMenu)) { return false }
             composition.stagePointerPresentationProjection(candidate, nativeLifetime, instanceToken, textBinding,
                 scenes, projectedFocus, inputLinkTrace)
             let frame = internalRendererPresentComposableScene(sessionToken)
@@ -1146,7 +1146,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // candidates return through `rejectParticipantCandidate`, which
             // discards the pending derived entries instead of caching failure.
             layoutPreparation.commitPass()
-            modalFocus.updateAcceptedLayers(root, modalReturn: modalReturn, focusAlreadyChosen: authorFocusSuperseded)
+            modalFocus.updateAcceptedLayers(root, modalReturn: modalReturn, focusAlreadyChosen: authorFocusSuperseded,
+                installedSelection: successor)
+            contextMenu.retireSelectionReturn(paintScene)
             if (traceModalAcceptance) { this.traceModalReturn("accept_modal_updated",
                 "candidate=${paintScene.version} atomic=${modalReturn.isSome()}") }
             // A1：关闭意图挂起时不再恢复焦点（关闭态不得绑定交互状态）。
@@ -1678,7 +1680,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     public func invokeContextMenuCommand(requestId: Int64, commandId: String): Bool {
         return finishCommandDispatch(contextMenu.dispatchInvocation(requestId, commandId, selectionRestoration,
-            focusPublication), true)
+            focusPublication, modalReturns), true)
     }
 
     /// Register a menu row whose command works on the actual returning source selection.
@@ -2776,8 +2778,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func submitAcceptedSourceSelection(ticket: CjguiAcceptedSelectionTicket,
         sourceAnchorByte: Int64, sourceFocusByte: Int64, proxyStart16: Int64, proxyEnd16: Int64,
         publish: () -> Unit, proxyOnlyPaint!: Bool = false, retainedInputSequence!: UInt64 = 0u64): CjguiSelectionSubmission {
+        if (!contextMenu.isSelecting()) {
+            return selectionSubmission.submitSource(ticket, sourceAnchorByte, sourceFocusByte, proxyStart16, proxyEnd16,
+                publish, proxyOnlyPaint: proxyOnlyPaint, retainedInputSequence: retainedInputSequence)
+        }
+        let publication = contextMenu.selectionPublication(ticket, sourceAnchorByte, sourceFocusByte,
+            { => selectionReceipts.currentInstallation() }, publish, modalReturns)
         return selectionSubmission.submitSource(ticket, sourceAnchorByte, sourceFocusByte, proxyStart16, proxyEnd16,
-            publish, proxyOnlyPaint: proxyOnlyPaint, retainedInputSequence: retainedInputSequence)
+            publication, proxyOnlyPaint: proxyOnlyPaint, retainedInputSequence: retainedInputSequence,
+            admitRestore: { id => contextMenu.bindSelectionRestore(id, modalReturns) })
     }
 
     /// Experimental. Commit global UTF-8 endpoints under the same owner decision as the local UTF-16 intersection.

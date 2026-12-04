@@ -136,6 +136,21 @@ func internalRendererCancelContextMenuReturn(session: UInt64, interaction: UInt6
 func internalRendererCancelContextMenuReturn(session: UInt64, interaction: UInt64,
     request: UInt64, reason: String): Unit {}
 
+@When[os == "macOS"]
+func internalRendererFinishContextMenuSelection(session: UInt64, interaction: UInt64,
+    request: UInt64, transfer: UInt64): Int32 {
+    var status = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+    let wire = unsafe { LibC.mallocCString("context_menu_selection_installed") }
+    try (resource = wire.asResource()) {
+        unsafe { status = cjgui_internal_renderer_finish_context_menu_return(session, interaction, request, transfer, resource.value) }
+    }
+    return status
+}
+
+@When[os != "macOS"]
+func internalRendererFinishContextMenuSelection(session: UInt64, interaction: UInt64,
+    request: UInt64, transfer: UInt64): Int32 { return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED }
+
 func internalRendererPresentComposableScene(session: UInt64): InternalRendererFrameResult {
     var observation = CjguiInternalRendererFrameObservation()
     var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR

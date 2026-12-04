@@ -159,14 +159,17 @@ static void CjguiArmModalExitInputForMenu(CJGuiInternalSession *ctx,NSEvent *eve
     }
     CjguiInstalledRangeState *basis=ctx.installedRangeBasis;
     CjguiInternalInstalledRangeCandidate menuSource=basis.candidate;
+    const BOOL visualMenu=contextMenu && basis.proxyNodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT;
+    const BOOL multilineMenu=basis.proxyNodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT;
     if (contextMenu && (!basis.hasReceipt || !basis.sourceUtf8 || !basis.selectionTransferId ||
         basis.selectionTransferId!=ctx.selectionReceiptTransferId ||
         menuSource.rendererSessionGeneration!=ctx.sessionGeneration || menuSource.windowInstanceToken==0 ||
         menuSource.contextEpoch==0 || menuSource.ownerVersion!=ctx.selectionReceiptOwnerVersion ||
         menuSource.bindingEpoch!=ctx.ownedTextSessionBindingEpoch ||
         menuSource.nodeId!=ctx.ownedTextSessionNodeId || menuSource.resourceId!=ctx.ownedTextSessionResourceId ||
-        ctx.ownedTextSessionNodeKind!=CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT)) {
-        CjguiTraceContextMenuArm(ctx,interaction,"arm_refused","installed_multiline_source");
+        ctx.ownedTextSessionNodeKind!=basis.proxyNodeKind || (!visualMenu && !multilineMenu) ||
+        (visualMenu && ctx.selectionReceiptOwnerRevision<0))) {
+        CjguiTraceContextMenuArm(ctx,interaction,"arm_refused","installed_context_menu_source");
         return;
     }
     CjguiModalExitInput *exit=ctx.modalExitInput;
@@ -194,6 +197,10 @@ static void CjguiArmModalExitInputForMenu(CJGuiInternalSession *ctx,NSEvent *eve
     exit.bodyGeneration=o.activeTextBodyGeneration;exit.proxyGeneration=ctx.installedRangeProxyGeneration;
     exit.selectionRevision=o.installedRangeSelectionRevision;
     exit.menuRequest=contextMenuRequest;
+    exit.menuVisualSelection=visualMenu;
+    exit.menuInitialOwnerRevision=ctx.selectionReceiptOwnerRevision;
+    exit.menuSelectionTargetBasis=nil;
+    exit.menuConfirmedTransfer=0;
     if (contextMenu) {
         menuSource.sourceTextUtf8=NULL;
         exit.menuSource=menuSource;
@@ -322,6 +329,124 @@ static BOOL CjguiIsContextMenuSuccessorKey(NSEvent *event) {
          (event.type == NSEventTypeKeyDown && CjguiEventCanProduceOrdinaryTextRange(event)));
 }
 
+// Visual rows own one explicit source selection at the same owner version.
+static BOOL CjguiVisualContextMenuExitMatches(CJGuiInternalSession *ctx,CjguiModalExitInput *exit) {
+    return exit.menuVisualSelection && exit==ctx.modalExitInput && exit.menuRequest &&
+        !exit.refusalReason && !ctx.destroyed && !ctx.closeRequested &&
+        exit.window==ctx.window && NSApp.keyWindow==ctx.window &&
+        exit.generation==ctx.sessionGeneration &&
+        exit.interaction.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE;
+}
+
+static BOOL CjguiVisualContextMenuOriginalKeyMatches(CJGuiInternalSession *ctx,
+    CjguiOriginalCommandKey *input) {
+    CjguiModalExitInput *exit=input.modalExit;
+    return CjguiVisualContextMenuExitMatches(ctx,exit) &&
+        input.dependency==CjguiOriginalKeyModalExit && !input.phase && !input.refusalReason &&
+        !input.declaration && !input.command && !input.handoff && !input.completedB &&
+        input.window==ctx.window && input.event.window==ctx.window &&
+        input.origin.sessionGeneration==exit.generation && CjguiIsContextMenuSuccessorKey(input.event);
+}
+
+static BOOL CjguiVisualContextMenuInitialReceiptMatches(CJGuiInternalSession *ctx,
+    CjguiModalExitInput *exit) {
+    CjguiInstalledRangeState *basis=ctx.installedRangeBasis;
+    CjguiInternalInstalledRangeCandidate initial=exit.menuSource, actual=basis.candidate;
+    return basis.hasReceipt && basis.proxyNodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+        basis.selectionTransferId==exit.menuInitialTransfer &&
+        ctx.selectionReceiptTransferId==exit.menuInitialTransfer &&
+        initial.nonce==actual.nonce && initial.windowInstanceToken==actual.windowInstanceToken &&
+        initial.rendererSessionGeneration==actual.rendererSessionGeneration &&
+        initial.contextEpoch==actual.contextEpoch && initial.mirrorRevision==actual.mirrorRevision &&
+        initial.bindingEpoch==actual.bindingEpoch && initial.bindingEpoch==ctx.ownedTextSessionBindingEpoch &&
+        initial.ownerVersion==actual.ownerVersion && initial.nodeId==actual.nodeId &&
+        initial.resourceId==actual.resourceId && ctx.selectionReceiptOwnerVersion==initial.ownerVersion &&
+        ctx.selectionReceiptOwnerRevision==exit.menuInitialOwnerRevision &&
+        [basis.sourceUtf8 isEqualToData:exit.menuSourceBody];
+}
+
+static BOOL CjguiVisualContextMenuPreparedTransferMatches(CJGuiInternalSession *ctx,
+    CjguiModalExitInput *exit,CjguiSelectionTransferCapsule *c) {
+    if (!CjguiVisualContextMenuExitMatches(ctx,exit) || !exit.dequeued || !exit.exits ||
+        !exit.request || exit.ready || !c || c!=ctx.selectionTransferCapsule ||
+        !c.transferId || c.transferId!=ctx.selectionTransferId || c.transferId==exit.menuInitialTransfer ||
+        c.candidateSceneTransfer || c.ownerHandoff || c.window!=ctx.window ||
+        c.overlay!=ctx.composableSceneOverlay || c.aInstalledRangeBasis!=ctx.installedRangeBasis ||
+        c.aOwnedTextSessionBindingEpoch!=exit.binding || c.bSceneVersion!=ctx.composableSceneVersion ||
+        c.bNodeKind!=CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT || c.bLayoutNode.inputScope==exit.scope ||
+        !c.bLayoutNode.isInteractive || c.bLayoutNode.isReadOnly || !c.bPreparation.ready ||
+        c.bPreparation.cancelled || !CjguiVisualContextMenuInitialReceiptMatches(ctx,exit)) return NO;
+    CjguiInternalInstalledRangeCandidate b=c.bInputBasis.candidate, a=exit.menuSource;
+    uint32_t state=0;uint8_t cancelled=0;
+    return c.bInputBasis && b.nonce==c.transferId && b.rendererSessionGeneration==exit.generation &&
+        b.windowInstanceToken==a.windowInstanceToken && b.contextEpoch==a.contextEpoch &&
+        b.mirrorRevision==a.mirrorRevision && b.ownerVersion==a.ownerVersion &&
+        b.bindingEpoch==c.bBindingEpoch && b.bindingEpoch!=a.bindingEpoch &&
+        b.nodeId==c.bNodeId && b.resourceId==c.bResourceId &&
+        CjguiSelectionTransferCellState(ctx.rendererSessionToken,c.transferId,&state,&cancelled) &&
+        state==CJGUI_SELECTION_TRANSFER_PENDING && !cancelled;
+}
+
+static BOOL CjguiVisualContextMenuInstalledReceiptMatches(CJGuiInternalSession *ctx,
+    CjguiModalExitInput *exit) {
+    CjguiInstalledRangeState *basis=ctx.installedRangeBasis;
+    CjguiInternalInstalledRangeCandidate b=basis.candidate, a=exit.menuSource;
+    CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
+    CJGuiInternalComposableSceneNode *target=[overlay activeFocusableNode];
+    return CjguiVisualContextMenuExitMatches(ctx,exit) && target &&
+        exit.inlineOwnedTransfer && exit.menuSelectionTargetBasis==basis && basis.hasReceipt &&
+        basis.proxyNodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+        b.nonce==exit.inlineOwnedTransfer && basis.selectionTransferId==b.nonce &&
+        ctx.selectionReceiptTransferId==b.nonce && b.rendererSessionGeneration==exit.generation &&
+        b.windowInstanceToken==a.windowInstanceToken && b.contextEpoch==a.contextEpoch &&
+        b.mirrorRevision==a.mirrorRevision && b.ownerVersion==a.ownerVersion &&
+        b.installedSceneVersion==ctx.composableSceneVersion &&
+        ctx.selectionReceiptSceneVersion==b.installedSceneVersion &&
+        ctx.selectionReceiptOwnerVersion==b.ownerVersion &&
+        ctx.selectionReceiptBindingEpoch==b.bindingEpoch && ctx.ownedTextSessionBindingEpoch==b.bindingEpoch &&
+        ctx.selectionReceiptProxyGeneration==basis.proxyGeneration &&
+        ctx.selectionReceiptNativeRevision==basis.selectionRevision &&
+        target.node.nodeId==b.nodeId && target.node.resourceId==b.resourceId &&
+        target.node.nodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+        target.node.inputScope!=exit.scope && target.node.isInteractive && !target.node.isReadOnly &&
+        CjguiInstalledRangeBasisMatchesActual(ctx,overlay);
+}
+
+static CjguiInternalRendererStatus CjguiFinishVisualContextMenuSelection(CJGuiInternalSession *ctx,
+    CjguiModalExitInput *exit,uint64_t transfer) {
+    if (exit.ready)
+        return transfer==exit.menuConfirmedTransfer && CjguiVisualContextMenuExitMatches(ctx,exit) ?
+            CJGUI_INTERNAL_RENDERER_OK : CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+    if (!exit.dequeued || !exit.exits || !exit.request || transfer!=exit.inlineOwnedTransfer ||
+        ctx.selectionReceiptOwnerRevision<exit.menuInitialOwnerRevision ||
+        !CjguiVisualContextMenuInstalledReceiptMatches(ctx,exit))
+        return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+
+    CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
+    uint64_t charge=256+2*(uint64_t)overlay.inputProxy.string.length;
+    uint64_t other=ctx.retainedAfterCaretInputBytes-exit.chargedBytes;
+    if (charge>kCjguiAfterCaretByteCapacity || other>kCjguiAfterCaretByteCapacity-charge) {
+        CjguiRetireContextMenuReturn(ctx,exit,"context_menu_selection_capacity");
+        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    }
+    CJGuiInternalComposableSceneNode *target=[overlay activeFocusableNode];
+    ctx.retainedAfterCaretInputBytes=other+charge;exit.chargedBytes=charge;
+    exit.binding=ctx.ownedTextSessionBindingEpoch;
+    exit.scope=target.node.inputScope;exit.target=target;exit.proxy=overlay.inputProxy;
+    exit.body=overlay.inputProxy.string;exit.selection=overlay.inputProxy.selectedRange;
+    exit.expectsTextClient=YES;exit.responder=ctx.window.firstResponder;
+    exit.bodyGeneration=overlay.activeTextBodyGeneration;
+    exit.proxyGeneration=ctx.installedRangeProxyGeneration;
+    exit.selectionRevision=overlay.installedRangeSelectionRevision;
+    exit.menuSourceBody=nil;exit.menuConfirmedTransfer=transfer;exit.ready=YES;
+    if (getenv("CJGUI_KEY_ENTRY_TRACE"))
+        fprintf(stderr,"CJGUI_CONTEXT_MENU_KEY phase=selection_ready request=%llu exit=%llu transfer=%llu owner=%lld\n",
+            (unsigned long long)exit.menuRequest,(unsigned long long)exit.identity,(unsigned long long)transfer,
+            (long long)ctx.selectionReceiptOwnerVersion);
+    CjguiFinishUnusedModalExit(ctx,exit);CjguiOwnerPumpTicketNoteWork(ctx);
+    return CJGUI_INTERNAL_RENDERER_OK;
+}
+
 // A menu projection may refresh both before the physical activation is
 // dequeued and while its real return selection is installed but undispatched.
 // It has no declaration to refresh for the ordinary text behind that action.
@@ -329,6 +454,14 @@ static BOOL CjguiIsContextMenuSuccessorKey(NSEvent *event) {
 static BOOL CjguiOriginalKeyAwaitsContextMenuHandoff(CJGuiInternalSession *ctx,
     CjguiOriginalCommandKey *input) {
     CjguiModalExitInput *exit = input.modalExit;
+    if (exit.menuVisualSelection) {
+        if (!CjguiVisualContextMenuOriginalKeyMatches(ctx,input) ||
+            (!exit.dequeued && [ctx.pendingInteractions indexOfObjectIdenticalTo:exit.interaction]==NSNotFound))
+            return NO;
+        if (exit.ready) return exit.menuConfirmedTransfer && CjguiModalExitSourceMatches(ctx,exit);
+        return CjguiVisualContextMenuInitialReceiptMatches(ctx,exit) ||
+            (exit.dequeued && exit.exits && CjguiVisualContextMenuInstalledReceiptMatches(ctx,exit));
+    }
     if (input.dependency != CjguiOriginalKeyModalExit || !exit.menuRequest ||
         exit != ctx.modalExitInput || input.phase || input.refusalReason ||
         exit.refusalReason || exit.ready || exit.menuHandoff ||
@@ -368,6 +501,14 @@ static BOOL CjguiContextMenuKeyHasInstalledHistory(CJGuiInternalSession *ctx,
 }
 
 static int CjguiRetainContextMenuOriginalKey(CJGuiInternalSession *ctx,NSEvent *event,CjguiModalExitInput *exit) {
+    if (exit.menuVisualSelection &&
+        !(CjguiVisualContextMenuExitMatches(ctx,exit) &&
+            (exit.ready ? CjguiModalExitSourceMatches(ctx,exit) :
+             CjguiVisualContextMenuInitialReceiptMatches(ctx,exit) ||
+             CjguiVisualContextMenuInstalledReceiptMatches(ctx,exit)))) {
+        CjguiRetireContextMenuReturn(ctx,exit,"context_menu_selection_source_changed");
+        return 0;
+    }
     if (exit.menuHandoff && (ctx.ownerSelectionHandoff!=exit.menuHandoff || !exit.menuHandoff.valid)) {
         CjguiRetireContextMenuReturn(ctx,exit,"context_menu_handoff_changed");
         return 0;
@@ -397,6 +538,10 @@ static BOOL CjguiMaterializeOriginalModalKey(CJGuiInternalSession *ctx,CjguiOrig
         CjguiFinishOriginalCommandKey(ctx,input,
             firstRefusal ?: exit.refusalReason.UTF8String ?: "modal_exit_retired",0);
         [ctx.pendingInteractions removeObjectAtIndex:0];return YES;
+    }
+    if (exit.menuVisualSelection && ctx.closeRequested) {
+        CjguiRetireContextMenuReturn(ctx,exit,"context_menu_selection_window_closing");
+        return YES;
     }
     if(!exit.ready)return NO;
     if(!CjguiModalExitSourceMatches(ctx,exit)) {CjguiTerminateModalExitInput(ctx,"modal_exit_target_changed");return YES;}

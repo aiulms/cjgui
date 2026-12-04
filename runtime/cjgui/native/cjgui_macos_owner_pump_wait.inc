@@ -286,7 +286,8 @@ static CjguiPresentInputDisposition CjguiPresentInputDispositionForProjectionOnM
     // Only un-interpreted successors of THIS accepted exit may wait across
     // its installation. Earlier input and independent scope events still win.
     CjguiModalExitInput *exit=ctx.modalExitInput;
-    if(exit.exits && !exit.ready && exit.request && !exit.refusalReason && ctx.stagedModalReturn &&
+    if(!exit.menuVisualSelection && exit.exits && !exit.ready && exit.request &&
+        !exit.refusalReason && ctx.stagedModalReturn &&
         ctx.stagedModalReturn->words[0]==exit.request) {
         BOOL only=YES;
         for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions)

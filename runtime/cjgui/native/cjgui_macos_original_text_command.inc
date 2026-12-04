@@ -956,11 +956,21 @@ static BOOL CjguiInlineOwnedReturnCandidateMatches(CJGuiInternalSession *ctx,
         b.rendererSessionGeneration==ctx.sessionGeneration && b.windowInstanceToken!=0;
 }
 
+static BOOL CjguiVisualContextMenuOriginalKeyMatches(CJGuiInternalSession *ctx,
+    CjguiOriginalCommandKey *input);
+static BOOL CjguiVisualContextMenuPreparedTransferMatches(CJGuiInternalSession *ctx,
+    CjguiModalExitInput *exit,CjguiSelectionTransferCapsule *c);
+
 static BOOL CjguiOriginalKeyWaitsForB(CJGuiInternalSession *ctx,
     CJGuiInternalQueuedInteraction *q,CjguiSelectionTransferCapsule *c) {
     CjguiOriginalCommandKey *input=q.originalCommandKey;
     if(input.dependency==CjguiOriginalKeyModalExit) {
         CjguiModalExitInput *exit=input.modalExit;
+        if (exit.menuVisualSelection)
+            return !exit.ready && CjguiVisualContextMenuOriginalKeyMatches(ctx,input) &&
+                exit.inlineOwnedTransfer && exit.inlineOwnedTransfer==c.transferId &&
+                exit.menuSelectionTargetBasis==c.bInputBasis &&
+                CjguiVisualContextMenuPreparedTransferMatches(ctx,exit,c);
         CjguiCandidateModalReturn *fact=ctx.acceptedModalReturn;
         if(!exit || ctx.modalExitInput!=exit || !exit.exits || exit.ready || exit.refusalReason ||
             input.phase!=0 || !fact || !fact.installed || !c || !c.bInputBasis)return NO;

@@ -35,7 +35,7 @@
 
 ### E · macOS
 
-**2026-11-28 E 当前 · r75 已复核封板，macOS 首版范围已定，收口实施尚未启动。** 执行沿用 GLM-5.4 主会话规划复核与两个 flash 子智能体。r75 已验窗口与公开接口共用业务操作新增记录、保存重开及同视口定位，框架基线为 r73 SDK `b4d00a0a…`。下阶段在同一首版候选上验收首页滚动时 Metal 资源收敛、首次切窄、普通交互 p95 的 16/32 ms、真实 1 GiB 文稿编辑与保存重开、真人触控板和完整 VoiceOver 使用。首版须把经复核的特效、动画、矢量图形用法列入 SDK 支持清单，并完成仓库外建项和打包。[r75 独立复核与遗留](../../work/prototype-public-observation-20261114/r75-author-create-record/review-20261127/REVIEW.md) · [首版任务与通过条件](../../docs/ai/2026-11-27-macos-first-version-closure-prompt.md)
+**2026-12-04 E 当前 · macOS 首版收口首轮仍按用户要求暂停。** CJGUI 宿主拆分已合入本地 `main`（`6d1f4333`）。r75 已复核封板。Pharos 高刷写作四单已分版本独立关单，窄窗拼音正式包为 `37062cb5`，当时的 CJGUI 基线为 `5956d2a2`。恢复后由原执行聊天接续源码右键撤销、快速另存路径、同签名高刷回归，并以 68 张卡片测三次首次切窄。后续按首版任务书验首页滚动 Metal 资源、普通交互 p95 的 16/32 ms、真实 1 GiB 编辑、真人触控板和 VoiceOver，完成受支持接口及特效、动画、矢量能力的包外 SDK 验收。[本轮交付目标（本机）](../../work/first-version-closure-20261127/20261203-首轮写存与性能.md) · [r75 独立复核（本机）](../../work/prototype-public-observation-20261114/r75-author-create-record/review-20261127/REVIEW.md) · [首版任务与通过条件](../../docs/ai/2026-11-27-macos-first-version-closure-prompt.md)
 
 
 ### CJGUI 应用开发技能

@@ -455,9 +455,11 @@ func cjguiContextMenuCommandSourceCode(source: CjguiContextMenuCommandSource): S
 class CjguiContextMenuDeclaredCommand {
     let command: CjguiComposableUiCommand
     let source: CjguiContextMenuCommandSource
+    let returnRowId: Int64
 
-    init(command: CjguiComposableUiCommand, source: CjguiContextMenuCommandSource) {
+    init(command: CjguiComposableUiCommand, source: CjguiContextMenuCommandSource, returnRowId!: Int64 = -1) {
         this.command = command
         this.source = source
+        this.returnRowId = returnRowId
     }
 }

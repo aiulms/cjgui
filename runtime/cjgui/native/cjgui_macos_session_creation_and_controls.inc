@@ -435,6 +435,9 @@ cjgui_internal_renderer_set_composable_context_menu_guard(uint64_t session, uint
         // accepted menu's outside-click guard.
         if (resolved.composableContextMenuGuardRequestId == requestId) {
             resolved.composableContextMenuGuardEnabled = NO;
+            resolved.composableContextMenuReturnRows = nil;
+            resolved.composableContextMenuGuardLayerIdentity = nil;
+            resolved.composableContextMenuGuardSourceTransfer = 0;
             resolved.composableContextMenuGuardSceneVersion = 0;
             resolved.composableContextMenuGuardLayerScope = 0;
             resolved.composableContextMenuGuardRequestId = 0;
@@ -448,15 +451,21 @@ cjgui_internal_renderer_set_composable_context_menu_guard(uint64_t session, uint
     if (sceneVersion != resolved.composableSceneVersion) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
     if (requestId == 0 || layerScope == 0 || layerNodeId == 0 || width <= 0 || height <= 0 ||
         !resolved.composableSceneOverlay) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    BOOL foundLayer = NO;
+    CJGuiInternalComposableSceneNode *layer = nil;
     for (CJGuiInternalComposableSceneNode *node in resolved.composableSceneOverlay.nodes) {
         if (node.node.nodeId == layerNodeId && node.node.resourceId == resourceId &&
             node.node.nodeKind == nodeKind && node.node.inputScope == layerScope) {
-            foundLayer = YES;
+            layer = node;
             break;
         }
     }
-    if (!foundLayer) return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND;
+    if (!layer) return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND;
+    if (resolved.composableContextMenuGuardRequestId != requestId ||
+        ![resolved.composableContextMenuGuardLayerIdentity matchesNode:layer]) {
+        resolved.composableContextMenuReturnRows = nil;
+        resolved.composableContextMenuGuardSourceTransfer = 0;
+        resolved.composableContextMenuGuardLayerIdentity = [[CjguiContextMenuProjectedIdentity alloc] initWithNode:layer];
+    }
     resolved.composableContextMenuGuardSceneVersion = sceneVersion;
     resolved.composableContextMenuGuardLayerScope = layerScope;
     resolved.composableContextMenuGuardRequestId = requestId;
@@ -480,4 +489,44 @@ cjgui_internal_renderer_set_composable_context_menu_guard(uint64_t session, uint
           (unsigned long long)requestId, (unsigned long long)resolved.rendererSessionToken,
           (unsigned long long)sceneVersion, cocoaScreenOrigin.x, cgScreenY);
     return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+CjguiInternalRendererStatus cjgui_internal_renderer_set_context_menu_return_rows(
+    uint64_t session, uint64_t sceneVersion, uint64_t menuRequestId,
+    const uint64_t *nodeIds, uint32_t count) {
+    if (!menuRequestId || count > 64 || (count && !nodeIds))
+        return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
+    NSMutableSet<NSNumber *> *rows = [NSMutableSet setWithCapacity:count];
+    for (uint32_t i = 0; i < count; ++i) {
+        NSNumber *rowId = @(nodeIds[i]);
+        if (!nodeIds[i] || [rows containsObject:rowId]) return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
+        [rows addObject:rowId];
+    }
+    return CjguiInstalledRangeRunOnMainNamed(session, __func__, ^CjguiInternalRendererStatus(CJGuiInternalSession *ctx) {
+        if (!ctx.composableContextMenuGuardEnabled || ctx.composableSceneVersion != sceneVersion ||
+            ctx.composableContextMenuGuardSceneVersion != sceneVersion ||
+            ctx.composableContextMenuGuardRequestId != menuRequestId) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        NSMutableDictionary<NSNumber *, CjguiContextMenuProjectedIdentity *> *accepted =
+            [NSMutableDictionary dictionaryWithCapacity:count];
+        for (CJGuiInternalComposableSceneNode *node in ctx.composableSceneOverlay.nodes) {
+            NSNumber *rowId = @(node.node.nodeId);
+            if (![rows containsObject:rowId]) continue;
+            if (accepted[rowId] || !node.node.isInteractive || node.node.isReadOnly ||
+                node.node.inputScope != ctx.composableContextMenuGuardLayerScope ||
+                node.node.nodeId == ctx.composableContextMenuGuardLayerNodeId ||
+                !CjguiComposableNodeIsPressable(node.node.nodeKind) ||
+                node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BOOLEAN_INPUT)
+                return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+            accepted[rowId] = [[CjguiContextMenuProjectedIdentity alloc] initWithNode:node];
+        }
+        if (accepted.count != rows.count) return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND;
+        // Refreshing this declaration may change the rows. It cannot move
+        // an existing request's original text authority to a new document.
+        CjguiInstalledRangeState *source = ctx.installedRangeBasis;
+        if (accepted.count && !ctx.composableContextMenuGuardSourceTransfer &&
+            source.hasReceipt && source.selectionTransferId == ctx.selectionReceiptTransferId)
+            ctx.composableContextMenuGuardSourceTransfer = source.selectionTransferId;
+        ctx.composableContextMenuReturnRows = accepted;
+        return CJGUI_INTERNAL_RENDERER_OK;
+    });
 }

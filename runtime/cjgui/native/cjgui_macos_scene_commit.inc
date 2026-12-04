@@ -117,7 +117,8 @@ static CjguiInternalRendererStatus CjguiValidateModalReturn(CJGuiInternalSession
         CjguiModalExitInput *exit=ctx.modalExitInput;
         CJGuiInternalComposableSceneNode *old=exit.target;
         CJGuiInternalQueuedInteraction *origin=exit.interaction;
-        BOOL dismissed=origin.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DISMISS_LAYER ||
+        BOOL dismissed=(exit.menuRequest && origin.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE) ||
+            origin.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DISMISS_LAYER ||
             (origin.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND &&
              [origin.formText isEqualToString:@"shortcut:escape"]);
         if(!ctx || ctx.destroyed || !exit || !exit.dequeued || !exit.exits || exit.ready || !dismissed ||
@@ -216,7 +217,8 @@ CjguiInternalRendererStatus cjgui_internal_renderer_settle_modal_exit(uint64_t s
                     basis.proxyGeneration==ctx.selectionReceiptProxyGeneration &&
                     basis.selectionRevision==ctx.selectionReceiptNativeRevision &&
                     target && target.node.inputScope!=exit.scope && target.node.isInteractive && !target.node.isReadOnly &&
-                    target.node.nodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+                    (exit.menuRequest ? CjguiContextMenuRestoresOriginalSource(exit,b,target.node.nodeKind,basis.sourceUtf8)
+                        : target.node.nodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT) &&
                     target.node.nodeId==ctx.selectionReceiptFocusNodeId &&
                     target.node.resourceId==ctx.selectionReceiptFocusResourceId &&
                     target.node.semanticIncarnation==ctx.selectionReceiptFocusSemanticIncarnation &&
@@ -248,6 +250,11 @@ CjguiInternalRendererStatus cjgui_internal_renderer_settle_modal_exit(uint64_t s
                 (!focusOnly && !NSEqualRanges(o.inputProxy.selectedRange,NSMakeRange(fact->words[7],fact->words[8]-fact->words[7])))))) {
                 CjguiTerminateModalExitInput(ctx,"modal_exit_install_receipt_refused");return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
             }
+            if (exit.menuRequest) {
+                // The layer has returned to A. The menu command has not yet
+                // produced its one authorized edit, so its keys stay frozen.
+                return CJGUI_INTERNAL_RENDERER_OK;
+            }
             uint64_t charge=256+(textClient ? 2*(uint64_t)o.inputProxy.string.length : 0);
             uint64_t other=ctx.retainedAfterCaretInputBytes-exit.chargedBytes;
             if(charge>kCjguiAfterCaretByteCapacity || other>kCjguiAfterCaretByteCapacity-charge) {
@@ -264,8 +271,13 @@ CjguiInternalRendererStatus cjgui_internal_renderer_settle_modal_exit(uint64_t s
             if(decision>1 || exit.ready || !CjguiModalExitSourceMatches(ctx,exit)) {
                 CjguiTerminateModalExitInput(ctx,"modal_exit_original_scope_changed");return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
             }
-            if(decision==0) {exit.decided=YES;exit.ready=YES;}
-            else {
+            if(decision==0) {
+                if (exit.menuRequest) {
+                    CjguiRetireContextMenuReturn(ctx,exit,"context_menu_scope_continued");
+                    return CJGUI_INTERNAL_RENDERER_OK;
+                }
+                exit.decided=YES;exit.ready=YES;
+            } else {
                 if(exit.request && request && exit.request!=request)return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
                 exit.decided=YES;exit.exits=YES;if(request)exit.request=request;
             }
@@ -273,6 +285,67 @@ CjguiInternalRendererStatus cjgui_internal_renderer_settle_modal_exit(uint64_t s
         CjguiFinishUnusedModalExit(ctx,exit);CjguiOwnerPumpTicketNoteWork(ctx);return CJGUI_INTERNAL_RENDERER_OK;
     });
 }
+
+CjguiInternalRendererStatus cjgui_internal_renderer_bind_context_menu_return_handoff(
+    uint64_t session, uint64_t interactionId, uint64_t menuRequestId, uint64_t handoffId) {
+    return CjguiInstalledRangeRunOnMainNamed(session, __func__, ^CjguiInternalRendererStatus(CJGuiInternalSession *ctx) {
+        CjguiModalExitInput *exit=ctx.modalExitInput;
+        CjguiOwnerSelectionHandoff *h=ctx.ownerSelectionHandoff;
+        CjguiCaretInputSnapshot *a=h.initialA;
+        if (!interactionId || !menuRequestId || !handoffId || exit.identity!=interactionId ||
+            exit.menuRequest!=menuRequestId || !exit.dequeued || !exit.exits || exit.ready || exit.refusalReason ||
+            exit.window!=ctx.window || !ctx.window.isKeyWindow || ctx.closeRequested ||
+            h.identity!=handoffId || h.generation!=ctx.sessionGeneration || h.completed ||
+            !CjguiOriginalKeyHasStructuralEdit(h) || ctx.caretInputBranch!=h.branch || !h.branch.valid ||
+            a.candidate.nonce==exit.menuInitialTransfer || a.candidate.nonce!=ctx.selectionReceiptTransferId ||
+            !CjguiContextMenuRestoresOriginalSource(exit,a.candidate,a.nodeKind,a.body) ||
+            !CjguiCaretSnapshotMatchesActual(ctx,a)) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        NSUInteger migrated=0;
+        for (CJGuiInternalQueuedInteraction *queued in ctx.pendingInteractions) {
+            CjguiOriginalCommandKey *input=queued.originalCommandKey;
+            if (input.modalExit!=exit)continue;
+            CjguiTraceContextMenuKey(ctx,queued,"bind_before");
+            if (input.dependency==CjguiOriginalKeyModalExit && !input.phase && !input.refusalReason) {
+                CjguiMoveContextMenuKeyToHandoff(input,h);
+                migrated++;
+            }
+            CjguiTraceContextMenuKey(ctx,queued,"bind_after");
+        }
+        exit.menuHandoff=h;
+        exit.menuSourceBody=nil;
+        exit.proxy=nil;
+        exit.body=nil;
+        ctx.contextMenuHandoffReturn=exit;
+        CjguiRetireModalExitMetadata(ctx,exit);
+        CjguiOwnerPumpTicketNoteWork(ctx);
+        if (getenv("CJGUI_KEY_ENTRY_TRACE"))
+            fprintf(stderr,"CJGUI_CONTEXT_MENU_KEY phase=bound request=%llu exit=%llu handoff=%llu transfer_A=%llu owner=%lld:%lld migrated=%lu\n",
+                (unsigned long long)menuRequestId,(unsigned long long)interactionId,(unsigned long long)handoffId,
+                (unsigned long long)a.candidate.nonce,(long long)h.beforeVersion,(long long)h.afterVersion,
+                (unsigned long)migrated);
+        return CJGUI_INTERNAL_RENDERER_OK;
+    });
+}
+
+CjguiInternalRendererStatus cjgui_internal_renderer_finish_context_menu_return(
+    uint64_t session, uint64_t interactionId, uint64_t menuRequestId, uint64_t installedTransferId,
+    const char *reason) {
+    return CjguiInstalledRangeRunOnMainNamed(session, __func__, ^CjguiInternalRendererStatus(CJGuiInternalSession *ctx) {
+        CjguiModalExitInput *exit=ctx.modalExitInput.menuRequest ? ctx.modalExitInput : ctx.contextMenuHandoffReturn;
+        if (!interactionId || !menuRequestId || exit.identity!=interactionId || exit.menuRequest!=menuRequestId)
+            return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        if (!installedTransferId) {
+            CjguiRetireContextMenuReturn(ctx,exit,reason);
+            return CJGUI_INTERNAL_RENDERER_OK;
+        }
+        // The existing owner handoff owns interpretation. This callback
+        // acknowledges only the already verified B and never opens the queue.
+        if (exit!=ctx.contextMenuHandoffReturn || installedTransferId!=exit.menuConfirmedTransfer)
+            return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        return CJGUI_INTERNAL_RENDERER_OK;
+    });
+}
+
 
 CjguiInternalRendererStatus cjgui_internal_renderer_stage_modal_return(uint64_t session,
     const uint64_t *request, const char *body) {

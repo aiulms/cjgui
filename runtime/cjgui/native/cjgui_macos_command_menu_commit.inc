@@ -259,10 +259,15 @@ static CjguiInternalRendererStatus CjguiCommitComposableCommandMenuWithInstallat
             if (CjguiRefreshQueuedHistoryDeclarationAtSelection(ctx, q, installation, previousMenu)) rawChanged = YES;
             continue;
         }
+        CjguiTraceContextMenuKey(ctx,q,"menu_publish_scan");
         if(input.phase!=0 || input.refusalReason)continue;
         // Menu publication can precede delivery of the actual restore receipt.
         // Waiting presentation keys do not carry a menu declaration.
         if(CjguiOriginalKeyAwaitsPresentationCommit(ctx,input))continue;
+        if (CjguiOriginalKeyAwaitsContextMenuHandoff(ctx,input)) {
+            CjguiTraceContextMenuKey(ctx,q,"menu_publish_wait");
+            continue;
+        }
         CjguiOwnerSelectionHandoff *h=input.handoff;
         BOOL originalInstallation=installation && h.valid && h.installedBCommitted &&
             input.command.admissionAccepted && input.command.retiredByInstallation &&
@@ -314,6 +319,7 @@ static CjguiInternalRendererStatus CjguiCommitComposableCommandMenuWithInstallat
             }
             if(awaitsPointerEnd)continue;
             input.refusalReason=@"original_declaration_replaced_without_installation";rawChanged=YES;
+            CjguiTraceContextMenuKey(ctx,q,"menu_publish_refused");
         }
     }
     if(rawChanged)CjguiOwnerPumpTicketNoteWork(ctx);

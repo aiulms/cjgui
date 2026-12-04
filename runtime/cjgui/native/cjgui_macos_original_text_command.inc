@@ -817,10 +817,14 @@ static BOOL CjguiCompletedOriginalCommandKeySourceIsCurrent(CJGuiInternalSession
         CjguiOriginalCommandDeclarationLive(ctx,input) && CjguiCaretSnapshotMatchesActual(ctx,scope.source);
 }
 
+static void CjguiRetireContextMenuReturn(CJGuiInternalSession *ctx, CjguiModalExitInput *exit,
+    const char *reason);
+
 static void CjguiCancelOriginalCommandKeys(CJGuiInternalSession *ctx,
     CjguiCommandTextContext *command,const char *reason) {
     if(!command) {
         CjguiTerminateModalExitInput(ctx,reason);
+        CjguiRetireContextMenuReturn(ctx, ctx.contextMenuHandoffReturn, reason);
         CjguiCancelPointerTerminalCustody(ctx,reason);
         ctx.pointerPresentationEpisode=nil;
         ctx.sourceCompositionChoiceEpoch++;
@@ -927,12 +931,27 @@ static BOOL CjguiModalExitOwnsAcceptedInlineClose(CJGuiInternalSession *ctx,
         exit.window==ctx.window && NSApp.keyWindow==ctx.window;
 }
 
+static BOOL CjguiContextMenuRestoresOriginalSource(CjguiModalExitInput *exit,
+    CjguiInternalInstalledRangeCandidate source, uint32_t kind, NSData *body) {
+    CjguiInternalInstalledRangeCandidate initial=exit.menuSource;
+    return exit.menuRequest && source.rendererSessionGeneration==exit.generation &&
+        source.windowInstanceToken==initial.windowInstanceToken && source.contextEpoch==initial.contextEpoch &&
+        source.ownerVersion==initial.ownerVersion && source.nodeId==initial.nodeId &&
+        source.resourceId==initial.resourceId && kind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT &&
+        source.sourceStartByte==initial.sourceStartByte && source.sourceEndByte==initial.sourceEndByte &&
+        [body isEqualToData:exit.menuSourceBody];
+}
+
 static BOOL CjguiInlineOwnedReturnCandidateMatches(CJGuiInternalSession *ctx,
     CjguiCandidateModalReturn *fact,CjguiSelectionTransferCapsule *c) {
     if(!c.bInputBasis || !c.transferId || c.transferId!=ctx.selectionTransferId ||
-        c.candidateSceneTransfer || c.bNodeKind!=CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT) return NO;
+        c.candidateSceneTransfer) return NO;
     CjguiInternalInstalledRangeCandidate b=c.bInputBasis.candidate;
-    return c.bSceneVersion==ctx.composableSceneVersion && c.bSceneVersion==fact->words[1] &&
+    CjguiModalExitInput *exit=ctx.modalExitInput;
+    BOOL writableTarget=exit.menuRequest
+        ? CjguiContextMenuRestoresOriginalSource(exit,b,c.bNodeKind,c.bInputBasis.sourceUtf8)
+        : c.bNodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT;
+    return writableTarget && c.bSceneVersion==ctx.composableSceneVersion && c.bSceneVersion==fact->words[1] &&
         b.ownerVersion==(int64_t)fact->words[10] && b.contextEpoch==fact->words[11] &&
         b.rendererSessionGeneration==ctx.sessionGeneration && b.windowInstanceToken!=0;
 }
@@ -1508,6 +1527,9 @@ static int CjguiRetainSourceCompositionKey(CJGuiInternalSession *ctx,NSEvent *ev
 
 #include "cjgui_macos_pointer_move_original_key.inc"
 
+static int CjguiRetainContextMenuOriginalKey(CJGuiInternalSession *ctx, NSEvent *event,
+    CjguiModalExitInput *exit);
+
 static int CjguiRetainOriginalCommandKey(CJGuiInternalSession *ctx,NSEvent *event,BOOL ownerEditOnly) {
     if(!ctx || !event || ctx.destroyed || event.window!=ctx.window ||
         (event.type!=NSEventTypeKeyDown && event.type!=NSEventTypeKeyUp))return 0;
@@ -1518,6 +1540,11 @@ static int CjguiRetainOriginalCommandKey(CJGuiInternalSession *ctx,NSEvent *even
         CjguiOriginalCommandKey *input=q.originalCommandKey;
         if(input.event==event)return 1; // same original dispatch reentry, never equal-content deduplication
         if(input && !first)first=input;
+    }
+    if(ctx.modalExitInput.menuRequest || (ctx.contextMenuHandoffReturn && !ctx.contextMenuHandoffReturn.menuConfirmedTransfer)) {
+        if (ownerEditOnly) return 0;
+        CjguiModalExitInput *menuExit=ctx.modalExitInput.menuRequest ? ctx.modalExitInput : ctx.contextMenuHandoffReturn;
+        return CjguiRetainContextMenuOriginalKey(ctx,event,menuExit);
     }
     if(ctx.modalExitInput)return ownerEditOnly ? 0 : CjguiRetainOriginalModalKey(ctx,event);
     if(!ownerEditOnly && ctx.sourceCompositionContinuation) {
@@ -1627,196 +1654,20 @@ static void CjguiFinishOriginalCommandKey(CJGuiInternalSession *ctx,CjguiOrigina
         input.event.keyCode,input.event.timestamp,(unsigned long long)input.completedB.candidate.nonce,(unsigned long)produced);
 }
 
-static BOOL CjguiModalExitSourceMatches(CJGuiInternalSession *ctx,CjguiModalExitInput *exit) {
-    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
-    CJGuiInternalComposableSceneNode *n=[o activeFocusableNode],*old=exit.target;
-    return ctx && exit && !exit.refusalReason && !ctx.destroyed && exit.window==ctx.window &&
-        exit.generation==ctx.sessionGeneration && exit.binding==ctx.ownedTextSessionBindingEpoch &&
-        NSApp.keyWindow==ctx.window && ctx.window.firstResponder==exit.responder &&
-        (exit.expectsTextClient ? (CjguiInputProxyIsFirstResponder(o) && o.inputProxy==exit.proxy) : !CjguiInputProxyIsFirstResponder(o)) &&
-        n && old && n.node.nodeId==old.node.nodeId && n.node.resourceId==old.node.resourceId &&
-        n.node.nodeKind==old.node.nodeKind && n.node.semanticIncarnation==old.node.semanticIncarnation &&
-        n.node.inputScope==exit.scope && n.node.isInteractive && !n.node.isReadOnly &&
-        o.activeTextBodyGeneration==exit.bodyGeneration && ctx.installedRangeProxyGeneration==exit.proxyGeneration &&
-        o.installedRangeSelectionRevision==exit.selectionRevision &&
-        (!exit.expectsTextClient || ([o.inputProxy.string isEqualToString:exit.body] && NSEqualRanges(o.inputProxy.selectedRange,exit.selection)));
-}
-
-// Only the exact retained event may continue through AppKit's original
-// key-equivalent entry with its current production credentials. Independent
-// Window events still suspend those credentials in sendEvent: below.
-static BOOL CjguiInterpretingOriginalLayerEvent(CJGuiInternalSession *ctx,NSEvent *event) {
-    CjguiOriginalCommandKey *input=ctx.interpretingOriginalCommandKey;
-    return input.dependency==CjguiOriginalKeyModalExit && input.phase==1 && input.event==event &&
-        ctx.materializationInvocation && ctx.callbackProductionInvocation==ctx.materializationInvocation &&
-        CjguiModalExitSourceMatches(ctx,input.modalExit);
-}
-static void CjguiRetireModalExitMetadata(CJGuiInternalSession *ctx,CjguiModalExitInput *exit) {
-    if(!exit)return;
-    NSCAssert(ctx.retainedAfterCaretInputBytes>=exit.chargedBytes,@"modal exit source charge ownership");
-    ctx.retainedAfterCaretInputBytes-=exit.chargedBytes;exit.chargedBytes=0;
-    if(ctx.modalExitInput==exit)ctx.modalExitInput=nil;
-}
-static void CjguiFinishUnusedModalExit(CJGuiInternalSession *ctx,CjguiModalExitInput *exit) {
-    if(!exit.ready)return;
-    for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions)
-        if(q.originalCommandKey.modalExit==exit)return;
-    CjguiRetireModalExitMetadata(ctx,exit);
-}
-static void CjguiTerminateModalExitInput(CJGuiInternalSession *ctx,const char *reason) {
-    CjguiModalExitInput *exit=ctx.modalExitInput;if(!exit)return;
-    exit.refusalReason=@(reason ?: "modal_exit_retired");
-    for(CJGuiInternalQueuedInteraction *q in [ctx.pendingInteractions copy]) {
-        CjguiOriginalCommandKey *input=q.originalCommandKey;
-        if(input.modalExit!=exit)continue;
-        CjguiFinishOriginalCommandKey(ctx,input,exit.refusalReason.UTF8String,0);
-        [ctx.pendingInteractions removeObjectIdenticalTo:q];
-    }
-    CjguiRetireModalExitMetadata(ctx,exit);CjguiOwnerPumpTicketNoteWork(ctx);
-}
-static void CjguiArmModalExitInput(CJGuiInternalSession *ctx,NSEvent *event,
-    CJGuiInternalQueuedInteraction *interaction) {
-    BOOL menu=interaction.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_MENU_COMMAND;
-    BOOL trace=getenv("CJGUI_EARLY_KEY_TRACE") && ctx.layerInputArmTraceCount<32;
-    if(trace) {
-        CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
-        CJGuiInternalComposableSceneNode *source=[overlay activeFocusableNode];
-        fprintf(stderr,"CJGUI_LAYER_INPUT_ARM sample=%u phase=attempt ns=%llu kind=%u event=%lu key=%u window=%ld target_window=%ld source=%llu scope=%llu command_valid=%u command_scope=%llu policy=%u marked=%d terminal=%d queued=%d dequeue=%llu binding=%llu bytes=%llu\n",
-            ++ctx.layerInputArmTraceCount,(unsigned long long)cjgui_internal_renderer_owner_clock_ns(),interaction.kind,
-            (unsigned long)event.type,event.keyCode,(long)event.windowNumber,(long)ctx.window.windowNumber,
-            (unsigned long long)source.node.nodeId,(unsigned long long)source.node.inputScope,
-            interaction.commandSource.isValid,(unsigned long long)interaction.commandFocusScope,
-            interaction.commandSource.completionPolicy,overlay.inputProxy.hasMarkedText,overlay.compositionTerminalInFlight,
-            [ctx.pendingInteractions indexOfObjectIdenticalTo:interaction]!=NSNotFound,
-            (unsigned long long)ctx.inputDequeueSerial,(unsigned long long)ctx.ownedTextSessionBindingEpoch,
-            (unsigned long long)ctx.retainedAfterCaretInputBytes);
-    }
-    if((menu || interaction.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND) &&
-        interaction.commandSource.completionPolicy==1)return;
-    CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
-    CJGuiInternalComposableSceneNode *target=[o activeFocusableNode];
-    if(!ctx || !event || (event.type!=NSEventTypeKeyDown &&
-            !(menu && (event.type==NSEventTypeLeftMouseDown || event.type==NSEventTypeRightMouseDown))) ||
-        (event.window!=ctx.window && !(menu && !event.windowNumber &&
-            interaction.commandSourceWasKeyWindow && NSApp.keyWindow==ctx.window)) ||
-        !interaction || ctx.destroyed || !target ||
-        o.inputProxy.hasMarkedText || o.compositionTerminalInFlight ||
-        (interaction.kind!=CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE &&
-         interaction.kind!=CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND &&
-         interaction.kind!=CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_MENU_COMMAND &&
-         interaction.kind!=CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DISMISS_LAYER) ||
-        ((menu || interaction.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND) &&
-         (!interaction.commandSource.isValid || interaction.commandFocusScope!=target.node.inputScope)) ||
-        ctx.nextModalExitIdentity==UINT64_MAX)return;
-    CjguiModalExitInput *exit=ctx.modalExitInput;
-    BOOL continuing=exit.ready && ctx.interpretingOriginalCommandKey.modalExit==exit;
-    if(!continuing) {CjguiTerminateModalExitInput(ctx,"new_exit_interaction");exit=nil;}
-    uint64_t charge=256+(CjguiInputProxyIsFirstResponder(o) ? 2*(uint64_t)o.inputProxy.string.length : 0);
-    uint64_t other=ctx.retainedAfterCaretInputBytes-exit.chargedBytes;
-    if(charge>kCjguiAfterCaretByteCapacity || other>kCjguiAfterCaretByteCapacity-charge) {
-        CjguiTerminateModalExitInput(ctx,"new_layer_source_capacity");
-        ctx.pendingInputQueueFullNotice=YES;CjguiOwnerPumpTicketNoteWork(ctx);return;
-    }
-    if(!exit)exit=[CjguiModalExitInput new];
-    // A retained Enter/shortcut can itself enqueue the next real operation.
-    // Reuse custody of its original successors, reset only the transport
-    // dependency, and let the next owner decision choose their live scope.
-    exit.request=0;exit.inlineOwnedTransfer=0;exit.dequeueSerial=0;
-    exit.dequeued=NO;exit.decided=NO;exit.exits=NO;exit.ready=NO;
-    exit.identity=++ctx.nextModalExitIdentity;exit.generation=ctx.sessionGeneration;
-    exit.window=ctx.window;exit.binding=ctx.ownedTextSessionBindingEpoch;
-    exit.scope=target.node.inputScope;exit.interaction=interaction;exit.target=target;
-    exit.proxy=o.inputProxy;exit.body=CjguiInputProxyIsFirstResponder(o) ? o.inputProxy.string : nil;
-    exit.selection=o.inputProxy.selectedRange;
-    exit.expectsTextClient=CjguiInputProxyIsFirstResponder(o);exit.responder=ctx.window.firstResponder;
-    exit.bodyGeneration=o.activeTextBodyGeneration;exit.proxyGeneration=ctx.installedRangeProxyGeneration;
-    exit.selectionRevision=o.installedRangeSelectionRevision;
-    exit.chargedBytes=charge;ctx.retainedAfterCaretInputBytes=other+charge;ctx.modalExitInput=exit;
-    // A command interpreted from the original FIFO can open a new input
-    // scope. Its still-queued physical successors belong to that disposition,
-    // including keys received before this command could leave the old scope.
-    CjguiOriginalCommandKey *producer=ctx.interpretingOriginalCommandKey;
-    if (!continuing && producer.phase==1 && producer.event==event &&
-        producer.dependency!=CjguiOriginalKeyModalExit) {
-        for (CJGuiInternalQueuedInteraction *queued in ctx.pendingInteractions) {
-            CjguiOriginalCommandKey *input=queued.originalCommandKey;
-            if (!input || input.phase!=0 || input.refusalReason ||
-                input.event.timestamp<event.timestamp || !CjguiSameOriginalKeyRoot(input,producer)) continue;
-            input.dependency=CjguiOriginalKeyModalExit;
-            input.modalExit=exit;
-            input.command=nil;input.activation=nil;input.handoff=nil;input.pointerTerminal=nil;
-            input.originalA=nil;input.branch=nil;input.completedB=nil;input.publicationB=nil;
-            input.completedHandoff=nil;input.waitingRange=nil;input.waitingHandoff=nil;
-        }
-    }
-    if(trace)fprintf(stderr,"CJGUI_LAYER_INPUT_ARM phase=armed ns=%llu identity=%llu dequeue=%llu\n",
-        (unsigned long long)cjgui_internal_renderer_owner_clock_ns(),(unsigned long long)exit.identity,
-        (unsigned long long)ctx.inputDequeueSerial);
-}
-static int CjguiRetainOriginalModalKey(CJGuiInternalSession *ctx,NSEvent *event) {
-    CjguiModalExitInput *exit=ctx.modalExitInput;
-    if(!exit)return 0;
-    if(exit.refusalReason || exit.generation!=ctx.sessionGeneration || exit.window!=ctx.window ||
-        NSApp.keyWindow!=ctx.window) {CjguiTerminateModalExitInput(ctx,"modal_exit_window_changed");return -1;}
-    uint64_t charge=256+[event.characters lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    if(charge>kCjguiAfterCaretByteCapacity || ctx.retainedAfterCaretInputBytes>kCjguiAfterCaretByteCapacity-charge ||
-        CjguiPendingInteractionOccupancy(ctx)+CJGUI_INSTALLED_RANGE_RESERVED_FIFO_SLOTS>=kCjguiPendingInteractionCapacity) {
-        CjguiTerminateModalExitInput(ctx,"modal_exit_key_capacity");ctx.pendingInputQueueFullNotice=YES;
-        CjguiOwnerPumpTicketNoteWork(ctx);return -1;
-    }
-    CjguiOriginalCommandKey *input=[CjguiOriginalCommandKey new];input.dependency=CjguiOriginalKeyModalExit;
-    input.modalExit=exit;input.event=event;input.window=ctx.window;input.chargedBytes=charge;
-    input.origin=(CjguiInternalCommandSource){.sessionGeneration=ctx.sessionGeneration};
-    CJGuiInternalQueuedInteraction *q=[[CJGuiInternalQueuedInteraction alloc]
-        initWithKind:CJGUI_INTERNAL_RENDERER_EVENT_NONE recordIndex:0 selectionStart:0 selectionEnd:0
-        formText:@"" nodeId:exit.target.node.nodeId projectionVersion:ctx.composableSceneVersion
-        resourceId:exit.target.node.resourceId nodeKind:exit.target.node.nodeKind];
-    q.originalCommandKey=input;[ctx.pendingInteractions addObject:q];ctx.retainedAfterCaretInputBytes+=charge;
-    CjguiOwnerPumpTicketNoteWork(ctx);return 1;
-}
-static BOOL CjguiMaterializeOriginalModalKey(CJGuiInternalSession *ctx,CjguiOriginalCommandKey *input) {
-    CjguiModalExitInput *exit=input.modalExit;
-    if(exit.refusalReason || ctx.modalExitInput!=exit) {
-        CjguiFinishOriginalCommandKey(ctx,input,exit.refusalReason.UTF8String ?: "modal_exit_retired",0);
-        [ctx.pendingInteractions removeObjectAtIndex:0];return YES;
-    }
-    if(!exit.ready)return NO;
-    if(!CjguiModalExitSourceMatches(ctx,exit)) {CjguiTerminateModalExitInput(ctx,"modal_exit_target_changed");return YES;}
-    [ctx.pendingInteractions removeObjectAtIndex:0];
-    id invocation=[NSObject new];ctx.materializationInvocation=invocation;
-    input.phase=1;ctx.interpretingOriginalCommandKey=input;
-    @try {
-        CjguiWithInputProduction(ctx,^{(void)CjguiDispatchRetainedOriginalModalEvent(ctx,input.event);});
-        // Only this invocation can advance the expected live source. A later
-        // external edit/focus cannot authorize a queued key for another object.
-        if(ctx.modalExitInput==exit && exit.ready) {
-            CJGuiInternalComposableSceneOverlay *overlay=ctx.composableSceneOverlay;
-            CJGuiInternalComposableSceneNode *actual=[overlay activeFocusableNode];
-            BOOL textClient=CjguiInputProxyIsFirstResponder(overlay);
-            uint64_t charge=256+(textClient ? 2*(uint64_t)overlay.inputProxy.string.length : 0);
-            uint64_t other=ctx.retainedAfterCaretInputBytes-exit.chargedBytes;
-            if(!actual || charge>kCjguiAfterCaretByteCapacity || other>kCjguiAfterCaretByteCapacity-charge)
-                CjguiTerminateModalExitInput(ctx,"layer_interpretation_source_unavailable");
-            else {
-                // Tab may actually move native focus within this invocation.
-                // Follow that fact; an independent focus change still fails
-                // the source check before any later original is interpreted.
-                ctx.retainedAfterCaretInputBytes=other+charge;exit.chargedBytes=charge;
-                exit.target=actual;exit.scope=actual.node.inputScope;exit.proxy=overlay.inputProxy;
-                exit.expectsTextClient=textClient;exit.responder=ctx.window.firstResponder;
-                exit.body=textClient ? overlay.inputProxy.string : nil;exit.selection=overlay.inputProxy.selectedRange;
-                exit.bodyGeneration=overlay.activeTextBodyGeneration;
-                exit.proxyGeneration=ctx.installedRangeProxyGeneration;
-                exit.selectionRevision=overlay.installedRangeSelectionRevision;
-            }
-        }
-    } @finally {ctx.materializationInvocation=nil;ctx.interpretingOriginalCommandKey=nil;}
-    NSUInteger produced=CjguiMoveInputProductionToHead(ctx,invocation,nil);
-    CjguiFinishOriginalCommandKey(ctx,input,NULL,produced);CjguiFinishUnusedModalExit(ctx,exit);return YES;
-}
+#include "cjgui_macos_modal_original_key.inc"
 
 static void CjguiCompleteOriginalCommandKeys(CJGuiInternalSession *ctx,CjguiOwnerSelectionHandoff *h,
     CjguiCaretInputSnapshot *actual) {
+    CjguiModalExitInput *menuExit=ctx.contextMenuHandoffReturn;
+    if (menuExit && menuExit.menuHandoff==h && h.installedBCommitted && actual==h.installedB &&
+        h.transferId==actual.candidate.nonce && h.afterVersion==actual.acceptedVersion) {
+        menuExit.menuConfirmedTransfer=h.transferId;
+        menuExit.menuHandoff=nil;
+        if (getenv("CJGUI_KEY_ENTRY_TRACE"))
+            fprintf(stderr,"CJGUI_CONTEXT_MENU_KEY phase=actual_B request=%llu exit=%llu handoff=%llu transfer=%llu owner=%lld\n",
+                (unsigned long long)menuExit.menuRequest,(unsigned long long)menuExit.identity,
+                (unsigned long long)h.identity,(unsigned long long)h.transferId,(long long)h.afterVersion);
+    }
     for(CJGuiInternalQueuedInteraction *q in ctx.pendingInteractions) {
         CjguiOriginalCommandKey *input=q.originalCommandKey;
         if(!input || input.phase!=0 || input.refusalReason)continue;
@@ -1981,6 +1832,9 @@ static BOOL CjguiMaterializeOriginalCommandKeyAtHead(CJGuiInternalSession *ctx) 
     }
     if(!refusal && !CjguiOriginalKeyMatchesCurrentSource(ctx,input,input.branch.result))
         refusal="original_key_actual_B_or_prefix_changed";
+    BOOL contextMenuSuccessor = input.dependency == CjguiOriginalKeyOwnerEdit && input.modalExit.menuRequest;
+    if (!refusal && contextMenuSuccessor && !CjguiContextMenuKeyHasInstalledHistory(ctx,input))
+        refusal = "context_menu_history_installation_changed";
     if(!refusal && input.dependency==CjguiOriginalKeyOwnerEdit && ctx.modalExitInput) {
         // A preceding command such as Save can open a layer. Await its
         // real disposition before interpreting the next original key.
@@ -1993,6 +1847,7 @@ static BOOL CjguiMaterializeOriginalCommandKeyAtHead(CJGuiInternalSession *ctx) 
         }
     }
     if(refusal) {
+        CjguiTraceContextMenuKey(ctx,head,"owner_head_terminal");
         CjguiFinishOriginalCommandKey(ctx,input,refusal,0);
         [ctx.pendingInteractions removeObjectAtIndex:0];return YES;
     }
@@ -2019,6 +1874,11 @@ static BOOL CjguiMaterializeOriginalCommandKeyAtHead(CJGuiInternalSession *ctx) 
             event.timestamp);
         if(event.type==NSEventTypeKeyUp) {
             if(!CjguiDispatchRetainedOriginalKeyUp(ctx,input))refusal="original_keyup_source_invalidated";
+        } else if (contextMenuSuccessor) {
+            // Use the real first responder verified by the current source.
+            // Its input context interprets the original event exactly once.
+            CjguiTraceContextMenuKey(ctx,head,"history_input_host");
+            CjguiWithInputProduction(ctx, ^{ [o.inputHost keyDown:event]; });
         }
         else if((markedPointer || markedSource) && event.keyCode==53) {
             CjguiWithInputProduction(ctx, ^{ [o cancelActiveComposition]; });

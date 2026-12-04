@@ -322,6 +322,14 @@ func cjguiTracePump(): CFunc<(UInt64, UInt32, CPointer<CjguiInternalRendererEven
     }
 }
 
+@When[os == "macOS"]
+private func cjguiPumpedTextNotificationPair(event: CjguiInternalRendererEvent): UInt32 {
+    return event.textNotificationPair
+}
+
+@When[os != "macOS"]
+private func cjguiPumpedTextNotificationPair(_: CjguiInternalRendererEvent): UInt32 { return 0u32 }
+
 func internalRendererPumpEvent(session: UInt64, timeoutMs: UInt32,
     budget!: ?CjguiOwnerTurnBudget = None, inputLinkTrace!: Bool = false): InternalRendererPumpResult {
     var event = CjguiInternalRendererEvent()
@@ -390,6 +398,9 @@ func internalRendererPumpEvent(session: UInt64, timeoutMs: UInt32,
         inputSessionGeneration: inputProvenance.sessionGeneration,
         inputSequence: inputProvenance.sequence,
         inputPreviousSequence: inputProvenance.previousSequence,
+        textNotificationPair: if (status == CJGUI_INTERNAL_RENDERER_OK) {
+            cjguiPumpedTextNotificationPair(event)
+        } else { 0u32 },
         traceRawId: if (status == CJGUI_INTERNAL_RENDERER_OK) { inputTrace.rawId } else { 0u64 },
         traceReceivedNs: if (status == CJGUI_INTERNAL_RENDERER_OK) { inputTrace.receivedNs } else { 0u64 },
         traceDequeueSerial: if (status == CJGUI_INTERNAL_RENDERER_OK) { inputTrace.dequeueSerial } else { 0u64 },

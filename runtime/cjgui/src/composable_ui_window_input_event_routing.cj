@@ -627,6 +627,9 @@ class CjguiWindowNodeInput {
             let businessVersionBefore = cjguiCurrentBusinessOwnerRevision(controller)
             let positionRevisionBefore = animationDriver.positionRevision()
             let bindingBeforeDispatch = textBinding.nativeEpoch
+            let notificationEpoch = if (event.textNotificationPair != 0u32) {
+                acceptedSemanticBindings.currentEpoch(continuation)
+            } else { 0u64 }
             var inputDispatchScope: ?CjguiInputLinkDispatchScope = None
             var inputDispatchExact = false
             focusPublication.rememberInteraction(continuation, Int64(event.eventKind),
@@ -729,10 +732,24 @@ class CjguiWindowNodeInput {
                 return CjguiNodeEventDispatchOutcome(didApply, requiresProjection,
                     requiresInteractionPaint, ownerTraceTargetApplied, true)
             }
-            if (cjguiPumpRefusedEditableTextEdit(event.eventKind, dispatch.didApply, continuation)) {
+            let ordinaryTextNotification = notificationEpoch != 0u64 && rangeResult.isNone() &&
+                !event.installedRangeOwned && event.bindingEpoch == 0u64 &&
+                (continuation.nodeKind == CJGUI_COMPOSABLE_UI_TEXT_INPUT ||
+                 continuation.nodeKind == CJGUI_COMPOSABLE_UI_INTEGER_INPUT) &&
+                !(textBinding.session.isSome() && continuation.nodeId == textBinding.surface.nodeId &&
+                    continuation.resourceId == textBinding.surface.resourceId &&
+                    continuation.nodeKind == textBinding.surface.nodeKind) &&
+                bindingBeforeDispatch == textBinding.nativeEpoch &&
+                notificationEpoch == acceptedSemanticBindings.currentEpoch(continuation)
+            let companionAlreadyApplied = (event.eventKind == 28u32 || event.eventKind == 51u32) &&
+                localText.settleTextNotification(event, nativeLifetime.sessionToken,
+                    bindingBeforeDispatch, if (ordinaryTextNotification) { notificationEpoch } else { 0u64 },
+                    dispatch.didApply)
+            if (!companionAlreadyApplied &&
+                cjguiPumpRefusedEditableTextEdit(event.eventKind, dispatch.didApply, continuation)) {
                 localText.clearPending()
             }
-            if (cjguiPumpRefusedRangeEdit(event.eventKind, dispatch.didApply, continuation,
+            if (!companionAlreadyApplied && cjguiPumpRefusedRangeEdit(event.eventKind, dispatch.didApply, continuation,
                 textBinding.rangeDeltaDeliveryEnabled, bindingBeforeDispatch == textBinding.nativeEpoch,
                 event.bindingEpoch, textBinding.nativeEpoch)) {
                 proxyRecovery.schedule(continuation.nodeId, continuation.resourceId, continuation.nodeKind,

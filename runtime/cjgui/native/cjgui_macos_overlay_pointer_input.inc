@@ -813,6 +813,8 @@
     }
 }
 - (void)rightMouseDown:(NSEvent *)event {
+    CjguiRetireContextMenuReturn(self.session,self.session.modalExitInput,"independent_context_menu");
+    CjguiRetireContextMenuReturn(self.session,self.session.contextMenuHandoffReturn,"independent_context_menu");
     if (CjguiSelectionTransferDeferNativeInput(self.session, 1, event,
         self.inputProxy.selectedRange, NSMakeRange(NSNotFound, 0))) return;
     if (self.session.physicalProducerDepth) self.session.physicalProducerContaminated=YES;
@@ -997,7 +999,7 @@ static CGFloat CjguiDragEdgeScrollRows(CGFloat distance) {
     if (self.pressedNodeId != 0) {
         NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
         [self updateHoverAtPoint:point];
-        [self completePressAtPoint:point];
+        [self completePressAtPoint:point originalUp:event];
         return;
     }
     [self finishInstalledSourceClickAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];

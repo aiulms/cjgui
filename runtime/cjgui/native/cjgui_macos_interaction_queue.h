@@ -21,6 +21,7 @@ enum { kCjguiPendingInteractionCapacity = 64 };
 @property(nonatomic, strong) CjguiCommandTextContext *commandTextContext;
 @property(nonatomic, assign) CjguiInternalActivationPrefix activationPrefix;
 @property(nonatomic, assign) uint64_t physicalProducerNonce;
+@property(nonatomic, assign) uint32_t textNotificationPair;
 @property(nonatomic, assign) CjguiInternalInputTrace inputTrace;
 @property(nonatomic, assign) uint32_t kind;
 @property(nonatomic, assign) uint32_t recordIndex;

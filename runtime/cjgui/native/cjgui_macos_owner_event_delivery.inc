@@ -877,6 +877,7 @@ static CjguiInternalRendererStatus CjguiPumpEventWithTrace(uint64_t session, uin
         outEvent->projectionVersion = interaction.projectionVersion;
         outEvent->resourceId = interaction.resourceId;
         outEvent->nodeKind = interaction.nodeKind;
+        outEvent->textNotificationPair = interaction.textNotificationPair;
         outEvent->pointerX = interaction.pointerX;
         outEvent->pointerY = interaction.pointerY;
         ctx.pumpedPointerPresentation = interaction.pointerPresentationEvent;

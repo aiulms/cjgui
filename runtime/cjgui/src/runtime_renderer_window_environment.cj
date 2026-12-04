@@ -98,6 +98,44 @@ func internalRendererSettleModalExit(session: UInt64, identity: UInt64,
 func internalRendererSettleModalExit(session: UInt64, identity: UInt64,
     decision: UInt32, request: UInt64, reason: String): Int32 { return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED }
 
+@When[os == "macOS"]
+func internalRendererSetContextMenuReturnRows(session: UInt64, scene: UInt64,
+    request: UInt64, nodes: Array<UInt64>): Int32 {
+    return unsafe {
+        let data = acquireArrayRawData(nodes)
+        try { cjgui_internal_renderer_set_context_menu_return_rows(session, scene, request,
+            data.pointer, UInt32(nodes.size)) }
+        finally { releaseArrayRawData(data) }
+    }
+}
+
+@When[os != "macOS"]
+func internalRendererSetContextMenuReturnRows(session: UInt64, scene: UInt64,
+    request: UInt64, nodes: Array<UInt64>): Int32 { return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED }
+
+@When[os == "macOS"]
+func internalRendererBindContextMenuReturnHandoff(session: UInt64, interaction: UInt64,
+    request: UInt64, handoff: UInt64): Int32 {
+    return unsafe { cjgui_internal_renderer_bind_context_menu_return_handoff(session, interaction, request, handoff) }
+}
+
+@When[os != "macOS"]
+func internalRendererBindContextMenuReturnHandoff(session: UInt64, interaction: UInt64,
+    request: UInt64, handoff: UInt64): Int32 { return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED }
+
+@When[os == "macOS"]
+func internalRendererCancelContextMenuReturn(session: UInt64, interaction: UInt64,
+    request: UInt64, reason: String): Unit {
+    let wire = unsafe { LibC.mallocCString(reason) }
+    try (resource = wire.asResource()) {
+        unsafe { let _ = cjgui_internal_renderer_finish_context_menu_return(session, interaction, request, 0u64, resource.value) }
+    }
+}
+
+@When[os != "macOS"]
+func internalRendererCancelContextMenuReturn(session: UInt64, interaction: UInt64,
+    request: UInt64, reason: String): Unit {}
+
 func internalRendererPresentComposableScene(session: UInt64): InternalRendererFrameResult {
     var observation = CjguiInternalRendererFrameObservation()
     var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR

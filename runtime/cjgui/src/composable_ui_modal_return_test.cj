@@ -561,3 +561,32 @@ func nestedLayerReturnsRealSelectionToStillLiveParent(): Unit {
     @Assert(facts[2], "true")
     @Assert(facts[3], "3:5")
 }
+
+@Test
+func activeModalDefersOnlyPassiveSelectionOutsideItsAcceptedFocus(): Unit {
+    let rect = CjguiComposableUiRect(0, 0, 400, 40)
+    let style = CjguiComposableUiStyle()
+    let path = CjguiComposableUiLayoutNode(
+        cjguiComposableTextInput(385, "path", "Path", "", 0, style), rect, rect, inputScopeId: "save")
+    let cancel = CjguiComposableUiLayoutNode(
+        cjguiComposableButton(387, "cancel", "Cancel", "CANCEL", 1, style), rect, rect, inputScopeId: "save")
+    let body = CjguiComposableUiLayoutNode(
+        cjguiComposableText(1000, "body", "Draft", style), rect, rect, inputScopeId: "document")
+    let accepted = CjguiComposableUiScene(48, rect, ArrayList<CjguiComposableUiLayoutNode>([path, cancel, body]))
+    let focus = CjguiWindowFocusState()
+    let _ = focus.project(path, None)
+    @Assert(cjguiDeferPassiveSelectionForModal("save", focus, accepted, body, false), true)
+    @Assert(cjguiDeferPassiveSelectionForModal("save", focus, accepted, path, false), false)
+    @Assert(cjguiDeferPassiveSelectionForModal("save", focus, accepted, body, true), false)
+
+    // The closing candidate can already have no modal. The still-accepted
+    // cancel button owns focus until that candidate actually publishes.
+    let _ = focus.project(cancel, None)
+    @Assert(cjguiDeferPassiveSelectionForModal("save", focus, accepted, body, false), true)
+    @Assert(cjguiDeferPassiveSelectionForModal("", focus, accepted, body, false), false)
+
+    let rebound = CjguiComposableUiLayoutNode(
+        cjguiComposableButton(387, "rebound", "Cancel", "CANCEL", 2, style), rect, rect, inputScopeId: "save")
+    let _ = focus.project(rebound, None)
+    @Assert(cjguiDeferPassiveSelectionForModal("save", focus, accepted, body, false), false)
+}

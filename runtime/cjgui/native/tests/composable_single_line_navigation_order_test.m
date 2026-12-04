@@ -11,6 +11,7 @@ static void NativeCommand(CJGuiInternalComposableSceneOverlay *overlay, SEL comm
 }
 
 int main(void) { @autoreleasepool {
+    unsetenv("CJGUI_INPUT_LINK_TRACE");
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
     id<MTLDevice> device=MTLCreateSystemDefaultDevice();
@@ -53,9 +54,37 @@ int main(void) { @autoreleasepool {
             edits++;
             CHECK(event.selectionStart==0 && event.selectionEnd==2 && [event.formText isEqualToString:@"8"],
                 "exact_range_and_payload_enter_original_owner_FIFO");
+            CHECK(event.textNotificationPair==0, "bound_range_does_not_borrow_an_ordinary_notification");
         }
     }
     CHECK(edits==1 && navigation==0,"one_business_edit_without_unsettled_navigation");
+
+    ctx.ownedTextSessionEnabled=NO;
+    [ctx.pendingInteractions removeAllObjects];
+    overlay.inputProxy.selectedRange=NSMakeRange(overlay.inputProxy.string.length,0);
+    [ctx.pendingInteractions removeAllObjects];
+    [overlay.inputProxy insertText:@"-A" replacementRange:NSMakeRange(NSNotFound,0)];
+    [overlay.inputProxy insertText:@"-B" replacementRange:NSMakeRange(NSNotFound,0)];
+    uint32_t wholePair=0, firstPair=0;
+    unsigned int pairedEvents=0;
+    for (NSUInteger pump=0; ctx.pendingInteractions.count && pump<12; ++pump) {
+        CjguiInternalRendererEvent event={0};
+        CHECK(cjgui_internal_renderer_pump_event(ctx.rendererSessionToken,0,&event)==0,
+            "ordinary_text_notification_pumps_without_trace");
+        if(event.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_TEXT_CHANGED) {
+            CHECK(event.textNotificationPair && !wholePair, "ordinary_whole_notification_opens_one_pair");
+            wholePair=event.textNotificationPair;
+        } else if(event.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_TEXT_RANGE_CHANGED) {
+            CHECK(wholePair && wholePair==event.textNotificationPair && wholePair!=firstPair,
+                "ordinary_range_matches_only_its_whole_notification");
+            if (!firstPair) firstPair=wholePair;
+            wholePair=0;
+            ++pairedEvents;
+        }
+    }
+    CHECK(!ctx.pendingInteractions.count && pairedEvents==2 && !wholePair &&
+        [overlay.inputProxy.string hasSuffix:@"-A-B"],
+        "each_unbound_edit_has_one_complete_distinct_pair");
     CHECK(cjgui_internal_renderer_destroy(ctx.rendererSessionToken)==0,"navigation_normal_destroy");
     return failures?1:0;
 } }

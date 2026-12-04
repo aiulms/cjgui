@@ -516,7 +516,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return markCommittedApplicationExit(token) && finishCommittedApplicationExit(token)
     }
 
-    public func close() { sessionRetirement.close() }
+    public func close() {
+        contextMenu.cancelRestoredCommand("window_closing")
+        sessionRetirement.close()
+    }
     // The opt-in single Host keeps native-close and public local-close
     // requests until the original input/selection/present work settles.
     func enableDeferredHostCloseDecision(): Unit { return closeRequests.enableDeferredHostCloseDecision() }
@@ -1276,6 +1279,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     private func pumpWithRefreshPolicy(timeoutMs: UInt32, refreshNow: Bool): CjguiComposableUiWindowPumpResult {
         if (!isWindowOpen) {
+            contextMenu.cancelRestoredCommand("window_closed")
             return result(false, false)
         }
         let blockedInput = inputReceipts.blockedBeforeDrain()
@@ -1298,6 +1302,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 if (closeLifecycleTrace.isEnabled() && closeRequests.deferred) { closeRequests.trace("stage=pump_blocked reason=pending_present") }
                 return result(isWindowOpen, false)
             }
+        }
+        if (contextMenu.hasRestoredCommand() && !textSelectionTransfer.installInProgress() &&
+            contextMenu.dispatchRestoredCommand(selectionRestoration, selectionReceipts.currentInstallation(), ownerHandoff)) {
+            return result(isWindowOpen, true)
         }
         let drained = inputDrain.consume(timeoutMs, this)
         if (let Some(result) <- drained.terminal) { return result }
@@ -1671,6 +1679,20 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     public func invokeContextMenuCommand(requestId: Int64, commandId: String): Bool {
         return finishCommandDispatch(contextMenu.dispatchInvocation(requestId, commandId, selectionRestoration,
             focusPublication), true)
+    }
+
+    /// Register a menu row whose command works on the actual returning source selection.
+    public func declareRestoredContextMenuCommand(requestId: Int64, command: CjguiComposableUiCommand,
+        rowId: Int64): Bool {
+        return rowId > 0 && contextMenu.declareContextMenuCommand(requestId, command, returnRowId: rowId)
+    }
+
+    /// Register from the menu row's activation dispatch. The input batch
+    /// publishes its closure before the action's own selection restore.
+    public func invokeRestoredContextMenuCommand(requestId: Int64, commandId: String,
+        dismiss: () -> Unit, apply: () -> Bool): Bool {
+        return contextMenu.registerRestoredInvocation(requestId, commandId,
+            selectionRestoration, dismiss, apply).isSome()
     }
 
     private func finishCommandDispatch(answer: ?CjguiComposableUiDispatchResult, reconcileMenu: Bool): Bool {

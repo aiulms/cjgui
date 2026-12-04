@@ -124,6 +124,7 @@
     last.formText = [text copy] ?: @"";
     // A fresh non-pointer notification must not inherit authority from a
     // previous gesture. The actual pointer callback stamps its own provenance.
+    last.textNotificationPair = 0;
     last.hasPrecisePointer = NO;
     last.pointerX = 0; last.pointerY = 0;
     last.precisePointerX = 0; last.precisePointerY = 0;

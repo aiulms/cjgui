@@ -548,6 +548,8 @@ typedef struct CjguiInternalRendererEvent {
     // that slot to another resource or component type between queue and pump.
     int64_t resourceId;
     uint32_t nodeKind;
+    // Ordinary single-line whole/range notifications from one native edit.
+    uint32_t textNotificationPair;
     // Logical points in the same top-left coordinate system as the Cangjie
     // layout and native hit test.  They are meaningful only for pointer
     // phases; selection fields retain their existing text-only meaning.
@@ -590,11 +592,14 @@ typedef struct CjguiInternalRendererEvent {
 } CjguiInternalRendererEvent;
 
 // Layout: kind + recordIndex + selection pair (4x uint32), nodeId +
-// projectionVersion + resourceId (3x 64), nodeKind (uint32 + 4 pad),
+// projectionVersion + resourceId (3x 64), nodeKind and text pair (2x uint32),
 // pointer pair + modifiers (3x 64), then the kind-52 record as
 // The existing 136-byte prefix plus six independent gesture/binding fields.
 _Static_assert(sizeof(CjguiInternalRendererEvent) == 184,
                "CjguiInternalRendererEvent layout drifted");
+_Static_assert(offsetof(CjguiInternalRendererEvent, textNotificationPair) == 44 &&
+               offsetof(CjguiInternalRendererEvent, pointerX) == 48,
+               "CjguiInternalRendererEvent text notification pair layout drifted");
 _Static_assert(offsetof(CjguiInternalRendererEvent, gestureAppInstance) == 136 &&
                offsetof(CjguiInternalRendererEvent, acceptedBindingEpoch) == 176,
                "CjguiInternalRendererEvent gesture offsets drifted");

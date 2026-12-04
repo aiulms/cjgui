@@ -455,6 +455,15 @@ foreign {
     func cjgui_internal_renderer_settle_modal_exit(session: UInt64, identity: UInt64,
         decision: UInt32, request: UInt64, reason: CString): Int32
     @When[os == "macOS"]
+    func cjgui_internal_renderer_set_context_menu_return_rows(session: UInt64, scene: UInt64,
+        request: UInt64, nodes: CPointer<UInt64>, count: UInt32): Int32
+    @When[os == "macOS"]
+    func cjgui_internal_renderer_bind_context_menu_return_handoff(session: UInt64, interaction: UInt64,
+        request: UInt64, handoff: UInt64): Int32
+    @When[os == "macOS"]
+    func cjgui_internal_renderer_finish_context_menu_return(session: UInt64, interaction: UInt64,
+        request: UInt64, installedTransfer: UInt64, reason: CString): Int32
+    @When[os == "macOS"]
     func cjgui_internal_renderer_stage_candidate_caret_identity(session: UInt64, preparationId: UInt64,
         sceneVersion: UInt64, present: UInt8, nodeId: Int64, localByte: Int64, affinity: UInt32,
         identity: CPointer<UInt64>, origin: CPointer<Int64>): Int32

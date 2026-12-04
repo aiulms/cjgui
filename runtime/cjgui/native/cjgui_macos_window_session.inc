@@ -1,5 +1,7 @@
 // AppKit window session state and delegate lifecycle.
 
+@class CjguiContextMenuProjectedIdentity;
+
 @interface CJGuiInternalSession : NSObject <NSWindowDelegate, CjguiMacTransferHost>
 #ifdef CJGUI_INTERNAL_TESTING
 @property(nonatomic, assign) uint64_t testLegacyFrameResourceCheckCount;
@@ -194,6 +196,7 @@
 @property(nonatomic, strong) CjguiCandidateModalReturn *stagedModalReturn;
 @property(nonatomic, strong) CjguiCandidateModalReturn *acceptedModalReturn;
 @property(nonatomic, strong) CjguiModalExitInput *modalExitInput;
+@property(nonatomic, strong) CjguiModalExitInput *contextMenuHandoffReturn;
 @property(nonatomic) uint64_t nextModalExitIdentity;
 @property(nonatomic) uint64_t windowStateRevision;
 @property(nonatomic) uint32_t fullScreenTransition,fullScreenLastFailure;
@@ -490,6 +493,9 @@
 // cannot happen for an outside click: the overlay queues DISMISS_LAYER and
 // returns before routing that physical down into the underlying scene.
 @property(nonatomic, assign) BOOL composableContextMenuGuardEnabled;
+@property(nonatomic, copy) NSDictionary<NSNumber *, CjguiContextMenuProjectedIdentity *> *composableContextMenuReturnRows;
+@property(nonatomic, strong) CjguiContextMenuProjectedIdentity *composableContextMenuGuardLayerIdentity;
+@property(nonatomic, assign) uint64_t composableContextMenuGuardSourceTransfer;
 @property(nonatomic, assign) uint64_t composableContextMenuGuardSceneVersion;
 @property(nonatomic, assign) uint64_t composableContextMenuGuardLayerScope;
 @property(nonatomic, assign) uint64_t composableContextMenuGuardRequestId;

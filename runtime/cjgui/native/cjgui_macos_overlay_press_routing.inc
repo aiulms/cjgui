@@ -189,12 +189,17 @@
         self.pressedSequence);
 }
 - (void)completePressAtPoint:(NSPoint)point {
+    [self completePressAtPoint:point originalUp:nil];
+}
+
+- (void)completePressAtPoint:(NSPoint)point originalUp:(NSEvent *)originalUp {
     CJGuiInternalComposableSceneNode *pressed = [self pressedPressableNode];
     if (!pressed) {
         [self cancelPressAtPoint:point];
         [self clearPressRouting]; return;
     }
     uint64_t sequence = self.pressedSequence;
+    CJGuiInternalComposableSceneNode *pressedAtDown = self.pressedRoutingNode;
     CJGuiInternalComposableSceneNode *hit = [self nodeAtPoint:point];
     BOOL activates = !self.pressedCancelled && hit && hit.node.nodeId == pressed.node.nodeId &&
         hit.node.resourceId == pressed.node.resourceId && hit.node.nodeKind == pressed.node.nodeKind;
@@ -233,6 +238,9 @@
             CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE, pressed.index);
         CjguiStampPointerPositionOnQueuedInteraction(self.session,
             CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE, pressed.index, point);
+        if (originalUp)
+            CjguiArmContextMenuReturn(self.session, originalUp, point, pressed, pressedAtDown,
+                self.session.pendingInteractions.lastObject);
     }
 }
 - (void)cancelPressForPlatformLoss {

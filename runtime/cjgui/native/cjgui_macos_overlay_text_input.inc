@@ -201,13 +201,18 @@
             // projection the human edited so query paths (scroll, candidate rect, hit test) that
             // reposition this node before the owner republishes cannot revert it.
             if (!installedRangeHandled) [self recordActiveLocalEdit];
+            uint64_t editGeneration = self.activeLocalEditGeneration;
+            CJGuiInternalQueuedInteraction *wholeNotification = nil;
 #ifdef CJGUI_INTERNAL_TESTING
             uint64_t enqueueStarted = CjguiMonotonicMicros();
 #endif
             if (!installedRangeHandled) {
-                (void)CjguiEnqueueComposableInteraction(self.session,
+                BOOL queued = CjguiEnqueueComposableInteraction(self.session,
                     CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_TEXT_CHANGED, active.index,
                     self.inputProxy.string, self.inputProxy.selectedRange);
+                if (queued && hasRangeEdit && self.session.rangeTextEditDeltaDeliveryEnabled) {
+                    wholeNotification = self.session.pendingInteractions.lastObject;
+                }
             }
             if (!installedRangeHandled && hasRangeEdit && self.session.rangeTextEditDeltaDeliveryEnabled) {
                 // Same edit, delivered as a bounded delta on the existing FIFO, in
@@ -222,9 +227,30 @@
                 // named refusal at the session seam, which then locks the binding and
                 // restores the proxy from the owner; a range repaired here is an
                 // unrecoverable silent corruption.
-                (void)CjguiEnqueueComposableInteraction(self.session,
+                BOOL queued = CjguiEnqueueComposableInteraction(self.session,
                     CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_TEXT_RANGE_CHANGED, active.index,
                     rangeEditText, rangeEdit);
+                BOOL singleLine = active.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT ||
+                    active.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_INTEGER_INPUT;
+                BOOL owned = self.session.ownedTextSessionEnabled &&
+                    active.node.nodeId == self.session.ownedTextSessionNodeId &&
+                    active.node.resourceId == self.session.ownedTextSessionResourceId &&
+                    active.node.nodeKind == self.session.ownedTextSessionNodeKind;
+                CJGuiInternalQueuedInteraction *rangeNotification = self.session.pendingInteractions.lastObject;
+                if (queued && wholeNotification && rangeNotification &&
+                    wholeNotification.kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_TEXT_CHANGED &&
+                    rangeNotification.kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_TEXT_RANGE_CHANGED &&
+                    wholeNotification.recordIndex == rangeNotification.recordIndex &&
+                    wholeNotification.projectionVersion == rangeNotification.projectionVersion &&
+                    singleLine && !owned && !active.node.isReadOnly &&
+                    active.node.isInteractive && self == self.session.composableSceneOverlay &&
+                    self.activeLocalEditProxy == self.inputProxy && self.activeLocalEditGeneration == editGeneration &&
+                    editGeneration && editGeneration <= UINT32_MAX) {
+                    // Both notifications came from this TextKit edit and are on the main-thread FIFO.
+                    // Enqueue only wakes the asynchronously serviced owner ticket.
+                    wholeNotification.textNotificationPair = (uint32_t)editGeneration;
+                    rangeNotification.textNotificationPair = (uint32_t)editGeneration;
+                }
             }
 #ifdef CJGUI_INTERNAL_TESTING
             self.session.testComposableEventEnqueueMicros = CjguiMonotonicMicros() - enqueueStarted;

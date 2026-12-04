@@ -534,6 +534,7 @@ struct CjguiInternalRendererEvent {
     var projectionVersion: UInt64 = 0
     var resourceId: Int64 = -1
     var nodeKind: UInt32 = 0
+    var textNotificationPair: UInt32 = 0
     var pointerX: Int64 = 0
     var pointerY: Int64 = 0
     var modifierFlags: Int64 = 0
@@ -1191,6 +1192,7 @@ struct InternalRendererPumpResult {
     let inputSessionGeneration: UInt64
     let inputSequence: UInt64
     let inputPreviousSequence: UInt64
+    let textNotificationPair: UInt32
     init(status: Int32, eventKind: UInt32, recordIndex: UInt32, selectionStart: UInt32, selectionEnd: UInt32,
         nodeId: UInt64, projectionVersion: UInt64, resourceId: Int64, nodeKind: UInt32, pointerX: Int64,
         pointerY: Int64, pointerVisualX: Float64, pointerVisualY: Float64, pointerTranslateX: Float64,
@@ -1207,7 +1209,8 @@ struct InternalRendererPumpResult {
         inputSessionGeneration!: UInt64 = 0u64, inputSequence!: UInt64 = 0u64,
         inputPreviousSequence!: UInt64 = 0u64, traceRawId!: UInt64 = 0u64,
         traceReceivedNs!: UInt64 = 0u64, traceDequeueSerial!: UInt64 = 0u64, traceOrigin!: UInt64 = 0u64,
-        traceDequeueNs!: UInt64 = 0u64, tracePumpPath!: UInt64 = 0u64) {
+        traceDequeueNs!: UInt64 = 0u64, tracePumpPath!: UInt64 = 0u64,
+        textNotificationPair!: UInt32 = 0u32) {
         this.traceRawId = traceRawId; this.traceReceivedNs = traceReceivedNs
         this.traceDequeueSerial = traceDequeueSerial; this.traceOrigin = traceOrigin
         this.traceDequeueNs = traceDequeueNs; this.tracePumpPath = tracePumpPath
@@ -1248,6 +1251,7 @@ struct InternalRendererPumpResult {
         this.inputSessionGeneration = inputSessionGeneration
         this.inputSequence = inputSequence
         this.inputPreviousSequence = inputPreviousSequence
+        this.textNotificationPair = textNotificationPair
     }
 }
 

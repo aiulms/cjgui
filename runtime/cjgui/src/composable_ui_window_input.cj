@@ -856,14 +856,56 @@ struct CjguiWindowLocalTextValue {
     static func absent(): CjguiWindowLocalTextValue { return CjguiWindowLocalTextValue(-1, -1, -1, "", -1) }
 }
 
+private struct CjguiWindowTextNotificationPair {
+    let session: UInt64
+    let pair: UInt32
+    let scene: UInt64
+    let target: (UInt64, Int64, UInt32)
+    let binding: UInt64
+    let semanticEpoch: UInt64
+
+    init(event: InternalRendererPumpResult, session: UInt64, binding: UInt64, semanticEpoch: UInt64) {
+        this.session = session
+        this.pair = event.textNotificationPair
+        this.scene = event.projectionVersion
+        this.target = (event.nodeId, event.resourceId, event.nodeKind)
+        this.binding = binding
+        this.semanticEpoch = semanticEpoch
+    }
+
+    func matches(event: InternalRendererPumpResult, session: UInt64, binding: UInt64, semanticEpoch: UInt64): Bool {
+        return this.session == session && pair == event.textNotificationPair && scene == event.projectionVersion &&
+            target[0] == event.nodeId && target[1] == event.resourceId && target[2] == event.nodeKind &&
+            this.binding == binding && this.semanticEpoch == semanticEpoch
+    }
+}
+
 class CjguiWindowLocalTextState {
     private var pendingValue = CjguiWindowLocalTextValue.absent()
     private var continuationValue = CjguiWindowLocalTextValue.absent()
+    private var wholeNotification: ?CjguiWindowTextNotificationPair = None
 
     func pending(): CjguiWindowLocalTextValue { return pendingValue }
     func continuation(): CjguiWindowLocalTextValue { return continuationValue }
     func clearPending(): Unit { pendingValue = CjguiWindowLocalTextValue.absent() }
-    func clearContinuation(): Unit { continuationValue = CjguiWindowLocalTextValue.absent() }
+    func clearContinuation(): Unit {
+        continuationValue = CjguiWindowLocalTextValue.absent()
+        wholeNotification = None
+    }
+
+    /// A refused companion cannot undo an accepted whole value from the same TextKit callback.
+    func settleTextNotification(event: InternalRendererPumpResult, session: UInt64, binding: UInt64,
+        semanticEpoch: UInt64, applied: Bool): Bool {
+        let previous = wholeNotification
+        wholeNotification = None
+        if (event.textNotificationPair == 0u32 || semanticEpoch == 0u64) { return false }
+        if (event.eventKind == 28u32 && applied) {
+            wholeNotification = Some(CjguiWindowTextNotificationPair(event, session, binding, semanticEpoch))
+        } else if (event.eventKind == 51u32 && !applied) {
+            if (let Some(whole) <- previous) { return whole.matches(event, session, binding, semanticEpoch) }
+        }
+        return false
+    }
 
     func rememberHumanValue(node: CjguiComposableUiLayoutNode, value: String,
         businessRevision: () -> Int64, declarationVersion: () -> Int64): Unit {

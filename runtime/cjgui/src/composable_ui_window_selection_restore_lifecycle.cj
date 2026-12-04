@@ -3,6 +3,18 @@ package cjgui
 import std.env.*
 import std.collection.*
 
+// The accepted modal keeps input through its closing candidate. A passive
+// background caret has no right to acquire the modal's actual text proxy.
+func cjguiDeferPassiveSelectionForModal(activeModalId: String, focus: CjguiWindowFocusState,
+    accepted: CjguiComposableUiScene, target: CjguiComposableUiLayoutNode, ownerTransferActive: Bool): Bool {
+    if (ownerTransferActive || activeModalId.isEmpty() || target.nodeId < 0 || target.inputScopeId == activeModalId) {
+        return false
+    }
+    let focused = accepted.nodeForId(focus.nodeId)
+    return focused.nodeId == focus.nodeId && focused.resourceId == focus.resourceId &&
+        focused.nodeKind == focus.nodeKind && focused.inputScopeId == activeModalId && focused.canReceiveFocus()
+}
+
 /// Admits, advances and settles selection restorations before later input
 /// can borrow their target. One state owns the request and native attempt debt.
 class CjguiWindowSelectionRestoreLifecycle {
@@ -146,6 +158,7 @@ class CjguiWindowSelectionRestoreLifecycle {
     func prepareCandidateSelection(candidate: CjguiComposableUiPreparedCandidate,
         candidateSelectionState: CjguiWindowCandidateSelectionState, selectionReceipts: CjguiWindowSelectionReceipts,
         submission: CjguiWindowSelectionSubmission): Int64 {
+        var openingModalId = ""
         if (let Some(layer) <- candidate.modalReturn) {
             if (layer.focusMode == 4u64) {
                 // Closing proves only scope removal. Installing a second
@@ -163,6 +176,33 @@ class CjguiWindowSelectionRestoreLifecycle {
                         "candidate=${candidate.paintScene.version} target=${layer.target.nodeId}")
                 }
                 return 1
+            }
+            if (layer.focusMode == 3u64) {
+                if (let Some(modal) <- cjguiTopModalFocusLayer(candidate.root)) {
+                    if (layer.target.inputScopeId == modal.layerId() && !layerFocus.hasAcceptedLayer(modal.layerId())) {
+                        openingModalId = modal.layerId()
+                    }
+                }
+            }
+        }
+        let activeModalId = layerFocus.modalLayerId()
+        if (!activeModalId.isEmpty() || !openingModalId.isEmpty()) {
+            if (let Some(declaration) <- candidate.candidateSelection) {
+                if (let Some(projected) <- declaration.projection) {
+                    let target = candidate.paintScene.nodeForId(projected.targetNodeId)
+                    let ownerTransferActive = ownerHandoff.current().isSome() || candidate.selectionTransfer.isSome()
+                    // Opening and updating have the same constraint: a passive
+                    // document caret must not compete with the modal's input.
+                    let opensAwayFromTarget = !openingModalId.isEmpty() && target.inputScopeId != openingModalId
+                    if (target.nodeId >= 0 && target.resourceId == projected.targetResourceId &&
+                        target.nodeKind == projected.targetNodeKind && !ownerTransferActive &&
+                        (opensAwayFromTarget ||
+                         cjguiDeferPassiveSelectionForModal(activeModalId, projectedFocus, scenes.input, target, false))) {
+                        this.traceModalReturn("passive_selection_deferred",
+                            "candidate=${candidate.paintScene.version} target=${target.nodeId}")
+                        return 1
+                    }
+                }
             }
         }
         return transfer.prepareCandidateSelection(candidate, ownerHandoff, caretInput, textBinding,

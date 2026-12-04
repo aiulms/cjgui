@@ -69,11 +69,34 @@ private func routingScene(node: CjguiComposableUiLayoutNode): CjguiComposableUiS
 
 private func routingEvent(kind: UInt32, node: CjguiComposableUiLayoutNode,
     sceneVersion: UInt64, bindingEpoch!: UInt64 = 0u64, gestureEpoch!: UInt64 = 0u64,
-    acceptedBindingEpoch!: UInt64 = 0u64): InternalRendererPumpResult {
+    acceptedBindingEpoch!: UInt64 = 0u64, textNotificationPair!: UInt32 = 0u32): InternalRendererPumpResult {
     return InternalRendererPumpResult(CJGUI_INTERNAL_RENDERER_OK, kind, 0u32, 1u32, 2u32,
         UInt64(node.nodeId), sceneVersion, node.resourceId, UInt32(node.nodeKind), 10, 10,
         10.0, 10.0, 0.0, 0.0, false, 0, 0u32, -1, 0, -1, 0, 0u64,
-        bindingEpoch, 0u64, 11u64, 12u64, 13u64, 4, gestureEpoch, acceptedBindingEpoch)
+        bindingEpoch, 0u64, 11u64, 12u64, 13u64, 4, gestureEpoch, acceptedBindingEpoch,
+        textNotificationPair: textNotificationPair)
+}
+
+@Test
+func refusedSingleLineCompanionNeedsItsOwnAcceptedWholeNotification(): Unit {
+    let state = CjguiWindowLocalTextState()
+    let node = routingTextNode()
+    let whole = routingEvent(28u32, node, 17u64, textNotificationPair: 21u32)
+    let companion = routingEvent(51u32, node, 17u64, textNotificationPair: 21u32)
+    let differentPair = routingEvent(51u32, node, 17u64, textNotificationPair: 22u32)
+    let differentScene = routingEvent(51u32, node, 18u64, textNotificationPair: 21u32)
+    @Assert(state.settleTextNotification(whole, 1u64, 6u64, 17u64, true), false)
+    @Assert(state.settleTextNotification(companion, 1u64, 6u64, 17u64, false), true)
+    @Assert(state.settleTextNotification(companion, 1u64, 6u64, 17u64, false), false)
+
+    @Assert(state.settleTextNotification(whole, 1u64, 6u64, 17u64, true), false)
+    @Assert(state.settleTextNotification(differentPair, 1u64, 6u64, 17u64, false), false)
+    @Assert(state.settleTextNotification(whole, 1u64, 6u64, 17u64, true), false)
+    @Assert(state.settleTextNotification(differentScene, 1u64, 6u64, 17u64, false), false)
+    @Assert(state.settleTextNotification(whole, 1u64, 6u64, 17u64, true), false)
+    @Assert(state.settleTextNotification(companion, 1u64, 6u64, 18u64, false), false)
+    @Assert(state.settleTextNotification(whole, 1u64, 6u64, 17u64, false), false)
+    @Assert(state.settleTextNotification(companion, 1u64, 6u64, 17u64, false), false)
 }
 
 @Test

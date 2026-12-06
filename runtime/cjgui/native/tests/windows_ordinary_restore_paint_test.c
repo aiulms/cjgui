@@ -1,8 +1,28 @@
+#define COBJMACROS
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <windowsx.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <dwrite.h>
+#include <dxgi.h>
+#include <imm.h>
+#include <errno.h>
+#include <float.h>
+#include <limits.h>
+#include <math.h>
+#include <winreg.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 /* Actual Windows restore dispatcher and accepted-fragment batch functions.
  * Win32 session/accepted scene are explicit fixtures; no transfer completion or
  * source-install receipt is fabricated. This does not claim product latency. */
 #include "windows_ordinary_restore_dispatch_fixture.h"
-#include "cjgui_windows_renderer.c"
+#include "cjgui_windows_renderer_internal.h"
 static int failures;
 static void check(const char *name, int pass) {
     printf("RESTORE_PAINT_NATIVE %s pass=%d\n", name, !!pass);
@@ -37,8 +57,8 @@ int main(void) {
     setvbuf(stdout,NULL,_IONBF,0);
     puts("RESTORE_PAINT_NATIVE_START");
     AddVectoredExceptionHandler(1,report_test_fault);
-    ensure_session_lock();
-    CjguiWindowsRendererSession *s = &g_sessions[0];
+    cjgui_win_ensure_session_lock();
+    CjguiWindowsRendererSession *s = &cjgui_win_g_sessions[0];
     memset(s, 0, sizeof(*s));
     s->token = 9876; s->occupied = 1; s->pumpThreadId = GetCurrentThreadId();
     s->sessionGeneration = 71; s->sceneVersion = 7; s->dpi = 96;
@@ -104,7 +124,7 @@ int main(void) {
     if (owner) {
         DWORD woke = WaitForSingleObject(s->cmdWakeEvent, 5000);
         check("queued_real_command_received", woke == WAIT_OBJECT_0);
-        if (woke == WAIT_OBJECT_0) drain_dispatcher_commands(s, 0);
+        if (woke == WAIT_OBJECT_0) cjgui_win_drain_dispatcher_commands(s, 0);
         DWORD joined = WaitForSingleObject(owner, 35000);
         check("queued_owner_joined", joined == WAIT_OBJECT_0);
         printf("QUEUED_RESTORE_FACT status=%d actual_counter=%llu returned_command=%llu request=%llu generation=%llu\n",
@@ -128,31 +148,31 @@ int main(void) {
     c.ownerVersion = 1; c.ownerRevision = 2; c.projectionId = 9; c.sceneVersion = 7;
     c.red = .4f; c.green = .6f; c.blue = .9f; c.alpha = .5f;
     c.rows = "1001:1:4;1002:0:1";
-    st = windows_stage_preview_decoration_proc(s, &c);
+    st = cjgui_win_stage_preview_decoration_proc(s, &c);
     check("cross_fragment_text_not_input", st == 0 && s->previewPaintBatch.count == 2 &&
         s->previewPaintBatch.fragments[1].start16 == 0 && s->previewPaintBatch.fragments[1].end16 == 1);
     uint64_t key = s->previewPaintBatch.key;
     s->previewPaintDrawnKey = key; s->previewPaintDrawnScene = 7; s->previewPaintDrawnVisible = 1;
     check("stage_not_presented", !s->previewPaintHasPresentation);
-    windows_settle_preview_paint_presentation(s);
+    cjgui_win_settle_preview_paint_presentation(s);
     check("only_actual_draw_settles", s->previewPaintHasPresentation && s->previewPaintPresentedKey == key);
     s->previewPaintHasPresentation = 0; s->previewPaintDrawnKey = 0;
-    windows_settle_preview_paint_presentation(s);
+    cjgui_win_settle_preview_paint_presentation(s);
     check("ordinary_scene_cannot_clear_obligation", !s->previewPaintHasPresentation);
     c.rendererGeneration = 70;
-    check("old_generation_refused", windows_stage_preview_decoration_proc(s, &c) != 0);
+    check("old_generation_refused", cjgui_win_stage_preview_decoration_proc(s, &c) != 0);
     c.rendererGeneration = 71; c.bindingEpoch = 4;
-    check("pre_publication_binding_refused", windows_stage_preview_decoration_proc(s, &c) != 0);
+    check("pre_publication_binding_refused", cjgui_win_stage_preview_decoration_proc(s, &c) != 0);
     c.bindingEpoch = 5;
-    windows_clear_preview_decoration_proc(s, NULL);
+    cjgui_win_clear_preview_decoration_proc(s, NULL);
     check("clear_reuses_bounded_batch", s->previewPaintBatch.active &&
         s->previewPaintBatch.fragments[0].start16 == 0 && s->previewPaintBatch.fragments[0].end16 == 0 &&
         s->previewPaintBatch.fragments[1].end16 == 0 && !s->previewPaintHasPresentation);
     nodes[1].layoutLease += 1;
-    check("changed_layout_disables_native_batch", !windows_revalidate_preview_batch(s) && !s->previewPaintBatch.active);
+    check("changed_layout_disables_native_batch", !cjgui_win_revalidate_preview_batch(s) && !s->previewPaintBatch.active);
     memset(s, 0, sizeof(*s));
     run_dispatcher_completion_cases();
-    DeleteCriticalSection(&g_sessionLock);
+    DeleteCriticalSection(&cjgui_win_g_sessionLock);
     printf("RESTORE_PAINT_NATIVE_RESULT failures=%d\n", failures);
     return failures ? 1 : 0;
 }

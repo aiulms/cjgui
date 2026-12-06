@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,20 @@ BASE_REVISION = "2258623f6c77b77717afd0ae678cf54b12bc87ff"
 SDK_VERSION = "1.1.3"
 MANIFEST = "source-manifest.json"
 NATIVE = f"{FRAMEWORK}/platforms/windows/native"
+NATIVE_SDK_PROFILE = "windows-x64-dev-preview"
+NATIVE_SDK_LAYOUT = "split_v1"
+NATIVE_SDK_RENDERER_UNIT = re.compile(r"cjgui_windows_renderer_[a-z0-9_]+\.c\Z")
+NATIVE_SDK_SIBLING_SOURCES = (
+    "cjgui_windows_wic.c",
+    "cjgui_windows_platform_answers.c",
+    "cjgui_windows_system_services.c",
+)
+NATIVE_SDK_NATIVE_HEADERS = (
+    "native/src/cjgui_windows_renderer_internal.h",
+    "native/src/cjgui_windows_wic.h",
+    "native/include/cjgui_internal_renderer.h",
+)
+NATIVE_SDK_MONOLITH = "native/src/cjgui_windows_renderer.c"
 LINK_FLAGS = ("--gc-sections -ld3d11 -ld3dcompiler -ldxgi -ldxguid -ldwrite -limm32 "
               "-luuid -luser32 -lgdi32 -ladvapi32 -lole32 -lwindowscodecs -lws2_32")
 
@@ -120,7 +135,152 @@ def manifest_text(name, dependencies, *, executable=False, sdk_version=SDK_VERSI
     return ("\n".join(lines) + "\n").encode()
 
 
-def build_inputs(source, windows_client=None, sdk_version=SDK_VERSION, windows_renderer=None, framework_opt=0):
+def json_object(raw, label):
+    try:
+        value = json.loads(raw)
+    except ValueError as error:
+        raise ValueError(f"{label} is not valid JSON: {error}") from None
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be a JSON object")
+    return value
+
+
+def manifest_rows(manifest, label):
+    rows = manifest.get("files")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"{label} contains no files")
+    indexed = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(f"{label} contains a non-object file row")
+        path = row.get("path")
+        if (not isinstance(path, str) or not path or "\\" in path
+                or path.startswith("/") or path.endswith("/") or "//" in path
+                or any(part in ("", ".", "..") for part in path.split("/"))
+                or any(ord(char) < 32 for char in path)):
+            raise ValueError(f"{label} contains an invalid path: {path!r}")
+        if path in indexed:
+            raise ValueError(f"{label} contains a duplicate path: {path}")
+        size, digest = row.get("bytes"), row.get("sha256")
+        if (not isinstance(size, int) or isinstance(size, bool) or size < 0
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise ValueError(f"{label} row has an invalid size or SHA-256: {path}")
+        indexed[path] = row
+    return indexed
+
+
+def read_indexed_file(root, relative, row, label):
+    path = root / relative
+    if path.is_symlink() or not path.is_file() or path.resolve() != path:
+        raise ValueError(f"{label} is not a regular file: {relative}")
+    data = path.read_bytes()
+    digest = sha256(data)
+    if len(data) != row["bytes"] or digest != row["sha256"]:
+        raise ValueError(f"{label} bytes differ from the manifest: {relative}")
+    return data, digest
+
+
+def load_native_sdk(root, expected_manifest_sha256):
+    """Verify a split_v1 SDK package and return only its indexed native bytes."""
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("native SDK root must be a regular directory")
+    root = root.resolve()
+    expected = (expected_manifest_sha256 or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError("expected native SDK manifest SHA-256 must be 64 hexadecimal digits")
+    manifest_path = root / MANIFEST
+    if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.resolve() != manifest_path:
+        raise ValueError(f"native SDK manifest is not a regular file: {manifest_path}")
+    raw_manifest = manifest_path.read_bytes()
+    if sha256(raw_manifest) != expected:
+        raise ValueError("native SDK manifest SHA-256 does not match the expected pin")
+    manifest = json_object(raw_manifest, "native SDK source manifest")
+    if manifest.get("format") != 1:
+        raise ValueError("unsupported native SDK source manifest format")
+    rows = manifest_rows(manifest, "native SDK source manifest")
+
+    if "VERSION.json" not in rows:
+        raise ValueError("native SDK source manifest does not index VERSION.json")
+    raw_version, version_sha = read_indexed_file(
+        root, "VERSION.json", rows["VERSION.json"], "native SDK VERSION.json")
+    version = json_object(raw_version, "native SDK VERSION.json")
+    for field in ("profile", "package", "package_version", "source_commit", "cangjie_sdk"):
+        value = version.get(field)
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"native SDK VERSION.json has no valid {field}")
+        if manifest.get(field) != value:
+            raise ValueError(f"native SDK manifest and VERSION.json disagree on {field}")
+    if version.get("profile") != NATIVE_SDK_PROFILE:
+        raise ValueError(f"unexpected native SDK profile: {version.get('profile')!r}")
+    if version.get("cangjie_sdk") not in ("1.1.3", "1.1.5"):
+        raise ValueError(f"unsupported native SDK version: {version.get('cangjie_sdk')!r}")
+
+    source = version.get("windows_renderer_source")
+    if not isinstance(source, dict):
+        raise ValueError("native SDK VERSION.json has no windows_renderer_source object")
+    if source.get("layout") != NATIVE_SDK_LAYOUT:
+        raise ValueError(f"unexpected Windows renderer layout: {source.get('layout')!r}")
+    units = source.get("units")
+    if (not isinstance(units, list) or len(units) != 15
+            or any(not isinstance(name, str) for name in units)
+            or len(set(units)) != 15 or units != sorted(units)
+            or any(not NATIVE_SDK_RENDERER_UNIT.fullmatch(name) for name in units)):
+        raise ValueError("native SDK windows_renderer_source must list 15 sorted unique renderer basenames")
+
+    expected_paths = {f"native/src/{name}" for name in units}
+    expected_paths.update(f"native/src/{name}" for name in NATIVE_SDK_SIBLING_SOURCES)
+    expected_paths.update(NATIVE_SDK_NATIVE_HEADERS)
+    if len(expected_paths) != 21:
+        raise ValueError("the split native SDK closure must contain exactly 21 files")
+    native_rows = {path: row for path, row in rows.items() if path.startswith("native/")}
+    monolith = root / NATIVE_SDK_MONOLITH
+    if NATIVE_SDK_MONOLITH in native_rows or monolith.is_symlink() or monolith.exists():
+        raise ValueError("native SDK closure contains the legacy renderer monolith")
+    missing = sorted(expected_paths - set(native_rows))
+    unexpected = sorted(set(native_rows) - expected_paths)
+    if missing or unexpected:
+        raise ValueError(f"native SDK closure mismatch; missing={missing}, unexpected={unexpected}")
+
+    native_root = root / "native"
+    if native_root.is_symlink() or not native_root.is_dir() or native_root.resolve() != native_root:
+        raise ValueError("native SDK native root is not a regular directory")
+    actual = set()
+    for directory, directories, filenames in os.walk(native_root, followlinks=False):
+        for name in directories:
+            path = Path(directory) / name
+            if path.is_symlink():
+                raise ValueError(
+                    f"native SDK native tree contains a symlink: {path.relative_to(root).as_posix()}")
+        for name in filenames:
+            path = Path(directory) / name
+            if path.is_symlink():
+                raise ValueError(
+                    f"native SDK native tree contains a symlink: {path.relative_to(root).as_posix()}")
+            actual.add(path.relative_to(root).as_posix())
+    if actual != expected_paths:
+        raise ValueError(
+            f"native SDK native tree mismatch; found={sorted(actual)}, expected={sorted(expected_paths)}")
+
+    files = {}
+    for path in sorted(expected_paths):
+        data, digest = read_indexed_file(root, path, native_rows[path], "native SDK native file")
+        files[path] = (data, f"sdk:{path}", digest)
+    metadata = {
+        "manifest_sha256": expected,
+        "version_sha256": version_sha,
+        "package": version["package"],
+        "package_version": version["package_version"],
+        "source_commit": version["source_commit"],
+        "cangjie_sdk": version["cangjie_sdk"],
+        "layout": NATIVE_SDK_LAYOUT,
+        "units": list(units),
+    }
+    return files, metadata
+
+
+def build_inputs(source, windows_client=None, sdk_version=SDK_VERSION, windows_renderer=None, framework_opt=0,
+                 windows_native_sdk=None, native_sdk_manifest_sha256=None):
     files = {}
 
     def add(path, origin, data=None):
@@ -128,7 +288,7 @@ def build_inputs(source, windows_client=None, sdk_version=SDK_VERSION, windows_r
             data = source.read(origin)
         files[path] = (data, origin, source.reads[origin])
 
-    extra_path = HERE / "framework-sources-extra.txt"
+    extra_path = HERE / "physical-framework-sources-extra.txt"
     extra = extra_path.read_bytes()
     base = source.read(LINUX_LIST)
     backports_path = HERE / "framework-backports.json"
@@ -228,14 +388,20 @@ def build_inputs(source, windows_client=None, sdk_version=SDK_VERSION, windows_r
         data = windows_client.read_bytes()
         origin = windows_client.relative_to(REPO) if windows_client.is_relative_to(REPO) else windows_client
         files["framework/shared_operation_core/client.py"] = (data, origin.as_posix(), sha256(data))
-    for name in ("cjgui_windows_renderer.c", "cjgui_windows_wic.c",
-                 "cjgui_windows_wic.h", "cjgui_windows_platform_answers.c"):
-        add(f"native/src/{name}", f"{NATIVE}/{name}")
-    if windows_renderer is not None:
-        data = windows_renderer.read_bytes()
-        origin = windows_renderer.relative_to(REPO) if windows_renderer.is_relative_to(REPO) else windows_renderer
-        files["native/src/cjgui_windows_renderer.c"] = (data, origin.as_posix(), sha256(data))
-    add("native/include/cjgui_internal_renderer.h", f"{FRAMEWORK}/native/cjgui_internal_renderer.h")
+    native_sdk = None
+    if windows_native_sdk is not None:
+        native, native_sdk = load_native_sdk(windows_native_sdk, native_sdk_manifest_sha256)
+        files.update(native)
+    else:
+        for name in ("cjgui_windows_renderer.c", "cjgui_windows_wic.c",
+                     "cjgui_windows_wic.h", "cjgui_windows_platform_answers.c"):
+            add(f"native/src/{name}", f"{NATIVE}/{name}")
+        if windows_renderer is not None:
+            data = windows_renderer.read_bytes()
+            origin = (windows_renderer.relative_to(REPO) if windows_renderer.is_relative_to(REPO)
+                      else windows_renderer)
+            files["native/src/cjgui_windows_renderer.c"] = (data, origin.as_posix(), sha256(data))
+        add("native/include/cjgui_internal_renderer.h", f"{FRAMEWORK}/native/cjgui_internal_renderer.h")
     for name in ("build_physical.ps1", "run_physical.ps1"):
         script = HERE / name
         data = script.read_bytes()
@@ -254,6 +420,9 @@ def build_inputs(source, windows_client=None, sdk_version=SDK_VERSION, windows_r
             for path, (data, origin, original_sha) in sorted(files.items())
         ],
     }
+    if native_sdk is not None:
+        lock["native_sdk"] = native_sdk
+        lock["native_sdk_manifest_sha256"] = native_sdk["manifest_sha256"]
     return files, (json.dumps(lock, indent=2, ensure_ascii=False) + "\n").encode()
 
 
@@ -277,8 +446,9 @@ def verify_snapshot(output, expected_lock):
 
 
 def export(output, source, replace, windows_client=None, sdk_version=SDK_VERSION, windows_renderer=None,
-           framework_opt=0):
-    files, lock = build_inputs(source, windows_client, sdk_version, windows_renderer, framework_opt)
+           framework_opt=0, windows_native_sdk=None, native_sdk_manifest_sha256=None):
+    files, lock = build_inputs(source, windows_client, sdk_version, windows_renderer, framework_opt,
+                               windows_native_sdk, native_sdk_manifest_sha256)
     if output.exists():
         if verify_snapshot(output, lock):
             return lock, False
@@ -326,14 +496,24 @@ def main():
     origin.add_argument("--working-tree", action="store_true", help="explicitly freeze the current checkout")
     parser.add_argument("--windows-client", type=Path,
                         help="explicit same-version client.py overlay with Windows transport")
-    parser.add_argument("--windows-renderer", type=Path,
-                        help="explicit Windows native overlay, without replacing shared E/H sources")
+    native = parser.add_mutually_exclusive_group()
+    native.add_argument("--windows-renderer", type=Path,
+                        help="explicit single-file Windows renderer overlay for historical inputs")
+    native.add_argument("--windows-native-sdk", type=Path,
+                        help="verified Windows SDK package whose split_v1 native closure is the only native source")
+    parser.add_argument("--expected-native-sdk-manifest-sha256",
+                        help="required with --windows-native-sdk; SHA-256 of its source-manifest.json")
     parser.add_argument("--replace", action="store_true", help="replace an earlier intact export")
     parser.add_argument("--sdk-version", choices=("1.1.3", "1.1.5"), default=SDK_VERSION,
                         help="Windows-only SDK selection; source baseline stays 1.1.3")
     parser.add_argument("--framework-opt", choices=(0, 1), type=int, default=0,
                         help="compiler optimization for the derived Windows framework package")
     args = parser.parse_args()
+    if (args.windows_native_sdk is None) != (args.expected_native_sdk_manifest_sha256 is None):
+        parser.error("--windows-native-sdk and --expected-native-sdk-manifest-sha256 must be used together")
+    if args.expected_native_sdk_manifest_sha256 is not None and not re.fullmatch(
+            r"[0-9a-fA-F]{64}", args.expected_native_sdk_manifest_sha256):
+        parser.error("--expected-native-sdk-manifest-sha256 must be 64 hexadecimal digits")
     try:
         if args.output.is_symlink():
             raise ValueError("output must not be a symlink")
@@ -342,8 +522,22 @@ def main():
             raise ValueError("output must not be a symlink or contain the repository")
         client = args.windows_client.resolve() if args.windows_client else None
         renderer = args.windows_renderer.resolve() if args.windows_renderer else None
+        sdk = None
+        if args.windows_native_sdk is not None:
+            if args.windows_native_sdk.is_symlink():
+                raise ValueError("--windows-native-sdk must not be a symlink")
+            sdk = args.windows_native_sdk.resolve()
+            if not sdk.is_dir():
+                raise ValueError("--windows-native-sdk must be a directory")
+        elif args.working_tree:
+            monolith = REPO / NATIVE / "cjgui_windows_renderer.c"
+            if not monolith.exists() and any((REPO / NATIVE).glob("cjgui_windows_renderer_*.c")):
+                raise ValueError(
+                    "the working tree already contains the split_v1 renderer; "
+                    "pass --windows-native-sdk and its manifest pin")
         lock, written = export(output, Source(None if args.working_tree else args.revision),
-                               args.replace, client, args.sdk_version, renderer, args.framework_opt)
+                               args.replace, client, args.sdk_version, renderer, args.framework_opt,
+                               sdk, args.expected_native_sdk_manifest_sha256)
         print(json.dumps({"source": str(output), "manifest_sha256": sha256(lock), "written": written}))
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)

@@ -1,6 +1,26 @@
+#define COBJMACROS
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <windowsx.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <dwrite.h>
+#include <dxgi.h>
+#include <imm.h>
+#include <errno.h>
+#include <float.h>
+#include <limits.h>
+#include <math.h>
+#include <winreg.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 /* Production readback functions with explicit mapped-memory/COM fixtures.
  * No GPU, selection draw or desktop presentation is claimed by these tests. */
-#include "cjgui_windows_renderer.c"
+#include "cjgui_windows_renderer_internal.h"
 #include <float.h>
 
 static int failures;
@@ -15,7 +35,7 @@ static uint64_t legacy_hash(const uint8_t *data, size_t pitch, uint32_t top,
         for(uint32_t x=box[0];x<box[2];x+=4u) {
             uint32_t pixel;memcpy(&pixel,data+(size_t)y*pitch+(size_t)x*4u,4);
             pixel&=0x00ffffffu;
-            hash=windows_fnv1a64(hash,&pixel,4);
+            hash=cjgui_win_fnv1a64(hash,&pixel,4);
         }
     return hash;
 }
@@ -44,18 +64,18 @@ static void bounds_cases(void) {
     };
     for(size_t i=0;i<sizeof(cases)/sizeof(*cases);++i) {
         uint32_t box[4]={0};struct Case *c=&cases[i];
-        int status=windows_frame_sample_bounds(c->l,c->t,c->r,c->b,100,20,100,box);
+        int status=cjgui_win_frame_sample_bounds(c->l,c->t,c->r,c->b,100,20,100,box);
         int pass=status==c->status;
         if(status==1 && c->status==1)pass=pass && !memcmp(box,c->box,sizeof(box));
         check(c->name,pass);
     }
     uint32_t box[4];
-    check("invalid_band",windows_frame_sample_bounds(0,0,10,10,100,30,20,box)==-1);
-    check("mapped_padding",windows_frame_mapped_readable((void*)1,131,32,18));
-    check("mapped_small_pitch",!windows_frame_mapped_readable((void*)1,127,32,18));
-    check("mapped_null",!windows_frame_mapped_readable(NULL,128,32,18));
-    check("mapped_width_overflow",!windows_frame_mapped_readable((void*)1,SIZE_MAX,SIZE_MAX,2));
-    check("mapped_row_overflow",!windows_frame_mapped_readable((void*)1,SIZE_MAX/2,32,4));
+    check("invalid_band",cjgui_win_frame_sample_bounds(0,0,10,10,100,30,20,box)==-1);
+    check("mapped_padding",cjgui_win_frame_mapped_readable((void*)1,131,32,18));
+    check("mapped_small_pitch",!cjgui_win_frame_mapped_readable((void*)1,127,32,18));
+    check("mapped_null",!cjgui_win_frame_mapped_readable(NULL,128,32,18));
+    check("mapped_width_overflow",!cjgui_win_frame_mapped_readable((void*)1,SIZE_MAX,SIZE_MAX,2));
+    check("mapped_row_overflow",!cjgui_win_frame_mapped_readable((void*)1,SIZE_MAX/2,32,4));
 }
 
 typedef struct TextureFixture {ID3D11Texture2D iface;D3D11_TEXTURE2D_DESC desc;unsigned releases;} TextureFixture;
@@ -114,14 +134,14 @@ static void map_cases(void) {
     node.node.x=4;node.node.y=10;node.node.width=12;node.node.height=12;
     CjguiWindowsScene scene={0};scene.nodes=&node;scene.count=1;scene.version=11;
     _putenv_s("PHAROS_WINDOWS_FRAME_RECEIPT","1");_putenv_s("PHAROS_WINDOWS_SELECTION_ROI_DIR","");
-    reset_fixture(s,pixels,pitch);windows_freeze_frame_evidence(s,&scene);
+    reset_fixture(s,pixels,pitch);cjgui_win_freeze_frame_evidence(s,&scene);
     uint32_t box[]={4,10,16,22};
     check("legal_original_hash_padding",s->frameEvidence.nodeHashCount==1 &&
         s->frameEvidence.nodeHash[0]==legacy_hash(pixels,pitch,6,box));
     char directory[MAX_PATH],temp[MAX_PATH],path[MAX_PATH];
     GetTempPathA(MAX_PATH,temp);GetTempFileNameA(temp,"cjr",0,directory);DeleteFileA(directory);
     int made=CreateDirectoryA(directory,NULL)!=0;
-    int bmpOk=made && windows_roi_bmp(s,directory,"roi.bmp",&mappedFixture,6,box,1);
+    int bmpOk=made && cjgui_win_roi_bmp(s,directory,"roi.bmp",&mappedFixture,6,box,1);
     snprintf(path,sizeof(path),"%s/roi.bmp",directory);FILE *bmp=bmpOk?fopen(path,"rb"):NULL;
     uint8_t rowBytes[48];int same=bmp!=NULL;
     if(bmp){same=fseek(bmp,54,SEEK_SET)==0;
@@ -131,7 +151,7 @@ static void map_cases(void) {
     check("lossless_roi_exact_rows_with_padding",same);DeleteFileA(path);
     CjguiWindowsSelectionDrawRow drawRow={0};char assetName[128];
     node.node.fontSize=18;node.node.fontWeight=400;
-    int assetOk=made && windows_roi_asset(s,&node,&drawRow,directory,assetName);
+    int assetOk=made && cjgui_win_roi_asset(s,&node,&drawRow,directory,assetName);
     char assetPath[MAX_PATH],assetBody[2048]={0};
     snprintf(assetPath,sizeof(assetPath),"%s/%s",directory,assetName);
     FILE *asset=assetOk?fopen(assetPath,"rb"):NULL;
@@ -141,35 +161,35 @@ static void map_cases(void) {
     snprintf(assetPath,sizeof(assetPath),"%s/%s.runs",directory,assetName);DeleteFileA(assetPath);
     if(made)RemoveDirectoryA(directory);
     node.node.x=-100;node.node.width=10;node.node.height=10;
-    reset_fixture(s,pixels,pitch);windows_freeze_frame_evidence(s,&scene);
+    reset_fixture(s,pixels,pitch);cjgui_win_freeze_frame_evidence(s,&scene);
     check("actual_scanner_whole_left_guard",s->frameEvidence.valid==1 && !s->frameEvidence.nodeHashCount);
     check("success_unmap_release_once",maps==1 && unmaps==1 && back.releases==1 && staging.releases==0);
     node.node.x=4;node.node.y=-100;node.node.width=12;node.node.height=10;
-    reset_fixture(s,pixels,pitch);windows_freeze_frame_evidence(s,&scene);
+    reset_fixture(s,pixels,pitch);cjgui_win_freeze_frame_evidence(s,&scene);
     check("actual_scanner_whole_above_guard",s->frameEvidence.valid==1 && !s->frameEvidence.nodeHashCount);
     node.node.y=10;node.node.height=12;
-    reset_fixture(s,pixels,127);windows_freeze_frame_evidence(s,&scene);
+    reset_fixture(s,pixels,127);cjgui_win_freeze_frame_evidence(s,&scene);
     check("small_pitch_before_any_scan",s->frameEvidence.valid==3 && s->frameEvidence.roiStatus==5 &&
         s->frameEvidence.nodeHashCount==0 && s->frameEvidence.hash==0 && maps==1 && unmaps==1 && back.releases==1);
-    reset_fixture(s,NULL,pitch);windows_freeze_frame_evidence(s,&scene);
+    reset_fixture(s,NULL,pitch);cjgui_win_freeze_frame_evidence(s,&scene);
     check("null_map_before_any_scan",s->frameEvidence.valid==3 && unmaps==1 && back.releases==1);
-    reset_fixture(s,pixels,pitch);mapResult=E_FAIL;windows_freeze_frame_evidence(s,&scene);
+    reset_fixture(s,pixels,pitch);mapResult=E_FAIL;cjgui_win_freeze_frame_evidence(s,&scene);
     check("failed_map_no_unmap",s->frameEvidence.valid==0 && maps==1 && !unmaps && back.releases==1);
-    reset_fixture(s,pixels,pitch);staging.desc.Height=17;windows_freeze_frame_evidence(s,&scene);
+    reset_fixture(s,pixels,pitch);staging.desc.Height=17;cjgui_win_freeze_frame_evidence(s,&scene);
     check("staging_extent_before_copy_map",s->frameEvidence.valid==3 && s->frameEvidence.roiStatus==6 &&
         !copies && !maps && !unmaps && back.releases==1);
-    reset_fixture(s,pixels,pitch);back.desc.Format=DXGI_FORMAT_R16_FLOAT;windows_freeze_frame_evidence(s,&scene);
+    reset_fixture(s,pixels,pitch);back.desc.Format=DXGI_FORMAT_R16_FLOAT;cjgui_win_freeze_frame_evidence(s,&scene);
     check("unsupported_format_release",s->frameEvidence.valid==2 && !maps && !unmaps && back.releases==1);
-    reset_fixture(s,pixels,pitch);windows_freeze_frame_evidence(s,&scene);
+    reset_fixture(s,pixels,pitch);cjgui_win_freeze_frame_evidence(s,&scene);
     check("success_after_error",s->frameEvidence.valid==1 && maps==1 && unmaps==1 && back.releases==1);
     _putenv_s("PHAROS_WINDOWS_FRAME_RECEIPT","");reset_fixture(s,pixels,pitch);
-    windows_freeze_frame_evidence(s,&scene);
+    cjgui_win_freeze_frame_evidence(s,&scene);
     check("default_off_no_readback",s->frameEvidence.valid==0 && !bufferGets && !maps && !unmaps && !copies && !back.releases);
     /* Direct scanner domain excludes a deliberately different rail. */
     uint64_t hash1=0,hash2=0;uint32_t bounds[4];
-    int a=windows_frame_sample_node_hash(pixels,pitch,24,6,24,4,10,32,22,&hash1,bounds);
+    int a=cjgui_win_frame_sample_node_hash(pixels,pitch,24,6,24,4,10,32,22,&hash1,bounds);
     for(size_t y=0;y<18;++y)memset(pixels+y*pitch+24*4,0xff,8*4);
-    int b=windows_frame_sample_node_hash(pixels,pitch,24,6,24,4,10,32,22,&hash2,bounds);
+    int b=cjgui_win_frame_sample_node_hash(pixels,pitch,24,6,24,4,10,32,22,&hash2,bounds);
     check("document_hash_excludes_rail",a==1 && b==1 && hash1==hash2 && bounds[2]==24);
     free(s);VirtualFree(allocation,0,MEM_RELEASE);
 }

@@ -69,6 +69,15 @@ function Assert-NoReparse([string] $Path) {
     }
 }
 
+function Assert-NoReparseChain([string] $Root, [string] $Relative) {
+    $parts = $Relative.Split('/')
+    $current = $Root
+    for ($index = 0; $index -lt $parts.Length - 1; $index++) {
+        $current = Join-Path $current $parts[$index]
+        Assert-NoReparse $current
+    }
+}
+
 function Get-TreeBytes([string] $Root) {
     [long] $size = 0
     if (-not (Test-Path -LiteralPath $Root)) { return 0 }
@@ -77,27 +86,58 @@ function Get-TreeBytes([string] $Root) {
 }
 
 function Assert-Sdk([string] $Root) {
+    Assert-NoReparse $Root
     $manifestPath = Join-Path $Root $ManifestName
     if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
         throw "SDK manifest is missing: $manifestPath"
     }
+    Assert-NoReparse $manifestPath
     $manifestSha = Get-Sha $manifestPath
     $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
     if ($manifest.format -ne 1 -or $manifest.profile -ne 'windows-x64-dev-preview') {
         throw "Unexpected SDK manifest profile or format: $manifestPath"
     }
     if ($null -eq $manifest.files -or @($manifest.files).Count -eq 0) { throw "SDK manifest lists no files: $manifestPath" }
+    # The manifest is the sole authority over the SDK tree: every row must be a
+    # unique normalized relative POSIX path, and every disk file must be either
+    # one of those rows or the manifest itself. Recursive staging compiles what
+    # is on disk, so an unlisted native/src/*.c would otherwise enter the
+    # archive while the receipt kept citing the certified manifest.
+    $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    [void] $expected.Add($ManifestName)
     $mismatch = @()
     foreach ($row in $manifest.files) {
-        $path = Join-Path $Root $row.path
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $mismatch += $row.path; continue }
+        $relative = [string] $row.path
+        if ($null -eq $row.path -or $relative -notmatch '^[A-Za-z0-9_./-]+$' -or
+            $relative -match '(^|/)\.{1,2}(/|$)' -or $relative.StartsWith('/') -or
+            $relative.EndsWith('/') -or $relative.Contains('//') -or $relative.Contains('\') -or
+            -not $expected.Add($relative) -or $row.sha256 -notmatch '^[a-f0-9]{64}$') {
+            throw "Invalid SDK manifest row: $relative"
+        }
+        $path = Join-Path $Root $relative
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $mismatch += $relative; continue }
+        Assert-NoReparse $path
+        Assert-NoReparseChain $Root $relative
         if ((Get-Item -LiteralPath $path).Length -ne $row.bytes -or (Get-Sha $path) -ne $row.sha256) {
-            $mismatch += $row.path
+            $mismatch += $relative
         }
     }
     if ($mismatch.Count -gt 0) {
         throw ("SDK files differ from their manifest ({0} of {1}): {2}" -f $mismatch.Count,
             @($manifest.files).Count, ($mismatch | Select-Object -First 8) -join ', ')
+    }
+    $unexpected = [Collections.Generic.List[string]]::new()
+    foreach ($entry in Get-ChildItem -Force -Recurse -LiteralPath $Root) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Unexpected reparse point in the SDK: $($entry.FullName)"
+        }
+        if ($entry.PSIsContainer) { continue }
+        $relative = [IO.Path]::GetRelativePath($Root, $entry.FullName).Replace('\', '/')
+        if (-not $expected.Contains($relative)) { $unexpected.Add($relative) }
+    }
+    if ($unexpected.Count -gt 0) {
+        throw ("SDK contains {0} file(s) not listed in {1}: {2}" -f $unexpected.Count, $ManifestName,
+            (($unexpected | Sort-Object | Select-Object -First 8) -join ', '))
     }
     # Only the inputs the staged prebuilt actually compiles: Cangjie sources and
     # the three package manifests. Documentation or the Python client changing
@@ -110,6 +150,84 @@ function Assert-Sdk([string] $Root) {
         } | Sort-Object path | ForEach-Object { "$($_.path) $($_.sha256)" })
     $frameworkIdentity = Get-TextSha (($frameworkRows -join "`n") + "`nsdk=$($manifest.cangjie_sdk)")
     return @{ sha = $manifestSha; manifest = $manifest; framework_identity = $frameworkIdentity }
+}
+
+function Assert-NativeInputs([string] $Inputs, $Manifest) {
+    $nativeRoot = Join-Path $Inputs 'native'
+    $nativeSrc = Join-Path $Inputs 'native/src'
+    $nativeInclude = Join-Path $Inputs 'native/include'
+    foreach ($required in @($nativeRoot, $nativeSrc, $nativeInclude)) {
+        if (-not (Test-Path -LiteralPath $required -PathType Container)) {
+            throw "Staged native input directory is missing: $required"
+        }
+        Assert-NoReparse $required
+    }
+    $rows = @($Manifest.files | Where-Object { $_.path.StartsWith('native/') })
+    if ($rows.Count -eq 0) { throw "SDK manifest lists no native inputs: $ManifestName" }
+    foreach ($row in $rows) {
+        if ($row.path -notmatch '^native/(src|include)/[A-Za-z0-9_.-]+$') {
+            throw "Nested or invalid native path in the SDK manifest: $($row.path)"
+        }
+    }
+    # Derive the expected staged directory and file sets from the manifest; a
+    # reused inputs cache must be as closed as a fresh copy, so a stray
+    # `.c`/`.h` or subdirectory left in `$Inputs/native` fails before gcc runs.
+    $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $expectedDirectories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($row in $rows) {
+        [void] $expected.Add($row.path)
+        $parts = $row.path.Split('/')
+        $current = 'native'
+        for ($index = 1; $index -lt $parts.Length - 1; $index++) {
+            $current = "$current/$($parts[$index])"
+            [void] $expectedDirectories.Add($current)
+        }
+    }
+    $unexpected = [Collections.Generic.List[string]]::new()
+    $unexpectedDirectories = [Collections.Generic.List[string]]::new()
+    foreach ($entry in Get-ChildItem -Force -Recurse -LiteralPath $nativeRoot) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Unexpected reparse point in staged native inputs: $($entry.FullName)"
+        }
+        $relative = [IO.Path]::GetRelativePath($Inputs, $entry.FullName).Replace('\', '/')
+        if ($entry.PSIsContainer) {
+            if (-not $expectedDirectories.Contains($relative)) { $unexpectedDirectories.Add($relative) }
+            continue
+        }
+        if (-not $expected.Contains($relative)) { $unexpected.Add($relative) }
+    }
+    if ($unexpected.Count -gt 0 -or $unexpectedDirectories.Count -gt 0) {
+        throw ("Staged native inputs differ from the SDK manifest: {0} unexpected file(s) [{1}], {2} unexpected director(ies) [{3}]" -f
+            $unexpected.Count, (($unexpected | Sort-Object | Select-Object -First 8) -join ', '),
+            $unexpectedDirectories.Count,
+            (($unexpectedDirectories | Sort-Object | Select-Object -First 8) -join ', '))
+    }
+    foreach ($row in $rows) {
+        $path = Join-Path $Inputs $row.path
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "Staged native input is missing: $path"
+        }
+        Assert-NoReparse $path
+        if ((Get-Item -LiteralPath $path).Length -ne $row.bytes -or (Get-Sha $path) -ne $row.sha256) {
+            throw "Staged native input differs from the SDK manifest: $path"
+        }
+    }
+    $sources = @($rows | Where-Object { $_.path -match '^native/src/[^/]+\.c$' } |
+        ForEach-Object { $_.path.Substring('native/src/'.Length) } | Sort-Object)
+    if ($sources.Count -eq 0) { throw "SDK manifest lists no native C sources: $ManifestName" }
+    $disk = @(Get-ChildItem -File -Force -LiteralPath $nativeSrc -Filter *.c |
+        ForEach-Object { $_.Name } | Sort-Object)
+    if (($disk -join "`n") -ne ($sources -join "`n")) {
+        throw "Native source units do not match the SDK manifest: $nativeSrc"
+    }
+    # Compile exactly the manifest-derived sorted list, never an enumeration of
+    # whatever happens to sit in the staged cache.
+    $units = @(
+        foreach ($name in $sources) {
+            Get-Item -LiteralPath (Join-Path $nativeSrc $name)
+        }
+    )
+    return $units
 }
 
 function Assert-App([string] $Root) {
@@ -603,12 +721,14 @@ try {
 
     # native bridge: always compiled from the verified inputs (seconds), into the
     # same location the consumer manifest expects.
-    $nativeSrc = Join-Path $inputs 'native/src'
     $nativeInclude = Join-Path $inputs 'native/include'
     $nativeLib = Join-Path $inputs 'framework/native/lib'
     [void] [IO.Directory]::CreateDirectory($nativeLib)
-    $units = @(Get-ChildItem -File -LiteralPath $nativeSrc -Filter *.c | Sort-Object Name)
-    if ($units.Count -eq 0) { throw "No native sources in the SDK: $nativeSrc" }
+    # The archive may only contain C units the SDK manifest certified. The
+    # staged `native/` tree is checked as a closed set (path, size, hash, no
+    # extra file or directory, no reparse point) and the compile list is
+    # derived from the manifest rather than from the cache contents.
+    $units = @(Assert-NativeInputs $inputs $sdk.manifest)
     $objects = foreach ($unit in $units) {
         $object = Join-Path $scratch "$($unit.BaseName).o"
         Invoke-Step "cc-$($unit.BaseName)" $gccPath @('-std=c11', '-O2', '-D_WIN32_WINNT=0x0A00',

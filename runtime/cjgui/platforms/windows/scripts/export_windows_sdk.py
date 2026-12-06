@@ -9,15 +9,19 @@ build targets and no credentials, so a consumer compiles framework and native
 from the same pinned inputs on the target machine.
 
 Selection is a commit plus the narrow shared backports already accepted by the
-Windows physical delivery. The exporter records every file's origin and hash in
-`source-manifest.json`; the receiver-side builder verifies that manifest and
-refuses mixed inputs.
+Windows physical delivery. The renderer half of the native bridge is the
+accepted Wave 2 split (fifteen translation units plus one private header) read
+from the live working tree; the remaining native siblings and the public header
+still come from the pinned commit. The exporter records every file's origin and
+hash in `source-manifest.json`; the receiver-side builder verifies that manifest
+and refuses mixed inputs.
 """
 
 import argparse
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -25,7 +29,8 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-from pathlib import Path
+import uuid
+from pathlib import Path, PurePosixPath
 
 
 HERE = Path(__file__).resolve().parent
@@ -38,10 +43,41 @@ SKILL = f"{FRAMEWORK}/skills/cjgui-app-dev"
 TEMPLATES = f"{FRAMEWORK}/templates/windows_application"
 DOCS = f"{FRAMEWORK}/platforms/windows/sdk"
 BASE_REVISION = "2258623f6c77b77717afd0ae678cf54b12bc87ff"
+
+# The accepted Wave 2 renderer split: exactly these fifteen translation units
+# plus one private header are read from the live working tree. The closure is
+# all-or-nothing: a stale monolith, a missing unit/header or any unregistered
+# renderer-prefixed file refuses the export. The private header travels in
+# `native/src/` beside the units, never in the public `native/include/`.
+RENDERER_UNITS = (
+    "cjgui_windows_renderer_api_scene_diagnostics.c",
+    "cjgui_windows_renderer_api_services.c",
+    "cjgui_windows_renderer_api_window_selection.c",
+    "cjgui_windows_renderer_app.c",
+    "cjgui_windows_renderer_geometry.c",
+    "cjgui_windows_renderer_gfx.c",
+    "cjgui_windows_renderer_installed_range.c",
+    "cjgui_windows_renderer_kernel.c",
+    "cjgui_windows_renderer_ownedtext_gate.c",
+    "cjgui_windows_renderer_plain_engine.c",
+    "cjgui_windows_renderer_pointer_input.c",
+    "cjgui_windows_renderer_present.c",
+    "cjgui_windows_renderer_probes_and_answers.c",
+    "cjgui_windows_renderer_scene.c",
+    "cjgui_windows_renderer_textraster.c",
+)
+RENDERER_PRIVATE_HEADER = "cjgui_windows_renderer_internal.h"
+LEGACY_RENDERER = "cjgui_windows_renderer.c"
+RENDERER_LIVE_NAMES = frozenset((*RENDERER_UNITS, RENDERER_PRIVATE_HEADER))
 APPROVED_SHARED_SOURCE = "work/prototype-public-observation-20261114/rework/sdk-public-r17"
 DEFAULT_SDK = "1.1.5"
 MANIFEST = "source-manifest.json"
 VERSION = "VERSION.json"
+MANIFEST_FIELDS = ("format", "profile", "package", "package_version", "source_commit",
+                   "cangjie_sdk", "skill_version", "files")
+MANIFEST_DIGESTS = ("exported_content_sha256", "source_content_sha256")
+SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 PACKAGE = "cjgui-windows-dev-preview"
 LINK_FLAGS = ("--gc-sections -ld3d11 -ld3dcompiler -ldxgi -ldxguid -ldwrite -limm32 "
               "-luuid -luser32 -lgdi32 -ladvapi32 -lole32 -lwindowscodecs -lws2_32")
@@ -323,6 +359,122 @@ def executable_manifest(name, dependencies, sdk_version):
     return ("\n".join(lines) + "\n").encode()
 
 
+def renderer_live_closure(native_dir):
+    """Validate the live split-renderer closure and return its members.
+
+    The split is all-or-nothing: the legacy monolith, a missing unit or private
+    header, or an unregistered `cjgui_windows_renderer_*` file all refuse the
+    export. The check runs against the actual live directory, so it starts
+    enforcing as soon as the monolith leaves the production tree.
+    """
+    native_dir = Path(native_dir)
+    if not native_dir.is_dir():
+        raise ValueError(f"live native directory is missing: {native_dir}")
+    monolith = native_dir / LEGACY_RENDERER
+    if monolith.exists():
+        raise ValueError(f"legacy renderer monolith is still in the live tree: {monolith}")
+    found = {path.name: path for path in native_dir.iterdir()
+             if path.name.startswith("cjgui_windows_renderer")}
+    missing = sorted(name for name in RENDERER_LIVE_NAMES
+                     if name not in found or not found[name].is_file())
+    if missing:
+        raise ValueError("renderer split closure is incomplete: missing " + ", ".join(missing))
+    extra = sorted(set(found) - RENDERER_LIVE_NAMES)
+    if extra:
+        raise ValueError("unregistered renderer sources in the live tree: " + ", ".join(extra))
+    return RENDERER_UNITS, RENDERER_PRIVATE_HEADER
+
+
+def renderer_source_record():
+    """VERSION record identifying the split renderer as a live-tree overlay."""
+    return {
+        "mode": "working_tree_overlay",
+        "layout": "split_v1",
+        "units": sorted(RENDERER_UNITS),
+    }
+
+
+def _patch_bytes(value):
+    return value if isinstance(value, bytes) else value.encode()
+
+
+def apply_patch_sequence(data, patches, label, subject):
+    """Apply ordered patches, treating an already-present `after` as done.
+
+    `after` is checked before `before` on purpose. Several accepted patches
+    (the WIC dimension detector and the public-header declaration) carry their
+    whole `before` context inside their `after` text. On an input that is
+    already patched - a `HEAD` archive or the working tree under
+    `--source-tree` - the old before-first order therefore matched the nested
+    `before` again and inserted the replacement a second time. An exact
+    `after` match is the idempotent state and is left untouched; more than one
+    `after`, or neither context, is ambiguous and fails instead of guessing.
+    """
+    for patch in patches:
+        before = _patch_bytes(patch["before"])
+        after = _patch_bytes(patch["after"])
+        occurrences = data.count(after)
+        if occurrences == 1:
+            continue
+        if occurrences > 1:
+            raise ValueError(f"{label} already applied more than once: {subject}")
+        if data.count(before) != 1:
+            raise ValueError(f"{label} context changed: {subject}")
+        data = data.replace(before, after)
+    return data
+
+
+def apply_native_backports(data, origin, patches):
+    """Apply the accepted native backports that belong to one origin.
+
+    A patch is matched by its own origin only; its bytes are never searched in
+    another origin. Each patch must either apply exactly once through its
+    `before` context or already be present through its `after` context. After
+    the ordered sequence the final file must carry this origin's anchor
+    result; an anchor that a later patch of the same origin legitimately
+    overwrote is accepted because that later patch consumed it.
+    """
+    own = [patch for patch in patches if patch["origin"] == origin]
+    data = apply_patch_sequence(data, own, "native backport", origin)
+    for index, patch in enumerate(own):
+        anchor = _patch_bytes(patch["after"])
+        if anchor in data:
+            continue
+        overwritten = any(anchor in _patch_bytes(later["before"]) for later in own[index + 1:])
+        if not overwritten:
+            raise ValueError(f"native backport did not change {origin}")
+    return data
+
+
+def collect_native_bridge(source, native_backports, native_dir):
+    """Collect the Windows native closure from its two accepted sources.
+
+    The split renderer (15 units + private header) is read live; the WIC unit,
+    its header and platform answers stay on the pinned commit and take the
+    remaining accepted backports; system services keeps its live overlay and
+    the public header stays pinned plus its backport.
+    """
+    files = {}
+    units, private_header = renderer_live_closure(native_dir)
+    for name in (*units, private_header):
+        origin = f"{NATIVE}/{name}"
+        files[f"native/src/{name}"] = (source.read_live(origin), origin)
+    for name in ("cjgui_windows_wic.c", "cjgui_windows_wic.h",
+                 "cjgui_windows_platform_answers.c"):
+        origin = f"{NATIVE}/{name}"
+        files[f"native/src/{name}"] = (
+            apply_native_backports(source.read(origin), origin, native_backports), origin)
+    system_services = f"{NATIVE}/cjgui_windows_system_services.c"
+    files["native/src/cjgui_windows_system_services.c"] = (
+        source.read_live(system_services),
+        f"{system_services} (Windows platform answer overlay)")
+    public_header = f"{FRAMEWORK}/native/cjgui_internal_renderer.h"
+    files["native/include/cjgui_internal_renderer.h"] = (
+        apply_native_backports(source.read(public_header), public_header, native_backports),
+        public_header)
+    return files
+
+
 def collect(sdk_version, package_version, revision, extra_skill_source=None, shared_source=None):
     source = Source(revision)
     shared = SharedSnapshot(REPO / shared_source) if shared_source else None
@@ -330,15 +482,7 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
 
     def add(path, origin, data=None):
         if data is None:
-            data = source.read(origin)
-            for patch in native_backports:
-                if patch["origin"] != origin:
-                    continue
-                before, after = patch["before"].encode(), patch["after"].encode()
-                if data.count(before) == 1:
-                    data = data.replace(before, after)
-                elif data.count(after) != 1:
-                    raise ValueError(f"native backport context changed: {origin}")
+            data = apply_native_backports(source.read(origin), origin, native_backports)
         files[path] = (data, origin)
         return data
 
@@ -371,10 +515,9 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
                 after = (header + comment +
                          "        if (event.selectionStart < 0 || event.selectionEnd < 0 ||\n"
                          "            event.resourceId < 0 || event.nodeKind < 0) { return }\n").encode()
-                if data.count(before) == 1:
-                    data = data.replace(before, after)
-                elif data.count(after) != 1:
-                    raise ValueError("r17 window guard context changed")
+                data = apply_patch_sequence(
+                    data, [{"before": before, "after": after}], "r17 window guard",
+                    "framework/src/composable_ui_window.cj")
             files[f"framework/src/{name}"] = (data, origin)
             continue
         if name in OVERLAY_FRAMEWORK_FILES:
@@ -382,15 +525,9 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
             # table below and recorded with its own origin/hash.
             continue
         origin = f"{FRAMEWORK}/src/{name}"
-        data = source.read(origin)
-        for patch in backports:
-            if patch["origin"] != origin:
-                continue
-            before, after = patch["before"].encode(), patch["after"].encode()
-            if data.count(before) == 1:
-                data = data.replace(before, after)
-            elif data.count(after) != 1:
-                raise ValueError(f"shared backport context changed: {origin}")
+        data = apply_patch_sequence(
+            source.read(origin), [patch for patch in backports if patch["origin"] == origin],
+            "shared backport", origin)
         files[f"framework/src/{name}"] = (data, origin)
     add("framework/cjpm.toml", LINUX_LIST, framework_manifest(sdk_version))
     files["framework/framework-sources.txt"] = (
@@ -408,14 +545,9 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
                 continue
             relative = row.removeprefix("framework/cjgui/shared_operation_core/")
             data, origin = shared.read(row)
-            for patch in shared_core_backports:
-                if patch["file"] != relative:
-                    continue
-                before, after = patch["before"].encode(), patch["after"].encode()
-                if data.count(before) == 1:
-                    data = data.replace(before, after)
-                elif data.count(after) != 1:
-                    raise ValueError(f"shared-core backport context changed: {relative}")
+            data = apply_patch_sequence(
+                data, [patch for patch in shared_core_backports if patch["file"] == relative],
+                "shared-core backport", relative)
             files[f"framework/shared_operation_core/{relative}"] = (data, origin)
         for name in ("client.py", "cjgui_generated_client.py", "cjgui_generated_edit.py",
                      "cjgui_ui_document.py", "example_generated_edit.py"):
@@ -466,16 +598,11 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
             raise ValueError(f"common overlay changed: {origin} sha256={sha256(data)}")
         files[sdk_path] = (data, f"{origin} ({note})")
 
-    # Windows native bridge: exactly the verified bridge units. The adjacent
-    # Pharos application support files are a different line and stay out.
-    for name in ("cjgui_windows_renderer.c", "cjgui_windows_wic.c",
-                 "cjgui_windows_wic.h", "cjgui_windows_platform_answers.c"):
-        add(f"native/src/{name}", f"{NATIVE}/{name}")
-    system_services = f"{NATIVE}/cjgui_windows_system_services.c"
-    files["native/src/cjgui_windows_system_services.c"] = (
-        source.read_live(system_services),
-        f"{system_services} (Windows platform answer overlay)")
-    add("native/include/cjgui_internal_renderer.h", f"{FRAMEWORK}/native/cjgui_internal_renderer.h")
+    # Windows native bridge: the live split renderer plus the pinned sibling
+    # units and public header. The adjacent Pharos application support files
+    # are a different line and stay out; the closure check refuses a stale
+    # monolith, a missing split unit and any unregistered renderer fragment.
+    files.update(collect_native_bridge(source, native_backports, REPO / NATIVE))
 
     # Windows create/build/run entries plus the starter templates, the skill
     # snapshot and the package docs are SDK entries added after the pinned
@@ -528,6 +655,7 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
         "framework_optimization": 0,
         "framework_build": "windows staged codegen (frontend, opt O0, llc O1), cjpm consumer link",
         "native_bridge": "windows x64 (D3D11 / WIC)",
+        "windows_renderer_source": renderer_source_record(),
         "skill_version": skill_version,
         "core_source": f"commit {source.commit}",
         "native_backports_sha256": sha256(native_backports_path.read_bytes()),
@@ -561,37 +689,261 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
         data = files[f"framework/shared_operation_core/{relative}"][0]
         if patch["after"].encode() not in data:
             raise ValueError(f"shared-core backport did not change {relative}")
-    applied_native = sorted({patch["origin"] for patch in native_backports})
-    for origin in applied_native:
+    # Every remaining backport origin must have been exported from the pin;
+    # its ordered anchors were checked against that origin's final bytes by
+    # apply_native_backports, never against another origin's anchors.
+    for origin in sorted({patch["origin"] for patch in native_backports}):
         if origin not in source.reads:
             raise ValueError(f"native backport origin was not exported: {origin}")
-        patched = next(data for path, (data, item) in files.items() if item == origin)
-        if not any(patch["after"].encode() in patched for patch in native_backports):
-            raise ValueError(f"native backport did not change {origin}")
     source.verify_unchanged()
     return files, version
 
 
-def write_export(files, version, output, replace):
-    if output.exists() and not replace:
-        raise ValueError(f"output exists; pass --replace to update an intact export: {output}")
+def _is_reparse(stat_result):
+    """True for a Windows reparse point (junction or mount point)."""
+    return bool(getattr(stat_result, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _path_is_link(path):
+    if path.is_symlink():
+        return True
+    try:
+        stat_result = path.stat(follow_symlinks=False)
+    except OSError:
+        return False
+    return _is_reparse(stat_result)
+
+
+def _is_macos_system_root_alias(path):
+    """True only for macOS' three fixed root aliases (/tmp, /var, /etc).
+
+    `tempfile.TemporaryDirectory()` normally lives behind `/var -> private/var`
+    on macOS, and `/tmp -> private/tmp`; refusing every linked prefix would
+    refuse every normal temporary directory. Only these three system-owned
+    aliases are exempt, and only when the link target is exactly the expected
+    `private/<name>`. A link a user creates (including under /private/tmp) is
+    never exempt.
+    """
+    if sys.platform != "darwin":
+        return False
+    if path not in (Path("/tmp"), Path("/var"), Path("/etc")):
+        return False
+    if not path.is_symlink():
+        return False
+    try:
+        return os.readlink(path) == f"private/{path.name}"
+    except OSError:
+        return False
+
+
+def _validate_output_path(output):
+    """Refuse a leaf link or a linked ancestor without resolving the path.
+
+    `main()` and `write_export()` both call this before they read, stage or
+    rename anything below the output. The leaf object is checked as passed in
+    (so a Windows junction modeled on the exact output path is caught), then
+    every lexical prefix is walked from the anchor. `..` parts are stepped
+    through rather than collapsed, so `parent-link/../other/sdk` is refused at
+    `parent-link` before `resolve()` could hide the link. The three fixed
+    macOS root aliases are the only links that are allowed through; each one is
+    stepped into its real target, so a following `..` lands on the real parent
+    (`/tmp/..` is `/private`, never `/`). The validated physical path is
+    returned for the caller to use directly.
+    """
+    if _path_is_link(output):
+        raise ValueError(f"output must not be a symbolic link: {output}")
+
+    def _step_validated(current, part, original):
+        if part in ("", "."):
+            return current
+        if part == "..":
+            parent = current.parent
+            if parent == current:
+                return current
+            if _path_is_link(parent):
+                if _is_macos_system_root_alias(parent):
+                    parent = parent.parent / os.readlink(parent)
+                else:
+                    raise ValueError(
+                        f"output must not traverse a symbolic link or junction: "
+                        f"{parent} ({original})")
+            return parent
+        nxt = current / part
+        if _path_is_link(nxt):
+            if _is_macos_system_root_alias(nxt):
+                nxt = nxt.parent / os.readlink(nxt)
+            else:
+                raise ValueError(
+                    f"output must not traverse a symbolic link or junction: "
+                    f"{nxt} ({original})")
+        return nxt
+
+    if output.is_absolute():
+        current = Path(output.anchor)
+        parts = output.parts[1:]
+    else:
+        cwd = Path.cwd()
+        current = Path(cwd.anchor)
+        for part in cwd.parts[1:]:
+            current = _step_validated(current, part, output)
+        parts = output.parts
+    for part in parts:
+        current = _step_validated(current, part, output)
+    return current
+
+
+def _entry_is_link(entry):
+    return entry.is_symlink() or _is_reparse(entry.stat(follow_symlinks=False))
+
+
+def _scan_export_tree(output):
+    """List the export's files and directories, refusing links and specials."""
+    files, directories = set(), set()
+    pending = [output]
+    while pending:
+        directory = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                relative = path.relative_to(output).as_posix()
+                if _entry_is_link(entry):
+                    raise ValueError(f"output contains a symbolic link: {relative}")
+                if entry.is_dir(follow_symlinks=False):
+                    directories.add(relative)
+                    pending.append(path)
+                elif entry.is_file(follow_symlinks=False):
+                    files.add(relative)
+                else:
+                    raise ValueError(f"output contains a special file: {relative}")
+    return files, directories
+
+
+def _valid_export_path(path):
+    if not isinstance(path, str) or not path or "\\" in path or path.startswith("/"):
+        return False
+    return all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+def verify_export(output):
+    """Verify an existing export byte for byte before it may be replaced.
+
+    Every check runs before the caller writes, removes or renames anything
+    below `output`, so a modified package is refused with its files untouched.
+    The whole tree is checked, not just the path set: a same-name edit of a
+    retired file, an extra file, an extra directory or a link is invisible to a
+    name-only comparison but must never be deleted by `--replace`.
+
+    After every recorded member byte and hash has been checked, the identity
+    fields shared by the manifest and `VERSION.json` must also agree: a
+    one-character edit of, say, `package_version` leaves both row digests
+    valid, so only this cross-check can tell that the package contradicts
+    itself.
+    """
+    if _path_is_link(output):
+        raise ValueError(f"output must not be a symbolic link: {output}")
+    if not output.is_dir():
+        raise ValueError(f"output is not a directory: {output}")
+    found, directories = _scan_export_tree(output)
+    if MANIFEST not in found:
+        raise ValueError(f"output exists without an owned manifest: {output}")
     lock_path = output / MANIFEST
+    try:
+        lock = json.loads(lock_path.read_bytes())
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"output manifest is not valid JSON: {lock_path}") from error
+    if not isinstance(lock, dict):
+        raise ValueError(f"output manifest is not an object: {lock_path}")
+    missing = [field for field in (*MANIFEST_FIELDS, *MANIFEST_DIGESTS) if field not in lock]
+    if missing:
+        raise ValueError(f"output manifest is missing fields {missing}: {lock_path}")
+    if type(lock["format"]) is not int or lock["format"] != 1:
+        raise ValueError(f"output manifest has an unsupported format: {lock_path}")
+    for field in MANIFEST_FIELDS[1:-1]:
+        if not isinstance(lock[field], str) or not lock[field]:
+            raise ValueError(f"output manifest field {field!r} is not a non-empty string: {lock_path}")
+    rows = lock["files"]
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"output manifest carries no file rows: {lock_path}")
+    expected = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(f"output manifest carries a non-object row: {lock_path}")
+        missing = [field for field in ("path", "bytes", "sha256", "origin") if field not in row]
+        if missing:
+            raise ValueError(f"output manifest row is missing fields {missing}: {lock_path}")
+        path = row["path"]
+        if not _valid_export_path(path):
+            raise ValueError(f"output manifest carries an invalid path: {path!r}")
+        if path == MANIFEST:
+            raise ValueError(f"output manifest lists itself: {path}")
+        if path in expected:
+            raise ValueError(f"output manifest repeats a path: {path}")
+        expected.add(path)
+        if type(row["bytes"]) is not int or row["bytes"] < 0:
+            raise ValueError(f"output manifest carries an invalid size for {path}")
+        if not isinstance(row["sha256"], str) or not SHA256_HEX.fullmatch(row["sha256"]):
+            raise ValueError(f"output manifest carries an invalid sha256 for {path}")
+        if not isinstance(row["origin"], str) or not row["origin"]:
+            raise ValueError(f"output manifest carries an invalid origin for {path}")
+    for field, label in (("exported_content_sha256", "path"), ("source_content_sha256", "origin")):
+        digest = sha256("\n".join(f'{row[label]} {row["sha256"]}' for row in rows).encode())
+        if lock[field] != digest:
+            raise ValueError(f"output manifest {field} does not match its rows: {lock_path}")
+    want = expected | {MANIFEST}
+    extra_files = sorted(found - want)
+    missing_files = sorted(want - found)
+    if extra_files or missing_files:
+        raise ValueError(f"output contents were edited (missing {missing_files}, "
+                         f"extra {extra_files}); choose a different output path: {output}")
+    expected_directories = set()
+    for path in want:
+        parent = PurePosixPath(path).parent
+        while parent != PurePosixPath("."):
+            expected_directories.add(parent.as_posix())
+            parent = parent.parent
+    extra_directories = sorted(directories - expected_directories)
+    missing_directories = sorted(expected_directories - directories)
+    if extra_directories or missing_directories:
+        raise ValueError(f"output directories were edited (missing {missing_directories}, "
+                         f"extra {extra_directories}): {output}")
+    for row in rows:
+        path = output / row["path"]
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"output entry is not a regular file: {row['path']}")
+        if path.stat().st_size != row["bytes"]:
+            raise ValueError(f"output entry size changed: {row['path']}")
+        if sha256(path.read_bytes()) != row["sha256"]:
+            raise ValueError(f"output entry content changed: {row['path']}")
+    # Every member above, including VERSION.json, now has its recorded bytes.
+    # The two identity records must agree on the fields they share; a typo in
+    # either leaves the file hashes intact and is otherwise undetectable.
+    if VERSION not in expected:
+        raise ValueError(f"output manifest is missing {VERSION}: {lock_path}")
+    version_path = output / VERSION
+    try:
+        version_doc = json.loads(version_path.read_bytes())
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"output {VERSION} is not a valid JSON object: {version_path}") from error
+    if not isinstance(version_doc, dict):
+        raise ValueError(f"output {VERSION} is not a valid JSON object: {version_path}")
+    for field in MANIFEST_FIELDS[1:-1]:
+        if type(version_doc.get(field)) is not str or version_doc[field] != lock[field]:
+            raise ValueError(f"output manifest {field} does not match {VERSION}: "
+                             f"{lock[field]!r} != {version_doc.get(field)!r}")
+    return lock
+
+
+def write_export(files, version, output, replace):
+    output = _validate_output_path(output)
+    old_rows = {}
     if output.exists():
-        if not lock_path.is_file():
-            raise ValueError(f"output exists without an owned manifest: {output}")
-        expected = {row["path"] for row in json.loads(lock_path.read_bytes())["files"]}
-        found = {p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()}
-        if found != expected | {MANIFEST}:
-            raise ValueError(f"output contents were edited; choose a different output path: {output}")
-    output.mkdir(parents=True, exist_ok=True)
-    written = []
-    for path, (data, origin) in sorted(files.items()):
-        destination = output / path
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.exists() and destination.read_bytes() == data:
-            continue
-        destination.write_bytes(data)
-        written.append(path)
+        if not replace:
+            raise ValueError(f"output exists; pass --replace to update an intact export: {output}")
+        if not output.is_dir():
+            raise ValueError(f"output is not a directory: {output}")
+        old_rows = {row["path"]: row["sha256"] for row in verify_export(output)["files"]}
+    written = [path for path, (data, _) in sorted(files.items())
+               if old_rows.get(path) != sha256(data)]
     rows = [{"path": path, "bytes": len(data), "sha256": sha256(data), "origin": origin}
             for path, (data, origin) in sorted(files.items())]
     rows.append({"path": VERSION, "bytes": len(files[VERSION][0]), "sha256": sha256(files[VERSION][0]),
@@ -611,15 +963,39 @@ def write_export(files, version, output, replace):
     lock["source_content_sha256"] = sha256(
         "\n".join(f'{row["origin"]} {row["sha256"]}' for row in lock["files"]).encode())
     lock_bytes = (json.dumps(lock, indent=2, ensure_ascii=False) + "\n").encode()
-    lock_path.write_bytes(lock_bytes)
-    # Remove files that are no longer part of this export.
-    expected = {row["path"] for row in lock["files"]}
-    for path in sorted(output.rglob("*"), reverse=True):
-        if path.is_file() and path.relative_to(output).as_posix() not in expected | {MANIFEST}:
-            path.unlink()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{output.name}-export-", dir=output.parent))
+    try:
+        fresh = staging / "package"
+        fresh.mkdir()
+        for path, (data, _) in sorted(files.items()):
+            destination = fresh / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+        (fresh / MANIFEST).write_bytes(lock_bytes)
+        if output.exists():
+            # Verify once more right before promotion: an edit made while the
+            # fresh tree was staged still leaves the previous export intact.
+            verify_export(output)
+            previous = output.parent / f".{output.name}-previous-{uuid.uuid4().hex[:12]}"
+            os.replace(output, previous)
+            try:
+                os.replace(fresh, output)
+            except BaseException:
+                if not output.exists():
+                    try:
+                        os.replace(previous, output)
+                    except OSError:
+                        print(f"Previous export retained at {previous}", file=sys.stderr)
+                raise
+            shutil.rmtree(previous)
+        else:
+            os.replace(fresh, output)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     return {"source": str(output), "manifest_sha256": sha256(lock_bytes),
-            "written": len(written) + (0 if lock_path.stat().st_size == len(lock_bytes) else 0),
-            "files": len(lock["files"]), "package_version": version["package_version"]}
+            "written": len(written), "files": len(lock["files"]),
+            "package_version": version["package_version"]}
 
 
 def main():
@@ -635,13 +1011,14 @@ def main():
     parser.add_argument("--shared-source", default=APPROVED_SHARED_SOURCE, help="approved common-source snapshot root (repo-relative)")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    output = _validate_output_path(args.output)
     revision = None if args.source_tree else args.source_revision
     files, version = collect(args.sdk_version, args.package_version, revision, args.skill_source,
                               args.shared_source)
     if args.dry_run:
         print(json.dumps(version, indent=2, ensure_ascii=False))
         return 0
-    result = write_export(files, version, args.output.resolve(), args.replace)
+    result = write_export(files, version, output, args.replace)
     print(json.dumps(result, indent=2))
     return 0
 

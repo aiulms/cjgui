@@ -415,10 +415,38 @@ try {
     $nativeInclude = Join-Path $inputs 'native/include'
     $nativeLib = Join-Path $inputs 'framework/native/lib'
     [void] [IO.Directory]::CreateDirectory($nativeLib)
-    $objects = foreach ($unit in @('cjgui_windows_renderer', 'cjgui_windows_wic', 'cjgui_windows_platform_answers')) {
-        $object = Join-Path $scratch "$unit.o"
-        Invoke-BuildStep "cc-$unit" $gccPath @('-std=c11', '-O2', '-D_WIN32_WINNT=0x0A00',
-            '-I', $nativeInclude, '-c', (Join-Path $nativeSrc "$unit.c"), '-o', $object) $inputs
+    $nativeManifest = @($source.files | Where-Object { $_.path.StartsWith('native/src/') })
+    foreach ($row in $nativeManifest) {
+        if ($row.path -notmatch '^native/src/[A-Za-z0-9_.-]+$') {
+            throw "Nested or invalid native source path in the certified manifest: $($row.path)"
+        }
+    }
+    $nativeUnits = @($nativeManifest | Where-Object { $_.path.EndsWith('.c') } |
+        ForEach-Object { $_.path.Substring('native/src/'.Length) } | Sort-Object)
+    if ($nativeUnits.Count -eq 0) {
+        throw 'The certified source manifest contains no top-level native/src C units.'
+    }
+    if (@($nativeUnits | Select-Object -Unique).Count -ne $nativeUnits.Count) {
+        throw 'The certified source manifest contains duplicate native source unit names.'
+    }
+    if (-not (Test-Path -LiteralPath $nativeSrc -PathType Container)) {
+        throw "Native source directory is absent: $nativeSrc"
+    }
+    $nestedNative = @(Get-ChildItem -Directory -Force -LiteralPath $nativeSrc)
+    if ($nestedNative.Count -ne 0) {
+        throw "Nested native source directory is not supported: $($nestedNative[0].FullName)"
+    }
+    $nativeFiles = @(Get-ChildItem -File -Force -LiteralPath $nativeSrc | ForEach-Object { $_.Name } | Sort-Object)
+    $nativeManifestNames = @($nativeManifest | ForEach-Object {
+        $_.path.Substring('native/src/'.Length) } | Sort-Object)
+    if (($nativeFiles -join "`n") -ne ($nativeManifestNames -join "`n")) {
+        throw "Native source directory does not match the certified manifest: $nativeSrc"
+    }
+    $objects = foreach ($unit in $nativeUnits) {
+        $baseName = [IO.Path]::GetFileNameWithoutExtension($unit)
+        $object = Join-Path $scratch "$baseName.o"
+        Invoke-BuildStep "cc-$baseName" $gccPath @('-std=c11', '-O2', '-D_WIN32_WINNT=0x0A00',
+            '-I', $nativeInclude, '-c', (Join-Path $nativeSrc $unit), '-o', $object) $inputs
         $object
     }
     $archive = Join-Path $nativeLib 'libcjgui_internal_renderer.a'
@@ -429,6 +457,7 @@ try {
     $wantedMembers = @($objects | ForEach-Object { [IO.Path]::GetFileName($_) })
     if (($members -join ',') -ne ($wantedMembers -join ',')) { throw 'Unexpected native archive members.' }
     [IO.File]::Move($freshArchive, $archive, $true)
+    $record.native_units = @($nativeUnits)
     $record.native_archive = @{ path = $archive; sha256 = Get-Sha $archive; members = $members }
     if ($NativeOnly) {
         $record.status = 'native_built'

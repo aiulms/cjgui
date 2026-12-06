@@ -11,25 +11,25 @@ static struct { void *p; volatile LONG frees; } observe_allocs[64];
 static struct { HANDLE h; volatile LONG closes; } observe_events[32];
 static HANDLE observe_wait_returned, observe_allow_wait, observe_claimed, observe_allow_execute;
 static _Thread_local int observe_wait_mode, observe_pause_ui;
-static void *observe_calloc(size_t n, size_t size) {
+void *observe_calloc(size_t n, size_t size) {
     void *p = calloc(n, size);
     if (observe_on && p) { LONG i=InterlockedIncrement(&observe_alloc_n)-1;
         if(i<64){observe_allocs[i].p=p;observe_allocs[i].frees=0;}else InterlockedIncrement(&observe_bad); }
     return p;
 }
-static void observe_free(void *p) {
+void observe_free(void *p) {
     if(observe_on && p) for(LONG i=0;i<observe_alloc_n && i<64;++i) if(observe_allocs[i].p==p){
         if(InterlockedIncrement(&observe_allocs[i].frees)!=1){InterlockedIncrement(&observe_bad);return;}break;
     }
     free(p);
 }
-static HANDLE observe_create_event(LPSECURITY_ATTRIBUTES a,BOOL manual,BOOL initial,LPCWSTR name){
+HANDLE observe_create_event(LPSECURITY_ATTRIBUTES a,BOOL manual,BOOL initial,LPCWSTR name){
     HANDLE h=CreateEventW(a,manual,initial,name);
     if(observe_on && h){LONG i=InterlockedIncrement(&observe_event_n)-1;
         if(i<32){observe_events[i].h=h;observe_events[i].closes=0;}else InterlockedIncrement(&observe_bad);}
     return h;
 }
-static BOOL observe_close_handle(HANDLE h){
+BOOL observe_close_handle(HANDLE h){
     if(observe_on && h) for(LONG i=0;i<observe_event_n && i<32;++i)if(observe_events[i].h==h){
         if(InterlockedIncrement(&observe_events[i].closes)!=1){InterlockedIncrement(&observe_bad);return FALSE;}break;
     }
@@ -37,7 +37,7 @@ static BOOL observe_close_handle(HANDLE h){
 }
 /* The wait is real. Barriers only pause its caller before the production
  * cmdLock/terminal claim; no fabricated WAIT result or terminal flag. */
-static DWORD observe_wait(HANDLE h,DWORD ms){
+DWORD observe_wait(HANDLE h,DWORD ms){
     int mode=observe_wait_mode;
     if(mode==3){if(WaitForSingleObject(observe_claimed,5000)!=WAIT_OBJECT_0)InterlockedIncrement(&observe_bad);}
     DWORD result=WaitForSingleObject(h, mode==2?5000:(mode?1:ms));
@@ -48,25 +48,13 @@ static DWORD observe_wait(HANDLE h,DWORD ms){
     }
     return result;
 }
-static DWORD observe_thread_id(void){
+DWORD observe_thread_id(void){
     DWORD id=GetCurrentThreadId();
     if(observe_pause_ui){observe_pause_ui=0;SetEvent(observe_claimed);
         if(WaitForSingleObject(observe_allow_execute,5000)!=WAIT_OBJECT_0)InterlockedIncrement(&observe_bad);}
     return id;
 }
-#define calloc observe_calloc
-#define free observe_free
-#define CreateEventW observe_create_event
-#define CloseHandle observe_close_handle
-#define WaitForSingleObject observe_wait
-#define GetCurrentThreadId observe_thread_id
 #else
-#undef calloc
-#undef free
-#undef CreateEventW
-#undef CloseHandle
-#undef WaitForSingleObject
-#undef GetCurrentThreadId
 
 typedef struct DispatchFixture {
     CjguiWindowsRendererSession *s;
@@ -87,20 +75,20 @@ static CjguiInternalRendererStatus dispatch_fixture_proc(CjguiWindowsRendererSes
     (void)s;DispatchFixture *f=*(DispatchFixture **)raw;
     InterlockedIncrement(&f->proc_calls);return f->proc_status;
 }
-static void dispatch_fixture_ctx_free(void *raw){observe_free(raw);}
+void dispatch_fixture_ctx_free(void *raw){observe_free(raw);}
 static DWORD WINAPI dispatch_fixture_ui(void *raw){
     DispatchFixture *f=raw;f->s->pumpThreadId=GetCurrentThreadId();SetEvent(f->ready);
     for(;;){if(WaitForSingleObject(f->work,10000)!=WAIT_OBJECT_0){InterlockedIncrement(&observe_bad);break;}
         if(WaitForSingleObject(f->stop,0)==WAIT_OBJECT_0)break;
         observe_pause_ui=(int)f->pause;f->pause=0;
-        if(f->operation==1)cjgui_windows_fail_queued(f->s);
+        if(f->operation==1)cjgui_win_fail_queued(f->s);
         else if(f->operation==2 || f->operation==3){DispatchFixture *value=f;f->inline_old=f->inline_completed=99;
-            if(f->operation==2)f->inline_status=windows_dispatch_sync_with_completed(f->s->token,"inline_fixture",CJGUI_WINDOWS_CMD_GENERIC,
+            if(f->operation==2)f->inline_status=cjgui_win_dispatch_sync_with_completed(f->s->token,"inline_fixture",CJGUI_WINDOWS_CMD_GENERIC,
                 dispatch_fixture_proc,&value,NULL,5000,&f->inline_old,&f->inline_completed);
-            else f->inline_status=windows_dispatch_sync(f->s->token,"legacy_inline",CJGUI_WINDOWS_CMD_GENERIC,
+            else f->inline_status=cjgui_win_dispatch_sync(f->s->token,"legacy_inline",CJGUI_WINDOWS_CMD_GENERIC,
                 dispatch_fixture_proc,&value,NULL,5000,&f->inline_old);
         }else if(f->operation==4)f->inline_status=cjgui_internal_renderer_present_composable_scene(f->s->token,&f->inline_obs);
-        else drain_dispatcher_commands(f->s,0);
+        else cjgui_win_drain_dispatcher_commands(f->s,0);
         SetEvent(f->drained);
     }return 0;
 }
@@ -109,9 +97,9 @@ static DWORD WINAPI dispatch_fixture_owner(void *raw){
     if(p->kind==1)p->status=cjgui_internal_renderer_present_composable_scene(p->f->s->token,&p->observation);
     else if(p->kind==2)p->status=cjgui_internal_renderer_restore_composable_selection_paint_result(
         p->f->s->token,1001,-1,CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT,7,"abc",0,1,4,17,p->facts);
-    else if(p->legacy)p->status=windows_dispatch_sync(p->f->s->token,"legacy_fixture",CJGUI_WINDOWS_CMD_GENERIC,
+    else if(p->legacy)p->status=cjgui_win_dispatch_sync(p->f->s->token,"legacy_fixture",CJGUI_WINDOWS_CMD_GENERIC,
         dispatch_fixture_proc,p->ctx,dispatch_fixture_ctx_free,5000,&p->old_id);
-    else p->status=windows_dispatch_sync_with_completed(p->f->s->token,"completed_fixture",CJGUI_WINDOWS_CMD_GENERIC,
+    else p->status=cjgui_win_dispatch_sync_with_completed(p->f->s->token,"completed_fixture",CJGUI_WINDOWS_CMD_GENERIC,
         dispatch_fixture_proc,p->ctx,dispatch_fixture_ctx_free,5000,&p->old_id,&p->completed);
     observe_wait_mode=0;
     if(!p->kind && p->status!=CJGUI_INTERNAL_RENDERER_COMMAND_IN_FLIGHT &&
@@ -119,7 +107,7 @@ static DWORD WINAPI dispatch_fixture_owner(void *raw){
     return 0;
 }
 static void dispatch_fixture_begin(DispatchFixture *f){
-    memset(f,0,sizeof(*f));f->s=&g_sessions[1];memset(f->s,0,sizeof(*f->s));
+    memset(f,0,sizeof(*f));f->s=&cjgui_win_g_sessions[1];memset(f->s,0,sizeof(*f->s));
     f->s->occupied=1;f->s->token=998877;f->s->sessionGeneration=991;f->s->cmdNextId=300;
     InitializeCriticalSection(&f->s->cmdLock);InitializeCriticalSection(&f->s->rawLock);
     f->s->cmdWakeEvent=CreateEventW(NULL,FALSE,FALSE,NULL);f->s->pumpThreadRunning=1;
@@ -146,7 +134,7 @@ static void dispatch_probe_join(DispatchProbe *p){check("fixture_owner_join",Wai
 static void dispatch_fixture_run_ui(DispatchFixture *f){SetEvent(f->work);check("fixture_ui_drained",WaitForSingleObject(f->drained,5000)==WAIT_OBJECT_0);}
 static void dispatch_fixture_end(DispatchFixture *f,const char *release_case){
     SetEvent(f->stop);SetEvent(f->work);check("fixture_ui_join",WaitForSingleObject(f->ui,5000)==WAIT_OBJECT_0);CloseHandle(f->ui);
-    if(f->s->occupied){f->s->pumpThreadRunning=0;destroy_caller_phase_b(f->s);}
+    if(f->s->occupied){f->s->pumpThreadRunning=0;cjgui_win_destroy_caller_phase_b(f->s);}
     int released=!observe_bad;
     for(LONG i=0;i<observe_alloc_n && i<64;++i)released= released && observe_allocs[i].frees==1;
     for(LONG i=0;i<observe_event_n && i<32;++i)released= released && observe_events[i].closes==1;
@@ -212,7 +200,7 @@ static void run_dispatcher_completion_cases(void){
     dispatch_fixture_end(&f,"close_cancel_release_once");
     dispatch_fixture_begin(&f);aid=dispatch_probe_start(&f,&a,0,1,0);
     check("phase_b_wait_barrier",WaitForSingleObject(observe_wait_returned,5000)==WAIT_OBJECT_0);dispatch_fixture_run_ui(&f);
-    destroy_caller_phase_b(f.s);check("real_phase_b_deferred",f.s->callerCleanupDeferred==1 && f.s->cmdWaiters==1);
+    cjgui_win_destroy_caller_phase_b(f.s);check("real_phase_b_deferred",f.s->callerCleanupDeferred==1 && f.s->cmdWaiters==1);
     SetEvent(observe_allow_wait);dispatch_probe_join(&a);
     check("last_waiter_returns_frozen_terminal_after_phase_b",a.status==0 && a.completed==aid && a.old_id==0 && !f.s->occupied && f.s->token==0);
     dispatch_fixture_end(&f,"deferred_phase_b_release_once");

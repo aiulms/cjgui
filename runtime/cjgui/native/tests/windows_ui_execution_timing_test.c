@@ -1,5 +1,25 @@
+#define COBJMACROS
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <windowsx.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <dwrite.h>
+#include <dxgi.h>
+#include <imm.h>
+#include <errno.h>
+#include <float.h>
+#include <limits.h>
+#include <math.h>
+#include <winreg.h>
+#include <stdint.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 /* Real UI dispatcher calls and actual bounded timer rows. */
-#include "../../platforms/windows/native/cjgui_windows_renderer.c"
+#include "cjgui_windows_renderer_internal.h"
 static int failures;
 static uint64_t inspectedCount;
 static DWORD inspectedUiThread;
@@ -14,7 +34,7 @@ static CjguiInternalRendererStatus inspect(CjguiWindowsRendererSession *s,void *
   }
   char name[96];snprintf(name,sizeof(name),"%s_real_duration",wanted[k]);check(name,count>0&&identities);
  }
- windows_trace_dump(s,stdout);return CJGUI_INTERNAL_RENDERER_OK;
+ cjgui_win_trace_dump(s,stdout);return CJGUI_INTERNAL_RENDERER_OK;
 }
 static void prepare(uint64_t token,uint64_t prep,uint64_t base,uint64_t scene){
  CjguiInternalRendererComposableNode n={0};n.nodeId=1;n.resourceId=10;n.projectionVersion=scene;n.nodeKind=CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT;n.x=20;n.y=24;n.width=420;n.height=52;n.clipWidth=640;n.clipHeight=360;n.fontSize=20;n.fontWeight=400;n.textAlpha=1;n.fillAlpha=1;
@@ -33,11 +53,11 @@ int main(void){
  CjguiInternalRendererFrameObservation frame={0};check("actual_public_present",cjgui_internal_renderer_present_composable_scene(token,&frame)==0);
  prepare(token,202,1,2);check("actual_public_cancel",cjgui_internal_renderer_cancel_composable_preparation(token,202)==0);
  uint8_t mayBegin=0;check("actual_public_drain",cjgui_internal_renderer_drain_composable_retirement(token,cjgui_internal_renderer_owner_clock_ns()+1000000000ull,&mayBegin)==0&&mayBegin==1);
- CjguiWindowsRendererSession *live=find_session(token);check("normal_window_message_post",PostMessageW(live->hwnd,WM_NULL,0,0)!=0);
+ CjguiWindowsRendererSession *live=cjgui_win_find_session(token);check("normal_window_message_post",PostMessageW(live->hwnd,WM_NULL,0,0)!=0);
  CjguiInternalRendererEvent ev={0};uint64_t idle=0;int pumped=0;
  for(int i=0;i<20&&!idle;i++)if(cjgui_internal_renderer_pump_event_measured(token,16,&ev,&idle)==0)++pumped;
  check("actual_public_idle_pump",pumped>0&&idle>0);
- check("actual_ui_inspection",windows_dispatch_sync(token,"inspect_ui_timing",CJGUI_WINDOWS_CMD_GENERIC,inspect,NULL,NULL,3000,NULL)==0);
+ check("actual_ui_inspection",cjgui_win_dispatch_sync(token,"inspect_ui_timing",CJGUI_WINDOWS_CMD_GENERIC,inspect,NULL,NULL,3000,NULL)==0);
  FILE *tailOut=freopen("ui-final-trace.txt","wb",stderr);check("close_trace_output_open",tailOut!=NULL);
  check("actual_normal_destroy",cjgui_internal_renderer_destroy(token)==0);
  fflush(stderr);FILE *tail=fopen("ui-final-trace.txt","rb");char line[1024];int finalMarker=0,traceHeader=0;unsigned long long finalCount=0,ui=0;

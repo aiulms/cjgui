@@ -16,8 +16,77 @@ enum CjguiWindowInteractionStageResult {
     | AwaitDrawable
 }
 
-/// Stages one interaction-only paint against the accepted layout. A full batch leaves
-/// the original paint pending for the normal resumable projection.
+/// Ordered transfer packets for one accepted paint basis. A full packet
+/// leaves its first unconsumed node for the next packet.
+class CjguiInteractionPaintCursor {
+    let base: CjguiComposableUiScene
+    let paint: CjguiComposableUiScene
+    let ownerRevision: Int64
+    let requestEpoch: Int64
+    let session: UInt64
+    let focus: (Int64, Int64, Int64, Int64, Int64, UInt64)
+    let chunks = ArrayList<(Int64, CjguiComposableUiNativeSceneBatch)>()
+    private var index: Int64 = 0
+    private let count: Int64
+
+    init(base: CjguiComposableUiScene, paint: CjguiComposableUiScene, count: Int64,
+        ownerRevision: Int64, requestEpoch: Int64, session: UInt64,
+        focus: (Int64, Int64, Int64, Int64, Int64, UInt64)) {
+        this.base = base; this.paint = paint; this.count = count
+        this.ownerRevision = ownerRevision; this.requestEpoch = requestEpoch; this.session = session
+        this.focus = focus
+    }
+
+    func matchesBasis(current: CjguiComposableUiScene, revision: Int64, epoch: Int64,
+        session: UInt64, focus: (Int64, Int64, Int64, Int64, Int64, UInt64)): Bool {
+        return refEq(base, current) && ownerRevision == revision && requestEpoch == epoch &&
+            this.session == session && this.focus == focus
+    }
+
+    func nextIndex(): Int64 { return index }
+    func complete(): Bool { return index == count }
+
+    func advance(append: (Int64, CjguiComposableUiNativeSceneBatch) -> Int32): Int32 {
+        let first = index
+        let batch = interactionPaintSceneBatch()
+        while (index < count && !batch.chunkNodeFull()) {
+            let status = append(index, batch)
+            if (status == CJGUI_NATIVE_SCENE_BATCH_CHUNK_FULL) { break }
+            if (status != CJGUI_INTERNAL_RENDERER_OK) { return status }
+            index += 1
+        }
+        if (index == first) { return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR }
+        chunks.add((first, batch))
+        return CJGUI_INTERNAL_RENDERER_OK
+    }
+}
+
+/// resolveScene only changes paint style. For a retained transfer, the
+/// bounds, clip chain, transforms and semantic/input identity must all
+/// still agree with the scene from which that paint was resolved.
+func cjguiInteractionChunkBasisMatches(previous: ArrayList<CjguiComposableUiLayoutNode>,
+    next: ArrayList<CjguiComposableUiLayoutNode>): Bool {
+    if (previous.size != next.size) { return false }
+    for (i in 0..next.size) {
+        let old = previous[i]
+        let node = next[i]
+        if (refEq(old, node)) { continue }
+        let a = old.style
+        let b = node.style
+        if (!CjguiComposableUiProjectionComparison.sameRect(old.bounds, node.bounds) ||
+            !CjguiComposableUiProjectionComparison.sameRect(old.clip, node.clip) ||
+            a.translateX != b.translateX || a.translateY != b.translateY ||
+            a.scaleX != b.scaleX || a.scaleY != b.scaleY || a.rotateDegrees != b.rotateDegrees ||
+            a.pointerInteractive != b.pointerInteractive || old.subtreeNodeCount != node.subtreeNodeCount ||
+            !CjguiComposableUiProjectionComparison.sameLayoutNode(old.withResolvedPaintStyle(b), node)) {
+            return false
+        }
+    }
+    return true
+}
+
+/// Stages interaction-only paint against the accepted layout. Larger
+/// transfers keep their exact accepted basis and resume by packet.
 class CjguiWindowInteractionStage {
     private let sceneNodeWriter: CjguiWindowSceneNodeWriter
     private let projectedFocus: CjguiWindowFocusState
@@ -69,6 +138,7 @@ class CjguiWindowInteractionStage {
         this.refreshState = refreshState
     }
 
+    private var transfer: ?CjguiInteractionPaintCursor = None
     private var testPositionPresentFailuresRemaining: Int64 = 0
     private mut prop lastNativeStatus: Int32 {
         get() { return nativeOutcome.status }
@@ -164,6 +234,10 @@ class CjguiWindowInteractionStage {
         // The press-down snapshot remains for its paired release/cancel after
         // repaint. Press paint still checks the current activation identity.
         inputFeedback.reconcileHoverAfterProjection()
+        if (let Some(cursor) <- transfer && !transferBasisMatches(cursor, candidateBusinessOwnerRevision)) {
+            transfer = None
+            return CjguiWindowInteractionStageResult.NeedsProjection
+        }
         let candidateVersion = projectionRevisions.candidateVersion()
         let resolutionStarted = MonoTime.now()
         let paintScene = this.resolveScene(scenes.input, version: candidateVersion)
@@ -172,6 +246,7 @@ class CjguiWindowInteractionStage {
             // A legal spring target may have an illegal cumulative overshoot.
             // Snap its two channels to that preflighted target and retry from
             // the last accepted picture on the next bounded animation chance.
+            transfer = None
             animationDriver.convergePositions()
             return CjguiWindowInteractionStageResult.Failed(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
         }
@@ -179,7 +254,8 @@ class CjguiWindowInteractionStage {
         let nextNodes = paintScene.nodes()
         diagnostics.recordCandidateNodeCount(nextNodes.size)
         if (previousNodes.size != nextNodes.size) {
-            return CjguiWindowInteractionStageResult.Failed(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+            transfer = None
+            return CjguiWindowInteractionStageResult.NeedsProjection
         }
         let comparisonStarted = MonoTime.now()
         let samePaint = interactionPaintNodesUnchanged(previousNodes, nextNodes)
@@ -216,68 +292,109 @@ class CjguiWindowInteractionStage {
         return prepare(paintScene, candidateVersion, candidateBusinessOwnerRevision, previousNodes, nextNodes, observePaintCost)
     }
 
+    private func focusBasis(): (Int64, Int64, Int64, Int64, Int64, UInt64) {
+        let node = scenes.input.nodeForId(projectedFocus.nodeId)
+        let binding = if (node.nodeId >= 0) { inputFeedback.candidateBindingEpoch(node, scenes.input.version) }
+            else { 0u64 }
+        return (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind,
+            projectedFocus.selectionStart, projectedFocus.selectionEnd, binding)
+    }
+
+    private func transferBasisMatches(cursor: CjguiInteractionPaintCursor, ownerRevision: Int64): Bool {
+        if (refreshState.requested ||
+            !cursor.matchesBasis(scenes.input, ownerRevision, refreshState.epoch, nativeLifetime.sessionToken, focusBasis())) {
+            return false
+        }
+        let viewport = internalRendererComposableViewport(nativeLifetime.sessionToken)
+        return viewport.status == CJGUI_INTERNAL_RENDERER_OK &&
+            viewport.resizeVersion == projectionRevisions.acceptedResizeVersion &&
+            viewport.resourceCompletionVersion == projectionRevisions.acceptedResourceCompletion
+    }
+
+    private func chunkBasisMatches(cursor: CjguiInteractionPaintCursor,
+        previous: ArrayList<CjguiComposableUiLayoutNode>, next: ArrayList<CjguiComposableUiLayoutNode>,
+        bindings: ArrayList<CjguiComposableUiDataTransferBinding>): Bool {
+        return cjguiInteractionChunkBasisMatches(previous, next) &&
+            dataTransferState.matchesAcceptedBindings(bindings) && transferBasisMatches(cursor, cursor.ownerRevision)
+    }
+
+    private func appendPaintNode(paintScene: CjguiComposableUiScene, index: Int64,
+        node: CjguiComposableUiLayoutNode, previous: CjguiComposableUiLayoutNode, candidateBusinessOwnerRevision: Int64,
+        previousInputScopes: CjguiComposableUiNativeInputScopeTable, nextInputScopes: CjguiComposableUiNativeInputScopeTable,
+        batch: CjguiComposableUiNativeSceneBatch): Int32 {
+        let nativeGeometry = cjguiNativeSceneGeometry(node.nodeId, paintScene, index)
+        if (nativeGeometry.status != CJGUI_INTERNAL_RENDERER_OK) { return nativeGeometry.status }
+        let scope = nextInputScopes.codeFor(node.inputScopeId)
+        let previousScope = previousInputScopes.codeFor(previous.inputScopeId)
+        let focused = node.nodeId == projectedFocus.nodeId
+        if (CjguiComposableUiProjectionComparison.sameLayoutNode(previous, node) && previousScope == scope &&
+            !(focused && cjguiEditableTextFocusKind(node.nodeKind))) {
+            return batch.addGeometryOnly(nativeGeometry.value)
+        }
+        if (diagnostics.sceneWriteTraceEnabled()) {
+            interactionPaintWriteTrace(index, previous, node, previousScope, scope)
+        }
+        let preserves = focused && cjguiPreservesOwnerStableText(previous, node, projectionRevisions.acceptedOwnerRevision,
+            candidateBusinessOwnerRevision, projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
+        return sceneNodeWriter.stageNode(node, paintScene.version, index, scope, candidateBusinessOwnerRevision,
+            preserves, batch, nativeGeometry.value)
+    }
+
     private func prepare(paintScene: CjguiComposableUiScene, candidateVersion: Int64, candidateBusinessOwnerRevision: Int64,
         previousNodes: ArrayList<CjguiComposableUiLayoutNode>, nextNodes: ArrayList<CjguiComposableUiLayoutNode>,
         observePaintCost: Bool): CjguiWindowInteractionStageResult {
-        // Bounded transfer preflight. Interaction paint restages the accepted
-        // layout synchronously; a scene beyond one chunk must use the existing
-        // resumable refresh candidate instead of a monolithic native entry.
-        // Nothing here touches native configure or a drawable yet, so an
-        // over-budget paint keeps the live accepted scene and its animation
-        // responsibility untouched.
         let preflightStarted = MonoTime.now()
         let (previousInputScopes, nextInputScopes) = interactionPaintInputScopes(previousNodes, nextNodes)
         let interactionDataTransferBindings = if (let Some(bindings) <- dataTransferState.bindingsForAcceptedScene(paintScene)) {
             bindings
         } else {
+            transfer = None
             diagnostics.recordNativeStageAndSubmitNanoseconds(elapsedNanoseconds(preflightStarted))
-            return CjguiWindowInteractionStageResult.Failed(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
-        }
-        let nativeBatch = interactionPaintSceneBatch()
-        var interactionBatchFull = false
-        var index: Int64 = 0
-        while (index < nextNodes.size) {
-            let node = nextNodes[index]
-            let nativeGeometry = cjguiNativeSceneGeometry(node.nodeId, paintScene, index)
-            if (nativeGeometry.status != CJGUI_INTERNAL_RENDERER_OK) {
-                diagnostics.recordNativeStageAndSubmitNanoseconds(elapsedNanoseconds(preflightStarted))
-                return CjguiWindowInteractionStageResult.Failed(nativeGeometry.status)
-            }
-            let nativeInputScope = nextInputScopes.codeFor(node.inputScopeId)
-            let previousNativeInputScope = previousInputScopes.codeFor(previousNodes[index].inputScopeId)
-            let preservesOwnerStableText = node.nodeId == projectedFocus.nodeId && cjguiPreservesOwnerStableText(
-                scenes.input.nodeForId(node.nodeId), node, projectionRevisions.acceptedOwnerRevision,
-                candidateBusinessOwnerRevision, projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind)
-            // Paint-only native generations must also replace a stale COW hint.
-            if (!CjguiComposableUiProjectionComparison.sameLayoutNode(previousNodes[index], node) || previousNativeInputScope != nativeInputScope ||
-                (node.nodeId == projectedFocus.nodeId && cjguiEditableTextFocusKind(node.nodeKind))) {
-                if (diagnostics.sceneWriteTraceEnabled()) {
-                    interactionPaintWriteTrace(index, previousNodes[index], node, previousNativeInputScope,
-                        nativeInputScope)
-                }
-                lastNativeStatus = sceneNodeWriter.stageNode(node, candidateVersion, index, nativeInputScope,
-                    candidateBusinessOwnerRevision, preservesOwnerStableText, nativeBatch, nativeGeometry.value)
-                if (lastNativeStatus == CJGUI_NATIVE_SCENE_BATCH_CHUNK_FULL) { interactionBatchFull = true; break }
-                if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                    diagnostics.recordNativeStageAndSubmitNanoseconds(elapsedNanoseconds(preflightStarted))
-                    return CjguiWindowInteractionStageResult.Failed(lastNativeStatus)
-                }
-            } else {
-                if (nativeBatch.chunkNodeFull()) { interactionBatchFull = true; break }
-                lastNativeStatus = nativeBatch.addGeometryOnly(nativeGeometry.value)
-                if (lastNativeStatus == CJGUI_NATIVE_SCENE_BATCH_CHUNK_FULL) { interactionBatchFull = true; break }
-                if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-                    diagnostics.recordNativeStageAndSubmitNanoseconds(elapsedNanoseconds(preflightStarted))
-                    return CjguiWindowInteractionStageResult.Failed(lastNativeStatus)
-                }
-            }
-            index += 1
-        }
-        if (interactionBatchFull) {
-            // The same paint intent continues through the ordinary resumable
-            // refresh candidate; deferring does not drop the frame or the
-            // animation completion responsibility.
             return CjguiWindowInteractionStageResult.NeedsProjection
+        }
+        let cursor = if (let Some(retained) <- transfer && retained.paint.version == candidateVersion &&
+            interactionPaintNodesUnchanged(retained.paint.nodes(), nextNodes)) {
+            retained
+        } else {
+            CjguiInteractionPaintCursor(scenes.input, paintScene, nextNodes.size, candidateBusinessOwnerRevision,
+                refreshState.epoch, nativeLifetime.sessionToken, focusBasis())
+        }
+        let exceedsNodeChunk = nextNodes.size > sceneBatchChunkNodeLimit()
+        if (exceedsNodeChunk && !chunkBasisMatches(cursor, previousNodes, nextNodes, interactionDataTransferBindings)) {
+            transfer = None
+            return CjguiWindowInteractionStageResult.NeedsProjection
+        }
+        while (!cursor.complete()) {
+            lastNativeStatus = cursor.advance({ index, batch =>
+                appendPaintNode(paintScene, index, nextNodes[index], previousNodes[index], candidateBusinessOwnerRevision,
+                    previousInputScopes, nextInputScopes, batch)
+            })
+            if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
+                transfer = None
+                diagnostics.recordNativeStageAndSubmitNanoseconds(elapsedNanoseconds(preflightStarted))
+                return CjguiWindowInteractionStageResult.Failed(lastNativeStatus)
+            }
+            // For a small scene the byte or payload cap can still require
+            // another packet. Apply the same accepted-basis gate.
+            if (!exceedsNodeChunk && cursor.chunks.size == 1 && !cursor.complete() &&
+                !chunkBasisMatches(cursor, previousNodes, nextNodes, interactionDataTransferBindings)) {
+                transfer = None
+                return CjguiWindowInteractionStageResult.NeedsProjection
+            }
+            if (!cursor.complete() && !ownerTurns.ownerBudgetAdmits(4000, "interaction_chunk")) {
+                transfer = Some(cursor)
+                return CjguiWindowInteractionStageResult.AwaitDrawable
+            }
+        }
+        if (cursor.chunks.size > 1) {
+            if (!transferBasisMatches(cursor, candidateBusinessOwnerRevision)) {
+                transfer = None
+                return CjguiWindowInteractionStageResult.NeedsProjection
+            }
+            transfer = Some(cursor)
+            if (!ownerTurns.ownerBudgetAdmits(4000, "interaction_submit")) {
+                return CjguiWindowInteractionStageResult.AwaitDrawable
+            }
         }
         // Keep the same observed interval across a real resource wait. The
         // normal deferred flag retains only replaceable visual work, while
@@ -299,6 +416,7 @@ class CjguiWindowInteractionStage {
         if (!drawableReady) {
             return CjguiWindowInteractionStageResult.AwaitDrawable
         }
+        transfer = None
         let stageStarted = MonoTime.now()
         lastNativeStatus = internalRendererConfigureComposableScene(nativeLifetime.sessionToken, UInt64(candidateVersion),
             UInt32(nextNodes.size))
@@ -322,10 +440,13 @@ class CjguiWindowInteractionStage {
             diagnostics.recordNativeStageAndSubmitNanoseconds(elapsedNanoseconds(stageStarted))
             return CjguiWindowInteractionStageResult.Failed(lastNativeStatus)
         }
-        lastNativeStatus = nativeBatch.flush(nativeLifetime.sessionToken, candidateVersion, 0u32, cjguiNativeSceneBatchDeadlineNs(ownerTurns.budget))
-        if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
-            diagnostics.recordNativeStageAndSubmitNanoseconds(elapsedNanoseconds(stageStarted))
-            return CjguiWindowInteractionStageResult.Failed(lastNativeStatus)
+        let deadline = cjguiNativeSceneBatchDeadlineNs(ownerTurns.budget)
+        for ((first, batch) in cursor.chunks) {
+            lastNativeStatus = batch.flush(nativeLifetime.sessionToken, candidateVersion, UInt32(first), deadline)
+            if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
+                diagnostics.recordNativeStageAndSubmitNanoseconds(elapsedNanoseconds(stageStarted))
+                return CjguiWindowInteractionStageResult.Failed(lastNativeStatus)
+            }
         }
         lastNativeStatus = dataTransferState.stageNative(nativeLifetime.sessionToken, interactionDataTransferBindings, candidateVersion)
         if (lastNativeStatus != CJGUI_INTERNAL_RENDERER_OK) {
@@ -369,10 +490,11 @@ class CjguiWindowInteractionStage {
     }
 
     @When[os != "macOS"]
-    func releaseDrawable(): Unit {}
+    func releaseDrawable(): Unit { transfer = None }
 
     @When[os == "macOS"]
     func releaseDrawable(): Unit {
+        transfer = None
         let _ = internalRendererCancelComposablePreparation(nativeLifetime.sessionToken, 0u64)
     }
 }

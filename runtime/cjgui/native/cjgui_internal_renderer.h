@@ -244,6 +244,8 @@ typedef enum CjguiInternalRendererEventKind {
     // A secondary pointer press is a context-menu request against the exact
     // accepted scene target. It never changes focus, selection or activation.
     CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_CONTEXT_MENU_REQUEST = 56,
+    // A small clipboard token for one explicitly enabled installed text owner.
+    CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_OWNED_TEXT_CLIPBOARD_PASTE = 57,
     // One platform composition phase (IME marked text) routed to the single
     // window-owned Cangjie text session bound to this node. `formText` carries
     // the preedit on update (phase 1) or the final text on commit (phase 2);
@@ -1263,6 +1265,12 @@ int32_t cjgui_internal_renderer_take_document_open_request(uint8_t *path, uint32
 // to another app; it never reads the pasteboard.
 CjguiInternalRendererStatus
 cjgui_internal_renderer_copy_to_pasteboard(const char *text);
+CjguiInternalRendererStatus cjgui_internal_renderer_enable_owned_text_clipboard(
+    uint64_t session, uint64_t generation, uint64_t transfer);
+CjguiInternalRendererStatus cjgui_internal_renderer_publish_owned_text_clipboard(
+    const uint8_t *token, uint32_t length, const uint8_t *plain, uint32_t plainLength);
+CjguiInternalRendererStatus cjgui_internal_renderer_owns_text_clipboard_token(
+    const uint8_t *token, uint32_t length);
 
 // Opt in to explicit text edit deltas for composable text nodes. When
 // enabled, each human edit is additionally delivered as
@@ -1441,6 +1449,19 @@ CjguiInternalRendererStatus cjgui_internal_renderer_reserve_composable_drawable(
 CjguiInternalRendererStatus cjgui_internal_renderer_promote_composable_preparation(uint64_t session, uint64_t preparationId);
 CjguiInternalRendererStatus cjgui_internal_renderer_cancel_composable_preparation(uint64_t session, uint64_t preparationId);
 
+// Exact "this retained candidate already owns the Ready drawable" read.
+// It never requests, consumes or retires a lease; the owner uses it to drive
+// its normal refresh in the turn a resource completion woke, without first
+// servicing unrelated input or external work.
+uint32_t cjgui_internal_renderer_retained_candidate_drawable_ready(uint64_t session,
+    uint64_t preparationId, uint64_t projectionVersion);
+// The newest consumed candidate/interaction drawable request and its terminal
+// presentation fact. Terminal is 0 while awaiting presentation, 1 when Metal
+// presented it, 2 on GPU failure or a callback without usable presented time.
+// Request is 0 when no candidate/interaction lease owns the newest frame.
+uint32_t cjgui_internal_renderer_first_frame_presentation(uint64_t session,
+    uint64_t *outDrawableRequest, uint32_t *outTerminal);
+
 
 CjguiInternalRendererStatus cjgui_internal_renderer_set_composable_scene_geometry(
     uint64_t session, uint64_t projectionVersion, uint32_t nodeIndex,
@@ -1551,12 +1572,13 @@ cjgui_internal_renderer_query_present(
 CjguiInternalRendererStatus
 cjgui_internal_renderer_acknowledge_present(uint64_t session, uint64_t ticketId);
 
-// Internal test seam. It is inert in normal sidecars and cannot produce a
-// pending ticket unless CJGUI_INTERNAL_TESTING is explicitly compiled in.
+#ifdef CJGUI_INTERNAL_TESTING
+// Deterministic pending presentation for native regression tests.
 CjguiInternalRendererStatus
 cjgui_internal_renderer_test_hold_next_composable_present(uint64_t session);
 CjguiInternalRendererStatus
 cjgui_internal_renderer_test_resolve_pending_composable_present(uint64_t session);
+#endif
 
 // 票据取证计数（测试/验证用，只读）。available=0 表示该平台没有实现计数，
 // 此时其余字段都不得被当作事实使用。
@@ -2137,6 +2159,7 @@ cjgui_internal_renderer_test_composable_scene_update_stats(uint64_t session,
                                                             uint32_t *outCommittedNodeCount,
                                                             uint64_t *outNodeUpdateCount);
 
+#ifdef CJGUI_INTERNAL_TESTING
 // Test-only wheel-region query: which scene node owns a scroll gesture at a
 // point in SCENE coordinates, and how it earned that ownership (scroll area, or
 // a container that declared wheelScrollable). It answers the production
@@ -2148,6 +2171,7 @@ cjgui_internal_renderer_test_composable_scroll_owner_at_point(uint64_t session, 
                                                               uint64_t *outNodeId,
                                                               uint32_t *outIsScrollArea,
                                                               uint32_t *outWheelScrollable);
+#endif
 
 // Test-only native submission counters. The values are cumulative scalar
 // observations for one process; callers take deltas around a declared sample

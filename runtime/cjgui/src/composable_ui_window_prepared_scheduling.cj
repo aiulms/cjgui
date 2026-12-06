@@ -1,6 +1,7 @@
 package cjgui
 
 import std.env.*
+import std.collection.*
 
 enum CjguiWindowPreparedAction {
     | Wait
@@ -11,6 +12,40 @@ enum CjguiWindowPreparedAction {
 enum CjguiWindowPreparedStep {
     | Resolve(CjguiWindowPreparedAction)
     | Advance(CjguiOwnerTurnBudget)
+}
+
+/// Short scene handoffs remain under the existing owner wall deadline.
+class CjguiWindowShortPreparation {
+    static func admits(nodes: ArrayList<CjguiComposableUiLayoutNode>): Bool {
+        if (!internalRendererUsesOwnedPreparationOperations() || nodes.size > 192) { return false }
+        var textBytes = 0
+        for (node in nodes) {
+            if (node.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT ||
+                node.nodeKind == CJGUI_COMPOSABLE_UI_IMAGE ||
+                node.nodeKind == CJGUI_COMPOSABLE_UI_VECTOR_GRAPHIC ||
+                node.nodeKind == CJGUI_COMPOSABLE_UI_LAYER_BACKDROP ||
+                node.value.size > 512 || node.label.size > 512) { return false }
+            textBytes += node.value.size + node.label.size
+            if (textBytes > 8192) { return false }
+        }
+        return true
+    }
+
+    static func inputAllowsProgress(session: UInt64): Bool {
+        let gate = internalRendererOwnerPumpClaimRefreshDemand(session, true)
+        return gate != 1u32 && gate != 2u32
+    }
+
+    static func waitForHandoff(candidate: CjguiComposableUiPreparedCandidate, budget: CjguiOwnerTurnBudget,
+        revision: UInt64): Bool {
+        if (revision == 0u64 || budget.remainingSchedulingMicroseconds() < 2500 ||
+            !inputAllowsProgress(candidate.session)) { return false }
+        let now = unsafe { cjgui_internal_renderer_owner_clock_ns() }
+        let deadline = min(budget.schedulingDeadlineNs(), now + 750000u64)
+        let _ = cjguiWaitSchedulingWork(revision, deadline)
+        return cjguiSchedulingWorkRevision() != revision && budget.remainingSchedulingMicroseconds() >= 2000 &&
+            inputAllowsProgress(candidate.session)
+    }
 }
 
 /// Advances exactly the retained candidate admitted by this owner turn. Pending work
@@ -84,7 +119,7 @@ class CjguiWindowPreparedScheduling {
                 // Resume the retained scene transfer at its cursor. The
                 // native generation, command menu and run declarations
                 // were installed on the first turn and must not be rebuilt.
-                if (!ownerTurns.ownerBudgetAdmits(14000, "scene_batch_submit")) {
+                if (!ownerTurns.ownerBudgetAdmits(candidate.submitReserveMicroseconds(), "scene_batch_submit")) {
                     budget.needsReadyContinuation()
                     candidateObserver.recordCandidateLifecycle("retain", "scene_batch_submit_allowance")
                     return CjguiWindowPreparedStep.Resolve(CjguiWindowPreparedAction.Wait)
@@ -112,7 +147,11 @@ class CjguiWindowPreparedScheduling {
         // preparation until this SAME owner allowance admits its tail.
         // No idle or retry is inserted; hasPreparedWork keeps the host
         // demand active and input is drained against the accepted scene.
-        if (!ownerTurns.ownerBudgetAdmits(14000, "prepared_submit")) {
+        if (candidate.canContinueInTurn() &&
+            (nativeLifetime.closeStopsNewOwnerWork() || !CjguiWindowShortPreparation.inputAllowsProgress(candidate.session))) {
+            return CjguiWindowPreparedAction.Wait
+        }
+        if (!ownerTurns.ownerBudgetAdmits(candidate.submitReserveMicroseconds(), "prepared_submit")) {
             budget.needsReadyContinuation()
             candidateObserver.recordCandidateLifecycle("retain", "ready_submit_allowance")
             return CjguiWindowPreparedAction.Wait

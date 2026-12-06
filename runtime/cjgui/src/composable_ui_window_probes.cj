@@ -172,12 +172,12 @@ struct CjguiWindowInteractionProbe {
     }
 }
 
-/// Observes retained projection data and controls the native test-present gate.
+/// Observes retained projection data.
 struct CjguiWindowProjectionProbe {
-    private let nativeLifetime: CjguiWindowNativeLifetime
+    let nativeLifetime: CjguiWindowNativeLifetime
     private let layoutPreparation: CjguiWindowLayoutPreparation
     private let preparation: CjguiWindowPreparationState
-    private let presentSettlement: CjguiWindowPresentSettlement
+    let presentSettlement: CjguiWindowPresentSettlement
     private let refreshState: CjguiWindowRefreshState
     private let diagnostics: CjguiWindowDiagnostics
     private let passMetrics: CjguiWindowPassMetrics
@@ -254,16 +254,6 @@ struct CjguiWindowProjectionProbe {
 
     func testStaticLayoutWorkerStartCount(): Int64 {
         return layoutPreparation.workerStartCount()
-    }
-
-    func testHoldNextComposablePresent(): Bool {
-        return nativeLifetime.isOpen &&
-            internalRendererTestHoldNextComposablePresent(nativeLifetime.sessionToken) == CJGUI_INTERNAL_RENDERER_OK
-    }
-
-    func testResolvePendingComposablePresent(): Bool {
-        return presentSettlement.hasPending() &&
-            internalRendererTestResolvePendingComposablePresent(nativeLifetime.sessionToken) == CJGUI_INTERNAL_RENDERER_OK
     }
 }
 
@@ -507,6 +497,15 @@ struct CjguiWindowCommandProbe {
         scenes.setFixtureInput(scene)
         return contextMenu.routeContextMenuRequest(event)
     }
+
+    func testContextMenuBinding(): CjguiWindowTextBinding { return textBinding }
+    func testContextMenuState(): CjguiWindowContextMenu { return contextMenu }
+
+    func testSetContextInputScene(scene: CjguiComposableUiScene): Unit {
+        if (!nativeLifetime.isOpen) { scenes.setFixtureInput(scene) }
+    }
+
+    func testContextRendererSession(): UInt64 { return nativeLifetime.sessionToken }
 
     func testContextMenuAcceptedForCurrentScene(): Bool {
         return contextMenu.acceptedVersion() >= 0 && contextMenu.acceptedVersion() == scenes.input.version

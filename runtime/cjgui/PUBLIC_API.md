@@ -1,0 +1,1008 @@
+# CJGUI 公共 API（macOS 首版候选）
+
+> 本文件由 `runtime/cjgui/scripts/check_public_api.py write-doc` 从
+> `runtime/cjgui/public_api_stability.json` 确定性生成，请勿手改。
+> 包版本仍为 `0.0.0`；这是首版候选清单，不是正式版本号、stable 承诺或
+> 二进制 ABI 承诺。
+
+## 稳定性等级与兼容规则
+
+- `supported`：首版候选线内的源码兼容承诺。既有参数、重载、默认值语义与枚举项保持；允许增添符号及可选命名参数。三组视觉入口发布须满足 visual_groups 的验收门。
+- `experimental`：随时可能变化，没有兼容承诺。
+- 兼容规则：`additive_only`；ABI 承诺（`abi_promise`）：`none`。
+- 同一首版候选线内，`supported` 入口不改名、不删除，不改既有参数的顺序、
+  类型、是否必填和默认值语义；允许新增符号、新增重载和新增可选命名参数。
+- 枚举新增或删除取值都会破坏使用方的穷举匹配，按不兼容变更处理。
+- 需要移除或破坏性变更时，先在清单把入口标为 `deprecated` 并写入
+  `preview/RELEASE-NOTES.md`，至少保留一个候选周期。
+- 清单未列出的公共符号一律按 `experimental`；`Internal` 符号和 macOS
+  不可用的平台专用符号不进入 `supported`。
+- SDK 仍按源码交付，native 归档是私有构建产物，不承诺二进制 ABI。
+
+## 清单来源与覆盖范围
+
+- 清单格式：`1`
+- 冻结源码：`eb2bcfbcac46ce47d660cd6efeb0e9f10eb42eda`
+- 清单行：632；`supported` 383（顶层 351、成员 32）；`experimental` 249。
+- 覆盖范围：下方逐项列出 `supported` 的顶层声明和成员声明；成员按
+  `owner.member` / `owner.init` 登记，`init` 保留全部公开重载。
+- 未列出的公共符号不在本候选的源码兼容承诺内。
+
+## supported 顶层声明
+
+### business（35）
+
+- `CjguiSharedOperationActionArgument`（class；普通消费者 14）
+  - `public class CjguiSharedOperationActionArgument`
+- `CjguiSharedOperationActionDescriptor`（class；普通消费者 12）
+  - `public class CjguiSharedOperationActionDescriptor`
+- `CjguiSharedOperationActionInvocation`（class；普通消费者 17）
+  - `public class CjguiSharedOperationActionInvocation`
+- `CjguiSharedOperationActionResult`（class；普通消费者 16）
+  - `public class CjguiSharedOperationActionResult`
+- `CjguiSharedOperationChangeDomain`（interface；普通消费者 8）
+  - `public interface CjguiSharedOperationChangeDomain`
+- `CjguiSharedOperationChangeEntry`（class；普通消费者 8）
+  - `public class CjguiSharedOperationChangeEntry`
+- `CjguiSharedOperationChanges`（class；普通消费者 8）
+  - `public class CjguiSharedOperationChanges`
+- `CjguiSharedOperationContextSnapshot`（class；普通消费者 12）
+  - `public class CjguiSharedOperationContextSnapshot`
+- `CjguiSharedOperationDomain`（interface；普通消费者 6）
+  - `public interface CjguiSharedOperationDomain`
+- `CjguiSharedOperationExternalActionScope`（class；普通消费者 28）
+  - `public class CjguiSharedOperationExternalActionScope`
+- `CjguiSharedOperationExternalAuthorization`（class；普通消费者 28）
+  - `public class CjguiSharedOperationExternalAuthorization`
+- `CjguiSharedOperationExternalConnection`（class；普通消费者 28）
+  - `public class CjguiSharedOperationExternalConnection`
+- `CjguiSharedOperationField`（class；普通消费者 11）
+  - `public class CjguiSharedOperationField`
+- `CjguiSharedOperationFrame`（class；普通消费者 8）
+  - `public class CjguiSharedOperationFrame`
+- `CjguiSharedOperationGeneratedUiProvider`（interface；普通消费者 6）
+  - `public interface CjguiSharedOperationGeneratedUiProvider`
+- `CjguiSharedOperationGeneratedUiSubmit`（class；普通消费者 6）
+  - `public class CjguiSharedOperationGeneratedUiSubmit`
+- `CjguiSharedOperationImageOwner`（class；普通消费者 2）
+  - `public class CjguiSharedOperationImageOwner`
+- `CjguiSharedOperationImageOwnerDomain`（class；普通消费者 2）
+  - `public class CjguiSharedOperationImageOwnerDomain <: CjguiSharedOperationDomain`
+- `CjguiSharedOperationList`（class；普通消费者 6）
+  - `public class CjguiSharedOperationList <: CjguiSharedOperationDomain`
+- `CjguiSharedOperationParameterDescriptor`（class；普通消费者 12）
+  - `public class CjguiSharedOperationParameterDescriptor`
+- `CjguiSharedOperationRangeRead`（class；普通消费者 2）
+  - `public class CjguiSharedOperationRangeRead`
+- `CjguiSharedOperationRangeReadDomain`（interface；普通消费者 2）
+  - `public interface CjguiSharedOperationRangeReadDomain`
+- `CjguiSharedOperationRecord`（class；普通消费者 6）
+  - `public class CjguiSharedOperationRecord`
+- `CjguiSharedOperationResource`（class；普通消费者 11）
+  - `public class CjguiSharedOperationResource`
+- `CjguiSharedOperationSnapshot`（class；普通消费者 2）
+  - `public class CjguiSharedOperationSnapshot`
+- `CjguiSharedOperationTargetedContextDomain`（interface；普通消费者 2）
+  - `public interface CjguiSharedOperationTargetedContextDomain`
+- `CjguiSharedOperationTargetedGeneratedUiProvider`（interface；普通消费者 3）
+  - `public interface CjguiSharedOperationTargetedGeneratedUiProvider`
+- `CjguiSharedOperationTreeSelectionProvider`（interface；普通消费者 2）
+  - `public interface CjguiSharedOperationTreeSelectionProvider`
+- `CjguiSharedOperationTreeSelectionResult`（class；普通消费者 2）
+  - `public class CjguiSharedOperationTreeSelectionResult`
+- `CjguiSharedOperationValue`（class；普通消费者 17）
+  - `public class CjguiSharedOperationValue`
+- `CjguiSharedOperationWindowNode`（class；普通消费者 3）
+  - `public class CjguiSharedOperationWindowNode`
+- `CjguiSharedOperationWindowProgress`（class；普通消费者 4）
+  - `public class CjguiSharedOperationWindowProgress`
+- `CjguiSharedOperationWindowProgressTargetProvider`（interface；普通消费者 2）
+  - `public interface CjguiSharedOperationWindowProgressTargetProvider`
+- `CjguiSharedOperationWindowProjection`（class；普通消费者 6）
+  - `public class CjguiSharedOperationWindowProjection`
+- `CjguiSharedOperationWindowProjectionTargetProvider`（interface；普通消费者 2）
+  - `public interface CjguiSharedOperationWindowProjectionTargetProvider`
+
+### collection（40）
+
+- `CJGUI_COMPOSABLE_UI_COLLECTION_INDEX_ENCODING`（let；普通消费者 2）
+  - `public let CJGUI_COMPOSABLE_UI_COLLECTION_INDEX_ENCODING`
+- `CJGUI_COMPOSITE_ELEMENT_ACTION`（let；普通消费者 3）
+  - `public let CJGUI_COMPOSITE_ELEMENT_ACTION: String`
+- `CJGUI_COMPOSITE_ELEMENT_CONTAINER`（let；普通消费者 4）
+  - `public let CJGUI_COMPOSITE_ELEMENT_CONTAINER: String`
+- `CJGUI_COMPOSITE_ELEMENT_FIELD`（let；普通消费者 4）
+  - `public let CJGUI_COMPOSITE_ELEMENT_FIELD: String`
+- `CJGUI_COMPOSITE_ELEMENT_PRESET`（let；普通消费者 2）
+  - `public let CJGUI_COMPOSITE_ELEMENT_PRESET: String`
+- `CJGUI_COMPOSITION_NODE_ELEMENT`（let；普通消费者 2）
+  - `public let CJGUI_COMPOSITION_NODE_ELEMENT: String`
+- `CJGUI_COMPOSITION_NODE_HORIZONTAL`（let；普通消费者 2）
+  - `public let CJGUI_COMPOSITION_NODE_HORIZONTAL: String`
+- `CJGUI_COMPOSITION_NODE_LABEL`（let；普通消费者 2）
+  - `public let CJGUI_COMPOSITION_NODE_LABEL: String`
+- `CJGUI_COMPOSITION_NODE_VERTICAL`（let；普通消费者 2）
+  - `public let CJGUI_COMPOSITION_NODE_VERTICAL: String`
+- `CJGUI_COMPOSITION_PRESENTATION_SELECT`（let；普通消费者 2）
+  - `public let CJGUI_COMPOSITION_PRESENTATION_SELECT: String`
+- `CJGUI_COMPOSITION_PRESENTATION_TEXT`（let；普通消费者 2）
+  - `public let CJGUI_COMPOSITION_PRESENTATION_TEXT: String`
+- `CJGUI_GENERATED_INTENT_FIELD_EDIT`（let；普通消费者 3）
+  - `public let CJGUI_GENERATED_INTENT_FIELD_EDIT: String`
+- `CjguiCollectionWorkspace`（class；普通消费者 4）
+  - `public class CjguiCollectionWorkspace`
+- `CjguiComposableUiCollectionIndexFacts`（class；普通消费者 2）
+  - `public class CjguiComposableUiCollectionIndexFacts`
+- `CjguiComposableUiCollectionIndexProjection`（class；普通消费者 2）
+  - `public class CjguiComposableUiCollectionIndexProjection`
+- `CjguiComposableUiCollectionIndexRow`（class；普通消费者 2）
+  - `public class CjguiComposableUiCollectionIndexRow`
+- `CjguiComposableUiCollectionOrder`（interface；普通消费者 2）
+  - `public interface CjguiComposableUiCollectionOrder`
+- `CjguiComposableUiCollectionSelection`（class；普通消费者 5）
+  - `public class CjguiComposableUiCollectionSelection`
+- `CjguiComposableUiCollectionSelectionSnapshot`（class；普通消费者 2）
+  - `public class CjguiComposableUiCollectionSelectionSnapshot`
+- `CjguiComposableUiCollectionViewCodec`（class；普通消费者 3）
+  - `public class CjguiComposableUiCollectionViewCodec`
+- `CjguiComposableUiCollectionViewSnapshot`（class；普通消费者 2）
+  - `public class CjguiComposableUiCollectionViewSnapshot`
+- `CjguiComposableUiCollectionViewState`（class；普通消费者 5）
+  - `public class CjguiComposableUiCollectionViewState`
+- `CjguiComposableUiFlatCollectionOrder`（class；普通消费者 2）
+  - `public class CjguiComposableUiFlatCollectionOrder <: CjguiComposableUiCollectionOrder`
+- `CjguiCompositeBuildContext`（class；普通消费者 4）
+  - `public class CjguiCompositeBuildContext`
+- `CjguiCompositeComponentFactory`（interface；普通消费者 4）
+  - `public interface CjguiCompositeComponentFactory`
+- `CjguiCompositeComponentSpec`（class；普通消费者 4）
+  - `public class CjguiCompositeComponentSpec`
+- `CjguiCompositeElementBinding`（class；普通消费者 4）
+  - `public class CjguiCompositeElementBinding`
+- `CjguiCompositeElementSpec`（class；普通消费者 4）
+  - `public class CjguiCompositeElementSpec`
+- `CjguiCompositionParameter`（class；普通消费者 2）
+  - `public class CjguiCompositionParameter`
+- `CjguiCompositionTemplateNode`（class；普通消费者 2）
+  - `public class CjguiCompositionTemplateNode`
+- `CjguiGeneratedCollectionView`（class；普通消费者 3）
+  - `public class CjguiGeneratedCollectionView`
+- `CjguiGeneratedUiCollection`（class；普通消费者 5）
+  - `public class CjguiGeneratedUiCollection <: CjguiCompositeComponentFactory & CjguiGeneratedUiViewStateParticipant`
+- `CjguiGeneratedUiIntent`（class；普通消费者 8）
+  - `public class CjguiGeneratedUiIntent`
+- `CjguiRuntimeCompositionDefinition`（class；普通消费者 2）
+  - `public class CjguiRuntimeCompositionDefinition`
+- `cjguiComposableUiCollectionIndexRange`（func；普通消费者 2）
+  - `public func cjguiComposableUiCollectionIndexRange(text: String, version: Int64, startByte: Int64, endByte: Int64): CjguiRangeTextSlice`
+- `cjguiComposableUiCollectionIndexText`（func；普通消费者 2）
+  - `public func cjguiComposableUiCollectionIndexText(facts: CjguiComposableUiCollectionIndexFacts, rows: ArrayList<CjguiComposableUiCollectionIndexRow>): String`
+- `cjguiCompositionDefinitionPayload`（func；普通消费者 2）
+  - `public func cjguiCompositionDefinitionPayload(definition: CjguiRuntimeCompositionDefinition): String`
+- `cjguiCompositionReferences`（func；普通消费者 2）
+  - `public func cjguiCompositionReferences(root: CjguiGeneratedUiNodeSpec, kind: String): Bool`
+- `cjguiNavigateGeneratedCollection`（func；普通消费者 4）
+  - `public func cjguiNavigateGeneratedCollection(collection: CjguiGeneratedUiCollection, event: CjguiComposableUiEvent, window: ?CjguiComposableUiWindow): CjguiGeneratedCollectionKeyboardResult`
+  - `public func cjguiNavigateGeneratedCollection(collection: CjguiGeneratedUiCollection, view: CjguiGeneratedCollectionView, event: CjguiComposableUiEvent, window: ?CjguiComposableUiWindow): CjguiGeneratedCollectionKeyboardResult`
+- `cjguiStageRuntimeCompositions`（func；普通消费者 2）
+  - `public func cjguiStageRuntimeCompositions(catalog: CjguiGeneratedUiCapabilityCatalog, payloads: ArrayList<CjguiCompositionPayload>): String`
+
+### commands（13）
+
+- `CjguiCommandPalette`（class；普通消费者 3）
+  - `public class CjguiCommandPalette`
+- `CjguiCommandPresentation`（class；普通消费者 6）
+  - `public class CjguiCommandPresentation`
+- `CjguiCommandToolbarMetadata`（class；普通消费者 6）
+  - `public class CjguiCommandToolbarMetadata`
+- `CjguiCommandToolbarStyle`（class；普通消费者 6）
+  - `public class CjguiCommandToolbarStyle`
+- `CjguiComposableUiCommand`（class；普通消费者 20）
+  - `public class CjguiComposableUiCommand`
+- `CjguiComposableUiContextMenuRequest`（class；普通消费者 7）
+  - `public class CjguiComposableUiContextMenuRequest`
+- `CjguiComposableUiContextMenuRequestHandler`（interface；普通消费者 7）
+  - `public interface CjguiComposableUiContextMenuRequestHandler`
+- `CjguiComposableUiShortcut`（class；普通消费者 14）
+  - `public class CjguiComposableUiShortcut`
+- `CjguiContextCommandMenu`（class；普通消费者 6）
+  - `public class CjguiContextCommandMenu`
+- `CjguiContextCommandMenuStyle`（class；普通消费者 6）
+  - `public class CjguiContextCommandMenuStyle`
+- `CjguiContextMenuCommandSource`（enum；普通消费者 5）
+  - `public enum CjguiContextMenuCommandSource`
+- `cjguiCommandToolbarCommandId`（func；普通消费者 10）
+  - `public func cjguiCommandToolbarCommandId(actionName: String): ?String`
+- `cjguiComposableCommandToolbar`（func；普通消费者 6）
+  - `public func cjguiComposableCommandToolbar(nodeId: Int64, semanticId: String, placement: CjguiCommandToolbarPlacement, style!: CjguiCommandToolbarStyle = CjguiCommandToolbarStyle(), searchLabel!: String = "搜索命令", searchActionName!: String = "SEARCH_COMMANDS", searchResourceId!: Int64 = -1): CjguiComposableUiNode`
+  - `public func cjguiComposableCommandToolbar(scope: CjguiComposableUiIdentityScope, semanticId: String, placement: CjguiCommandToolbarPlacement, style!: CjguiCommandToolbarStyle = CjguiCommandToolbarStyle(), searchLabel!: String = "搜索命令", searchActionName!: String = "SEARCH_COMMANDS", searchResourceId!: Int64 = -1): CjguiComposableUiNode`
+
+### document（28）
+
+- `CJGUI_UI_DOCUMENT_POLICY_REPLACE`（let；普通消费者 2）
+  - `public let CJGUI_UI_DOCUMENT_POLICY_REPLACE`
+- `CjguiGeneratedUiDocumentSession`（class；普通消费者 6）
+  - `public class CjguiGeneratedUiDocumentSession`
+- `CjguiRangeTextEditOutcome`（class；普通消费者 9）
+  - `public class CjguiRangeTextEditOutcome`
+- `CjguiRangeTextEditSink`（interface；普通消费者 4）
+  - `public interface CjguiRangeTextEditSink`
+- `CjguiRangeTextSlice`（class；普通消费者 4）
+  - `public class CjguiRangeTextSlice`
+- `CjguiRangeTextSource`（interface；普通消费者 4）
+  - `public interface CjguiRangeTextSource`
+- `CjguiTextDocument`（class；普通消费者 5）
+  - `public class CjguiTextDocument`
+- `CjguiTextDocumentFileBinding`（class；普通消费者 4）
+  - `public class CjguiTextDocumentFileBinding`
+- `CjguiTextDocumentLifecycleDomain`（interface；普通消费者 2）
+  - `public interface CjguiTextDocumentLifecycleDomain`
+- `CjguiTextDocumentRange`（class；普通消费者 2）
+  - `public class CjguiTextDocumentRange`
+- `CjguiTextDocumentSnapshot`（class；普通消费者 4）
+  - `public class CjguiTextDocumentSnapshot`
+- `CjguiTextDocumentWorkspace`（class；普通消费者 5）
+  - `public class CjguiTextDocumentWorkspace <: CjguiSharedOperationDomain & CjguiSharedOperationChangeDomain & CjguiSharedOperationRangeReadDomain & CjguiSharedOperationTargetedContextDomain`
+- `CjguiUiDocumentCloseGuard`（class；普通消费者 4）
+  - `public class CjguiUiDocumentCloseGuard`
+- `CjguiUiDocumentHistoryAccess`（class；普通消费者 2）
+  - `public class CjguiUiDocumentHistoryAccess`
+- `CjguiUiDocumentHistoryPolicy`（class；普通消费者 5）
+  - `public class CjguiUiDocumentHistoryPolicy`
+- `CjguiUiDocumentSessionResult`（class；普通消费者 5）
+  - `public class CjguiUiDocumentSessionResult`
+- `CjguiUiDocumentSessionState`（class；普通消费者 0）
+  - `public class CjguiUiDocumentSessionState`
+- `CjguiUiDocumentSubmit`（class；普通消费者 2）
+  - `public class CjguiUiDocumentSubmit`
+- `CjguiUiDocumentSurface`（interface；普通消费者 2）
+  - `public interface CjguiUiDocumentSurface`
+- `CjguiUiDocumentTicket`（class；普通消费者 2）
+  - `public class CjguiUiDocumentTicket`
+- `CjguiUiDocumentWorkspace`（class；普通消费者 6）
+  - `public class CjguiUiDocumentWorkspace`
+- `cjguiAlignToUtf8Boundary`（func；普通消费者 2）
+  - `public func cjguiAlignToUtf8Boundary(bytes: Array<Byte>, index: Int64): Int64`
+- `cjguiNextUiDocumentSurfaceIdentity`（func；普通消费者 2）
+  - `public func cjguiNextUiDocumentSurfaceIdentity(): Int64`
+- `cjguiUiDocumentDigest`（func；普通消费者 2）
+  - `public func cjguiUiDocumentDigest(structureText: String): String`
+- `cjguiUtf16Length`（func；普通消费者 2）
+  - `public func cjguiUtf16Length(value: String): Int64`
+- `cjguiUtf16OffsetToUtf8`（func；普通消费者 2）
+  - `public func cjguiUtf16OffsetToUtf8(value: String, utf16Offset: Int64): ?Int64`
+- `cjguiUtf8Length`（func；普通消费者 2）
+  - `public func cjguiUtf8Length(value: String): Int64`
+- `cjguiValidUtf8End`（func；普通消费者 2）
+  - `public func cjguiValidUtf8End(bytes: Array<Byte>, start: Int64, limit: Int64): Int64`
+
+### fields（20）
+
+- `CJGUI_NUMERIC_STEP_DOWN`（let；普通消费者 3）
+  - `public let CJGUI_NUMERIC_STEP_DOWN: Int64`
+- `CJGUI_NUMERIC_STEP_UP`（let；普通消费者 3）
+  - `public let CJGUI_NUMERIC_STEP_UP: Int64`
+- `CjguiChoiceGroup`（class；普通消费者 2）
+  - `public class CjguiChoiceGroup`
+- `CjguiChoiceGroupStyle`（class；普通消费者 3）
+  - `public class CjguiChoiceGroupStyle`
+- `CjguiChoiceOption`（class；普通消费者 2）
+  - `public class CjguiChoiceOption`
+- `CjguiNumericStepper`（class；普通消费者 5）
+  - `public class CjguiNumericStepper`
+- `CjguiNumericStepperBinding`（class；普通消费者 5）
+  - `public class CjguiNumericStepperBinding`
+- `CjguiNumericStepperPreset`（class；普通消费者 2）
+  - `public class CjguiNumericStepperPreset`
+- `CjguiNumericStepperStyle`（class；普通消费者 5）
+  - `public class CjguiNumericStepperStyle`
+- `CjguiSelect`（class；普通消费者 3）
+  - `public class CjguiSelect`
+- `CjguiSelectFieldBinding`（class；普通消费者 5）
+  - `public class CjguiSelectFieldBinding`
+- `CjguiSelectOption`（class；普通消费者 5）
+  - `public class CjguiSelectOption`
+- `CjguiSharedAvailability`（class；普通消费者 9）
+  - `public class CjguiSharedAvailability`
+- `CjguiSharedEditableFormDomain`（interface；普通消费者 7）
+  - `public interface CjguiSharedEditableFormDomain <: CjguiSharedOperationDomain`
+- `CjguiSharedFieldRule`（class；普通消费者 3）
+  - `public class CjguiSharedFieldRule`
+- `CjguiSharedFormBinding`（class；普通消费者 11）
+  - `public class CjguiSharedFormBinding`
+- `CjguiSharedFormFieldDescriptor`（class；普通消费者 10）
+  - `public class CjguiSharedFormFieldDescriptor`
+- `CjguiSharedFormFieldProjection`（class；普通消费者 10）
+  - `public class CjguiSharedFormFieldProjection`
+- `CjguiSharedFormSnapshot`（class；普通消费者 12）
+  - `public class CjguiSharedFormSnapshot`
+- `CjguiTooltip`（class；普通消费者 3）
+  - `public class CjguiTooltip`
+
+### generated（32）
+
+- `CJGUI_GENERATED_PRESENTATION_IMAGE`（let；普通消费者 2）
+  - `public let CJGUI_GENERATED_PRESENTATION_IMAGE: String`
+- `CjguiGeneratedFieldRangeSession`（class；普通消费者 5）
+  - `public class CjguiGeneratedFieldRangeSession <: CjguiRangeTextSource & CjguiRangeTextEditSink`
+- `CjguiGeneratedMotionRegistry`（class；普通消费者 2）
+  - `public class CjguiGeneratedMotionRegistry`
+- `CjguiGeneratedUiAcceptedDocument`（class；普通消费者 3）
+  - `public class CjguiGeneratedUiAcceptedDocument`
+- `CjguiGeneratedUiAcceptedInstance`（class；普通消费者 3）
+  - `public class CjguiGeneratedUiAcceptedInstance`
+- `CjguiGeneratedUiActionResult`（class；普通消费者 8）
+  - `public class CjguiGeneratedUiActionResult`
+- `CjguiGeneratedUiActionSpec`（class；普通消费者 7）
+  - `public class CjguiGeneratedUiActionSpec`
+- `CjguiGeneratedUiCapabilityCatalog`（class；普通消费者 11）
+  - `public class CjguiGeneratedUiCapabilityCatalog`
+- `CjguiGeneratedUiComponentSpec`（class；普通消费者 6）
+  - `public class CjguiGeneratedUiComponentSpec`
+- `CjguiGeneratedUiEncoding`（class；普通消费者 5）
+  - `public class CjguiGeneratedUiEncoding`
+- `CjguiGeneratedUiFieldSpec`（class；普通消费者 7）
+  - `public class CjguiGeneratedUiFieldSpec`
+- `CjguiGeneratedUiFormBinding`（class；普通消费者 10）
+  - `public class CjguiGeneratedUiFormBinding <: CjguiGeneratedUiRegionBinding`
+- `CjguiGeneratedUiFormFeedback`（class；普通消费者 5）
+  - `public class CjguiGeneratedUiFormFeedback`
+- `CjguiGeneratedUiImageResourceSpec`（class；普通消费者 9）
+  - `public class CjguiGeneratedUiImageResourceSpec`
+- `CjguiGeneratedUiMultiObjectBinding`（class；普通消费者 4）
+  - `public class CjguiGeneratedUiMultiObjectBinding <: CjguiGeneratedUiRegionBinding`
+- `CjguiGeneratedUiNodeSpec`（class；普通消费者 5）
+  - `public class CjguiGeneratedUiNodeSpec`
+- `CjguiGeneratedUiObjectBinding`（interface；普通消费者 4）
+  - `public interface CjguiGeneratedUiObjectBinding`
+- `CjguiGeneratedUiObservationSource`（class；普通消费者 3）
+  - `public class CjguiGeneratedUiObservationSource`
+- `CjguiGeneratedUiObservationTracker`（class；普通消费者 3）
+  - `public class CjguiGeneratedUiObservationTracker`
+- `CjguiGeneratedUiPresentation`（class；普通消费者 6）
+  - `public class CjguiGeneratedUiPresentation`
+- `CjguiGeneratedUiPropertySpec`（class；普通消费者 7）
+  - `public class CjguiGeneratedUiPropertySpec`
+- `CjguiGeneratedUiRegionBinding`（interface；普通消费者 7）
+  - `public interface CjguiGeneratedUiRegionBinding <: CjguiGeneratedUiBindingProvider`
+- `CjguiGeneratedUiStructureHolder`（class；普通消费者 4）
+  - `public class CjguiGeneratedUiStructureHolder`
+- `CjguiGeneratedUiWindowRegion`（class；普通消费者 13）
+  - `public class CjguiGeneratedUiWindowRegion <: CjguiSharedOperationGeneratedUiProvider`
+- `CjguiGeneratedUiWorkspaceCatalog`（class；普通消费者 4）
+  - `public class CjguiGeneratedUiWorkspaceCatalog`
+- `cjguiComposableImageResource`（func；普通消费者 2）
+  - `public func cjguiComposableImageResource(nodeId: Int64, semanticId: String, resource: CjguiGeneratedUiImageResourceSpec, style: CjguiComposableUiStyle, contentMode!: Int64 = 1): CjguiComposableUiNode`
+- `cjguiGeneratedUiAcceptedInstances`（func；普通消费者 3）
+  - `public func cjguiGeneratedUiAcceptedInstances(window: CjguiComposableUiWindow, holder: CjguiGeneratedUiStructureHolder): ArrayList<CjguiGeneratedUiAcceptedInstance>`
+- `cjguiGeneratedUiBindingRevision`（func；普通消费者 3）
+  - `public func cjguiGeneratedUiBindingRevision(instances: ArrayList<CjguiGeneratedUiAcceptedInstance>): Int64`
+- `cjguiGeneratedUiGeometryRevision`（func；普通消费者 3）
+  - `public func cjguiGeneratedUiGeometryRevision(instances: ArrayList<CjguiGeneratedUiAcceptedInstance>): Int64`
+- `cjguiGeneratedUiInstanceRevision`（func；普通消费者 3）
+  - `public func cjguiGeneratedUiInstanceRevision(instances: ArrayList<CjguiGeneratedUiAcceptedInstance>): Int64`
+- `cjguiGeneratedUiSectionPayload`（func；普通消费者 3）
+  - `public func cjguiGeneratedUiSectionPayload(tracker: CjguiGeneratedUiObservationTracker, section: String, expectedCursor: Int64, payload: String): String`
+- `cjguiGeneratedUiSnapshotPayload`（func；普通消费者 3）
+  - `public func cjguiGeneratedUiSnapshotPayload(tracker: CjguiGeneratedUiObservationTracker, source: CjguiGeneratedUiObservationSource, fieldsPayload: String, structurePayload: String, instancesPayload: String, stylesPayload!: String = ""): String`
+
+### host（8）
+
+- `CjguiApplicationHost`（interface；普通消费者 2）
+  - `public interface CjguiApplicationHost`
+- `CjguiMacosApplication`（class；普通消费者 6）
+  - `public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTargetProvider & CjguiSharedOperationWindowProgressTargetProvider`
+- `CjguiMacosApplicationExitDecisionLifecycle`（interface；普通消费者 3）
+  - `public interface CjguiMacosApplicationExitDecisionLifecycle`
+- `CjguiMacosApplicationExitDecisionProvider`（interface；普通消费者 4）
+  - `public interface CjguiMacosApplicationExitDecisionProvider`
+- `CjguiMacosApplicationHost`（class；普通消费者 11）
+  - `public class CjguiMacosApplicationHost`
+- `CjguiMacosApplicationWindowConfiguration`（class；普通消费者 25）
+  - `public class CjguiMacosApplicationWindowConfiguration`
+- `cjguiCreatePlatformApplicationHost`（func；普通消费者 12）
+  - `public func cjguiCreatePlatformApplicationHost(controller: CjguiComposableUiController, configuration!: CjguiMacosApplicationWindowConfiguration = CjguiMacosApplicationWindowConfiguration.standard()): CjguiApplicationHost`
+  - `public func cjguiCreatePlatformApplicationHost(controller: CjguiComposableUiController, configuration!: CjguiMacosApplicationWindowConfiguration = CjguiMacosApplicationWindowConfiguration.standard()): CjguiApplicationHost`
+  - `public func cjguiCreatePlatformApplicationHost(controller: CjguiComposableUiController, configuration!: CjguiMacosApplicationWindowConfiguration = CjguiMacosApplicationWindowConfiguration.standard()): CjguiApplicationHost`
+- `cjguiRunMacosApplication`（func；普通消费者 2）
+  - `public func cjguiRunMacosApplication(body: () -> Int64): Int64`
+  - `public func cjguiRunMacosApplication(body: () -> Int64): Int64`
+
+### identity（4）
+
+- `CjguiComposableUiIdentity`（class；普通消费者 3）
+  - `public class CjguiComposableUiIdentity`
+- `CjguiComposableUiIdentityRegistry`（class；普通消费者 3）
+  - `public class CjguiComposableUiIdentityRegistry`
+- `CjguiComposableUiIdentityScope`（class；普通消费者 17）
+  - `public class CjguiComposableUiIdentityScope`
+- `CjguiComposableUiNodeReference`（class；普通消费者 11）
+  - `public class CjguiComposableUiNodeReference`
+
+### layout（152）
+
+- `CJGUI_COMPOSABLE_UI_ALIGN_CENTER`（let；普通消费者 6）
+  - `public let CJGUI_COMPOSABLE_UI_ALIGN_CENTER: Int64`
+- `CJGUI_COMPOSABLE_UI_ALIGN_END`（let；普通消费者 3）
+  - `public let CJGUI_COMPOSABLE_UI_ALIGN_END: Int64`
+- `CJGUI_COMPOSABLE_UI_ALIGN_START`（let；普通消费者 4）
+  - `public let CJGUI_COMPOSABLE_UI_ALIGN_START: Int64`
+- `CJGUI_COMPOSABLE_UI_ALIGN_STRETCH`（let；普通消费者 7）
+  - `public let CJGUI_COMPOSABLE_UI_ALIGN_STRETCH: Int64`
+- `CJGUI_COMPOSABLE_UI_BUTTON`（let；普通消费者 3）
+  - `public let CJGUI_COMPOSABLE_UI_BUTTON: Int64`
+- `CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE`（let；普通消费者 6）
+  - `public let CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE: Int64`
+- `CJGUI_COMPOSABLE_UI_EVENT_FOCUS`（let；普通消费者 2）
+  - `public let CJGUI_COMPOSABLE_UI_EVENT_FOCUS: Int64`
+- `CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN`（let；普通消费者 6）
+  - `public let CJGUI_COMPOSABLE_UI_EVENT_POINTER_BEGIN: Int64`
+- `CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL`（let；普通消费者 4）
+  - `public let CJGUI_COMPOSABLE_UI_EVENT_POINTER_CANCEL: Int64`
+- `CJGUI_COMPOSABLE_UI_EVENT_POINTER_END`（let；普通消费者 6）
+  - `public let CJGUI_COMPOSABLE_UI_EVENT_POINTER_END: Int64`
+- `CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE`（let；普通消费者 6）
+  - `public let CJGUI_COMPOSABLE_UI_EVENT_POINTER_UPDATE: Int64`
+- `CJGUI_COMPOSABLE_UI_EVENT_SELECTION_CHANGED`（let；普通消费者 2）
+  - `public let CJGUI_COMPOSABLE_UI_EVENT_SELECTION_CHANGED: Int64`
+- `CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED`（let；普通消费者 6）
+  - `public let CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED: Int64`
+- `CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT`（let；普通消费者 3）
+  - `public let CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT: Int64`
+- `CJGUI_COMPOSABLE_UI_PLATFORM_COLOR_SCHEME_DARK`（let；普通消费者 5）
+  - `public let CJGUI_COMPOSABLE_UI_PLATFORM_COLOR_SCHEME_DARK: String`
+- `CJGUI_COMPOSABLE_UI_SCROLL_AREA`（let；普通消费者 5）
+  - `public let CJGUI_COMPOSABLE_UI_SCROLL_AREA: Int64`
+- `CJGUI_COMPOSABLE_UI_SLIDER`（let；普通消费者 3）
+  - `public let CJGUI_COMPOSABLE_UI_SLIDER: Int64`
+- `CJGUI_COMPOSABLE_UI_SPLIT_HANDLE`（let；普通消费者 3）
+  - `public let CJGUI_COMPOSABLE_UI_SPLIT_HANDLE: Int64`
+- `CJGUI_COMPOSABLE_UI_TABLE_COLUMN_RESIZE_ACTION`（let；普通消费者 2）
+  - `public let CJGUI_COMPOSABLE_UI_TABLE_COLUMN_RESIZE_ACTION: String`
+- `CJGUI_COMPOSABLE_UI_TEXT`（let；普通消费者 4）
+  - `public let CJGUI_COMPOSABLE_UI_TEXT: Int64`
+- `CJGUI_COMPOSABLE_UI_TEXT_INPUT`（let；普通消费者 7）
+  - `public let CJGUI_COMPOSABLE_UI_TEXT_INPUT: Int64`
+- `CJGUI_CONTENT_EMPTY`（let；普通消费者 2）
+  - `public let CJGUI_CONTENT_EMPTY: String`
+- `CJGUI_EMPTY_NO_DATA`（let；普通消费者 2）
+  - `public let CJGUI_EMPTY_NO_DATA: String`
+- `CJGUI_EMPTY_NO_MATCH`（let；普通消费者 2）
+  - `public let CJGUI_EMPTY_NO_MATCH: String`
+- `CJGUI_STATUS_ERROR`（let；普通消费者 4）
+  - `public let CJGUI_STATUS_ERROR: String`
+- `CJGUI_STATUS_INFO`（let；普通消费者 3）
+  - `public let CJGUI_STATUS_INFO: String`
+- `CJGUI_STATUS_SUCCESS`（let；普通消费者 3）
+  - `public let CJGUI_STATUS_SUCCESS: String`
+- `CJGUI_STATUS_WARNING`（let；普通消费者 2）
+  - `public let CJGUI_STATUS_WARNING: String`
+- `CJGUI_UI_MODIFIER_COMMAND`（let；普通消费者 4）
+  - `public let CJGUI_UI_MODIFIER_COMMAND: Int64`
+- `CJGUI_UI_MODIFIER_SHIFT`（let；普通消费者 6）
+  - `public let CJGUI_UI_MODIFIER_SHIFT: Int64`
+- `CjguiComposableUiActionItem`（class；普通消费者 3）
+  - `public class CjguiComposableUiActionItem`
+- `CjguiComposableUiBusinessOwnerRevisionProvider`（interface；普通消费者 3）
+  - `public interface CjguiComposableUiBusinessOwnerRevisionProvider`
+- `CjguiComposableUiCardGridCardContext`（class；普通消费者 2）
+  - `public class CjguiComposableUiCardGridCardContext`
+- `CjguiComposableUiCardGridNavigation`（class；普通消费者 2）
+  - `public class CjguiComposableUiCardGridNavigation`
+- `CjguiComposableUiCardGridSource`（class；普通消费者 2）
+  - `public class CjguiComposableUiCardGridSource <: CjguiComposableUiVariableHeightListSource`
+- `CjguiComposableUiCardGridSpec`（class；普通消费者 2）
+  - `public class CjguiComposableUiCardGridSpec`
+- `CjguiComposableUiColor`（class；普通消费者 23）
+  - `public class CjguiComposableUiColor`
+- `CjguiComposableUiColorScheme`（enum；普通消费者 5）
+  - `public enum CjguiComposableUiColorScheme`
+- `CjguiComposableUiComponentRegistry`（class；普通消费者 5）
+  - `public class CjguiComposableUiComponentRegistry`
+- `CjguiComposableUiController`（interface；普通消费者 28）
+  - `public interface CjguiComposableUiController`
+- `CjguiComposableUiDispatchResult`（class；普通消费者 28）
+  - `public class CjguiComposableUiDispatchResult`
+- `CjguiComposableUiEffectGroup`（class；普通消费者 3）
+  - `public class CjguiComposableUiEffectGroup`
+- `CjguiComposableUiEvent`（class；普通消费者 28）
+  - `public class CjguiComposableUiEvent`
+- `CjguiComposableUiFallbackTextMeasurer`（class；普通消费者 3）
+  - `public class CjguiComposableUiFallbackTextMeasurer <: CjguiComposableUiTextMeasurer & CjguiComposableUiLayoutMeasurementEnvironment`
+- `CjguiComposableUiFilteredListSource`（class；普通消费者 6）
+  - `public class CjguiComposableUiFilteredListSource <: CjguiComposableUiVariableHeightListSource`
+- `CjguiComposableUiInteractionState`（class；普通消费者 6）
+  - `public class CjguiComposableUiInteractionState`
+- `CjguiComposableUiInteractionStyle`（class；普通消费者 5）
+  - `public class CjguiComposableUiInteractionStyle`
+- `CjguiComposableUiLayoutEngine`（class；普通消费者 3）
+  - `public class CjguiComposableUiLayoutEngine`
+- `CjguiComposableUiLayoutNode`（class；普通消费者 10）
+  - `public class CjguiComposableUiLayoutNode`
+- `CjguiComposableUiNamedStyle`（class；普通消费者 12）
+  - `public class CjguiComposableUiNamedStyle`
+- `CjguiComposableUiNamedStyleCatalog`（class；普通消费者 2）
+  - `public class CjguiComposableUiNamedStyleCatalog`
+- `CjguiComposableUiNode`（class；普通消费者 29）
+  - `public class CjguiComposableUiNode`
+- `CjguiComposableUiPaintStyle`（class；普通消费者 5）
+  - `public class CjguiComposableUiPaintStyle`
+- `CjguiComposableUiPlatformAccentConsumer`（interface；普通消费者 2）
+  - `public interface CjguiComposableUiPlatformAccentConsumer`
+- `CjguiComposableUiPlatformStateCodec`（class；普通消费者 5）
+  - `public class CjguiComposableUiPlatformStateCodec`
+- `CjguiComposableUiPlatformStateTracker`（class；普通消费者 2）
+  - `public class CjguiComposableUiPlatformStateTracker`
+- `CjguiComposableUiPlatformThemeConsumer`（interface；普通消费者 4）
+  - `public interface CjguiComposableUiPlatformThemeConsumer`
+- `CjguiComposableUiPointerCaptureVersionProvider`（interface；普通消费者 7）
+  - `public interface CjguiComposableUiPointerCaptureVersionProvider`
+- `CjguiComposableUiRect`（class；普通消费者 6）
+  - `public class CjguiComposableUiRect`
+- `CjguiComposableUiScene`（class；普通消费者 2）
+  - `public class CjguiComposableUiScene`
+- `CjguiComposableUiSceneRefreshParticipant`（interface；普通消费者 20）
+  - `public interface CjguiComposableUiSceneRefreshParticipant`
+- `CjguiComposableUiScrollViewport`（class；普通消费者 19）
+  - `public class CjguiComposableUiScrollViewport`
+- `CjguiComposableUiSliderAppearance`（class；普通消费者 4）
+  - `public class CjguiComposableUiSliderAppearance`
+- `CjguiComposableUiSliderCaptureMapping`（class；普通消费者 3）
+  - `public class CjguiComposableUiSliderCaptureMapping`
+- `CjguiComposableUiSliderCaptureProvider`（interface；普通消费者 3）
+  - `public interface CjguiComposableUiSliderCaptureProvider`
+- `CjguiComposableUiSliderGeometry`（class；普通消费者 2）
+  - `public class CjguiComposableUiSliderGeometry`
+- `CjguiComposableUiSplitAxis`（class；普通消费者 7）
+  - `public class CjguiComposableUiSplitAxis`
+- `CjguiComposableUiSplitGeometry`（class；普通消费者 2）
+  - `public class CjguiComposableUiSplitGeometry`
+- `CjguiComposableUiSplitState`（class；普通消费者 4）
+  - `public class CjguiComposableUiSplitState`
+- `CjguiComposableUiStyle`（class；普通消费者 29）
+  - `public class CjguiComposableUiStyle`
+- `CjguiComposableUiTabPage`（class；普通消费者 6）
+  - `public class CjguiComposableUiTabPage`
+- `CjguiComposableUiTableColumn`（class；普通消费者 6）
+  - `public class CjguiComposableUiTableColumn`
+- `CjguiComposableUiTableColumnLayout`（class；普通消费者 3）
+  - `public class CjguiComposableUiTableColumnLayout`
+- `CjguiComposableUiTableRowAction`（class；普通消费者 5）
+  - `public class CjguiComposableUiTableRowAction`
+- `CjguiComposableUiTableSource`（class；普通消费者 6）
+  - `public class CjguiComposableUiTableSource <: CjguiComposableUiVariableHeightListSource`
+- `CjguiComposableUiTableStyle`（class；普通消费者 6）
+  - `public class CjguiComposableUiTableStyle`
+- `CjguiComposableUiTabsState`（class；普通消费者 6）
+  - `public class CjguiComposableUiTabsState`
+- `CjguiComposableUiTextStyleRun`（class；普通消费者 6）
+  - `public class CjguiComposableUiTextStyleRun`
+- `CjguiComposableUiTheme`（class；普通消费者 25）
+  - `public class CjguiComposableUiTheme`
+- `CjguiComposableUiThemePreference`（enum；普通消费者 2）
+  - `public enum CjguiComposableUiThemePreference`
+- `CjguiComposableUiTreeContentUpdate`（class；普通消费者 3）
+  - `public class CjguiComposableUiTreeContentUpdate`
+- `CjguiComposableUiTreeContentUpdateSource`（interface；普通消费者 3）
+  - `public interface CjguiComposableUiTreeContentUpdateSource`
+- `CjguiComposableUiTreeDataSource`（interface；普通消费者 5）
+  - `public interface CjguiComposableUiTreeDataSource`
+- `CjguiComposableUiTreeListSource`（class；普通消费者 5）
+  - `public class CjguiComposableUiTreeListSource <: CjguiComposableUiVirtualListSource`
+- `CjguiComposableUiTreeNode`（class；普通消费者 5）
+  - `public class CjguiComposableUiTreeNode`
+- `CjguiComposableUiTreeProjection`（class；普通消费者 5）
+  - `public class CjguiComposableUiTreeProjection <: CjguiComposableUiCollectionOrder`
+- `CjguiComposableUiTreeSelection`（class；普通消费者 5）
+  - `public class CjguiComposableUiTreeSelection`
+- `CjguiComposableUiVariableHeightListItem`（class；普通消费者 8）
+  - `public class CjguiComposableUiVariableHeightListItem`
+- `CjguiComposableUiVariableHeightListSource`（interface；普通消费者 8）
+  - `public interface CjguiComposableUiVariableHeightListSource`
+- `CjguiComposableUiVirtualListItem`（class；普通消费者 4）
+  - `public class CjguiComposableUiVirtualListItem`
+- `CjguiComposableUiVirtualListSource`（interface；普通消费者 4）
+  - `public interface CjguiComposableUiVirtualListSource`
+- `CjguiComposableUiVirtualListState`（class；普通消费者 8）
+  - `public class CjguiComposableUiVirtualListState`
+- `CjguiComposableUiWindow`（class；普通消费者 22）
+  - `public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProvider & CjguiSharedOperationWindowProgressProvider & CjguiSharedOperationTransferReceiptProvider & CjguiSharedOperationPositionMotionProvider & CjguiSharedOperationUiStructureProvider & CjguiWindowInputActions & CjguiWindowGeometryVersions & CjguiWindowRefreshDriver`
+- `CjguiComposableUiWindowBackgroundProvider`（interface；普通消费者 3）
+  - `public interface CjguiComposableUiWindowBackgroundProvider`
+- `CjguiComposableUiWindowCloseLifecycle`（interface；普通消费者 3）
+  - `public interface CjguiComposableUiWindowCloseLifecycle`
+- `CjguiComposableUiWorkSession`（class；普通消费者 4）
+  - `public class CjguiComposableUiWorkSession`
+- `CjguiContentFeedback`（class；普通消费者 2）
+  - `public class CjguiContentFeedback`
+- `CjguiContentStateSpec`（class；普通消费者 2）
+  - `public class CjguiContentStateSpec`
+- `CjguiContentStateStyle`（class；普通消费者 2）
+  - `public class CjguiContentStateStyle`
+- `CjguiFontResourceReference`（class；普通消费者 3）
+  - `public class CjguiFontResourceReference`
+- `CjguiFontResourceRegistry`（class；普通消费者 3）
+  - `public class CjguiFontResourceRegistry`
+- `CjguiFontResourceSpec`（class；普通消费者 3）
+  - `public class CjguiFontResourceSpec`
+- `CjguiFormFeedbackPolicy`（class；普通消费者 3）
+  - `public class CjguiFormFeedbackPolicy`
+- `CjguiFormFeedbackProjection`（class；普通消费者 4）
+  - `public class CjguiFormFeedbackProjection`
+- `CjguiFormFeedbackSummaryStyle`（class；普通消费者 2）
+  - `public class CjguiFormFeedbackSummaryStyle`
+- `CjguiMacosInspector`（class；普通消费者 4）
+  - `public class CjguiMacosInspector`
+- `CjguiProgressFeedback`（class；普通消费者 2）
+  - `public class CjguiProgressFeedback`
+- `CjguiProgressSpec`（class；普通消费者 2）
+  - `public class CjguiProgressSpec`
+- `CjguiSearchableSelectionItem`（class；普通消费者 4）
+  - `public class CjguiSearchableSelectionItem`
+- `CjguiSearchableSelectionPanel`（class；普通消费者 4）
+  - `public class CjguiSearchableSelectionPanel <: CjguiComposableUiVirtualListSource`
+- `CjguiSharedDetailFieldState`（class；普通消费者 3）
+  - `public class CjguiSharedDetailFieldState`
+- `CjguiStatusFeedback`（class；普通消费者 4）
+  - `public class CjguiStatusFeedback`
+- `CjguiStatusMessageSpec`（class；普通消费者 4）
+  - `public class CjguiStatusMessageSpec`
+- `CjguiStatusMessageStyle`（class；普通消费者 4）
+  - `public class CjguiStatusMessageStyle`
+- `CjguiTextSession`（class；普通消费者 2）
+  - `public class CjguiTextSession`
+- `CjguiWindowBackgroundPolicy`（class；普通消费者 3）
+  - `public class CjguiWindowBackgroundPolicy`
+- `cjguiComposableAnchoredLayer`（func；普通消费者 4）
+  - `public func cjguiComposableAnchoredLayer(nodeId: Int64, semanticId: String, layerId: String, layerKind: String, ownerSemanticId: String, anchorNodeId: Int64, style: CjguiComposableUiStyle): CjguiComposableUiNode`
+- `cjguiComposableAnchoredLayerWithReference`（func；普通消费者 3）
+  - `public func cjguiComposableAnchoredLayerWithReference(nodeId: Int64, semanticId: String, layerId: String, layerKind: String, ownerSemanticId: String, anchor: CjguiComposableUiNodeReference, style: CjguiComposableUiStyle): CjguiComposableUiNode`
+- `cjguiComposableAspectRatio`（func；普通消费者 2）
+  - `public func cjguiComposableAspectRatio(nodeId: Int64, semanticId: String, aspectWidth: Int64, aspectHeight: Int64, style: CjguiComposableUiStyle, inputScopeId!: String = "", layoutReuseKey!: String = "", identity!: ?CjguiComposableUiIdentity = None): CjguiComposableUiNode`
+- `cjguiComposableBooleanInput`（func；普通消费者 9）
+  - `public func cjguiComposableBooleanInput(nodeId: Int64, semanticId: String, label: String, value: Bool, resourceId: Int64, style: CjguiComposableUiStyle, enabled!: Bool = true, fieldId!: String = "", operationActionName!: String = "", operationResourceId!: Int64 = -1, displayValueRole!: String = "draft", interactionStyle!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(), ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE): CjguiComposableUiNode`
+- `cjguiComposableBoundFormField`（func；普通消费者 4）
+  - `public func cjguiComposableBoundFormField( containerNodeId: Int64, containerSemanticId: String, editorNodeId: Int64, validationNodeId: Int64, descriptor: CjguiSharedFormFieldDescriptor, field: CjguiSharedFormFieldProjection, operationResourceId: Int64, editorStyle: CjguiComposableUiStyle, validationStyle: CjguiComposableUiStyle, editorSemanticId!: String = "", validationSemanticId!: String = "", validationDisplayMessage!: String = "", enabled!: Bool = true, readOnly!: Bool = false, textOperationActionName!: String = "EDIT_DRAFT_TEXT", booleanOperationActionName!: String = "EDIT_DRAFT_BOOLEAN", interactionStyle!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(), editorLabel!: String = "", helpText!: String = "", unavailableReason!: String = "", editorLabelVisible!: Bool = true, multilineText!: Bool = false ): CjguiComposableUiNode`
+- `cjguiComposableButton`（func；普通消费者 28）
+  - `public func cjguiComposableButton(nodeId: Int64, semanticId: String, label: String, actionName: String, resourceId: Int64, boundStyle: CjguiComposableUiBoundStyle, enabled!: Bool = true, operationActionName!: String = "", operationResourceId!: Int64 = -1, ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE, identity!: ?CjguiComposableUiIdentity = None): CjguiComposableUiNode`
+  - `public func cjguiComposableButton(nodeId: Int64, semanticId: String, label: String, actionName: String, resourceId: Int64, style: CjguiComposableUiStyle, enabled!: Bool = true, operationActionName!: String = "", operationResourceId!: Int64 = -1, interactionStyle!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(), ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE, identity!: ?CjguiComposableUiIdentity = None, semanticRole!: Int64 = CJGUI_COMPOSABLE_UI_SEMANTIC_BUTTON, semanticHelp!: String = ""): CjguiComposableUiNode`
+- `cjguiComposableDialogLayerWithReference`（func；普通消费者 7）
+  - `public func cjguiComposableDialogLayerWithReference(nodeId: Int64, semanticId: String, layerId: String, ownerSemanticId: String, owner: CjguiComposableUiNodeReference, style: CjguiComposableUiStyle, initialFocus!: ?CjguiComposableUiNodeReference = None): CjguiComposableUiNode`
+- `cjguiComposableFieldSlider`（func；普通消费者 2）
+  - `public func cjguiComposableFieldSlider(nodeId: Int64, semanticId: String, field: CjguiGeneratedUiFieldSpec, provider: CjguiGeneratedUiBindingProvider, style: CjguiComposableUiStyle, step!: Int64 = 1, appearance!: CjguiComposableUiSliderAppearance = CjguiComposableUiSliderAppearance(), interactionStyle!: CjguiComposableUiInteractionStyle = cjguiComposableSliderInteractionStyle()): CjguiComposableUiNode`
+- `cjguiComposableFormFeedbackSummary`（func；普通消费者 3）
+  - `public func cjguiComposableFormFeedbackSummary(nodeId: Int64, semanticId: String, feedback: CjguiFormFeedbackProjection, actionName: String, style!: CjguiFormFeedbackSummaryStyle = CjguiFormFeedbackSummaryStyle(), copy!: CjguiFormFeedbackCopy = CjguiFormFeedbackCopy()): CjguiComposableUiNode`
+- `cjguiComposableFormValidationStyle`（func；普通消费者 3）
+  - `public func cjguiComposableFormValidationStyle(): CjguiComposableUiStyle`
+  - `public func cjguiComposableFormValidationStyle(theme: CjguiComposableUiTheme): CjguiComposableUiStyle`
+- `cjguiComposableHorizontal`（func；普通消费者 26）
+  - `public func cjguiComposableHorizontal(nodeId: Int64, semanticId: String, style: CjguiComposableUiStyle, inputScopeId!: String = "", layoutReuseKey!: String = "", identity!: ?CjguiComposableUiIdentity = None): CjguiComposableUiNode`
+- `cjguiComposableImage`（func；普通消费者 18）
+  - `public func cjguiComposableImage(nodeId: Int64, semanticId: String, localRasterPath: String, style: CjguiComposableUiStyle, contentMode!: Int64 = 1, imageResourceId!: String = "", imageResourceVersion!: Int64 = 0, interactionStyle!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(), ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE): CjguiComposableUiNode`
+- `cjguiComposableIntegerInput`（func；普通消费者 4）
+  - `public func cjguiComposableIntegerInput(nodeId: Int64, semanticId: String, label: String, value: String, resourceId: Int64, style: CjguiComposableUiStyle, enabled!: Bool = true, readOnly!: Bool = false, fieldId!: String = "", operationActionName!: String = "", operationResourceId!: Int64 = -1, displayValueRole!: String = "draft", interactionStyle!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(), ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE): CjguiComposableUiNode`
+- `cjguiComposableLayerHost`（func；普通消费者 20）
+  - `public func cjguiComposableLayerHost(nodeId: Int64, semanticId: String, style: CjguiComposableUiStyle): CjguiComposableUiNode`
+- `cjguiComposableMultilineTextInput`（func；普通消费者 9）
+  - `public func cjguiComposableMultilineTextInput(nodeId: Int64, semanticId: String, label: String, value: String, resourceId: Int64, style: CjguiComposableUiStyle, enabled!: Bool = true, readOnly!: Bool = false, fieldId!: String = "", operationActionName!: String = "", operationResourceId!: Int64 = -1, displayValueRole!: String = "document", tabInsertsText!: Bool = false, interactionStyle!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(), ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE): CjguiComposableUiNode`
+- `cjguiComposableScopedActionRow`（func；普通消费者 3）
+  - `public func cjguiComposableScopedActionRow(scope: CjguiComposableUiIdentityScope, semanticId: String, items: ArrayList<CjguiComposableUiActionItem>, style: CjguiComposableUiStyle): CjguiComposableUiNode`
+- `cjguiComposableScopedSplitView`（func；普通消费者 7）
+  - `public func cjguiComposableScopedSplitView(scope: CjguiComposableUiIdentityScope, semanticId: String, first: CjguiComposableUiNode, second: CjguiComposableUiNode, axis: Int64, firstSize: Int64, minFirst: Int64, minSecond: Int64, style: CjguiComposableUiStyle, operationActionName!: String = "SET_SPLIT_SIZE", operationResourceId!: Int64 = -1, handleThickness!: Int64 = 8, splitState!: ?CjguiComposableUiSplitState = None, containerNodeId!: Int64 = -1): CjguiComposableUiNode`
+- `cjguiComposableScrollArea`（func；普通消费者 19）
+  - `public func cjguiComposableScrollArea(nodeId: Int64, semanticId: String, scrollOffset: Int64, style: CjguiComposableUiStyle, enabled!: Bool = true): CjguiComposableUiNode`
+  - `public func cjguiComposableScrollArea(nodeId: Int64, semanticId: String, viewport: CjguiComposableUiScrollViewport, style: CjguiComposableUiStyle, enabled!: Bool = true): CjguiComposableUiNode`
+- `cjguiComposableSlider`（func；普通消费者 4）
+  - `public func cjguiComposableSlider(nodeId: Int64, semanticId: String, value: Int64, minimum: Int64, maximum: Int64, step: Int64, style: CjguiComposableUiStyle, operationActionName!: String = "SET_SLIDER_VALUE", operationResourceId!: Int64 = -1, interactionStyle!: CjguiComposableUiInteractionStyle = cjguiComposableSliderInteractionStyle(), ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE, enabled!: Bool = true, fieldId!: String = "", resourceId!: Int64 = -1, appearance!: CjguiComposableUiSliderAppearance = CjguiComposableUiSliderAppearance()): CjguiComposableUiNode`
+- `cjguiComposableSpacer`（func；普通消费者 3）
+  - `public func cjguiComposableSpacer(nodeId: Int64, semanticId: String, axis!: Int64 = CjguiComposableUiSplitAxis.HORIZONTAL, grow!: Int64 = 1, minimumSize!: Int64 = 0): CjguiComposableUiNode`
+- `cjguiComposableStack`（func；普通消费者 2）
+  - `public func cjguiComposableStack(nodeId: Int64, semanticId: String, style: CjguiComposableUiStyle, inputScopeId!: String = "", layoutReuseKey!: String = "", identity!: ?CjguiComposableUiIdentity = None): CjguiComposableUiNode`
+- `cjguiComposableTabs`（func；普通消费者 6）
+  - `public func cjguiComposableTabs(scope: CjguiComposableUiIdentityScope, semanticId: String, pages: ArrayList<CjguiComposableUiTabPage>, state: CjguiComposableUiTabsState, style: CjguiComposableUiStyle, titleHeight!: Int64 = 28, titleStyle!: CjguiComposableUiStyle = CjguiComposableUiStyle(), titleInteraction!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(), containerNodeId!: Int64 = -1): CjguiComposableUiNode`
+- `cjguiComposableText`（func；普通消费者 29）
+  - `public func cjguiComposableText(nodeId: Int64, semanticId: String, value: String, style: CjguiComposableUiStyle, resourceId!: Int64 = -1, fieldId!: String = "", displayValueRole!: String = "", operationResourceId!: Int64 = -1, operationActionName!: String = "", interactionStyle!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(), ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE, identity!: ?CjguiComposableUiIdentity = None, textStyleRuns!: Array<CjguiComposableUiTextStyleRun> = Array<CjguiComposableUiTextStyleRun>(), readOnly!: Bool = false): CjguiComposableUiNode`
+  - `public func cjguiComposableText(nodeId: Int64, semanticId: String, value: String, boundStyle: CjguiComposableUiBoundStyle, resourceId!: Int64 = -1, fieldId!: String = "", displayValueRole!: String = "", operationResourceId!: Int64 = -1, operationActionName!: String = "", ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE, identity!: ?CjguiComposableUiIdentity = None, readOnly!: Bool = false): CjguiComposableUiNode`
+- `cjguiComposableTextInput`（func；普通消费者 22）
+  - `public func cjguiComposableTextInput(nodeId: Int64, semanticId: String, label: String, value: String, resourceId: Int64, style: CjguiComposableUiStyle, enabled!: Bool = true, readOnly!: Bool = false, fieldId!: String = "", operationActionName!: String = "", operationResourceId!: Int64 = -1, displayValueRole!: String = "draft", interactionStyle!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(), ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE): CjguiComposableUiNode`
+  - `public func cjguiComposableTextInput(nodeId: Int64, semanticId: String, label: String, value: String, resourceId: Int64, boundStyle: CjguiComposableUiBoundStyle, enabled!: Bool = true, readOnly!: Bool = false, fieldId!: String = "", operationActionName!: String = "", operationResourceId!: Int64 = -1, displayValueRole!: String = "draft", ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE): CjguiComposableUiNode`
+- `cjguiComposableTree`（func；普通消费者 2）
+  - `public func cjguiComposableTree(nodeId: Int64, semanticId: String, contentNodeId: Int64, source: CjguiComposableUiTreeListSource, state: CjguiComposableUiVirtualListState, rowHeight: Int64, rowGap: Int64, overscan: Int64, style: CjguiComposableUiStyle, enabled!: Bool = true): CjguiComposableUiNode`
+- `cjguiComposableUiColorToken`（func；普通消费者 2）
+  - `public func cjguiComposableUiColorToken(color: CjguiComposableUiColor): String`
+- `cjguiComposableUiPaintOverlay`（func；普通消费者 3）
+  - `public func cjguiComposableUiPaintOverlay(base: CjguiComposableUiStyle, paint: CjguiComposableUiStyle): CjguiComposableUiStyle`
+- `cjguiComposableVariableHeightList`（func；普通消费者 5）
+  - `public func cjguiComposableVariableHeightList(nodeId: Int64, semanticId: String, contentNodeId: Int64, source: CjguiComposableUiVariableHeightListSource, state: CjguiComposableUiVirtualListState, estimatedRowHeight: Int64, rowGap: Int64, overscan: Int64, style: CjguiComposableUiStyle, enabled!: Bool = true): CjguiComposableUiNode`
+  - `public func cjguiComposableVariableHeightList(nodeId: Int64, semanticId: String, contentNodeId: Int64, viewport: CjguiComposableUiScrollViewport, source: CjguiComposableUiVariableHeightListSource, state: CjguiComposableUiVirtualListState, estimatedRowHeight: Int64, rowGap: Int64, overscan: Int64, style: CjguiComposableUiStyle, enabled!: Bool = true): CjguiComposableUiNode`
+- `cjguiComposableVertical`（func；普通消费者 28）
+  - `public func cjguiComposableVertical(nodeId: Int64, semanticId: String, style: CjguiComposableUiStyle, inputScopeId!: String = "", layoutReuseKey!: String = "", identity!: ?CjguiComposableUiIdentity = None): CjguiComposableUiNode`
+- `cjguiComposableVirtualList`（func；普通消费者 4）
+  - `public func cjguiComposableVirtualList(nodeId: Int64, semanticId: String, contentNodeId: Int64, source: CjguiComposableUiVirtualListSource, state: CjguiComposableUiVirtualListState, rowHeight: Int64, rowGap: Int64, overscan: Int64, style: CjguiComposableUiStyle, enabled!: Bool = true): CjguiComposableUiNode`
+  - `public func cjguiComposableVirtualList(nodeId: Int64, semanticId: String, contentNodeId: Int64, viewport: CjguiComposableUiScrollViewport, source: CjguiComposableUiVirtualListSource, state: CjguiComposableUiVirtualListState, rowHeight: Int64, rowGap: Int64, overscan: Int64, style: CjguiComposableUiStyle, enabled!: Bool = true): CjguiComposableUiNode`
+- `cjguiComposableWrap`（func；普通消费者 7）
+  - `public func cjguiComposableWrap(nodeId: Int64, semanticId: String, style: CjguiComposableUiStyle, rowGap!: Int64 = 0, inputScopeId!: String = "", layoutReuseKey!: String = "", identity!: ?CjguiComposableUiIdentity = None): CjguiComposableUiNode`
+- `cjguiFocusFormFeedback`（func；普通消费者 3）
+  - `public func cjguiFocusFormFeedback(window: CjguiComposableUiWindow, feedback: CjguiFormFeedbackProjection, fieldId: String, targetNodeId!: Int64 = -1): CjguiFormFocusOutcome`
+- `cjguiGeneratedSliderComponent`（func；普通消费者 2）
+  - `public func cjguiGeneratedSliderComponent(): CjguiGeneratedUiComponentSpec`
+- `cjguiSharedEditableDetailFields`（func；普通消费者 3）
+  - `public func cjguiSharedEditableDetailFields( boxId: Int64, firstEditorId: Int64, statusId: Int64, semanticPrefix: String, ownerId: Int64, declarations: CjguiSharedFormBinding, snapshot: CjguiSharedFormSnapshot, stateOf: (String) -> CjguiSharedDetailFieldState, statusText: String, theme: CjguiComposableUiTheme, textActionName!: String = "EDIT_DRAFT_TEXT", booleanActionName!: String = "EDIT_DRAFT_BOOLEAN", readOnlyFields!: ArrayList<String> = ArrayList<String>(), displayMessage!: ?((String, String) -> String) = None, helpTextOf!: ?((String) -> String) = None ): CjguiComposableUiNode`
+- `cjguiSliderThumbBounds`（func；普通消费者 2）
+  - `public func cjguiSliderThumbBounds(bounds: CjguiComposableUiRect, value: Int64, minimum: Int64, maximum: Int64, thumbDiameter!: Int64 = 16): CjguiComposableUiRect`
+- `cjguiSliderValueForPointer`（func；普通消费者 3）
+  - `public func cjguiSliderValueForPointer(pointer: Int64, bounds: CjguiComposableUiRect, minimum: Int64, maximum: Int64, step: Int64, thumbDiameter!: Int64 = 16): Int64`
+
+### visual_animation（5）
+
+- `CjguiComposableUiAnimationEasing`（class；普通消费者 2）
+  - `public class CjguiComposableUiAnimationEasing`
+- `CjguiComposableUiAnimationSpec`（class；普通消费者 3）
+  - `public class CjguiComposableUiAnimationSpec`
+- `CjguiComposableUiPositionStatus`（class；普通消费者 2）
+  - `public class CjguiComposableUiPositionStatus`
+- `CjguiComposableUiPositionValue`（class；普通消费者 0）
+  - `public class CjguiComposableUiPositionValue`
+- `CjguiComposableUiReduceMotion`（class；普通消费者 1）
+  - `public class CjguiComposableUiReduceMotion`
+
+### visual_effects（3）
+
+- `CjguiComposableUiGradientStop`（class；普通消费者 4）
+  - `public class CjguiComposableUiGradientStop`
+- `CjguiComposableUiLinearGradient`（class；普通消费者 4）
+  - `public class CjguiComposableUiLinearGradient`
+- `CjguiComposableUiShadowStyle`（class；普通消费者 2）
+  - `public class CjguiComposableUiShadowStyle`
+
+### visual_vector（11）
+
+- `CJGUI_COMPOSABLE_UI_VECTOR_CAP_BUTT`（let；普通消费者 0）
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_CAP_BUTT: Int64`
+- `CJGUI_COMPOSABLE_UI_VECTOR_CAP_ROUND`（let；普通消费者 1）
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_CAP_ROUND: Int64`
+- `CJGUI_COMPOSABLE_UI_VECTOR_CAP_SQUARE`（let；普通消费者 0）
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_CAP_SQUARE: Int64`
+- `CJGUI_COMPOSABLE_UI_VECTOR_JOIN_BEVEL`（let；普通消费者 0）
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_JOIN_BEVEL: Int64`
+- `CJGUI_COMPOSABLE_UI_VECTOR_JOIN_MITER`（let；普通消费者 0）
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_JOIN_MITER: Int64`
+- `CJGUI_COMPOSABLE_UI_VECTOR_JOIN_ROUND`（let；普通消费者 1）
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_JOIN_ROUND: Int64`
+- `CjguiComposableUiVectorColor`（struct；普通消费者 1）
+  - `public struct CjguiComposableUiVectorColor`
+- `CjguiComposableUiVectorGeometry`（struct；普通消费者 1）
+  - `public struct CjguiComposableUiVectorGeometry`
+- `CjguiComposableUiVectorPaint`（struct；普通消费者 1）
+  - `public struct CjguiComposableUiVectorPaint`
+- `CjguiComposableUiVectorPoint`（struct；普通消费者 1）
+  - `public struct CjguiComposableUiVectorPoint`
+- `cjguiComposableVectorGraphic`（func；普通消费者 1）
+  - `public func cjguiComposableVectorGraphic(nodeId: Int64, semanticId: String, geometry: CjguiComposableUiVectorGeometry, style: CjguiComposableUiStyle, interactive!: Bool = false, actionName!: String = "", resourceId!: Int64 = -1, enabled!: Bool = true, operationActionName!: String = "", operationResourceId!: Int64 = -1, interactionStyle!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(), ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE): CjguiComposableUiNode`
+
+## supported 成员声明
+
+- `CjguiComposableUiAnimationSpec.spring`（func；owner `CjguiComposableUiAnimationSpec`）
+  - `public static func spring( stiffness!: Float64 = 170.0, dampingRatio!: Float64 = 1.0 ): CjguiComposableUiAnimationSpec`
+- `CjguiComposableUiAnimationSpec.tween`（func；owner `CjguiComposableUiAnimationSpec`）
+  - `public static func tween( durationMs!: Int64 = 180, easing!: Int64 = CjguiComposableUiAnimationEasing.EASE_OUT ): CjguiComposableUiAnimationSpec`
+- `CjguiComposableUiColor.init`（init；owner `CjguiComposableUiColor`）
+  - `public init(red: Float64, green: Float64, blue: Float64, alpha: Float64)`
+- `CjguiComposableUiEvent.eventKind`（let；owner `CjguiComposableUiEvent`）
+  - `public let eventKind: Int64`
+- `CjguiComposableUiGradientStop.init`（init；owner `CjguiComposableUiGradientStop`）
+  - `public init(position!: Float64, color!: CjguiComposableUiColor)`
+- `CjguiComposableUiLinearGradient.init`（init；owner `CjguiComposableUiLinearGradient`）
+  - `public init(startX!: Float64 = 0.0, startY!: Float64 = 0.5, endX!: Float64 = 1.0, endY!: Float64 = 0.5, stops!: Array<CjguiComposableUiGradientStop> = Array<CjguiComposableUiGradientStop>())`
+- `CjguiComposableUiNode.add`（func；owner `CjguiComposableUiNode`）
+  - `public func add(child: CjguiComposableUiNode)`
+- `CjguiComposableUiPositionStatus.active`（let；owner `CjguiComposableUiPositionStatus`）
+  - `public let active: Bool`
+- `CjguiComposableUiPositionStatus.presented`（let；owner `CjguiComposableUiPositionStatus`）
+  - `public let presented: CjguiComposableUiPositionValue`
+- `CjguiComposableUiPositionStatus.target`（let；owner `CjguiComposableUiPositionStatus`）
+  - `public let target: CjguiComposableUiPositionValue`
+- `CjguiComposableUiPositionValue.x`（let；owner `CjguiComposableUiPositionValue`）
+  - `public let x: Float64`
+- `CjguiComposableUiPositionValue.y`（let；owner `CjguiComposableUiPositionValue`）
+  - `public let y: Float64`
+- `CjguiComposableUiReduceMotion.isEnabled`（func；owner `CjguiComposableUiReduceMotion`）
+  - `public static func isEnabled(): Bool`
+- `CjguiComposableUiShadowStyle.init`（init；owner `CjguiComposableUiShadowStyle`）
+  - `public init(color!: CjguiComposableUiColor = CjguiComposableUiColor(0.0, 0.0, 0.0, 0.35), offsetX!: Int64 = 0, offsetY!: Int64 = 2, blurRadius!: Int64 = 8, spread!: Int64 = 0)`
+- `CjguiComposableUiStyle.init`（init；owner `CjguiComposableUiStyle`）
+  - `public init( background!: CjguiComposableUiColor = CjguiComposableUiColor(0.0, 0.0, 0.0, 0.0), border!: CjguiComposableUiColor = CjguiComposableUiColor(0.0, 0.0, 0.0, 0.0), textColor!: CjguiComposableUiColor = CjguiComposableUiColor(0.12, 0.13, 0.16, 1.0), padding!: Int64 = 0, gap!: Int64 = 0, fixedWidth!: Int64 = 0, fixedHeight!: Int64 = 0, growX!: Int64 = 0, growY!: Int64 = 0, borderWidth!: Int64 = 1, fontSize!: Float64 = 13.0, fontWeight!: Int64 = 0, fontFamily!: String = "system", textMaxLines!: Int64 = 0, textOverflow!: String = "clip", letterSpacing!: Float64 = 0.0, lineHeight!: Float64 = 0.0, minWidth!: Int64 = 0, maxWidth!: Int64 = 0, idealWidth!: Int64 = 0, minHeight!: Int64 = 0, maxHeight!: Int64 = 0, idealHeight!: Int64 = 0, alignX!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_STRETCH, alignY!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_START, contentAlignX!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_START, contentAlignY!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_START, offsetX!: Int64 = 0, offsetY!: Int64 = 0, translateX!: Float64 = 0.0, translateY!: Float64 = 0.0, scaleX!: Float64 = 1.0, scaleY!: Float64 = 1.0, wheelScrollable!: Bool = false, scrollContentAlignY!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_START, cornerRadius!: Int64 = 0, cornerRadii!: ?CjguiComposableUiCornerRadii = None, clipsContent!: Bool = false, pointerInteractive!: Bool = false, shadow!: ?CjguiComposableUiShadowStyle = None, gradient!: ?CjguiComposableUiLinearGradient = None, effectGroup!: ?CjguiComposableUiEffectGroup = None, effectRejection!: ?CjguiComposableUiEffectRejection = None, zIndex!: Int64 = 0, rotateDegrees!: Float64 = 0.0, iconTint!: ?CjguiComposableUiColor = None )`
+- `CjguiComposableUiVectorColor.init`（init；owner `CjguiComposableUiVectorColor`）
+  - `public init(red: Float64, green: Float64, blue: Float64, alpha: Float64)`
+- `CjguiComposableUiVectorGeometry.polyline`（func；owner `CjguiComposableUiVectorGeometry`）
+  - `public static func polyline(viewBoxWidth: Float64, viewBoxHeight: Float64, points: Array<CjguiComposableUiVectorPoint>, paint: CjguiComposableUiVectorPaint): ?CjguiComposableUiVectorGeometry`
+- `CjguiComposableUiVectorGeometry.simplePolygon`（func；owner `CjguiComposableUiVectorGeometry`）
+  - `public static func simplePolygon(viewBoxWidth: Float64, viewBoxHeight: Float64, points: Array<CjguiComposableUiVectorPoint>, paint: CjguiComposableUiVectorPaint): ?CjguiComposableUiVectorGeometry`
+- `CjguiComposableUiVectorPaint.init`（init；owner `CjguiComposableUiVectorPaint`）
+  - `public init(fill: ?CjguiComposableUiVectorColor, stroke: ?CjguiComposableUiVectorColor, strokeWidth: Float64, cap: Int64, join: Int64)`
+- `CjguiComposableUiVectorPoint.init`（init；owner `CjguiComposableUiVectorPoint`）
+  - `public init(x: Float64, y: Float64)`
+- `CjguiComposableUiWindow.animateNodeTranslation`（func；owner `CjguiComposableUiWindow`）
+  - `public func animateNodeTranslation(identityKey: String, targetX: Float64, targetY: Float64, spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime, acceptedToken!: ?CjguiComposableUiAnimationBinding = None): Bool`
+  - `public func animateNodeTranslation(reference: CjguiComposableUiNodeReference, targetX: Float64, targetY: Float64, spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime): Bool`
+- `CjguiComposableUiWindow.animatedNodeTranslation`（func；owner `CjguiComposableUiWindow`）
+  - `public func animatedNodeTranslation(identityKey: String): ?CjguiComposableUiPositionStatus`
+- `CjguiComposableUiWindow.consumeApplicationExitRequest`（func；owner `CjguiComposableUiWindow`）
+  - `public func consumeApplicationExitRequest(): Bool`
+- `CjguiComposableUiWindow.needsAnimationTick`（func；owner `CjguiComposableUiWindow`）
+  - `public func needsAnimationTick(): Bool`
+- `CjguiComposableUiWindow.reduceMotionEnabled`（func；owner `CjguiComposableUiWindow`）
+  - `public func reduceMotionEnabled(): Bool`
+- `CjguiComposableUiWindow.setReduceMotionEnabled`（func；owner `CjguiComposableUiWindow`）
+  - `public func setReduceMotionEnabled(enabled: Bool): Bool`
+- `CjguiMacosApplicationHost.close`（func；owner `CjguiMacosApplicationHost`）
+  - `public func close()`
+- `CjguiMacosApplicationHost.isOpen`（func；owner `CjguiMacosApplicationHost`）
+  - `public func isOpen(): Bool`
+- `CjguiMacosApplicationHost.pumpOneTurn`（func；owner `CjguiMacosApplicationHost`）
+  - `public func pumpOneTurn(): Bool`
+- `CjguiMacosApplicationHost.requestClose`（func；owner `CjguiMacosApplicationHost`）
+  - `public func requestClose(): Bool`
+- `CjguiMacosApplicationHost.start`（func；owner `CjguiMacosApplicationHost`）
+  - `public func start(): Bool`
+- `CjguiMacosApplicationHost.window`（func；owner `CjguiMacosApplicationHost`）
+  - `public func window(): CjguiComposableUiWindow`
+
+## 三组视觉入口（§3F）
+
+三组入口均已列入 `supported` 供签名检查。下列状态由清单的
+`visual_groups.*.classification` 与 `release_gate.checks` 证据字段派生：
+只有全部必需检查为 `complete` 时才记为 `complete`；人工、包内示例或
+正式签核仍待办时保持 `open`，不因登记 `supported` 而写成已发布或已签核。
+
+- 发布门汇总：`visual_effects` `open`、`visual_animation` `open`、`visual_vector` `open`。
+
+### 特效组（`visual_effects`，8 个入口）
+
+- 状态：F2 分类已接受（Wave 12B 独立终审）；已完成：签名检查（`signature_check`）、包外实窗（`out_of_repo_window`）、独立复核（`independent_review`）、包内示例（`packaged_visual_example`）；待办：人工观察（`human_observation`）：待人工、正式签核（`formal_sign_off`）：外部/延后。
+- 分类证据：F2 分类 ACCEPTED：本组 8 个具名入口均登记为 supported。Wave 14 现行口径为 632 行清单 = 383 supported（351 顶层 + 32 成员）+ 249 experimental。
+- 发布门：`open`（已完成 4/6 项）
+- 检查项：
+  - `signature_check`（自动；签名检查）：`complete`。Wave 13/F2/F3 历史基线：F3 验收时，封板 SDK 的 check_public_api.py check 退出 0，394 个 supported 声明，0 错误、0 警告。Wave 14 现行校验口径为 396 个 supported 声明。
+  - `out_of_repo_window`（自动；包外实窗）：`complete`。F6 自动视觉状态卡已接受：19/19 窗口断言通过，覆盖渐变、裁剪阴影、折线、填充/描边多边形和缩放命中。
+  - `independent_review`（独立；独立复核）：`complete`。Wave 12B 独立终审接受 F2 分类与 F6 自动视觉卡；本项只确认自动与文档证据，正式签核单列。
+  - `human_observation`（人工；人工观察）：`pending`。Wave 12B：状态卡阶段的人工观察以及缩放后矢量上的人工点击与同一业务状态读回仍为 PENDING HUMAN。
+  - `packaged_visual_example`（包内；包内示例）：`complete`。封包 adaptive_layout_public_consumer 已包含渐变、裁剪阴影与位置过渡/减少动态效果的公开用法。
+  - `formal_sign_off`（台账；正式签核）：`external`。台账绑定的正式签核在合并复核前属外部/延后；本清单不声明完成。
+- 共享入口：`CjguiComposableUiColor`、`CjguiComposableUiStyle`、`CjguiComposableUiNode`、`cjguiComposableVertical`
+- 必需入口：
+  - `CjguiComposableUiLinearGradient`
+  - `public class CjguiComposableUiLinearGradient`
+  - `CjguiComposableUiLinearGradient.init`
+  - `public init(startX!: Float64 = 0.0, startY!: Float64 = 0.5, endX!: Float64 = 1.0, endY!: Float64 = 0.5, stops!: Array<CjguiComposableUiGradientStop> = Array<CjguiComposableUiGradientStop>())`
+  - `CjguiComposableUiGradientStop`
+  - `public class CjguiComposableUiGradientStop`
+  - `CjguiComposableUiGradientStop.init`
+  - `public init(position!: Float64, color!: CjguiComposableUiColor)`
+  - `CjguiComposableUiShadowStyle`
+  - `public class CjguiComposableUiShadowStyle`
+  - `CjguiComposableUiShadowStyle.init`
+  - `public init(color!: CjguiComposableUiColor = CjguiComposableUiColor(0.0, 0.0, 0.0, 0.35), offsetX!: Int64 = 0, offsetY!: Int64 = 2, blurRadius!: Int64 = 8, spread!: Int64 = 0)`
+  - `CjguiComposableUiColor.init`
+  - `public init(red: Float64, green: Float64, blue: Float64, alpha: Float64)`
+  - `CjguiComposableUiStyle.init`
+  - `public init( background!: CjguiComposableUiColor = CjguiComposableUiColor(0.0, 0.0, 0.0, 0.0), border!: CjguiComposableUiColor = CjguiComposableUiColor(0.0, 0.0, 0.0, 0.0), textColor!: CjguiComposableUiColor = CjguiComposableUiColor(0.12, 0.13, 0.16, 1.0), padding!: Int64 = 0, gap!: Int64 = 0, fixedWidth!: Int64 = 0, fixedHeight!: Int64 = 0, growX!: Int64 = 0, growY!: Int64 = 0, borderWidth!: Int64 = 1, fontSize!: Float64 = 13.0, fontWeight!: Int64 = 0, fontFamily!: String = "system", textMaxLines!: Int64 = 0, textOverflow!: String = "clip", letterSpacing!: Float64 = 0.0, lineHeight!: Float64 = 0.0, minWidth!: Int64 = 0, maxWidth!: Int64 = 0, idealWidth!: Int64 = 0, minHeight!: Int64 = 0, maxHeight!: Int64 = 0, idealHeight!: Int64 = 0, alignX!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_STRETCH, alignY!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_START, contentAlignX!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_START, contentAlignY!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_START, offsetX!: Int64 = 0, offsetY!: Int64 = 0, translateX!: Float64 = 0.0, translateY!: Float64 = 0.0, scaleX!: Float64 = 1.0, scaleY!: Float64 = 1.0, wheelScrollable!: Bool = false, scrollContentAlignY!: Int64 = CJGUI_COMPOSABLE_UI_ALIGN_START, cornerRadius!: Int64 = 0, cornerRadii!: ?CjguiComposableUiCornerRadii = None, clipsContent!: Bool = false, pointerInteractive!: Bool = false, shadow!: ?CjguiComposableUiShadowStyle = None, gradient!: ?CjguiComposableUiLinearGradient = None, effectGroup!: ?CjguiComposableUiEffectGroup = None, effectRejection!: ?CjguiComposableUiEffectRejection = None, zIndex!: Int64 = 0, rotateDegrees!: Float64 = 0.0, iconTint!: ?CjguiComposableUiColor = None )`
+- 限制：
+  1. 线性渐变用 2–4 个色标，坐标与色标位置须有限且在 [0,1]；非法声明被拒绝，Style 不挂载该渐变（src/composable_ui_effects.cj:28-37,229-251）。
+  2. 子节点使用矩形外投影，只参与绘制。偏移范围 [-4096,4096]、blur [0,256]、spread [0,128]，单位为逻辑点（src/composable_ui_effects.cj:196-205）。
+  3. 容器用 clipsContent: true、cornerRadius: 正值，把带投影的子节点靠近裁剪边界。窗口验收同时看容器内保留的投影和容器边界外被裁掉的投影；布局裁剪圆角随 padding 缩小（src/composable_ui_layout_engine.cj:383-395，native/cjgui_macos_frame_pipelines.m:13-21）。
+
+### 动画组（`visual_animation`，18 个入口）
+
+- 状态：F2 分类已接受（Wave 12B 独立终审）；已完成：签名检查（`signature_check`）、包外实窗（`out_of_repo_window`）、独立复核（`independent_review`）、包内示例（`packaged_visual_example`）；待办：人工观察（`human_observation`）：待人工、正式签核（`formal_sign_off`）：外部/延后。
+- 分类证据：F2 分类 ACCEPTED：本组 18 个具名入口均登记为 supported。Wave 14 现行口径为 632 行清单 = 383 supported（351 顶层 + 32 成员）+ 249 experimental。
+- 发布门：`open`（已完成 4/6 项）
+- 检查项：
+  - `signature_check`（自动；签名检查）：`complete`。Wave 13/F2/F3 历史基线：F3 验收时，封板 SDK 的 check_public_api.py check 退出 0，394 个 supported 声明，0 错误、0 警告。Wave 14 现行校验口径为 396 个 supported 声明。
+  - `out_of_repo_window`（自动；包外实窗）：`complete`。F6 自动视觉状态卡已接受：19/19 窗口断言通过，覆盖渐变、裁剪阴影、折线、填充/描边多边形和缩放命中。
+  - `independent_review`（独立；独立复核）：`complete`。Wave 12B 独立终审接受 F2 分类与 F6 自动视觉卡；本项只确认自动与文档证据，正式签核单列。
+  - `human_observation`（人工；人工观察）：`pending`。Wave 12B：状态卡阶段的人工观察以及缩放后矢量上的人工点击与同一业务状态读回仍为 PENDING HUMAN。
+  - `packaged_visual_example`（包内；包内示例）：`complete`。封包 adaptive_layout_public_consumer 已包含渐变、裁剪阴影与位置过渡/减少动态效果的公开用法。
+  - `formal_sign_off`（台账；正式签核）：`external`。台账绑定的正式签核在合并复核前属外部/延后；本清单不声明完成。
+- 共享入口：`CjguiComposableUiWindow`、`CjguiComposableUiNodeReference`
+- 必需入口：
+  - `CjguiComposableUiWindow.animateNodeTranslation`
+  - `public func animateNodeTranslation(identityKey: String, targetX: Float64, targetY: Float64, spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime, acceptedToken!: ?CjguiComposableUiAnimationBinding = None): Bool`
+  - `public func animateNodeTranslation(reference: CjguiComposableUiNodeReference, targetX: Float64, targetY: Float64, spec!: CjguiComposableUiAnimationSpec = CjguiComposableUiAnimationSpec.spring(), atTime!: MonoTime): Bool`
+  - `CjguiComposableUiWindow.animatedNodeTranslation`
+  - `public func animatedNodeTranslation(identityKey: String): ?CjguiComposableUiPositionStatus`
+  - `CjguiComposableUiWindow.needsAnimationTick`
+  - `public func needsAnimationTick(): Bool`
+  - `CjguiComposableUiWindow.setReduceMotionEnabled`
+  - `public func setReduceMotionEnabled(enabled: Bool): Bool`
+  - `CjguiComposableUiWindow.reduceMotionEnabled`
+  - `public func reduceMotionEnabled(): Bool`
+  - `CjguiComposableUiAnimationSpec`
+  - `public class CjguiComposableUiAnimationSpec`
+  - `CjguiComposableUiAnimationSpec.tween`
+  - `public static func tween( durationMs!: Int64 = 180, easing!: Int64 = CjguiComposableUiAnimationEasing.EASE_OUT ): CjguiComposableUiAnimationSpec`
+  - `CjguiComposableUiAnimationSpec.spring`
+  - `public static func spring( stiffness!: Float64 = 170.0, dampingRatio!: Float64 = 1.0 ): CjguiComposableUiAnimationSpec`
+  - `CjguiComposableUiAnimationEasing`
+  - `public class CjguiComposableUiAnimationEasing`
+  - `CjguiComposableUiPositionStatus`
+  - `public class CjguiComposableUiPositionStatus`
+  - `CjguiComposableUiReduceMotion`
+  - `public class CjguiComposableUiReduceMotion`
+  - `CjguiComposableUiReduceMotion.isEnabled`
+  - `public static func isEnabled(): Bool`
+  - `CjguiComposableUiPositionValue`
+  - `public class CjguiComposableUiPositionValue`
+  - `CjguiComposableUiPositionStatus.target`
+  - `public let target: CjguiComposableUiPositionValue`
+  - `CjguiComposableUiPositionStatus.presented`
+  - `public let presented: CjguiComposableUiPositionValue`
+  - `CjguiComposableUiPositionStatus.active`
+  - `public let active: Bool`
+  - `CjguiComposableUiPositionValue.x`
+  - `public let x: Float64`
+  - `CjguiComposableUiPositionValue.y`
+  - `public let y: Float64`
+- 限制：
+  1. 位置过渡替换节点布局后的局部平移（逻辑点），目标须有限且在 [-1024,1024]，且身份须是窗口已接受的节点（src/composable_ui_window_motion.cj:346-371,428-433）。
+  2. 规格：tween 时长 0..10000 ms；spring 刚度 1..10000、阻尼比 0.05..10；越界夹到合法域，NaN/±Infinity 由 isRejected() 识别（src/composable_ui_animation.cj:91-114）。
+  3. 减少动态效果由关到开时活动通道立即收敛到目标；needsAnimationTick() 在暂停或窗口关闭时也为假（src/composable_ui_window.cj:1888-1892,1965-1968）。
+  4. 每窗动画绑定上限 1024（src/composable_ui_animation_driver.cj:11）。
+  5. 位置读回的 presented 是最近一次 native 接受的局部位移，实际可见的中途改目标、减少动效和停帧由 F6 实窗验证（src/composable_ui_position_motion.cj:74-97）。
+
+### 矢量图形组（`visual_vector`，16 个入口）
+
+- 状态：F2 分类已接受（Wave 12B 独立终审）；已完成：签名检查（`signature_check`）、包外实窗（`out_of_repo_window`）、独立复核（`independent_review`）、包内示例（`packaged_visual_example`）；待办：人工观察（`human_observation`）：待人工、正式签核（`formal_sign_off`）：外部/延后。
+- 分类证据：F2 分类 ACCEPTED：本组 16 个具名入口均登记为 supported。Wave 14 现行口径为 632 行清单 = 383 supported（351 顶层 + 32 成员）+ 249 experimental。
+- 发布门：`open`（已完成 4/6 项）
+- 检查项：
+  - `signature_check`（自动；签名检查）：`complete`。Wave 13/F2/F3 历史基线：F3 验收时，封板 SDK 的 check_public_api.py check 退出 0，394 个 supported 声明，0 错误、0 警告。Wave 14 现行校验口径为 396 个 supported 声明。
+  - `out_of_repo_window`（自动；包外实窗）：`complete`。F6 自动视觉状态卡已接受：19/19 窗口断言通过，覆盖渐变、裁剪阴影、折线、填充/描边多边形和缩放命中。
+  - `independent_review`（独立；独立复核）：`complete`。Wave 12B 独立终审接受 F2 分类与 F6 自动视觉卡；本项只确认自动与文档证据，正式签核单列。
+  - `human_observation`（人工；人工观察）：`pending`。Wave 12B：状态卡阶段的人工观察以及缩放后矢量上的人工点击与同一业务状态读回仍为 PENDING HUMAN。
+  - `packaged_visual_example`（包内；包内示例）：`complete`。Wave 13B D3：full 导出配置包含 consumers/adaptive_layout_public_consumer/README.md 和 src/supported_vector_example.cj，示范 polyline、simplePolygon、非法输入返回 None、布局缩放及同一 TOGGLE_RESOURCE owner。D3 在源码阶段记录 4 个用例通过。新导出包的独立构建和正常窗口操作留待 Wave 13D 验证。
+  - `formal_sign_off`（台账；正式签核）：`external`。台账绑定的正式签核在合并复核前属外部/延后；本清单不声明完成。
+- 共享入口：`CjguiComposableUiStyle.init`、`CjguiComposableUiStyle`、`CjguiComposableUiNode`
+- 必需入口：
+  - `cjguiComposableVectorGraphic`
+  - `public func cjguiComposableVectorGraphic(nodeId: Int64, semanticId: String, geometry: CjguiComposableUiVectorGeometry, style: CjguiComposableUiStyle, interactive!: Bool = false, actionName!: String = "", resourceId!: Int64 = -1, enabled!: Bool = true, operationActionName!: String = "", operationResourceId!: Int64 = -1, interactionStyle!: CjguiComposableUiInteractionStyle = CjguiComposableUiInteractionStyle(), ownerInteractionState!: Int64 = CjguiComposableUiInteractionState.NONE): CjguiComposableUiNode`
+  - `CjguiComposableUiVectorGeometry`
+  - `public struct CjguiComposableUiVectorGeometry`
+  - `CjguiComposableUiVectorGeometry.polyline`
+  - `public static func polyline(viewBoxWidth: Float64, viewBoxHeight: Float64, points: Array<CjguiComposableUiVectorPoint>, paint: CjguiComposableUiVectorPaint): ?CjguiComposableUiVectorGeometry`
+  - `CjguiComposableUiVectorGeometry.simplePolygon`
+  - `public static func simplePolygon(viewBoxWidth: Float64, viewBoxHeight: Float64, points: Array<CjguiComposableUiVectorPoint>, paint: CjguiComposableUiVectorPaint): ?CjguiComposableUiVectorGeometry`
+  - `CjguiComposableUiVectorPoint`
+  - `public struct CjguiComposableUiVectorPoint`
+  - `CjguiComposableUiVectorPoint.init`
+  - `public init(x: Float64, y: Float64)`
+  - `CjguiComposableUiVectorColor`
+  - `public struct CjguiComposableUiVectorColor`
+  - `CjguiComposableUiVectorColor.init`
+  - `public init(red: Float64, green: Float64, blue: Float64, alpha: Float64)`
+  - `CjguiComposableUiVectorPaint`
+  - `public struct CjguiComposableUiVectorPaint`
+  - `CjguiComposableUiVectorPaint.init`
+  - `public init(fill: ?CjguiComposableUiVectorColor, stroke: ?CjguiComposableUiVectorColor, strokeWidth: Float64, cap: Int64, join: Int64)`
+  - `CJGUI_COMPOSABLE_UI_VECTOR_CAP_BUTT`
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_CAP_BUTT: Int64`
+  - `CJGUI_COMPOSABLE_UI_VECTOR_CAP_ROUND`
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_CAP_ROUND: Int64`
+  - `CJGUI_COMPOSABLE_UI_VECTOR_CAP_SQUARE`
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_CAP_SQUARE: Int64`
+  - `CJGUI_COMPOSABLE_UI_VECTOR_JOIN_MITER`
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_JOIN_MITER: Int64`
+  - `CJGUI_COMPOSABLE_UI_VECTOR_JOIN_BEVEL`
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_JOIN_BEVEL: Int64`
+  - `CJGUI_COMPOSABLE_UI_VECTOR_JOIN_ROUND`
+  - `public let CJGUI_COMPOSABLE_UI_VECTOR_JOIN_ROUND: Int64`
+- 限制：
+  1. 折线 2..12 点且须有可见描边；简单多边形 3..12 点、首尾点不同、面积非零、不自交；点须有限且在 viewBox 内，viewBox 有限且大于 0；非法一律返回 None（src/composable_vector_graphics.cj:11,247-332）。
+  2. 颜色各分量在 [0,1]；cap 取 CAP_BUTT..CAP_SQUARE（1..3），join 取 JOIN_MITER..JOIN_ROUND（1..3）（src/composable_vector_graphics.cj:45-119）。
+  3. 用新布局尺寸放大同一个 viewBox，几何随节点解析后的布局边界缩放。Style.scaleX/scaleY 只改变绘制，命中沿未缩放矩形与几何路径（src/composable_vector_graphics_component.cj:3-10，src/composable_ui_style.cj:80-86）。
+  4. interactive: true 且 actionName 非空时走已接受几何命中。F6 放大后点原范围之外的新增几何区域并核同一业务状态，再点外接框内的几何外空白并核状态保持（src/composable_vector_graphics_component.cj:7-10，src/composable_ui_layout_node.cj:191-197）。
+
+## 清单外的公共符号
+
+清单之外的公共符号默认 `experimental`（249 个已登记），没有源码兼容承诺。
+`supported` 的范围是 macOS 首版候选；其他平台不因本清单自动获得同版支持。

@@ -576,6 +576,31 @@ func presetCardRangeTransactionIsAtomicAndLocked(): Unit {
     @Assert(resumed.applied, true)
 }
 
+@Test
+func presetCardCancelPreservesSelectionHistoryForNextEdit(): Unit {
+    let card = PrintPresetDomain().cards.card("cardA").getOrThrow()
+    let fieldId = "jobName"
+    let restored = card.draftText(fieldId)
+    @Assert(card.textVersion(fieldId), 0)
+    @Assert(card.applyTextEdit(fieldId, 0, "待取消").versionAfter, 1)
+    @Assert(card.cancel()[0], true)
+    @Assert(card.textVersion(fieldId), 2)
+    @Assert(card.draftText(fieldId), restored)
+
+    let mapped = card.rebaseTextSelection(fieldId, 1, 0, 3)
+    @Assert(mapped.isSome(), true)
+    let selection = mapped.getOrThrow()
+    let restoredEnd = Int64(restored.toArray().size)
+    @Assert(selection[0], 2)
+    @Assert(selection[1], restoredEnd)
+    @Assert(selection[2], restoredEnd)
+
+    let next = card.applyTextEdit(fieldId, selection[0], "继续编辑")
+    @Assert(next.applied, true)
+    @Assert(next.versionAfter, 3)
+    @Assert(card.draftText(fieldId), "继续编辑")
+}
+
 /// The LEGACY single-owner range entries (empty instance key) must answer with
 /// the handwritten form's real contract: capability, version, CAS, confirm and
 /// rebase all come from the same CjguiGeneratedUiFormBinding the manual preset
@@ -613,14 +638,16 @@ func mixedPresetProviderDelegatesLegacyRangeEntriesToOneOwnerForm(): Unit {
     @Assert(rebased.isSome(), true)
     // A CARD key never falls through to the handwritten owner: unknown and
     // retired cards are refused by name on the instance-aware entries.
-    @Assert(provider.rangeTextEditSupported("jobName", "cardZZ"), false)
-    @Assert(provider.fieldTextVersion("jobName", "cardZZ"), -1)
-    @Assert(provider.applyTextEdit("jobName", 0, "幽灵", "cardZZ").reason, "unknown_instance")
-    @Assert(provider.confirmFieldTextVersion("jobName", 0, { => true }, "cardZZ"), false)
-    @Assert(provider.rebaseFieldTextSelection("jobName", 0, 0, 1, "cardZZ").isNone(), true)
+    let cardsProvider = provider.withCards()
+    @Assert(cardsProvider.rangeTextEditSupported("jobName", "cardZZ"), false)
+    @Assert(cardsProvider.fieldTextVersion("jobName", "cardZZ"), -1)
+    @Assert(cardsProvider.applyTextEdit("jobName", 0, "幽灵", "unknown").reason, "unknown_instance")
+    @Assert(cardsProvider.applyTextEdit("jobName", 0, "幽灵", "cardZZ").reason, "对象已删除")
+    @Assert(cardsProvider.confirmFieldTextVersion("jobName", 0, { => true }, "cardZZ"), false)
+    @Assert(cardsProvider.rebaseFieldTextSelection("jobName", 0, 0, 1, "cardZZ").isNone(), true)
     // Retire a real card and prove its key is refused, not redirected to 6200.
     @Assert(domain.cards.deleteCard("cardB"), true)
-    @Assert(provider.applyTextEdit("jobName", 0, "幽灵", "cardB").reason, "unknown_instance")
+    @Assert(cardsProvider.applyTextEdit("jobName", 0, "幽灵", "cardB").reason, "对象已删除")
     @Assert(domain.formSnapshot().fieldForResourceId(6201).draftText, "手写范围新值")
 }
 
@@ -628,7 +655,7 @@ func mixedPresetProviderDelegatesLegacyRangeEntriesToOneOwnerForm(): Unit {
 func mixedPresetCardBridgeMapsUnprimedRangeAfterExternalWholeValue(): Unit {
     let domain = PrintPresetDomain()
     let form = CjguiGeneratedUiFormBinding(domain, PrintPresetDomain.ownerId)
-    let provider = MixedPresetProvider(form, domain.cards, domain)
+    let provider = MixedPresetProvider(form, domain.cards, domain).withCards()
     let bridge = CjguiGeneratedFieldRangeSession(provider, "jobName", instanceKey: "cardB", ownerTarget: 6302)
     let session = CjguiTextSession(CjguiRangeTextWindow(810004, "cardB", bridge, bridge))
     session.bind()

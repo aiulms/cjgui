@@ -82,8 +82,10 @@ CjguiInternalRendererStatus cjgui_internal_renderer_parked_text_input_focus(uint
 
 static void CjguiAdvanceCaretInputFromOwnerRangeAck(CJGuiInternalSession *ctx,
     CjguiInstalledRangeIntentState *state, CjguiInternalInstalledRangeIntent value) {
+    BOOL ownerFirst = value.flags == kCjguiInstalledRangeOwnerFirstPasteWithChoice;
+    NSData *actualBody = ownerFirst ? state.preBody : state.postBody;
     CjguiCaretInputBranch *caret=state.caretInputBranch;
-    if(caret.valid && caret.result.candidate.nonce==value.nonce &&
+    if(!ownerFirst && caret.valid && caret.result.candidate.nonce==value.nonce &&
         caret.result.proxyGeneration==value.proxyGeneration &&
         caret.result.acceptedSequence==value.previousSeq &&
         [caret.result.body isEqualToData:state.preBody] &&
@@ -98,7 +100,7 @@ static void CjguiAdvanceCaretInputFromOwnerRangeAck(CJGuiInternalSession *ctx,
         h.cutoffRange==value.seq && h.generation==value.rendererSessionGeneration &&
         h.windowToken==value.windowInstanceToken && h.contextEpoch==value.contextEpoch &&
         h.initialA.candidate.nonce==value.nonce &&
-        [h.initialA.body isEqualToData:state.postBody]) {
+        [h.initialA.body isEqualToData:actualBody]) {
         // This exact cutoff ACK advances the installed source extent. Keep
         // every producer's original snapshot immutable; only the branch's
         // result receives the real ACK receipt. A later scene/mirror cannot
@@ -115,7 +117,7 @@ static void CjguiAdvanceCaretInputFromOwnerRangeAck(CJGuiInternalSession *ctx,
             next.resourceId==before.resourceId && after.proxy==a.proxy &&
             after.proxyGeneration==a.proxyGeneration && after.nodeKind==a.nodeKind &&
             after.selectionRevision==a.selectionRevision && NSEqualRanges(after.selection,a.selection) &&
-            [after.body isEqualToData:state.postBody]) {
+            [after.body isEqualToData:actualBody]) {
             h.branch.result=after;
         }
     }
@@ -520,6 +522,21 @@ CjguiInternalRendererStatus cjgui_internal_renderer_owner_handoff_begin_with_pur
             CjguiRejectCaretInputBranch(ctx,ctx.caretInputBranch,"owner_transaction_superseded_prefix");
         CjguiCaretInputSnapshot *a=receiptPolicy ? active.ownerCommandAdmissionSource : CjguiCaptureCaretInputSnapshot(ctx);
         if(!a)return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED;
+        if (rangeNonce && claim.value.flags == kCjguiInstalledRangeOwnerFirstPasteWithChoice) {
+            CjguiInternalInstalledRangeIntent v = claim.value;
+            CjguiInstalledRangeState *basis = ctx.installedRangeBasis;
+            if (v.seq != ctx.installedRangeLocalTailSequence ||
+                v.previousSeq != ctx.installedRangeObservedAckSequence ||
+                !claim.caretInputBranch.valid || claim.caretInputBranch != ctx.caretInputBranch ||
+                !CjguiFrozenCaretSourceMatchesActual(ctx, claim.caretInputBranch.origin) ||
+                v.observedAckSeq != a.acceptedSequence || v.observedAckVersion != a.acceptedVersion ||
+                a.acceptedVersion != beforeVersion || !basis.hasReceipt ||
+                basis.selectionTransferId != v.nonce || a.proxyGeneration != v.proxyGeneration ||
+                a.selectionRevision != v.selectionRevision ||
+                a.selection.location != v.selectionStart16 || NSMaxRange(a.selection) != v.selectionEnd16 ||
+                ![a.body isEqualToData:claim.preBody] || ![basis.sourceUtf8 isEqualToData:claim.preBody])
+                return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        }
         if(purpose==CJGUI_OWNER_HANDOFF_SELECTION_ONLY &&
             (a.acceptedVersion!=beforeVersion || ctx.selectionReceiptOwnerVersion!=beforeVersion ||
              ctx.selectionReceiptOwnerRevision<0))return CJGUI_INTERNAL_RENDERER_SCENE_STALE;

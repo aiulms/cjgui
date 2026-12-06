@@ -1,5 +1,6 @@
 #import "cjgui_async_multiline_measure.h"
 #import "cjgui_composable_font_snapshot.h"
+#import "cjgui_macos_owner_trace.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -89,9 +90,7 @@ static dispatch_queue_t gCjguiAsyncMeasureSmallTextQueue;
 static dispatch_once_t gCjguiAsyncMeasureQueuesOnce;
 
 static uint64_t CjguiAsyncMeasureNow(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+    return CjguiOwnerTraceNanoseconds();
 }
 
 #ifdef CJGUI_ASYNC_MULTILINE_MEASURE_TESTING
@@ -256,10 +255,11 @@ static void CjguiAsyncMeasureSetServiceStart(CjguiAsyncMultilineMeasureJob *job,
 
 static void CjguiAsyncMeasureTraceCompletion(CjguiAsyncMultilineMeasureJob *job,
                                               uint64_t completedNs,
+                                              CjguiAsyncMultilineMeasureStatus terminalStatus,
                                               CjguiAsyncMultilineMeasureFailure failure) {
     if (!getenv("CJGUI_TEXT_PREPARE_TRACE") || !job.layoutStarted) return;
     uint64_t workerNs = completedNs - job.workerStartedNs;
-    fprintf(stderr, "CJGUI_SCALAR_PREPARE handle=%llu kind=%s lane=%s bytes=%zu main=%d admitted_ns=%llu started_ns=%llu service_start_ns=%llu service_end_ns=%llu completed_ns=%llu service_ns=%llu active_wall_ns=%llu queue_wait_ns=%llu worker_ns=%llu total_ns=%llu terminal=%d failure=%d\n",
+    fprintf(stderr, "CJGUI_SCALAR_PREPARE handle=%llu kind=%s lane=%s bytes=%zu main=%d admitted_ns=%llu started_ns=%llu service_start_ns=%llu service_end_ns=%llu completed_ns=%llu service_ns=%llu active_wall_ns=%llu queue_wait_ns=%llu worker_ns=%llu total_ns=%llu terminal=%d failure=%d clock=mach_abs\n",
         (unsigned long long)job.handle, job.ordinaryText ? "text" : "multiline",
         job.smallTextLane ? "small" : "generic",
         job.reservedInputBytes, [NSThread isMainThread] ? 1 : 0,
@@ -269,7 +269,7 @@ static void CjguiAsyncMeasureTraceCompletion(CjguiAsyncMultilineMeasureJob *job,
         (unsigned long long)job.activeWallNs, (unsigned long long)job.queueWaitNs,
         (unsigned long long)workerNs,
         (unsigned long long)(completedNs - job.admittedNs),
-        (int)job.terminalStatus, (int)failure);
+        (int)terminalStatus, (int)failure);
 }
 
 static void CjguiAsyncMeasurePerformOrdinaryText(
@@ -420,12 +420,12 @@ static void CjguiAsyncMeasureRunJob(CjguiAsyncMultilineMeasureJob *job,
         job.terminalStatus = CJGUI_ASYNC_MEASURE_CANCELLED;
         job.workerLive = NO;
         CjguiAsyncMeasureRetireIfUnownedLocked(slotIndex, job);
-        pthread_mutex_unlock(&gCjguiAsyncMeasureLock);
-        CjguiAsyncMeasureNotifyOwnerWorkIfAvailable();
         uint64_t completedNs = CjguiAsyncMeasureNow();
+        pthread_mutex_unlock(&gCjguiAsyncMeasureLock);
         if (wasStarted) job.activeWallNs = completedNs - callbackEntryNs;
         CjguiAsyncMeasureTraceCompletion(job, completedNs,
-            CJGUI_ASYNC_MEASURE_FAILURE_NONE);
+            CJGUI_ASYNC_MEASURE_CANCELLED, CJGUI_ASYNC_MEASURE_FAILURE_NONE);
+        CjguiAsyncMeasureNotifyOwnerWorkIfAvailable();
         return;
     }
     if (!job.layoutStarted) {
@@ -475,11 +475,12 @@ static void CjguiAsyncMeasureRunJob(CjguiAsyncMultilineMeasureJob *job,
         job.terminalStatus = CJGUI_ASYNC_MEASURE_READY;
     }
     CjguiAsyncMeasureRetireIfUnownedLocked(slotIndex, job);
-    pthread_mutex_unlock(&gCjguiAsyncMeasureLock);
-    CjguiAsyncMeasureNotifyOwnerWorkIfAvailable();
     uint64_t completedNs = CjguiAsyncMeasureNow();
+    CjguiAsyncMultilineMeasureStatus terminalStatus = job.terminalStatus;
+    pthread_mutex_unlock(&gCjguiAsyncMeasureLock);
     job.activeWallNs = completedNs - callbackEntryNs;
-    CjguiAsyncMeasureTraceCompletion(job, completedNs, failure);
+    CjguiAsyncMeasureTraceCompletion(job, completedNs, terminalStatus, failure);
+    CjguiAsyncMeasureNotifyOwnerWorkIfAvailable();
 }
 
 static CjguiAsyncMultilineMeasureStatus CjguiAsyncMeasureBegin(
@@ -496,7 +497,9 @@ static CjguiAsyncMultilineMeasureStatus CjguiAsyncMeasureBegin(
 
     if (additionalInputCharge>kCjguiAsyncMeasureMaxJobBytes*2 || byteLength>SIZE_MAX-additionalInputCharge) return CJGUI_ASYNC_MEASURE_INVALID_ARGUMENT;
     size_t reservedBytes=byteLength+additionalInputCharge;
-    BOOL smallTextLane = ordinaryText &&
+    // Prepared attributed work uses the generic slots, leaving the short
+    // ordinary-text lane available while a candidate measures its siblings.
+    BOOL smallTextLane = ordinaryText && !work &&
         reservedBytes <= kCjguiAsyncMeasureSmallTextMaxJobBytes;
     // Reserve bounded capacity and a generation before allocating or copying.
     // A preparing slot is occupied and charged exactly like a live job, but

@@ -753,7 +753,34 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
     /// actually concerns it. This keeps a shared document's sibling views in
     /// sync while leaving unrelated owners idle.
     public func pumpOneTurn(turnBudgetMs!: UInt32 = 16u32): CjguiMacosApplicationTurnResult {
-        return pumpTurn(turnBudgetMs, turnBudgetMs)
+        let started = MonoTime.now()
+        let wasExiting = deferredApplicationExit
+        var result = pumpTurn(turnBudgetMs, turnBudgetMs)
+        if (turnBudgetMs == 0u32 || wasExiting || !result.isOpen || !deferredApplicationExit ||
+            isPumpingTurn || sharedOwnerTurnBudget.isActive() || !hasSceneSettlementForExit()) {
+            return result
+        }
+
+        // Quit may reach preflight during first-scene preparation or while
+        // publishing the scene after a save. Let normal owner turns settle
+        // that work and retry the same request. Every turn still observes
+        // the existing input, preflight and commit rules.
+        let exitSettlementDeadlineMs: Int64 = 250
+        var remaining = exitSettlementDeadlineMs - elapsedMs(started)
+        while (remaining > 0 && result.isOpen && result.externalActionCount == 0 &&
+            deferredApplicationExit && hasSceneSettlementForExit()) {
+            result = pumpTurn(turnBudgetMs, min(turnBudgetMs, UInt32(remaining)))
+            remaining = exitSettlementDeadlineMs - elapsedMs(started)
+        }
+        return result
+    }
+
+    private func hasSceneSettlementForExit(): Bool {
+        for (entry in windows) {
+            let window = entry.composableWindow
+            if (window.isOpen() && window.hasRetainedSceneContinuation()) { return true }
+        }
+        return false
     }
 
     /// Normal event-driven loop. Work retains the original turn allowance;
@@ -833,6 +860,21 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
         let observedWork = cjguiSchedulingWorkRevision()
         var externalActionCount: Int64 = 0
         var handledInput = false
+        // A Ready drawable is the exact resource a retained candidate was
+        // waiting for. Service that continuation before unrelated external or
+        // input work in this already-woken turn; refresh's own FIFO/present
+        // gates still decide whether this turn may submit.
+        for (identifier in windowIdentifiers()) {
+            if (closed) { break }
+            if (let Some(preparedWindow) <- window(identifier)) {
+                let _ = preparedWindow.serviceReadyRetainedCandidateBeforeInput()
+                if (preparedWindow.nativeStatus() == CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD) {
+                    return CjguiMacosApplicationTurnResult(isOpen(), liveWindowCount(), externalActionCount,
+                        0u32, elapsedMs(started), None)
+                }
+                if (!preparedWindow.isOpen()) { retire(identifier) }
+            }
+        }
         if (let Some(connection) <- externalConnection) {
             while (externalActionCount < 16) {
                 if (externalActionCount > 0 && (elapsedMs(started) >= Int64(turnBudgetMs) || !sharedOwnerTurnBudget.admitsAnotherExternalAction())) {
@@ -1037,6 +1079,7 @@ public class CjguiMacosApplication <: CjguiSharedOperationWindowProjectionTarget
             for (identifier in windowIdentifiers()) {
                 if (closed) { break }
                 if (let Some(liveWindow) <- window(identifier)) {
+                    let _ = liveWindow.serviceReadyRetainedCandidateBeforeInput(afterSharedWait: true)
                     let drained = liveWindow.pumpEventsWithoutRefresh(
                         if (identifier.value == waitedIdentifier.value) { pumpWait } else { 0u32 })
                     handledInput = handledInput || drained.didApplyHumanAction

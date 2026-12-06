@@ -2,6 +2,73 @@ package cjgui
 
 import std.collection.*
 
+let CJGUI_ANCHORED_MENU_OUTSIDE_ACTION = "CJGUI_ANCHORED_MENU_OUTSIDE"
+
+func cjguiLayerHasAnchoredMenuOutsideSurface(layer: CjguiComposableUiNode): Bool {
+    return layer.layerKind() == "menu" && !layer.layerIsModal() && !layer.layerAnchorAtPoint() &&
+        (layer.layerAnchorNodeId() >= 0 || layer.layerAnchorReference().isSome() ||
+            !layer.layerAnchorSemanticId().isEmpty() || !layer.layerOwnerSemanticId().isEmpty())
+}
+
+/// Layout and accepted focus use the same live anchor. A scoped reference
+/// must match its full identity even if its numeric ID has not been filled in
+/// yet (for example, when laying out a virtual row). The registry still
+/// validates required references at the candidate acceptance boundary.
+func cjguiResolveLayerAnchor(layer: CjguiComposableUiNode,
+    nodes: ArrayList<CjguiComposableUiLayoutNode>): CjguiComposableUiLayoutNode {
+    if (let Some(reference) <- layer.layerAnchorReference()) {
+        if (let Some(identity) <- reference.scopedIdentity()) {
+            for (node in nodes) {
+                if (node.identityKey == identity.canonicalKey()) { return node }
+            }
+        } else if (reference.manualNodeId() >= 0) {
+            for (node in nodes) {
+                if (node.nodeId == reference.manualNodeId()) { return node }
+            }
+        }
+        return CjguiComposableUiLayoutNode.missing()
+    }
+
+    let nodeId = layer.layerAnchorNodeId()
+    if (nodeId >= 0) {
+        for (node in nodes) {
+            if (node.nodeId == nodeId) { return node }
+        }
+    }
+    // Legacy declarations can carry a component's original number even
+    // after the component acquired a scoped ID. Only a unique name is safe
+    // here, since repeated components can share a semantic ID.
+    let anchor = cjguiUniqueLayerAnchor(layer.layerAnchorSemanticId(), nodes)
+    if (anchor.nodeId >= 0 || layer.layerOwnerSemanticId() == layer.layerAnchorSemanticId()) { return anchor }
+    return cjguiUniqueLayerAnchor(layer.layerOwnerSemanticId(), nodes)
+}
+
+private func cjguiUniqueLayerAnchor(semanticId: String,
+    nodes: ArrayList<CjguiComposableUiLayoutNode>): CjguiComposableUiLayoutNode {
+    var matchNode = CjguiComposableUiLayoutNode.missing()
+    if (!semanticId.isEmpty()) {
+        for (node in nodes) {
+            if (node.semanticId != semanticId || node.nodeId < 0) { continue }
+            if (matchNode.nodeId >= 0) { return CjguiComposableUiLayoutNode.missing() }
+            matchNode = node
+        }
+    }
+    return matchNode
+}
+
+/// The generated surface is stacked behind its menu and above the underlying
+/// page. Its scope identifies the one accepted layer allowed to dismiss.
+func cjguiAcceptedAnchoredMenuForSurface(scene: CjguiComposableUiScene,
+    surface: CjguiComposableUiLayoutNode): CjguiComposableUiLayoutNode {
+    if (surface.actionName == CJGUI_ANCHORED_MENU_OUTSIDE_ACTION && !surface.inputScopeId.isEmpty()) {
+        for (node in scene.nodes()) {
+            if (node.layerKind == "menu" && node.layerId == surface.inputScopeId &&
+                node.inputScopeId == surface.inputScopeId) { return node }
+        }
+    }
+    return CjguiComposableUiLayoutNode.missing()
+}
+
 enum CjguiWindowModalFocusChange {
     | Unchanged | Enter(Int64) | Leave(Int64)
 }
@@ -15,6 +82,10 @@ class CjguiWindowLayerFocus {
     private let activeInlineLayers = HashSet<String>()
     private let activeLayerRestoreNodeIds = ArrayList<Int64>()
     private let displacedTextBookmarks = HashMap<String, CjguiComposableUiPageFocusBookmark>()
+    // Accepted popup transitions are derived from this same accepted layer
+    // stack. Preparation never stages here, so a rejected candidate cannot
+    // publish an opener/destination/focus fact.
+    private let popupTransitions = CjguiPopupTransitionLedger()
 
     func hasAcceptedLayer(id: String): Bool {
         for (layerId in activeLayerIds) { if (layerId == id) { return true } }
@@ -44,11 +115,14 @@ class CjguiWindowLayerFocus {
         return result
     }
 
-    func updateModal(next: ?CjguiComposableUiNode): CjguiWindowModalFocusChange {
+    func updateModal(next: ?CjguiComposableUiNode, acceptedScene!: ?CjguiComposableUiScene = None): CjguiWindowModalFocusChange {
         if (let Some(layer) <- next) {
             if (layer.layerId() == activeModalId) { return CjguiWindowModalFocusChange.Unchanged }
             activeModalId = layer.layerId()
-            modalRestoreNodeId = layer.layerAnchorNodeId()
+            modalRestoreNodeId = match (acceptedScene) {
+                case Some(scene) => cjguiResolveLayerAnchor(layer, scene.nodes()).nodeId
+                case None => layer.layerAnchorNodeId()
+            }
             return CjguiWindowModalFocusChange.Enter(layer.layerInitialFocusNodeId())
         }
         if (activeModalId.isEmpty()) { return CjguiWindowModalFocusChange.Unchanged }
@@ -64,6 +138,39 @@ class CjguiWindowLayerFocus {
 
     func rememberDisplacedEditor(layerId: String, bookmark: CjguiComposableUiPageFocusBookmark): Unit {
         displacedTextBookmarks.add(layerId, bookmark)
+    }
+
+    private func popupReturnBookmarkFor(layerId: String,
+        fallback: ?CjguiComposableUiPageFocusBookmark): ?CjguiComposableUiPageFocusBookmark {
+        return match (displacedTextBookmarks.get(layerId)) {
+            case Some(bookmark) => Some(bookmark)
+            case None => fallback
+        }
+    }
+
+    /// The accepted transition that currently owns one layer, if it is still
+    /// the current generation. A stale reference returns None.
+    func popupTransition(layerId: String): ?CjguiComposableUiPopupTransition {
+        return popupTransitions.openTransition(layerId)
+    }
+
+    /// The newest transition (open or closed) that named this layer.
+    func lastPopupTransition(layerId: String): ?CjguiComposableUiPopupTransition {
+        return popupTransitions.lastTransition(layerId)
+    }
+
+    func popupTransitionSnapshot(): ArrayList<CjguiComposableUiPopupTransition> {
+        return popupTransitions.recentSnapshot()
+    }
+
+    func openPopupTransitionCount(): Int64 {
+        return popupTransitions.openCount()
+    }
+
+    /// The top-most accepted popup is the one an Escape/outside dismissal
+    /// closes. The ledger consumes this reason on the next accepted snapshot.
+    func notePopupCloseReason(reason: String): Unit {
+        popupTransitions.requestCloseReason(reason)
     }
 
     /// The first surviving owner receives focus when a dialog and its children close.
@@ -116,7 +223,13 @@ class CjguiWindowLayerFocus {
         return focusNodeId
     }
 
-    func acceptLayers(layers: ArrayList<CjguiComposableUiNode>, acceptedScene: CjguiComposableUiScene): Unit {
+    func acceptLayers(layers: ArrayList<CjguiComposableUiNode>, acceptedScene: CjguiComposableUiScene,
+        returnBookmark!: ?CjguiComposableUiPageFocusBookmark = None): Unit {
+        // Record the accepted popup transition BEFORE the old layer arrays are
+        // replaced: the displaced-editor bookmarks still describe the opening
+        // that this exact snapshot closes (or keeps open).
+        popupTransitions.acceptSnapshot(layers, acceptedScene,
+            { layerId => this.popupReturnBookmarkFor(layerId, returnBookmark) })
         if (displacedTextBookmarks.size > 0) {
             let gone = ArrayList<String>()
             for (id in displacedTextBookmarks.keys()) {
@@ -133,7 +246,7 @@ class CjguiWindowLayerFocus {
             if (layer.layerKind() == "inline") { activeInlineLayers.add(id) }
             // Informational layers remain visible and have no focus to return.
             activeLayerRestoreNodeIds.add(if (layerHasAcceptedFocusTarget(layer, acceptedScene)) {
-                layer.layerAnchorNodeId()
+                cjguiResolveLayerAnchor(layer, acceptedScene.nodes()).nodeId
             } else { -1 })
         }
     }
@@ -144,6 +257,7 @@ class CjguiWindowLayerFocus {
         activeLayerIds.clear()
         activeInlineLayers.clear()
         activeLayerRestoreNodeIds.clear()
+        popupTransitions.reset()
     }
 
     func setModalForTest(id: String, restore: Int64): Unit {

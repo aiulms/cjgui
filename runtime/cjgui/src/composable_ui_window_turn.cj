@@ -93,6 +93,7 @@ public class CjguiComposableUiWindowTurnScheduler {
         if (cjguiCommonSchedulingEnabled()) { connection.ensureOwnerWorkNotifier(cjguiNotifySchedulingWork) }
         let started = MonoTime.now()
         let revision = cjguiSchedulingWorkRevision()
+        let _ = window.serviceReadyRetainedCandidateBeforeInput()
         var externalActionCount: Int64 = 0
         while (externalActionCount < Int64(maximumExternalActions)) {
             // Do not start another action after the turn budget is consumed;
@@ -150,6 +151,7 @@ public class CjguiComposableUiWindowTurnScheduler {
             }
         }
         let result = if (waitBudget == 0u32) { immediate } else {
+            let _ = window.serviceReadyRetainedCandidateBeforeInput(afterSharedWait: true)
             let drained = window.pumpEventsWithoutRefresh(if (cjguiCommonSchedulingEnabled()) { 0u32 } else { min(waitBudget, 16u32) })
             if (drained.isOpen && (drained.didApplyHumanAction || window.hasDeferredEventWork())) {
                 let _ = window.refreshAfterDeferredPump(afterSharedWait: true)

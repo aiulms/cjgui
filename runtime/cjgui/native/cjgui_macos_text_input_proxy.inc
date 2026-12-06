@@ -1,8 +1,23 @@
 // Private NSTextView adapter for native composition and range mutations.
 
 @implementation CJGuiInternalComposableInputProxy
+- (void)cut:(id)sender {
+    if (CjguiRouteDeclaredCut(self.composableOverlay.session)) return;
+    [super cut:sender];
+}
 - (void)paste:(id)sender {
-    if (![self.composableOverlay tryPasteLocalImages]) [super paste:sender];
+    if ([self.composableOverlay tryPasteLocalImages]) return;
+    if (CjguiTryOwnedTextClipboardPaste(self.composableOverlay, NSPasteboard.generalPasteboard)) return;
+    CjguiOwnerFirstPasteOutcome outcome = CjguiQueueOwnerFirstPlainPaste(self.composableOverlay,
+        CjguiReadPlainTextFromPasteboard(NSPasteboard.generalPasteboard));
+    if (outcome == CjguiOwnerFirstPasteNotApplicable) [super paste:sender];
+}
+- (BOOL)readSelectionFromPasteboard:(NSPasteboard *)pasteboard {
+    if (CjguiTryOwnedTextClipboardPaste(self.composableOverlay, pasteboard)) return YES;
+    CjguiOwnerFirstPasteOutcome outcome = CjguiQueueOwnerFirstPlainPaste(self.composableOverlay,
+        CjguiReadPlainTextFromPasteboard(pasteboard));
+    if (outcome != CjguiOwnerFirstPasteNotApplicable) return outcome == CjguiOwnerFirstPasteEnqueued;
+    return [super readSelectionFromPasteboard:pasteboard];
 }
 - (NSTextInputContext *)inputContext {
     CJGuiInternalComposableSceneOverlay *overlay = self.composableOverlay;
@@ -633,8 +648,8 @@
         [self.composableOverlay keyDown:event];
         return;
     }
-    // These are NSTextView operations, not composable window commands. The
-    // hidden input adapter is intentionally still their execution owner.
+    // Standard text shortcuts keep their responder path. Cut's responder
+    // first checks for a declaration in the accepted command scope.
     if ([self handleStandardTextCommandKeyDown:event]) return;
     // AppKit does not necessarily ask its delegate about Command equivalents,
     // so pass remaining Command chords through the generic Cangjie shortcut

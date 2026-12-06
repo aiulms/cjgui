@@ -108,6 +108,40 @@ public class CjguiComposableUiFallbackTextMeasurer <: CjguiComposableUiTextMeasu
     }
 }
 
+/// Bucket key for the one-solve layout measurement index. It carries exactly
+/// the fields the original linear predicate compared: plain text/width/kind,
+/// or the complete declared style plus the styled-runs key. A bucket hit is
+/// always re-validated with the full predicate, so a hash collision cannot
+/// reuse another node's geometry.
+func cjguiLayoutMeasurementIndexKey(value: String, style: CjguiComposableUiStyle, maximumWidth: Int64,
+    queryKind: Int64, runsKey: String): String {
+    let builder = StringBuilder()
+    builder.append("l1:${value.size}:${value.hashCode()}:${maximumWidth}:${queryKind}:")
+    builder.append("${runsKey.size}:${runsKey.hashCode()}")
+    if (queryKind == 2) {
+        builder.append(":s:${style.fontSize.hashCode()}:${style.fontWeight}:")
+        builder.append("${style.fontFamily.size}:${style.fontFamily.hashCode()}:")
+        builder.append("${style.letterSpacing.hashCode()}:${style.lineHeight.hashCode()}")
+    } else {
+        builder.append(":${style.background.red.hashCode()}:${style.background.green.hashCode()}")
+        builder.append(":${style.background.blue.hashCode()}:${style.background.alpha.hashCode()}")
+        builder.append(":${style.border.red.hashCode()}:${style.border.green.hashCode()}")
+        builder.append(":${style.border.blue.hashCode()}:${style.border.alpha.hashCode()}")
+        builder.append(":${style.textColor.red.hashCode()}:${style.textColor.green.hashCode()}")
+        builder.append(":${style.textColor.blue.hashCode()}:${style.textColor.alpha.hashCode()}")
+        builder.append(":${style.padding}:${style.gap}:${style.fixedWidth}:${style.fixedHeight}")
+        builder.append(":${style.growX}:${style.growY}:${style.borderWidth}")
+        builder.append(":${style.fontSize.hashCode()}:${style.fontWeight}")
+        builder.append(":${style.fontFamily.size}:${style.fontFamily.hashCode()}")
+        builder.append(":${style.textMaxLines}:${style.textOverflow.size}:${style.textOverflow.hashCode()}")
+        builder.append(":${style.letterSpacing.hashCode()}:${style.lineHeight.hashCode()}")
+        builder.append(":${style.minWidth}:${style.maxWidth}:${style.idealWidth}")
+        builder.append(":${style.minHeight}:${style.maxHeight}:${style.idealHeight}")
+        builder.append(":${style.alignX}:${style.alignY}")
+    }
+    return builder.toString()
+}
+
 /// A layout invocation is allowed to ask intrinsic and final-size questions
 /// about the same leaf while resolving nested rows and columns. Keep that
 /// reuse local to one solve: it is derived data, has no invalidation protocol,
@@ -119,6 +153,7 @@ private class CjguiComposableUiLayoutMeasurementCacheEntry {
     let queryKind: Int64
     let runsKey: String
     let measurement: CjguiComposableUiTextMeasurement
+    let indexKey: String
     init(value: String, style: CjguiComposableUiStyle, maximumWidth: Int64, queryKind: Int64,
         measurement: CjguiComposableUiTextMeasurement, runsKey!: String = "") {
         this.value = value
@@ -127,6 +162,7 @@ private class CjguiComposableUiLayoutMeasurementCacheEntry {
         this.queryKind = queryKind
         this.measurement = measurement
         this.runsKey = runsKey
+        this.indexKey = cjguiLayoutMeasurementIndexKey(value, style, maximumWidth, queryKind, runsKey)
     }
     func matches(value: String, style: CjguiComposableUiStyle, maximumWidth: Int64, queryKind: Int64, runsKey!: String = ""): Bool {
         if (queryKind == 2) {
@@ -178,17 +214,57 @@ class CjguiComposableUiLayoutMeasurer <: CjguiComposableUiTextMeasurer & CjguiCo
     }
     private let baseMeasurer: CjguiComposableUiTextMeasurer
     private let reuseMeasurements: Bool
-    private var cache: ArrayList<CjguiComposableUiLayoutMeasurementCacheEntry>
+    // One solve's bounded exact index. The original 1,024-entry whole-cache
+    // reset remains the capacity rule; hits now cost one bucket probe plus the
+    // unchanged full equality predicate.
+    private var cache: HashMap<String, ArrayList<CjguiComposableUiLayoutMeasurementCacheEntry>>
+    private var cacheEntryCount: Int64
     private var measurementRequestCount: Int64
     private var measurerCallCount: Int64
     private var measurementReuseHitCount: Int64
     init(baseMeasurer: CjguiComposableUiTextMeasurer, reuseMeasurements!: Bool = true) {
         this.baseMeasurer = baseMeasurer
         this.reuseMeasurements = reuseMeasurements
-        this.cache = ArrayList<CjguiComposableUiLayoutMeasurementCacheEntry>()
+        this.cache = HashMap<String, ArrayList<CjguiComposableUiLayoutMeasurementCacheEntry>>()
+        this.cacheEntryCount = 0
         this.measurementRequestCount = 0
         this.measurerCallCount = 0
         this.measurementReuseHitCount = 0
+    }
+    private func cached(value: String, style: CjguiComposableUiStyle, maximumWidth: Int64, queryKind: Int64,
+        runsKey: String): ?CjguiComposableUiTextMeasurement {
+        if (!reuseMeasurements) { return None }
+        let key = cjguiLayoutMeasurementIndexKey(value, style, maximumWidth, queryKind, runsKey)
+        if (let Some(bucket) <- cache.get(key)) {
+            for (entry in bucket) {
+                if (entry.matches(value, style, maximumWidth, queryKind, runsKey: runsKey)) {
+                    measurementReuseHitCount += 1
+                    return Some(entry.measurement)
+                }
+            }
+        }
+        return None
+    }
+    private func retain(value: String, style: CjguiComposableUiStyle, maximumWidth: Int64, queryKind: Int64,
+        measurement: CjguiComposableUiTextMeasurement, runsKey: String): Unit {
+        if (!reuseMeasurements) { return }
+        // Production submission already caps a scene at 1,024 nodes. The
+        // standalone layout API has no such limit, so reset at the same fixed
+        // bound instead of retaining arbitrary documents.
+        if (cacheEntryCount >= 1024) {
+            cache = HashMap<String, ArrayList<CjguiComposableUiLayoutMeasurementCacheEntry>>()
+            cacheEntryCount = 0
+        }
+        let entry = CjguiComposableUiLayoutMeasurementCacheEntry(value, style, maximumWidth, queryKind,
+            measurement, runsKey: runsKey)
+        if (let Some(bucket) <- cache.get(entry.indexKey)) {
+            bucket.add(entry)
+        } else {
+            let bucket = ArrayList<CjguiComposableUiLayoutMeasurementCacheEntry>()
+            bucket.add(entry)
+            let _ = cache.add(entry.indexKey, bucket)
+        }
+        cacheEntryCount += 1
     }
     public func layoutMeasurementEnvironmentKey(): String {
         let environment = baseMeasurer as CjguiComposableUiLayoutMeasurementEnvironment
@@ -204,28 +280,10 @@ class CjguiComposableUiLayoutMeasurer <: CjguiComposableUiTextMeasurer & CjguiCo
     public func measure(value: String, style: CjguiComposableUiStyle, maximumWidth: Int64): CjguiComposableUiTextMeasurement {
         checkpointLayoutSlice()
         measurementRequestCount += 1
-        if (reuseMeasurements) {
-            var index: Int64 = 0
-            while (index < cache.size) {
-                let entry = cache[index]
-                if (entry.matches(value, style, maximumWidth, 0)) {
-                    measurementReuseHitCount += 1
-                    return entry.measurement
-                }
-                index += 1
-            }
-        }
+        if (let Some(found) <- cached(value, style, maximumWidth, 0, "")) { return found }
         measurerCallCount += 1
         let measurement = baseMeasurer.measure(value, style, maximumWidth)
-        // Production submission already caps a scene at 1,024 nodes. The
-        // standalone layout API has no such limit, so evict all local entries
-        // at the same fixed bound instead of retaining arbitrary documents.
-        if (reuseMeasurements) {
-            if (cache.size >= 1024) {
-                cache = ArrayList<CjguiComposableUiLayoutMeasurementCacheEntry>()
-            }
-            cache.add(CjguiComposableUiLayoutMeasurementCacheEntry(value, style, maximumWidth, 0, measurement))
-        }
+        retain(value, style, maximumWidth, 0, measurement, "")
         return measurement
     }
     public func measureStyled(value: String, style: CjguiComposableUiStyle,
@@ -238,20 +296,10 @@ class CjguiComposableUiLayoutMeasurer <: CjguiComposableUiTextMeasurer & CjguiCo
         }
         measurementRequestCount += 1
         let key = cjguiTextRunsGeometryKey(style, runs)
-        if (reuseMeasurements) {
-            for (entry in cache) {
-                if (entry.matches(value, style, maximumWidth, 2, runsKey: key)) {
-                    measurementReuseHitCount += 1
-                    return entry.measurement
-                }
-            }
-        }
+        if (let Some(found) <- cached(value, style, maximumWidth, 2, key)) { return found }
         measurerCallCount += 1
         let actual = capable.getOrThrow().measureStyled(value, style, runs, maximumWidth)
-        if (reuseMeasurements) {
-            if (cache.size >= 1024) { cache.clear() }
-            cache.add(CjguiComposableUiLayoutMeasurementCacheEntry(value, style, maximumWidth, 2, actual, runsKey: key))
-        }
+        retain(value, style, maximumWidth, 2, actual, key)
         return actual
     }
     public func multilineNaturalContentHeight(value: String, style: CjguiComposableUiStyle, contentWidth: Int64): ?Int64 {
@@ -259,28 +307,11 @@ class CjguiComposableUiLayoutMeasurer <: CjguiComposableUiTextMeasurer & CjguiCo
         checkpointLayoutSlice()
         if (let Some(multiline) <- capable) {
             measurementRequestCount += 1
-            if (reuseMeasurements) {
-                var index: Int64 = 0
-                while (index < cache.size) {
-                    let entry = cache[index]
-                    if (entry.matches(value, style, contentWidth, 1)) {
-                        measurementReuseHitCount += 1
-                        return Some(entry.measurement.height)
-                    }
-                    index += 1
-                }
-            }
+            if (let Some(found) <- cached(value, style, contentWidth, 1, "")) { return Some(found.height) }
             measurerCallCount += 1
             let height = multiline.multilineNaturalContentHeight(value, style, contentWidth)
             if (let Some(result) <- height) {
-                if (reuseMeasurements) {
-                    if (cache.size >= 1024) {
-                        cache = ArrayList<CjguiComposableUiLayoutMeasurementCacheEntry>()
-                    }
-                    cache.add(
-                        CjguiComposableUiLayoutMeasurementCacheEntry(value, style, contentWidth, 1,
-                            CjguiComposableUiTextMeasurement(0, result, 1, 0)))
-                }
+                retain(value, style, contentWidth, 1, CjguiComposableUiTextMeasurement(0, result, 1, 0), "")
             }
             return height
         }

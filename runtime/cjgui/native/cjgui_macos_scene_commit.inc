@@ -630,6 +630,11 @@ CjguiPresentComposableSceneOnMain(uint64_t session, CjguiInternalRendererFrameOb
     }
 #endif
     CJGuiInternalSession *beforeCommit = CjguiLookupSession(session);
+    // A reentrant AppKit turn must leave the active publication in custody
+    // of the staged nodes and drawable. It can retry after that turn.
+    if (beforeCommit.publishingCommandSourceItems) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+    if (beforeCommit.closeRequested || beforeCommit.destroyed)
+        return CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED;
     if (!beforeCommit || !beforeCommit.hasStagedWindowBackground ||
         beforeCommit.stagedWindowBackgroundVersion != beforeCommit.stagedComposableSceneVersion) {
         return CjguiCandidateFailure(beforeCommit, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
@@ -642,9 +647,13 @@ CjguiPresentComposableSceneOnMain(uint64_t session, CjguiInternalRendererFrameOb
         return returnStatus;
     }
     CjguiPreparedFrameResourceProof *stagedDrawableProof=beforeCommit.stagedFrameResourceProof;
-    if (stagedDrawableProof && stagedDrawableProof.requiresDrawableLease &&
-        !CjguiStagedDrawableLeaseIsCurrent(beforeCommit,stagedDrawableProof))
-        return CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE;
+    if (stagedDrawableProof.requiresDrawableLease) {
+        CjguiProbeResizeBeforeDrawablePresent(beforeCommit, stagedDrawableProof);
+        if (!CjguiStagedDrawableLeaseIsCurrent(beforeCommit, stagedDrawableProof)) {
+            CjguiTraceDrawableResizeRefusal(beforeCommit, stagedDrawableProof);
+            return CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE;
+        }
+    }
     BOOL hasPreparedSelection=beforeCommit.selectionTransferCapsule.candidateSceneTransfer &&
         beforeCommit.selectionTransferCapsule.candidateInstallReady &&
         CjguiCandidateSelectionSourceReadbackMatches(beforeCommit,beforeCommit.selectionTransferCapsule);
@@ -681,6 +690,7 @@ CjguiPresentComposableSceneOnMain(uint64_t session, CjguiInternalRendererFrameOb
     NSArray<CJGuiInternalComposableCommandMenuItem *> *previousCommandMenuItems =
         [beforeCommit.composableCommandMenuItems copy];
     uint64_t previousCommandMenuVersion = beforeCommit.composableCommandMenuVersion;
+    BOOL previousLayerOpaque = beforeCommit.view.metalLayer.opaque;
     uint64_t previousBackgroundSceneVersion = beforeCommit.windowBackgroundAcceptedSceneVersion;
     uint32_t previousBackgroundRequestedMode = beforeCommit.windowBackgroundRequestedMode;
     uint32_t previousBackgroundColorScheme = beforeCommit.windowBackgroundColorScheme;
@@ -692,7 +702,7 @@ CjguiPresentComposableSceneOnMain(uint64_t session, CjguiInternalRendererFrameOb
     uint64_t commitSpan = CjguiOwnerTraceAppend(CJGUI_OWNER_TRACE_PHASE_BEGIN, session,
         presentTurn, beforeCommit.stagedComposableSceneVersion, 0, beforeCommit.sessionGeneration,
         CJGUI_OWNER_PHASE_NATIVE_SCENE_COMMIT, 0);
-    beforeCommit.publishingCommandSourceItems=previousCommandMenuItems;
+    beforeCommit.publishingCommandSourceItems=previousCommandMenuItems ?: @[];
     beforeCommit.publishingCommandSourceScene=previousSceneVersion;
     CjguiInternalRendererStatus committed = CjguiCommitComposableSceneOnMain(session);
     CjguiOwnerTraceAppend(CJGUI_OWNER_TRACE_PHASE_END, session, presentTurn,
@@ -903,6 +913,8 @@ CjguiPresentComposableSceneOnMain(uint64_t session, CjguiInternalRendererFrameOb
             (void)CjguiApplyWindowBackground(ctx, previousBackgroundRequestedMode,
                                              previousBackgroundColorScheme,
                                              &restoredActual, &restoredReason);
+            if (ctx.view.metalLayer.opaque != previousLayerOpaque)
+                ctx.view.metalLayer.opaque = previousLayerOpaque;
             ctx.stagedModalReturn=nil;
             ctx.windowBackgroundAcceptedSceneVersion = previousBackgroundSceneVersion;
             ctx.windowBackgroundRequestedMode = previousBackgroundRequestedMode;

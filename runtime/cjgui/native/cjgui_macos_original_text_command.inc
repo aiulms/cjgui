@@ -1540,9 +1540,21 @@ static int CjguiRetainSourceCompositionKey(CJGuiInternalSession *ctx,NSEvent *ev
 static int CjguiRetainContextMenuOriginalKey(CJGuiInternalSession *ctx, NSEvent *event,
     CjguiModalExitInput *exit);
 
+// AppKit can offer a Command key equivalent to the key window before the
+// event carries an NSWindow. A nonzero window number still names an explicit
+// destination and must agree with normal window routing.
+static BOOL CjguiIsWindowlessModalKeyEquivalent(CJGuiInternalSession *ctx, NSEvent *event) {
+    return ctx.window && NSApp.keyWindow==ctx.window &&
+        event.type==NSEventTypeKeyDown && (event.modifierFlags & NSEventModifierFlagCommand) &&
+        !event.windowNumber && !event.window;
+}
+
 static int CjguiRetainOriginalCommandKey(CJGuiInternalSession *ctx,NSEvent *event,BOOL ownerEditOnly) {
-    if(!ctx || !event || ctx.destroyed || event.window!=ctx.window ||
+    if(!ctx || !event || ctx.destroyed ||
         (event.type!=NSEventTypeKeyDown && event.type!=NSEventTypeKeyUp))return 0;
+    if(event.window!=ctx.window &&
+        (ownerEditOnly || !ctx.modalExitInput || ctx.modalExitInput.menuRequest ||
+         !CjguiIsWindowlessModalKeyEquivalent(ctx,event)))return 0;
     if(ownerEditOnly && !ctx.ownerSelectionHandoff && !ctx.retainedAfterCaretInputBytes)return 0;
     if(ctx.interpretingOriginalCommandKey.event==event)return 1;
     CjguiOriginalCommandKey *first=ctx.interpretingOriginalCommandKey;

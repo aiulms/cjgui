@@ -115,9 +115,11 @@ static const char *CjguiPreparationActiveNodeReuseRefusal(CJGuiInternalSession *
 }
 
 static CjguiInternalRendererStatus CjguiBeginComposablePreparationOnMain(uint64_t session,
-    uint64_t preparationId, uint64_t baseSceneVersion, uint64_t projectionVersion, uint32_t nodeCount) {
+    uint64_t preparationId, uint64_t baseSceneVersion, uint64_t projectionVersion, uint32_t nodeCount,
+    BOOL prefetchDrawable) {
     CJGuiInternalSession *ctx = CjguiLookupSession(session);
     if (!ctx || ctx.destroyed) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
+    CjguiTraceDrawableResizeNextBegin(ctx, preparationId, baseSceneVersion, projectionVersion);
     if (!preparationId || !projectionVersion || !nodeCount || nodeCount > 1024 ||
         !ctx.view || ctx.view.invalidated || ctx.composablePreparation ||
         baseSceneVersion != ctx.composableSceneVersion)
@@ -169,6 +171,13 @@ static CjguiInternalRendererStatus CjguiBeginComposablePreparationOnMain(uint64_
         [p.nodes addObject:node];
     }
     ctx.composablePreparation = p;
+    // The final frame still requires the promoted proof. Start acquiring its
+    // exact drawable now so the worker can overlap the scene and menu batches.
+    // Only the live, visible successor competes for the single slot.
+    if (prefetchDrawable && baseSceneVersion != 0 && projectionVersion > baseSceneVersion &&
+        ctx.window.isVisible && (ctx.window.occlusionState & NSWindowOcclusionStateVisible)) {
+        (void)CjguiRequestDrawableLease(ctx, preparationId, projectionVersion);
+    }
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -694,6 +703,25 @@ static void CjguiRetirePreparationAdvance(uint64_t session, uint64_t preparation
         retired.generation, CJGUI_OWNER_PHASE_NATIVE_PREPARATION_CANCEL, 0);
 }
 
+// Text tiles with bounded physical extent and short bodies can share an
+// owner turn. Keep the conservative reserve for initial scenes, images,
+// multiline or large TextKit bodies, and large scene packets.
+static uint64_t CjguiPreparationRasterUnitReserve(CjguiComposablePreparation *p) {
+    if (!p.baseSceneVersion || p.nodes.count > 192 || p.filled.count != p.nodes.count) return 12000000u;
+    NSUInteger characters = 0;
+    for (CJGuiInternalComposableSceneNode *node in p.nodes) {
+        CjguiInternalRendererComposableNode raw = node.node;
+        if (raw.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_IMAGE ||
+            raw.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT) return 12000000u;
+        if (!CjguiComposableNodeHasGpuText(raw.nodeKind)) continue;
+        NSUInteger length = CjguiComposableGpuTextValue(node).length;
+        characters += length;
+        if (length > 512 || characters > 8192 || raw.height > 128 ||
+            (double)raw.width * (double)raw.height * p.scale * p.scale > 262144.0) return 12000000u;
+    }
+    return 8000000u;
+}
+
 static CjguiInternalRendererStatus CjguiAdvanceComposablePreparationOnMain(uint64_t session, uint64_t preparationId,
     uint64_t deadlineNs, uint32_t *outReady) {
     if (outReady) *outReady = 0;
@@ -711,15 +739,20 @@ static CjguiInternalRendererStatus CjguiAdvanceComposablePreparationOnMain(uint6
     // Batch private progress within the SAME absolute owner allowance. The
     // zero-deadline caller retains its original one-unit contract.
     const NSUInteger maximumUnits = deadlineNs ? 256u : 1u;
+    if (deadlineNs && !p.rasterUnitReserveNs) p.rasterUnitReserveNs = CjguiPreparationRasterUnitReserve(p);
+    const BOOL shortUnits = deadlineNs && p.rasterUnitReserveNs < 12000000u;
     for (NSUInteger unit = 0; unit < maximumUnits; ++unit) {
+        if (shortUnits && cjgui_internal_renderer_owner_pump_has_unconsumed_input(session))
+            return CJGUI_INTERNAL_RENDERER_OK;
         // These synchronous units work on private resources. Keep the scalar
         // source gate per unit without recopying the accepted attributed body.
         if (unit > 0 && !CjguiPreparationNativeSourceBasisMatches(ctx, p))
             return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         uint64_t now = cjgui_internal_renderer_owner_clock_ns();
         // Main queue latency and prior units consume this original deadline.
-        // Retain the 12ms admission for the real TextKit/raster unit and tail.
-        if (deadlineNs && (now >= deadlineNs || deadlineNs - now < 12000000u))
+        // Retain the absolute owner deadline. Only bounded raster units
+        // use the shorter reserve; large and asynchronous work still yields.
+        if (deadlineNs && (now >= deadlineNs || deadlineNs - now < p.rasterUnitReserveNs))
             return CJGUI_INTERNAL_RENDERER_OK;
         uint32_t pipelinesReady = 0;
         CjguiInternalRendererStatus frameStatus = CjguiPrepareCandidateFrameResourcesOnMain(ctx, p, deadlineNs, &pipelinesReady);
@@ -902,6 +935,12 @@ static CjguiInternalRendererStatus CjguiPromoteComposablePreparationOnMain(uint6
         if(node.preservedValueIsFrozen) { ctx.stagedNativeTextSourcePreparation=p;break; }
     ctx.stagedComposableNodes = p.nodes;
     ctx.stagedFrameResourceProof = p.frameResourceProof;
+    CjguiDrawableAcquireSlot *slot = ctx.view.drawableAcquireSlot;
+    if (p.frameResourceProof && slot.state == 2 &&
+        CjguiDrawableSlotIdentityMatches(slot, ctx, preparationId, p.projectionVersion)) {
+        p.frameResourceProof.drawableLease = CjguiRequestDrawableLease(ctx, preparationId, p.projectionVersion);
+        p.frameResourceProof.requiresDrawableLease = YES;
+    }
     ctx.stagedCaretProjection = p.caretProjection;
     ctx.stagedComposableGeometryIndices = [NSMutableIndexSet indexSetWithIndexesInRange:NSMakeRange(0, p.nodes.count)];
     ctx.composableSceneNodeUpdateCount = CjguiSaturatingAddU64(ctx.composableSceneNodeUpdateCount, p.nodes.count);
@@ -965,9 +1004,9 @@ CjguiInternalRendererStatus cjgui_internal_renderer_begin_composable_preparation
         if (!gCjguiMainThreadDispatchEnabled) return CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD;
         __block CjguiInternalRendererStatus status;
         CjguiOwnerTraceDispatchSync(session, preparationId, CJGUI_OWNER_PHASE_NATIVE_PREPARATION_BEGIN, ^{ status = CjguiBeginComposablePreparationOnMain(session,
-            preparationId, baseSceneVersion, projectionVersion, nodeCount); }); return status;
+            preparationId, baseSceneVersion, projectionVersion, nodeCount, NO); }); return status;
     }
-    return CjguiBeginComposablePreparationOnMain(session, preparationId, baseSceneVersion, projectionVersion, nodeCount);
+    return CjguiBeginComposablePreparationOnMain(session, preparationId, baseSceneVersion, projectionVersion, nodeCount, NO);
 }
 CjguiInternalRendererStatus cjgui_internal_renderer_prepare_composable_node(uint64_t session, uint64_t preparationId,
     uint32_t index, const CjguiInternalRendererComposableNode *node, const CjguiInternalRendererComposableGeometry *geometry,
@@ -1425,7 +1464,7 @@ static void CjguiServiceOwnedPreparation(NSUInteger index,CjguiPreparationAdvanc
         if(now>=captured.deadlineNs || captured.deadlineNs-now<2000000u)stop=CJGUI_PREPARATION_STOP_DEADLINE;
         else if(r->kind==CJGUI_PREPARATION_OPERATION_BEGIN) {
             if(!CjguiDrainComposableRetirement(ctx,captured.deadlineNs))resourceWait=YES;
-            else status=CjguiBeginComposablePreparationOnMain(captured.session,captured.preparationId,u[0],u[1],(uint32_t)u[2]);
+            else status=CjguiBeginComposablePreparationOnMain(captured.session,captured.preparationId,u[0],u[1],(uint32_t)u[2],YES);
         } else if(r->kind==CJGUI_PREPARATION_OPERATION_DRAWABLE) {
             // The candidate has already promoted. Keep its original request
             // pending until the actual drawable/resource completion wakes this
@@ -1606,9 +1645,12 @@ static void CjguiServicePreparationAdvance(NSUInteger index) {
         captured.generation, CJGUI_OWNER_PHASE_NATIVE_PREPARATION_ADVANCE, 0);
 
     uint64_t serviceFinished=cjgui_internal_renderer_owner_clock_ns();
+    uint64_t reserve=ctx.composablePreparation.rasterUnitReserveNs ?: 12000000u;
     BOOL allowanceSpent=captured.deadlineNs && (serviceFinished>=captured.deadlineNs ||
-        captured.deadlineNs-serviceFinished<12000000u);
-    BOOL waitingForResource=status==CJGUI_INTERNAL_RENDERER_OK && !ready && !advanced && !allowanceSpent;
+        captured.deadlineNs-serviceFinished<reserve);
+    BOOL inputPreempted=reserve<12000000u &&
+        cjgui_internal_renderer_owner_pump_has_unconsumed_input(captured.session);
+    BOOL waitingForResource=status==CJGUI_INTERNAL_RENDERER_OK && !ready && !advanced && !allowanceSpent && !inputPreempted;
     BOOL published = NO, serviceNext = NO;
     pthread_mutex_lock(&gCjguiPreparationAdvanceLock);
     slot = &gCjguiPreparationAdvanceSlots[index];

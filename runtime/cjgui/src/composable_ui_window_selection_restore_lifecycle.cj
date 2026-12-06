@@ -448,6 +448,13 @@ class CjguiWindowSelectionRestoreLifecycle {
         }
     }
 
+    func ordinaryInstallationFor(requestId: Int64): ?CjguiContextMenuReturnReceipt {
+        return match (state.ordinaryInstallation) {
+            case Some(value) where value.requestId == requestId => Some(value)
+            case _ => None
+        }
+    }
+
     func stateForRequest(requestId: Int64): String {
         return state.state(requestId)
     }

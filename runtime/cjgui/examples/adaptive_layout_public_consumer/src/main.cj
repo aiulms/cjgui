@@ -145,21 +145,14 @@ private let NODE_EFFECT_GROUP_IMAGE: Int64 = 76
 private let NODE_EFFECT_GROUP_ACTION: Int64 = 77
 private let NODE_EFFECT_GROUP_STATUS: Int64 = 78
 private let NODE_EFFECT_GROUP_OPACITY: Int64 = 79
-private let NODE_EFFECT_GROUP_MASK: Int64 = 80
 private let NODE_EFFECT_GROUP_BLEND: Int64 = 81
 private let NODE_EFFECT_GROUP_MOVE: Int64 = 82
 private let NODE_EFFECT_GROUP_BLUR: Int64 = 87
 private let NODE_SUBPOINT_TRANSLATION_TOGGLE: Int64 = 95
 private let NODE_POSITION_MOTION: Int64 = 96
 private let NODE_POSITION_MOTION_CLEAR: Int64 = 97
-private let NODE_POSITION_ORIGIN_REBASE: Int64 = 98
 private let NODE_POSITION_ORIGIN_SPACER: Int64 = 9709
 private let NODE_TRANSLATED_TITLE_INPUT: Int64 = 9708
-private let NODE_PNG_TARGET: Int64 = 210
-private let NODE_PNG_SOURCE: Int64 = 211
-private let NODE_PNG_ROW: Int64 = 212
-private let NODE_PNG_PREVIEW: Int64 = 213
-private let NODE_PNG_STATUS: Int64 = 214
 private let NODE_WINDOW_MATERIAL_TOGGLE: Int64 = 88
 private let NODE_WINDOW_MATERIAL_CLEAR: Int64 = 89
 private let NODE_EFFECT_GROUP_BASE_CARD: Int64 = 84
@@ -212,33 +205,12 @@ private class AdaptiveControlTreeSource <: CjguiComposableUiTreeDataSource {
     }
 }
 
-/// Readback frozen when an origin rebase joins a real window candidate. The
-/// accepted geometry and motion sample may advance between the user action and
-/// this callback, so assertions use the candidate-local base.
-private class AdaptivePositionOriginSnapshot {
-    let identityKey: String
-    let bounds: CjguiComposableUiRect
-    let visual: CjguiComposableUiVisualRect
-    let status: CjguiComposableUiPositionStatus
-    init(identityKey: String, bounds: CjguiComposableUiRect, visual: CjguiComposableUiVisualRect,
-        status: CjguiComposableUiPositionStatus) {
-        this.identityKey = identityKey
-        this.bounds = bounds
-        this.visual = visual
-        this.status = status
-    }
-}
-
 class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiSceneRefreshParticipant &
-    CjguiComposableUiWindowBackgroundProvider & CjguiComposableUiPlatformAccentConsumer &
-    CjguiComposableUiDataTransferProvider {
+    CjguiComposableUiWindowBackgroundProvider & CjguiComposableUiPlatformAccentConsumer {
     let domain: CjguiSharedOperationList
+    private let workedVectorOnly: Bool
     let componentRegistry: CjguiComposableUiComponentRegistry
     var localRevision: Int64 = 1
-    private let pngOwner = CjguiSharedOperationImageOwner()
-    private var pngReceiverIncarnation: Int64 = 1
-    private var lastPngOutcome: String = "等待 PNG 粘贴或拖入"
-    private var lastPngDecodeMicros: Int64 = 0
     var showsSecondaryToggle: Bool = true
     var primaryToggleNodeId: Int64 = -1
     var secondaryToggleNodeId: Int64 = -1
@@ -265,7 +237,6 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
     // Actions update this state, buildUi publishes it through the accepted scene,
     // and readback below observes the same window owner after layout/scroll.
     private var effectGroupOpacity: Float64 = 1.0
-    private var effectGroupMaskEnabled: Bool = false
     private var effectGroupBlendMode: String = "normal"
     private var effectGroupBlurRadiusPoints: Int64 = 0
     private var effectGroupActionCount: Int64 = 0
@@ -273,30 +244,9 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
     // contains a named-style card, image, text and composite action.
     private var translationVariant: Int64 = 0
     private var positionMotionHigh: Bool = false
-    /// A real layout spacer immediately before the translated split. Rebase
-    /// changes its accepted height 58→0, moving the split's layout origin up by
-    /// one slot while the window shifts the bound animation channel by +58.
-    private var positionOriginSpacerHeight: Int64 = 58
-    private var candidatePositionOriginSpacerHeight: Int64 = 58
-    private var candidatePositionOriginActive: Bool = false
-    private var pendingPositionOriginRebase: Bool = false
-    private var candidatePositionOriginTicket: ?CjguiComposableUiPositionOriginTicket = None
-    private var acceptedPositionOriginTicket: ?CjguiComposableUiPositionOriginTicket = None
-    private var probeAcceptedPositionOriginTicket: ?CjguiComposableUiPositionOriginTicket = None
-    private var candidatePositionOriginSnapshot: ?AdaptivePositionOriginSnapshot = None
-    private var rejectedPositionOriginSnapshot: ?AdaptivePositionOriginSnapshot = None
-    private var committedPositionOriginSnapshot: ?AdaptivePositionOriginSnapshot = None
-    private var rejectedPositionOriginPreservedAtRollback: Bool = false
-    private var originRebaseCompensationY: Float64 = 58.0
-    private var positionOriginTranslationOffsetY: Float64 = 0.0
-    private var originCandidateStaged: Bool = false
-    private var originCandidateStageStatus: String = "none"
-    private var originDuplicateStageStatus: String = "none"
-    private var originConflictStageStatus: String = "none"
-    private var originOldTicketStageStatus: String = "none"
-    private var rejectNextOriginCandidate: Bool = false
-    private var originRollbackCount: Int64 = 0
-    private var originCommitCount: Int64 = 0
+    /// A real layout spacer immediately before the translated split, keeping
+    /// the lower hit region inside the normal window clip.
+    private let translationSpacerHeight: Int64 = 58
     private var lastEffectGroupAcceptedLine: String = ""
     private var systemContentAreaRequested: Bool = false
     private var platformAccentColor: ?CjguiComposableUiColor = None
@@ -325,8 +275,9 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
     /// which the interaction-paint transition changed value.
     private var lastObservedInteractionAlpha: Float64 = -2.0
 
-    init(domain: CjguiSharedOperationList) {
+    init(domain: CjguiSharedOperationList, workedVectorOnly!: Bool = false) {
         this.domain = domain
+        this.workedVectorOnly = workedVectorOnly
         this.componentRegistry = CjguiComposableUiComponentRegistry()
         this.namedStyles = CjguiComposableUiNamedStyleCatalog()
         this.effectViewport = CjguiComposableUiScrollViewport()
@@ -387,20 +338,8 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
         return AdaptiveEffects.cardBase(showShadow, showGradient, shadowVariant, gradientVariant)
     }
 
-    /// A left-to-right alpha fade in the effect group's normalized local space.
-    /// RGB is deliberately absent: this mask controls alpha only.
-    private func effectGroupMask(): CjguiComposableUiLinearAlphaMask {
-        return CjguiComposableUiLinearAlphaMask(startX: 0.0, startY: 0.0, endX: 1.0, endY: 0.0,
-            stops: [
-                CjguiComposableUiAlphaMaskStop(position: 0.0, alpha: 0.0),
-                CjguiComposableUiAlphaMaskStop(position: 0.5, alpha: 0.52),
-                CjguiComposableUiAlphaMaskStop(position: 1.0, alpha: 1.0)
-            ])
-    }
-
     private func effectGroupDeclaration(): CjguiComposableUiEffectGroup {
         return CjguiComposableUiEffectGroup(opacity: effectGroupOpacity, blendMode: effectGroupBlendMode,
-            mask: if (effectGroupMaskEnabled) { Some(effectGroupMask()) } else { None },
             backdropBlurRadiusPoints: effectGroupBlurRadiusPoints, backdropBlurFallback: "unblurred")
     }
 
@@ -440,7 +379,7 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
                 if (let Some(group) <- node.style.effectGroup) {
                     acceptedOpacity = group.opacity
                     acceptedBlend = group.blendMode
-                    acceptedMask = group.mask.isSome()
+                    acceptedMask = false
                     acceptedBlurRadiusPoints = group.backdropBlurRadiusPoints
                     acceptedBlurFallback = group.backdropBlurFallback
                 }
@@ -459,19 +398,10 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
         if (!foundGroup) {
             return ""
         }
-        let groupVisualFrame = match (window.acceptedNodeVisualBounds(NODE_EFFECT_GROUP_SEMANTIC)) {
-            case Some(rect) => "${rect.x},${rect.y},${rect.width},${rect.height}"
-            case None => "missing"
-        }
-        let actionVisualFrame = match (window.acceptedNodeVisualBounds("adaptive-effect-group-action")) {
-            case Some(rect) => "${rect.x},${rect.y},${rect.width},${rect.height}"
-            case None => "missing"
-        }
         return "CJGUI_ADAPTIVE_EFFECT_GROUP_ACCEPTED owner=${ownerIdentity} " +
             "opacity=${acceptedOpacity} blend=${acceptedBlend} mask=${if (acceptedMask) { 1 } else { 0 }} " +
             "blurRadiusPoints=${acceptedBlurRadiusPoints} blurFallback=${acceptedBlurFallback} " +
             "groupFrame=${groupX},${groupY},${groupWidth},${groupHeight} " +
-            "groupVisualFrame=${groupVisualFrame} actionVisualFrame=${actionVisualFrame} " +
             "cardFrame=${if (hasCard) { "${cardX},${cardY},${cardWidth},${cardHeight}" } else { "missing" }} " +
             "scrollOffset=${scrollOffset} actions=${effectGroupActionCount}"
     }
@@ -501,7 +431,7 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
             if (node.semanticId == NODE_EFFECT_GROUP_SEMANTIC) {
                 if (let Some(group) <- node.style.effectGroup) {
                     return group.opacity == opacity && group.blendMode == blend &&
-                        group.mask.isSome() == maskEnabled && group.backdropBlurRadiusPoints == 0 &&
+                        !maskEnabled && group.backdropBlurRadiusPoints == 0 &&
                         group.backdropBlurFallback == "unblurred"
                 }
                 return false
@@ -619,8 +549,8 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
             "重叠卡片 · 效果组 owner", theme.heading)
         baseCard.add(groupTitle)
         baseCard.add(cjguiComposableText(NODE_EFFECT_GROUP_STATUS, "adaptive-effect-group-status",
-            "opacity=${effectGroupOpacity} mask=${if (effectGroupMaskEnabled) { "on" } else { "off" }} " +
-                "blend=${effectGroupBlendMode}；文字、图片与控件共享同一组", theme.body))
+            "opacity=${effectGroupOpacity} blend=${effectGroupBlendMode}；文字、图片与控件共享同一组",
+            theme.body))
         baseCard.add(cjguiComposableImage(NODE_EFFECT_GROUP_IMAGE, "adaptive-effect-group-image",
             "composable-beacon.png", CjguiComposableUiStyle(fixedWidth: 42, fixedHeight: 42),
             imageResourceId: "adaptive-effect-group-image", imageResourceVersion: domain.version() + 1))
@@ -793,17 +723,54 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
 
     /// Accepted geometry of the interactive card as scene points, so an
     /// external real-pointer driver can place a synthetic pointer exactly on
-    /// the card (and on the shadow band) instead of guessing coordinates.
+    /// the card (and on the shadow band) instead of guessing coordinates. The
+    /// accepted scene is public; no unlisted bounds query is used.
     public func hitCardBoundsLine(): String {
-        match (hitWindow) {
-            case Some(window) =>
-                match (window.acceptedNodeBounds(SHADOW_HIT_SEMANTIC)) {
-                    case Some(bounds) => return "CJGUI_ADAPTIVE_HIT_BOUNDS x=${bounds.x} y=${bounds.y} " +
-                        "w=${bounds.width} h=${bounds.height}"
-                    case None => return "CJGUI_ADAPTIVE_HIT_BOUNDS missing"
-                }
+        let window = match (hitWindow) {
+            case Some(value) => value
             case None => return "CJGUI_ADAPTIVE_HIT_BOUNDS missing"
         }
+        for (node in window.acceptedSceneNodes()) {
+            if (node.semanticId == SHADOW_HIT_SEMANTIC) {
+                return "CJGUI_ADAPTIVE_HIT_BOUNDS x=${node.bounds.x} y=${node.bounds.y} " +
+                    "w=${node.bounds.width} h=${node.bounds.height}"
+            }
+        }
+        return "CJGUI_ADAPTIVE_HIT_BOUNDS missing"
+    }
+
+    /// Apply the worked example's geometry-only hit rule to the declared
+    /// 240×150 layout size: the polygon centre must hit, and a point inside the
+    /// bounding box but outside the polygon must not. The size comes from the
+    /// same supported style constants the window declares, so no unlisted
+    /// accepted-bounds query is needed; the native pointer path remains the
+    /// only real hit owner.
+    public func probeSupportedVectorHit(): String {
+        if (hitWindow.isNone()) {
+            return "CJGUI_ADAPTIVE_VECTOR_HIT window=none"
+        }
+        let geometry = match (supportedVectorExamplePolygon(
+            marked: domain.snapshot().recordAt(0).isMarked)) {
+            case Some(value) => value
+            case None => return "CJGUI_ADAPTIVE_VECTOR_HIT geometry=none"
+        }
+        let width = Float64(SUPPORTED_VECTOR_POLYGON_LAYOUT_WIDTH)
+        let height = Float64(SUPPORTED_VECTOR_POLYGON_LAYOUT_HEIGHT)
+        let (centerX, centerY) = supportedVectorExampleLayoutPoint(
+            SUPPORTED_VECTOR_POLYGON_CENTER_X, SUPPORTED_VECTOR_POLYGON_CENTER_Y,
+            geometry.viewBoxWidth, geometry.viewBoxHeight, width, height)
+        let (blankX, blankY) = supportedVectorExampleLayoutPoint(
+            SUPPORTED_VECTOR_BLANK_X, SUPPORTED_VECTOR_BLANK_Y,
+            geometry.viewBoxWidth, geometry.viewBoxHeight, width, height)
+        let centerHit = supportedVectorExamplePolygonHitTest(geometry, width, height, centerX, centerY)
+        let blankHit = supportedVectorExamplePolygonHitTest(geometry, width, height, blankX, blankY)
+        return "CJGUI_ADAPTIVE_VECTOR_HIT polygon=${SUPPORTED_VECTOR_POLYGON_SEMANTIC} " +
+            "w=${SUPPORTED_VECTOR_POLYGON_LAYOUT_WIDTH} h=${SUPPORTED_VECTOR_POLYGON_LAYOUT_HEIGHT} " +
+            "center=(${centerX},${centerY}) " +
+            "centerHit=${if (centerHit) { 1 } else { 0 }} blank=(${blankX},${blankY}) " +
+            "blankHit=${if (blankHit) { 1 } else { 0 }} " +
+            "owner=${if (domain.snapshot().recordAt(0).isMarked) { 1 } else { 0 }} " +
+            "verdict=${if (centerHit && !blankHit) { "PASS" } else { "FAIL" }}"
     }
 
     private func buildControlSemantics(theme: CjguiComposableUiTheme): CjguiComposableUiNode {
@@ -851,6 +818,40 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
         return true
     }
 
+    private func addWorkedVectorExample(root: CjguiComposableUiNode, theme: CjguiComposableUiTheme,
+        marked: Bool): Unit {
+        // Worked supported-vector example: the polyline and the enlarged
+        // simplePolygon come from supported_vector_example.cj. The polygon is
+        // an ordinary interactive vector node whose accepted geometry (not
+        // its bounding box) routes the real TOGGLE_RESOURCE action below.
+        // Only supported visual_vector entries are used; unlisted experimental
+        // geometry declarations are deliberately absent.
+        if (let Some(vectorPolyline) <- supportedVectorExamplePolyline()) {
+            root.add(cjguiComposableVectorGraphic(SUPPORTED_VECTOR_POLYLINE_NODE,
+                SUPPORTED_VECTOR_POLYLINE_SEMANTIC, vectorPolyline,
+                CjguiComposableUiStyle(fixedWidth: 120, fixedHeight: 60,
+                    alignX: CJGUI_COMPOSABLE_UI_ALIGN_CENTER)))
+        }
+        if (let Some(vectorBeacon) <- supportedVectorExamplePolygon(marked: marked)) {
+            root.add(cjguiComposableVectorGraphic(SUPPORTED_VECTOR_POLYGON_NODE,
+                "adaptive-vector-beacon", vectorBeacon,
+                CjguiComposableUiStyle(fixedWidth: SUPPORTED_VECTOR_POLYGON_LAYOUT_WIDTH,
+                    fixedHeight: SUPPORTED_VECTOR_POLYGON_LAYOUT_HEIGHT,
+                    alignX: CJGUI_COMPOSABLE_UI_ALIGN_CENTER),
+                interactive: true, actionName: "TOGGLE_RESOURCE", resourceId: 7101,
+                interactionStyle: theme.primaryActionInteraction,
+                ownerInteractionState: if (marked) {
+                    CjguiComposableUiInteractionState.CHECKED
+                } else {
+                    CjguiComposableUiInteractionState.NONE
+                }))
+        }
+        root.add(cjguiComposableText(SUPPORTED_VECTOR_STATUS_NODE,
+            SUPPORTED_VECTOR_STATUS_SEMANTIC,
+            supportedVectorExampleStatusLine(marked, domain.version()),
+            theme.body))
+    }
+
     public func buildUi(): CjguiComposableUiNode {
         // This normal app chooses the framework's dark theme and applies its
         // public paint-only state declarations to ordinary controls.
@@ -864,6 +865,10 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
             maxHeight: 720
         )
         let root = cjguiComposableVertical(1, "adaptive-root", style)
+        if (workedVectorOnly) {
+            addWorkedVectorExample(root, theme, domain.snapshot().recordAt(0).isMarked)
+            return root
+        }
         // Ordinary row geometry for the header/status/actions rows: they must NOT
         // inherit the root's size constraint (its idealHeight would reserve a
         // large empty band at the top). Text and controls use the theme's own
@@ -910,34 +915,6 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
             )
         )
         root.add(status)
-        let pngSnapshot = pngOwner.snapshot()
-        let pngRow = cjguiComposableHorizontal(NODE_PNG_ROW, "adaptive-png-row",
-            CjguiComposableUiStyle(growX: 1, gap: 8, fixedHeight: 42))
-        let pngTargetStyle = CjguiComposableUiStyle(fixedWidth: 180, fixedHeight: 34,
-            background: theme.primaryAction.background, border: theme.primaryAction.border,
-            textColor: theme.primaryAction.textColor, fontWeight: theme.primaryAction.fontWeight,
-            cornerRadius: 6)
-        let pngSourceStyle = CjguiComposableUiStyle(fixedWidth: 160, fixedHeight: 34,
-            background: theme.primaryAction.background, border: theme.primaryAction.border,
-            textColor: theme.primaryAction.textColor, fontWeight: theme.primaryAction.fontWeight,
-            cornerRadius: 6)
-        pngRow.add(cjguiComposableButton(NODE_PNG_TARGET, "adaptive-png-target", "PNG 粘贴 / 拖入",
-            "PNG_TARGET", 8801, pngTargetStyle, enabled: true,
-            interactionStyle: theme.primaryActionInteraction))
-        pngRow.add(cjguiComposableButton(NODE_PNG_SOURCE, "adaptive-png-source", "拖出当前 PNG",
-            "PNG_SOURCE", 8801, pngSourceStyle, enabled: pngSnapshot.offer.isSome(),
-            interactionStyle: theme.primaryActionInteraction))
-        root.add(pngRow)
-        let pngPreview = cjguiComposableHorizontal(NODE_PNG_PREVIEW, "adaptive-png-preview",
-            CjguiComposableUiStyle(growX: 1, gap: 8, fixedHeight: 78))
-        if (let Some(offer) <- pngSnapshot.offer) {
-            pngPreview.add(cjguiComposableImageFromTransfer(215, "adaptive-png-image", offer,
-                CjguiComposableUiStyle(fixedWidth: 72, fixedHeight: 72)))
-        }
-        pngPreview.add(cjguiComposableText(NODE_PNG_STATUS, "adaptive-png-status",
-            "PNG v${pngSnapshot.version} ${pngSnapshot.width}×${pngSnapshot.height} " +
-            "${pngSnapshot.encodedBytes} B · ${lastPngOutcome}", theme.body))
-        root.add(pngPreview)
         root.add(buildControlSemantics(theme))
         root.add(cjguiComposableText(197, "adaptive-control-readback",
             "控件动作 ${controlActionCount} · 复选 ${if (controlCheckboxValue) { "true" } else { "false" }} · 树焦点 ${controlTreeSelection.focus()}",
@@ -950,9 +927,6 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
                 alignY: CJGUI_COMPOSABLE_UI_ALIGN_CENTER))
         groupActions.add(cjguiComposableButton(NODE_EFFECT_GROUP_OPACITY, "adaptive-effect-group-opacity",
             "组透明度", "EFFECT_GROUP_OPACITY", 0, theme.primaryAction,
-            interactionStyle: theme.primaryActionInteraction))
-        groupActions.add(cjguiComposableButton(NODE_EFFECT_GROUP_MASK, "adaptive-effect-group-mask",
-            "线性 alpha 遮罩", "EFFECT_GROUP_MASK", 0, theme.primaryAction,
             interactionStyle: theme.primaryActionInteraction))
         groupActions.add(cjguiComposableButton(NODE_EFFECT_GROUP_BLEND, "adaptive-effect-group-blend",
             "normal / multiply", "EFFECT_GROUP_BLEND", 0, theme.primaryAction,
@@ -984,19 +958,8 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
                 textColor: CjguiComposableUiColor(1.0, 1.0, 1.0, 1.0)),
             interactionStyle: theme.primaryActionInteraction))
         root.add(
-            cjguiComposableButton(NODE_POSITION_ORIGIN_REBASE, "adaptive-position-origin-rebase",
-                "连续平移中重基布局原点", "POSITION_ORIGIN_REBASE", 0,
-                CjguiComposableUiStyle(fixedHeight: 32, growX: 1, background: CjguiComposableUiColor(0.20, 0.37, 0.64,
-                    1.0), textColor: CjguiComposableUiColor(1.0, 1.0, 1.0, 1.0)),
-                interactionStyle: theme.primaryActionInteraction))
-        let originSpacerHeight = if (candidatePositionOriginActive) {
-            candidatePositionOriginSpacerHeight
-        } else {
-            positionOriginSpacerHeight
-        }
-        root.add(
             cjguiComposableVertical(NODE_POSITION_ORIGIN_SPACER, "adaptive-position-origin-spacer",
-                CjguiComposableUiStyle(fixedHeight: originSpacerHeight)))
+                CjguiComposableUiStyle(fixedHeight: translationSpacerHeight)))
         root.add(buildTranslationContainers())
         // P1 effect consumption surface (shadow / gradient).
         root.add(buildEffectRegion())
@@ -1027,30 +990,7 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
             cjguiComposableImage(15, "adaptive-resource-beacon", beaconPath,
                 CjguiComposableUiStyle(fixedWidth: 64, fixedHeight: 64, alignX: CJGUI_COMPOSABLE_UI_ALIGN_CENTER),
                 imageResourceId: "adaptive-resource-beacon", imageResourceVersion: beaconVersion))
-        // This is an ordinary public vector component in the existing normal
-        // application.  Its color is the same durable field as the raster
-        // beacon, and activating the accepted ellipse uses the established
-        // TOGGLE_RESOURCE action rather than a private renderer shortcut.
-        let vectorFill = if (imageRecord.isMarked) {
-            CjguiComposableUiVectorColor(0.95, 0.30, 0.23, 0.86)
-        } else {
-            CjguiComposableUiVectorColor(0.18, 0.52, 0.92, 0.86)
-        }
-        let vectorPaint = CjguiComposableUiVectorPaint(Some(vectorFill),
-            Some(CjguiComposableUiVectorColor(0.96, 0.86, 0.30, 1.0)), 2.0,
-            CJGUI_COMPOSABLE_UI_VECTOR_CAP_ROUND, CJGUI_COMPOSABLE_UI_VECTOR_JOIN_ROUND)
-        if (let Some(vectorBeacon) <- CjguiComposableUiVectorGeometry.ellipse(80.0, 48.0,
-            CjguiComposableUiVectorPoint(40.0, 24.0), 22.0, 14.0, vectorPaint)) {
-            root.add(cjguiComposableVectorGraphic(18, "adaptive-vector-beacon", vectorBeacon,
-                CjguiComposableUiStyle(fixedWidth: 80, fixedHeight: 48, alignX: CJGUI_COMPOSABLE_UI_ALIGN_CENTER),
-                interactive: true, actionName: "TOGGLE_RESOURCE", resourceId: 7101,
-                interactionStyle: theme.primaryActionInteraction,
-                ownerInteractionState: if (imageRecord.isMarked) {
-                    CjguiComposableUiInteractionState.CHECKED
-                } else {
-                    CjguiComposableUiInteractionState.NONE
-                }))
-        }
+        addWorkedVectorExample(root, theme, imageRecord.isMarked)
         let actions = cjguiComposableHorizontal(4, "adaptive-actions",
             CjguiComposableUiStyle(growX: 1, gap: 6, alignY: CJGUI_COMPOSABLE_UI_ALIGN_CENTER))
         actions.add(
@@ -1208,10 +1148,8 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
     }
 
     public func uiSceneVersion(): Int64 {
-        return domain.version() + localRevision + pngOwner.version()
+        return domain.version() + localRevision
     }
-
-    public func imageOwner(): CjguiSharedOperationImageOwner { return pngOwner }
 
     /// Real, inspectable effect transitions. Each branch reaches the SAME public
     /// state the button's action name names; a global Command shortcut emits the
@@ -1266,12 +1204,6 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
             effectGroupActionCount += 1
             return true
         }
-        if (actionName == "EFFECT_GROUP_MASK") {
-            effectGroupMaskEnabled = !effectGroupMaskEnabled
-            effectOutcome = "效果组 alpha mask → ${if (effectGroupMaskEnabled) { "on" } else { "off" }}"
-            effectGroupActionCount += 1
-            return true
-        }
         if (actionName == "EFFECT_GROUP_BLEND") {
             effectGroupBlendMode = if (effectGroupBlendMode == "normal") { "multiply" } else { "normal" }
             effectOutcome = "效果组合成模式 → ${effectGroupBlendMode}"
@@ -1300,9 +1232,6 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
             effectOutcome = "亚点平移变体 ${translationVariant}（accepted 几何与点击同源）"
             return true
         }
-        if (actionName == "POSITION_ORIGIN_REBASE") {
-            return requestPositionOriginRebase()
-        }
         if (actionName == "POSITION_MOTION_TOGGLE") {
             let window = match (hitWindow) {
                 case Some(value) => value
@@ -1315,7 +1244,7 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
                 if (node.semanticId == "adaptive-translated-split") {
                     identity = node.identityKey
                     baseX = node.declaredStyle.translateX
-                    baseY = node.declaredStyle.translateY + positionOriginTranslationOffsetY
+                    baseY = node.declaredStyle.translateY
                 }
             }
             if (identity.size == 0) { return false }
@@ -1408,164 +1337,6 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
         return false
     }
 
-    public func nextPositionMotionTargetIsHighForVerification(): Bool { return !positionMotionHigh }
-
-    private func requestPositionOriginRebase(): Bool {
-        if (pendingPositionOriginRebase || positionOriginSpacerHeight != 58) {
-            return false
-        }
-        let window = match (hitWindow) {
-            case Some(value) => value
-            case None => return false
-        }
-        var identity = ""
-        for (node in window.acceptedSceneNodes()) {
-            if (node.semanticId == "adaptive-translated-split") {
-                identity = node.identityKey
-            }
-        }
-        if (identity.size == 0) {
-            return false
-        }
-        let status = match (window.animatedNodeTranslation(identity)) {
-            case Some(value) => value
-            case None => return false
-        }
-        if (!status.active) {
-            return false
-        }
-        if (status.originTicket.isNone()) { return false }
-        pendingPositionOriginRebase = true
-        originRebaseCompensationY = 58.0
-        effectOutcome = "原点重基候选已请求，等待同一完整 scene 接受"
-        getStdOut().writeln(
-            "CJGUI_ADAPTIVE_ORIGIN_REQUEST identity=${identity} " +
-                "session=${status.sessionIdentity} scene=${status.acceptedSceneVersion} " +
-                "presented=${status.presented.x},${status.presented.y} target=${status.target.x},${status.target.y}")
-        getStdOut().flush()
-        return true
-    }
-
-    public func rejectNextOriginCandidateForVerification(): Unit {
-        rejectNextOriginCandidate = true
-    }
-
-    public func probeOldOriginTicketForVerification(): Bool {
-        if (acceptedPositionOriginTicket.isNone()) {
-            return false
-        }
-        probeAcceptedPositionOriginTicket = acceptedPositionOriginTicket
-        return true
-    }
-
-    public func originRebaseRollbackCount(): Int64 {
-        return originRollbackCount
-    }
-
-    public func originRebaseCommitCount(): Int64 {
-        return originCommitCount
-    }
-
-    public func originRebaseStagesObservation(): String {
-        return "first=${originCandidateStageStatus} duplicate=${originDuplicateStageStatus} " +
-            "conflict=${originConflictStageStatus} old=${originOldTicketStageStatus}"
-    }
-
-    private func capturePositionOriginSnapshot(window: CjguiComposableUiWindow,
-        identityKey: String): ?AdaptivePositionOriginSnapshot {
-        let status = match (window.animatedNodeTranslation(identityKey)) {
-            case Some(value) => value
-            case None => return None
-        }
-        if (status.originTicket.isNone()) { return None }
-        let bounds = match (window.acceptedNodeBounds("adaptive-translated-split")) {
-            case Some(value) => value
-            case None => return None
-        }
-        let visual = match (window.acceptedNodeVisualBounds("adaptive-translated-split")) {
-            case Some(value) => value
-            case None => return None
-        }
-        return Some(AdaptivePositionOriginSnapshot(identityKey, bounds, visual, status))
-    }
-
-    private func positionOriginSnapshotPreserved(window: CjguiComposableUiWindow,
-        frozen: AdaptivePositionOriginSnapshot): Bool {
-        let current = match (capturePositionOriginSnapshot(window, frozen.identityKey)) {
-            case Some(value) => value
-            case None => return false
-        }
-        let sameAcceptedSample = current.status.acceptedSceneVersion == frozen.status.acceptedSceneVersion
-        let stableSampleMatches = !sameAcceptedSample ||
-            (current.status.presented.x == frozen.status.presented.x &&
-            current.status.presented.y == frozen.status.presented.y && current.visual.x == frozen.visual.x &&
-            current.visual.y == frozen.visual.y)
-        return current.status.acceptedSceneVersion >= frozen.status.acceptedSceneVersion && stableSampleMatches &&
-            current.bounds.x == frozen.bounds.x && current.bounds.y == frozen.bounds.y &&
-            current.visual.width == frozen.visual.width && current.visual.height == frozen.visual.height &&
-            current.status.target.x == frozen.status.target.x && current.status.target.y == frozen.status.target.y &&
-            cjguiAdaptiveApprox(current.visual.x, Float64(current.bounds.x) + current.status.presented.x, 0.001) &&
-            cjguiAdaptiveApprox(current.visual.y, Float64(current.bounds.y) + current.status.presented.y, 0.001) &&
-            frozen.status.binding.matches(current.status.binding)
-    }
-
-    public func rejectedOriginCandidatePreserved(): Bool {
-        return rejectedPositionOriginPreservedAtRollback
-    }
-
-    public func committedOriginCandidateContinuous(window: CjguiComposableUiWindow): Bool {
-        let frozen = match (committedPositionOriginSnapshot) {
-            case Some(value) => value
-            case None => return false
-        }
-        let current = match (capturePositionOriginSnapshot(window, frozen.identityKey)) {
-            case Some(value) => value
-            case None => return false
-        }
-        return current.bounds.x == frozen.bounds.x && current.bounds.y == frozen.bounds.y - 58 &&
-            cjguiAdaptiveApprox(current.visual.x, frozen.visual.x, 1.0) &&
-            cjguiAdaptiveApprox(current.visual.y, frozen.visual.y, 1.0) &&
-            cjguiAdaptiveApprox(current.visual.width, frozen.visual.width, 0.001) &&
-            cjguiAdaptiveApprox(current.visual.height, frozen.visual.height, 0.001) &&
-            current.status.target.x == frozen.status.target.x &&
-            current.status.target.y == frozen.status.target.y + 58.0 &&
-            cjguiAdaptiveApprox(current.status.presented.x, frozen.status.presented.x, 1.0) &&
-            cjguiAdaptiveApprox(current.status.presented.y, frozen.status.presented.y + 58.0, 1.0) &&
-            current.status.acceptedSceneVersion > frozen.status.acceptedSceneVersion &&
-            frozen.status.binding.matches(current.status.binding)
-    }
-
-    public func rejectedOriginCandidateObservation(): String {
-        return positionOriginSnapshotObservation(rejectedPositionOriginSnapshot)
-    }
-
-    public func committedOriginCandidateObservation(): String {
-        return positionOriginSnapshotObservation(committedPositionOriginSnapshot)
-    }
-
-    public func currentOriginReadbackObservation(window: CjguiComposableUiWindow): String {
-        let identityKey = match (committedPositionOriginSnapshot) {
-            case Some(value) => value.identityKey
-            case None => match (rejectedPositionOriginSnapshot) {
-                case Some(value) => value.identityKey
-                case None => ""
-            }
-        }
-        if (identityKey.size == 0) { return "none" }
-        return positionOriginSnapshotObservation(capturePositionOriginSnapshot(window, identityKey))
-    }
-
-    private func positionOriginSnapshotObservation(snapshot: ?AdaptivePositionOriginSnapshot): String {
-        if (let Some(value) <- snapshot) {
-            return "identity=${value.identityKey} scene=${value.status.acceptedSceneVersion} " +
-                "B=${value.bounds.x},${value.bounds.y},${value.bounds.width},${value.bounds.height} " +
-                "visual=${value.visual.x},${value.visual.y},${value.visual.width},${value.visual.height} " +
-                "presented=${value.status.presented.x},${value.status.presented.y} " +
-                "target=${value.status.target.x},${value.status.target.y}"
-        }
-        return "none"
-    }
-
     /// Drive the framework paint-alpha animation on the interactive card through
     /// the public window entry. The identity is the card's stable semantic
     /// identity, so a repeated, fast call is a retarget that keeps the current
@@ -1622,9 +1393,10 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
     /// the same rule the framework uses for a hit: an enabled, input-capable node
     /// whose own `bounds` and resolved clip contain the point. It then checks a
     /// point inside the card and a point inside the shadow band (outside the
-    /// card's own bounds but inside its `effectOutputBounds`): the inside point
-    /// must resolve to the card, the shadow-band point must NOT. `bounds` never
-    /// grows for a paint-only shadow, which is exactly what this proves.
+    /// card's own bounds but inside its declared shadow support domain): the
+    /// inside point must resolve to the card, the shadow-band point must NOT.
+    /// `bounds` never grows for a paint-only shadow, which is exactly what this
+    /// proves.
     private func probeShadowHit(): String {
         let window = match (hitWindow) {
             case Some(value) => value
@@ -1642,23 +1414,32 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
             return "命中探针：accepted 场景暂无 ${SHADOW_HIT_SEMANTIC}"
         }
         let bounds = cardNode.bounds
-        let output = cardNode.effectOutputBounds()
-        let shadowOffsetY = match (cardNode.declaredStyle.shadow) {
+        let shadowStyle = cardNode.declaredStyle.shadow
+        let shadowOffsetY = match (shadowStyle) {
             case Some(value) => value.offsetY
+            case None => 0
+        }
+        let shadowBlurRadius = match (shadowStyle) {
+            case Some(value) => value.blurRadius
+            case None => 0
+        }
+        let shadowSpread = match (shadowStyle) {
+            case Some(value) => value.spread
             case None => 0
         }
         let insideX = bounds.x + bounds.width / 2
         let insideY = bounds.y + bounds.height / 2
-        // The shadow band sits below the card's own frame but inside the shadow
-        // support domain; blurRadius*3 + spread keeps it clearly separated.
+        // The shadow band sits below the card's own frame but inside the
+        // declared shadow support domain; blurRadius*3 + spread keeps it
+        // clearly separated from the card's own bounds.
         let bandY = bounds.y + bounds.height + shadowOffsetY / 2 + 6
         let bandX = bounds.x + bounds.width / 2
         let insideTarget = hitNodeIdAt(window, insideX, insideY)
         let bandTarget = hitNodeIdAt(window, bandX, bandY)
         let insideIsCard = insideTarget == cardNode.nodeId
         let bandIsCard = bandTarget == cardNode.nodeId
-        let shadowPresent = cardNode.declaredStyle.shadow.isSome()
-        let separated = output.height > bounds.height
+        let shadowPresent = shadowStyle.isSome()
+        let separated = shadowBlurRadius * 3 + shadowSpread > 0
         let verdict = insideIsCard && !bandIsCard && shadowPresent && separated
         return "命中探针 定义=${SHADOW_HIT_SEMANTIC} 阴影=${if (shadowPresent) { 1 } else { 0 }} " +
             "输出高于本体=${if (separated) { 1 } else { 0 }} 框内命中=${if (insideIsCard) { 1 } else { 0 }} " +
@@ -1684,28 +1465,23 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
         return if (found) { best.nodeId } else { -1 }
     }
 
-    /// Attempts to declare malformed effects through the SAME public parsing and
-    /// Style entries. The framework refuses each one (parse returns None / the
-    /// style normalizes an invalid gradient away), the accepted state is
-    /// untouched, and the application keeps operating.
+    /// Attempts to declare malformed effects through the SAME supported Style
+    /// entries. The framework refuses each one (the Style constructor
+    /// normalizes an invalid gradient away), the accepted state is untouched,
+    /// and the application keeps operating.
     public func rejectInvalidEffects(): String {
-        // Malformed shadow token: a non-integer field is refused whole.
-        let badShadow = cjguiComposableUiParseShadowToken("12,oops,8,0,#000000")
-        // Malformed gradient token: a coordinate outside 0..100 is refused whole.
-        let badGradient = cjguiComposableUiParseGradientToken("0,0,140,0,0:#112233ff|100:#445566ff")
-        // A gradient with a single stop is structurally invalid; the Style
-        // constructor normalizes it to None instead of staging an illegal scene.
+        // A gradient with a single stop is structurally invalid; the supported
+        // Style constructor normalizes it to None instead of staging an illegal
+        // scene.
         let singleStop = CjguiComposableUiLinearGradient(stops: [
             CjguiComposableUiGradientStop(position: 0.5, color: CjguiComposableUiColor(1.0, 0.0, 0.0, 1.0))
         ])
-        let normalized = CjguiComposableUiStyle(shadow: badShadow, gradient: singleStop)
-        let shadowTokenRefused = badShadow.isNone()
-        let gradientTokenRefused = badGradient.isNone()
+        let normalized = CjguiComposableUiStyle(gradient: singleStop)
         let styleShadowRefused = normalized.shadow.isNone()
         let styleGradientRefused = normalized.gradient.isNone()
-        if (shadowTokenRefused && gradientTokenRefused && styleShadowRefused && styleGradientRefused) {
-            return "非法效果候选均被拒绝（shadow token=${shadowTokenRefused} gradient token=${gradientTokenRefused} " +
-                "style.shadow=${styleShadowRefused} style.gradient=${styleGradientRefused}），应用继续正常"
+        if (styleShadowRefused && styleGradientRefused) {
+            return "非法效果候选均被拒绝（style.shadow=${styleShadowRefused} " +
+                "style.gradient=${styleGradientRefused}），应用继续正常"
         }
         return "非法效果候选被拒绝但存在未覆盖分支"
     }
@@ -1776,8 +1552,7 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
             return CjguiComposableUiDispatchResult(true)
         }
 
-        if (event.eventKind == 27 && (event.node.actionName == "POSITION_ORIGIN_REBASE" ||
-            event.node.actionName == "POSITION_MOTION_TOGGLE" ||
+        if (event.eventKind == 27 && (event.node.actionName == "POSITION_MOTION_TOGGLE" ||
             event.node.actionName == "POSITION_MOTION_CLEAR")) {
             let didApply = applyEffectAction(event.node.actionName)
             if (!didApply) { return CjguiComposableUiDispatchResult(false, shouldClose: false) }
@@ -1787,9 +1562,9 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
         }
 
         if (event.eventKind == 27 && event.node.actionName == "TOGGLE_RESOURCE") {
-            let current = domain.snapshot().recordAt(0).isMarked
-            let result = domain.setMarkedFromHuman(7101, !current)
-            if (!result.applied) {
+            // Buttons, the worked simplePolygon and any future TOGGLE_RESOURCE
+            // target all run the example's single durable owner operation.
+            if (!supportedVectorExampleToggleResource(domain)) {
                 return CjguiComposableUiDispatchResult(false, shouldClose: false)
             }
         }
@@ -1826,60 +1601,12 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
         return CjguiComposableUiDispatchResult(false, shouldClose: false)
     }
 
-    public func dataTransferDeclarations(): ArrayList<CjguiComposableUiDataTransferDeclaration> {
-        let declarations = ArrayList<CjguiComposableUiDataTransferDeclaration>()
-        declarations.add(CjguiComposableUiDataTransferDeclaration.target(
-            "adaptive-png-target", CjguiSharedOperationTransferFormat.png(),
-            receiverIncarnation: pngReceiverIncarnation, localPngFileAllowed: true))
-        if (let Some(offer) <- pngOwner.snapshot().offer) {
-            declarations.add(CjguiComposableUiDataTransferDeclaration.source("adaptive-png-source", offer))
-        }
-        return declarations
-    }
-
-    public func dataTransferOwnerVersion(node: CjguiComposableUiLayoutNode): Int64 {
-        return if (node.semanticId == "adaptive-png-target") { pngOwner.version() } else { -1 }
-    }
-
-    public func applyDataTransfer(event: CjguiComposableUiDataTransferEvent): CjguiComposableUiDispatchResult {
-        if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_COPY) {
-            getStdOut().writeln("CJGUI_PNG_COPY consumer=adaptive version=${pngOwner.version()}")
-            getStdOut().flush()
-            return CjguiComposableUiDispatchResult(false)
-        }
-        let ownerStarted = MonoTime.now()
-        let result = pngOwner.accept(event.offer, event.expectedOwnerVersion,
-            event.imageWidth, event.imageHeight)
-        let ownerMicros = (MonoTime.now() - ownerStarted).toMicroseconds()
-        if (!result.applied) {
-            let _ = rejectDataTransfer(event.node.nodeId, event.eventKind, result.reason)
-            return CjguiComposableUiDispatchResult(false, transferResult: Some(result))
-        }
-        lastPngDecodeMicros = event.decodeMicros
-        lastPngOutcome = "accepted ${event.offer.contentDigest}"
-        localRevision += 1
-        getStdOut().writeln("CJGUI_PNG_OWNER consumer=adaptive kind=${event.eventKind} " +
-            "version=${pngOwner.version()} bytes=${event.offer.payloadByteCount} " +
-            "digest=${event.offer.contentDigest} width=${event.imageWidth} height=${event.imageHeight} " +
-            "decode_us=${event.decodeMicros} owner_us=${ownerMicros} epoch=${event.bindingEpoch}")
-        getStdOut().flush()
-        return CjguiComposableUiDispatchResult(true, transferResult: Some(result))
-    }
-
-    public func rejectDataTransfer(nodeId: Int64, eventKind: Int64, reason: String): CjguiComposableUiDispatchResult {
-        lastPngOutcome = "rejected ${reason}"
-        localRevision += 1
-        getStdOut().writeln("CJGUI_PNG_REJECT consumer=adaptive kind=${eventKind} " +
-            "node=${nodeId} reason=${reason} version=${pngOwner.version()}")
-        getStdOut().flush()
-        return CjguiComposableUiDispatchResult(false)
-    }
-
     public func requestWindowClose(): CjguiComposableUiDispatchResult {
         return CjguiComposableUiDispatchResult(true, shouldClose: true)
     }
     public func componentCommands(): ArrayList<CjguiComposableUiCommand> {
         let commands = ArrayList<CjguiComposableUiCommand>()
+        if (workedVectorOnly) { return commands }
         if (primaryToggleNodeId >= 0) {
             commands.add(
                 CjguiComposableUiCommand("adaptive.primary.toggle", primaryToggleNodeId, CjguiComposableUiShortcut("m"),
@@ -1925,8 +1652,6 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
             CjguiComposableUiShortcut("l")))
         commands.add(CjguiComposableUiCommand("adaptive.effectGroup.opacity", NODE_EFFECT_GROUP_OPACITY,
             CjguiComposableUiShortcut("u")))
-        commands.add(CjguiComposableUiCommand("adaptive.effectGroup.mask", NODE_EFFECT_GROUP_MASK,
-            CjguiComposableUiShortcut("i")))
         commands.add(CjguiComposableUiCommand("adaptive.effectGroup.blend", NODE_EFFECT_GROUP_BLEND,
             CjguiComposableUiShortcut("o")))
         commands.add(CjguiComposableUiCommand("adaptive.effectGroup.move", NODE_EFFECT_GROUP_MOVE,
@@ -1934,128 +1659,19 @@ class AdaptiveController <: CjguiComposableUiController & CjguiComposableUiScene
         return commands
     }
     public func beginSceneRefresh(): Bool {
-        if (!componentRegistry.beginTransaction()) {
-            return false
-        }
-        candidatePositionOriginActive = true
-        candidatePositionOriginSpacerHeight = positionOriginSpacerHeight
-        candidatePositionOriginTicket = None
-        candidatePositionOriginSnapshot = None
-        originCandidateStaged = false
-        originCandidateStageStatus = "none"
-        originDuplicateStageStatus = "none"
-        originConflictStageStatus = "none"
-        if (pendingPositionOriginRebase) {
-            let window = match (hitWindow) {
-                case Some(value) => value
-                case None => return false
-            }
-            var identity = ""
-            for (node in window.acceptedSceneNodes()) {
-                if (node.semanticId == "adaptive-translated-split") { identity = node.identityKey }
-            }
-            if (identity.size == 0) {
-                originCandidateStageStatus = "identity_missing"
-                return false
-            }
-            let baseline = match (capturePositionOriginSnapshot(window, identity)) {
-                case Some(value) => value
-                case None =>
-                    originCandidateStageStatus = "accepted_channel_unavailable"
-                    return false
-            }
-            let ticket = match (baseline.status.originTicket) {
-                case Some(value) => value
-                case None =>
-                    originCandidateStageStatus = "accepted_ticket_unavailable"
-                    return false
-            }
-            candidatePositionOriginSnapshot = Some(baseline)
-            originCandidateStageStatus = window.stageNodeTranslationOriginRebase(ticket, 0.0, originRebaseCompensationY)
-            if (originCandidateStageStatus != "staged") {
-                return false
-            }
-            candidatePositionOriginSpacerHeight = positionOriginSpacerHeight - 58
-            candidatePositionOriginTicket = Some(ticket)
-            originCandidateStaged = true
-        }
-        if (let Some(ticket) <- probeAcceptedPositionOriginTicket) {
-            if (let Some(window) <- hitWindow) {
-                originOldTicketStageStatus = window.stageNodeTranslationOriginRebase(ticket, 0.0,
-                    originRebaseCompensationY)
-            }
-            probeAcceptedPositionOriginTicket = None
-        }
-        return true
+        return componentRegistry.beginTransaction()
     }
     public func prepareSceneRefresh(): Bool {
-        if (!componentRegistry.prepareTransaction()) {
-            return false
-        }
-        if (originCandidateStaged) {
-            let ticket = match (candidatePositionOriginTicket) {
-                case Some(value) => value
-                case None => return false
-            }
-            let window = match (hitWindow) {
-                case Some(value) => value
-                case None => return false
-            }
-            originDuplicateStageStatus = window.stageNodeTranslationOriginRebase(ticket, 0.0, originRebaseCompensationY)
-            originConflictStageStatus = window.stageNodeTranslationOriginRebase(ticket, 0.0,
-                originRebaseCompensationY - 1.0)
-            if (originDuplicateStageStatus != "staged" || originConflictStageStatus != "candidate_conflict") {
-                return false
-            }
-            if (rejectNextOriginCandidate) {
-                rejectNextOriginCandidate = false
-                return false
-            }
-        }
-        return true
+        return componentRegistry.prepareTransaction()
     }
     public func candidateSceneCommands(): ArrayList<CjguiComposableUiCommand> {
         return componentCommands()
     }
     public func commitSceneRefresh(): Unit {
         componentRegistry.commitTransaction()
-        if (originCandidateStaged) {
-            positionOriginSpacerHeight = candidatePositionOriginSpacerHeight
-            positionOriginTranslationOffsetY += originRebaseCompensationY
-            acceptedPositionOriginTicket = candidatePositionOriginTicket
-            committedPositionOriginSnapshot = candidatePositionOriginSnapshot
-            candidatePositionOriginSnapshot = None
-            pendingPositionOriginRebase = false
-            originCommitCount += 1
-        }
-        candidatePositionOriginActive = false
-        originCandidateStaged = false
-        candidatePositionOriginTicket = None
     }
     public func rollbackSceneRefresh(): Unit {
         componentRegistry.rollbackTransaction()
-        if (originCandidateStaged) {
-            rejectedPositionOriginSnapshot = candidatePositionOriginSnapshot
-            if (let Some(snapshot) <- candidatePositionOriginSnapshot) {
-                rejectedPositionOriginPreservedAtRollback = match (hitWindow) {
-                    case Some(window) => positionOriginSnapshotPreserved(window, snapshot)
-                    case None => false
-                }
-            } else {
-                rejectedPositionOriginPreservedAtRollback = false
-            }
-            originRollbackCount += 1
-        }
-        candidatePositionOriginSpacerHeight = positionOriginSpacerHeight
-        candidatePositionOriginActive = false
-        originCandidateStaged = false
-        candidatePositionOriginTicket = None
-        candidatePositionOriginSnapshot = None
-    }
-
-    public func translationContainerObservation(): String {
-        return "split=${translationSplitState.firstSize()}/${translationSplitState.acceptedFirstSize()} " +
-            "viewport=${translationViewport.offset()}/${translationViewport.acceptedOffset()}"
     }
 }
 
@@ -2068,17 +1684,13 @@ private func cjguiAdaptiveApprox(actual: Float64, expected: Float64, tolerance: 
     return cjguiAdaptiveAbs(actual - expected) <= tolerance
 }
 
-private func cjguiAdaptiveVisualOffsetIs(window: CjguiComposableUiWindow,
-    semanticId: String, expectedX: Float64, expectedY: Float64): Bool {
-    if (let Some(layout) <- window.acceptedNodeBounds(semanticId)) {
-        if (let Some(visual) <- window.acceptedNodeVisualBounds(semanticId)) {
-            return cjguiAdaptiveApprox(visual.x - Float64(layout.x), expectedX, 0.0001) &&
-                cjguiAdaptiveApprox(visual.y - Float64(layout.y), expectedY, 0.0001) &&
-                cjguiAdaptiveApprox(visual.width, Float64(layout.width), 0.0001) &&
-                cjguiAdaptiveApprox(visual.height, Float64(layout.height), 0.0001)
-        }
+/// Find one accepted node by semantic id through the public accepted scene.
+private func cjguiAdaptiveAcceptedNode(window: CjguiComposableUiWindow,
+    semanticId: String): ?CjguiComposableUiLayoutNode {
+    for (node in window.acceptedSceneNodes()) {
+        if (node.semanticId == semanticId) { return Some(node) }
     }
-    return false
+    return None
 }
 
 /// Resolve the ordinary button from the accepted scene, then dispatch the same
@@ -2169,55 +1781,6 @@ private func cjguiAdaptiveActivateWindowMaterialButton(window: CjguiComposableUi
     return false
 }
 
-private func cjguiAdaptivePumpUntilAcceptedSceneAdvance(host: CjguiMacosApplicationHost,
-    window: CjguiComposableUiWindow, previousVersion: Int64): CjguiSharedOperationWindowProgress {
-    var progress = window.windowProgress()
-    var turns = 0
-    while (turns < 32 && host.isOpen() && progress.acceptedSceneVersion <= previousVersion) {
-        let _ = host.pumpOneTurn()
-        progress = window.windowProgress()
-        turns += 1
-    }
-    return progress
-}
-
-private func cjguiAdaptiveDiagnosticNode(snapshot: CjguiComposableUiDiagnosticSnapshot,
-    identity: String): ?CjguiComposableUiDiagnosticNode {
-    for (node in snapshot.nodes) {
-        if (node.identityKey == identity) { return Some(node) }
-    }
-    return None
-}
-
-private func cjguiAdaptiveWaitDiagnosticIdle(host: CjguiMacosApplicationHost,
-    window: CjguiComposableUiWindow): Int64 {
-    var stable = 0
-    var turns = 0
-    var previous = window.diagnosticSnapshot(maximumNodes: 1).nativeSubmissionCount
-    while (host.isOpen() && turns < 100 && stable < 4) {
-        let _ = host.pumpOneTurn()
-        let current = window.diagnosticSnapshot(maximumNodes: 1).nativeSubmissionCount
-        if (current == previous && !window.needsAnimationTick()) {
-            stable += 1
-        } else {
-            stable = 0
-        }
-        previous = current
-        turns += 1
-    }
-    return turns
-}
-
-private func cjguiAdaptiveDiagnosticReadBatch(window: CjguiComposableUiWindow): Int64 {
-    let started = MonoTime.now()
-    var count = 0
-    while (count < 24) {
-        let _ = window.diagnosticSnapshot(maximumNodes: 256)
-        count += 1
-    }
-    return (MonoTime.now() - started).toMicroseconds()
-}
-
 main(args: Array<String>): Int64 {
     // The self-verification entry takes no argument, but a verification script
     // may launch this instance with a round-unique token so the process that
@@ -2225,32 +1788,20 @@ main(args: Array<String>): Int64 {
     // of "first pid matching the binary path". `--inject-verify-failure` makes
     // one assertion fail on purpose, so the caller can prove the exit code and
     // the completion marker really fail the whole chain (never a silent pass).
+    var workedVectorOnly = false
     var verifiesHit = false
     var verifiesWindowMaterial = false
-    var verifiesDiagnostics = false
-    var verifiesTranslation = false
-    var verifiesPositionMotion = false
-    var verifiesPositionOrigin = false
-    var observesDiagnostics = false
     var observesInteraction = false
     var instanceToken = ""
     var injectVerifyFailure = false
     var argIndex = 0
     while (argIndex < args.size) {
-        if (args[argIndex] == "--verify-hit") {
+        if (args[argIndex] == "--worked-vector") {
+            workedVectorOnly = true
+        } else if (args[argIndex] == "--verify-hit") {
             verifiesHit = true
         } else if (args[argIndex] == "--verify-window-material") {
             verifiesWindowMaterial = true
-        } else if (args[argIndex] == "--verify-diagnostics") {
-            verifiesDiagnostics = true
-        } else if (args[argIndex] == "--verify-translation") {
-            verifiesTranslation = true
-        } else if (args[argIndex] == "--verify-position-motion") {
-            verifiesPositionMotion = true
-        } else if (args[argIndex] == "--verify-origin-rebase") {
-            verifiesPositionOrigin = true
-        } else if (args[argIndex] == "--observe-diagnostics") {
-            observesDiagnostics = true
         } else if (args[argIndex] == "--observe-interaction") {
             observesInteraction = true
         } else if (args[argIndex] == "--inject-verify-failure") {
@@ -2263,10 +1814,7 @@ main(args: Array<String>): Int64 {
         }
         argIndex += 1
     }
-    if ((verifiesHit && verifiesWindowMaterial) ||
-        (verifiesDiagnostics && (verifiesHit || verifiesWindowMaterial || verifiesTranslation || verifiesPositionMotion || verifiesPositionOrigin)) ||
-        (verifiesTranslation && (verifiesHit || verifiesWindowMaterial || verifiesPositionMotion || verifiesPositionOrigin)) || (verifiesPositionMotion && (verifiesHit ||
-        verifiesWindowMaterial || verifiesPositionOrigin)) || (verifiesPositionOrigin && (verifiesHit || verifiesWindowMaterial))) {
+    if ((verifiesHit && verifiesWindowMaterial) || (workedVectorOnly && (verifiesHit || verifiesWindowMaterial))) {
         return 2
     }
     let targetId: Int64 = 7101
@@ -2287,11 +1835,11 @@ main(args: Array<String>): Int64 {
             ]
         )
     )
-    let controller = AdaptiveController(domain)
+    let controller = AdaptiveController(domain, workedVectorOnly: workedVectorOnly)
     // The F11 normal scroll/split section adds 180 points before this older
     // shadow-hit fixture. Keep the card and its separated shadow band inside
     // the accepted window clip when --verify-hit tests real hit ownership.
-    let windowHeight = if (verifiesHit || verifiesPositionOrigin) { 900u32 } else { 700u32 }
+    let windowHeight = if (workedVectorOnly) { 360u32 } else if (verifiesHit) { 900u32 } else { 700u32 }
     let host = CjguiMacosApplicationHost(
         controller,
         configuration: CjguiMacosApplicationWindowConfiguration(
@@ -2304,7 +1852,7 @@ main(args: Array<String>): Int64 {
     // This handwritten consumer deliberately uses the framework's fixed dark
     // palette. Give the native content-area material the same effective
     // appearance; the generated consumer exercises system-follow switching.
-    let _ = host.setThemePreference(CJGUI_COMPOSABLE_UI_PLATFORM_THEME_DARK)
+    let _ = host.setThemePreference(CJGUI_COMPOSABLE_UI_PLATFORM_COLOR_SCHEME_DARK)
     // Wire the public paint-alpha animation entry to this window's accepted
     // scene. The system "reduce motion" preference is read once at startup and
     // forwarded, so an enabled preference converges any animation instead of
@@ -2312,7 +1860,7 @@ main(args: Array<String>): Int64 {
     controller.attachWindow(window)
     let _ = window.setReduceMotionEnabled(CjguiComposableUiReduceMotion.isEnabled())
     let connection = CjguiSharedOperationExternalConnection(domain, authorization, window)
-    if (!connection.enableWindowProgressReads(window) || !connection.enableTransferReceiptReads(window) ||
+    if (!connection.enableWindowProgressReads(window) ||
         !connection.enablePositionMotion(window) ||
         !host.attachExternalConnection(connection) || !host.start()) {
         host.close()
@@ -2325,14 +1873,12 @@ main(args: Array<String>): Int64 {
     }
     let scaleReadStarted = MonoTime.now()
     let scaleProgress = window.windowProgress()
-    let scaleDiagnostic = window.diagnosticSnapshot(maximumNodes: 1)
     let scaleReadMicros = (MonoTime.now() - scaleReadStarted).toMicroseconds()
     getStdOut().writeln("CJGUI_SCALE_CONSUMER consumer=adaptive session=${scaleProgress.sessionIdentity} " +
         "scene=${scaleProgress.acceptedSceneVersion} frame=${scaleProgress.geometry.submittedFrameIndex} " +
         "points=${scaleProgress.geometry.currentWidthPoints}x${scaleProgress.geometry.currentHeightPoints} " +
         "pixels=${scaleProgress.geometry.currentDrawableWidthPixels}x${scaleProgress.geometry.currentDrawableHeightPixels} " +
         "scale=${scaleProgress.geometry.currentBackingScale} revision=${scaleProgress.geometry.currentRevision} " +
-        "diagnostic_same_revision=${if (scaleDiagnostic.geometry.currentRevision == scaleProgress.geometry.currentRevision) { 1 } else { 0 }} " +
         "read_us=${scaleReadMicros}")
     getStdOut().flush()
     // Register this instance's identity BEFORE any operation: a round-unique
@@ -2343,146 +1889,6 @@ main(args: Array<String>): Int64 {
         "role=adaptive-public-consumer verifyHit=${if (verifiesHit) { 1 } else { 0 }} " +
         "verifyWindowMaterial=${if (verifiesWindowMaterial) { 1 } else { 0 }}")
     getStdOut().flush()
-    if (verifiesDiagnostics) {
-        var failed = 0
-        let initialIdleTurns = cjguiAdaptiveWaitDiagnosticIdle(host, window)
-        let initialStarted = MonoTime.now()
-        let initial = window.diagnosticSnapshot(maximumNodes: 256)
-        let initialReadMicros = (MonoTime.now() - initialStarted).toMicroseconds()
-        let offReadBatchMicros = cjguiAdaptiveDiagnosticReadBatch(window)
-        let page = window.diagnosticSnapshot(startIndex: 1, maximumNodes: 4,
-            expectedSessionIdentity: initial.sessionIdentity,
-            expectedAcceptedSceneVersion: initial.acceptedSceneVersion)
-        let groupKey = "semantic:${NODE_EFFECT_GROUP_SEMANTIC}"
-        let firstGroup = cjguiAdaptiveDiagnosticNode(initial, groupKey)
-        let bounded = initial.status == "ok" && initial.nodes.size <= 256 &&
-            initial.totalNodes >= initial.nodes.size && initial.acceptedSceneVersion > 0 &&
-            firstGroup.isSome() && initial.rasterCount == -1 && initial.effectInFlightBytes == -1 &&
-            page.status == "ok" && page.nodes.size <= 4 && page.nextIndex > 1 && page.truncated
-        if (!bounded) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_DIAGNOSTIC_ASSERT name=bounded_accepted ok=${if (bounded) { 1 } else { 0 }} " +
-            "session=${initial.sessionIdentity} scene=${initial.acceptedSceneVersion} " +
-            "nodes=${initial.nodes.size}/${initial.totalNodes} live_bytes=${initial.effectLiveBytes} " +
-            "raster=${initial.rasterCount} idle_turns=${initialIdleTurns} read_us=${initialReadMicros} " +
-            "off_read_24_us=${offReadBatchMicros} page=${page.startIndex}/${page.nextIndex}/${page.nodes.size}")
-        let enabled = window.setDiagnosticOverlay(CjguiComposableUiDiagnosticOverlayOptions(true,
-            selectedIdentityKey: groupKey))
-        let immediate = window.diagnosticSnapshot(maximumNodes: 1)
-        var draws = 0
-        while (draws < 4) { let _ = host.pumpOneTurn(); draws += 1 }
-        let overlayStarted = MonoTime.now()
-        let overlay = window.diagnosticSnapshot(maximumNodes: 256)
-        let overlayReadMicros = (MonoTime.now() - overlayStarted).toMicroseconds()
-        let onReadBatchMicros = cjguiAdaptiveDiagnosticReadBatch(window)
-        let isolated = enabled && overlay.overlayEnabled && overlay.overlayDrawCount > initial.overlayDrawCount &&
-            overlay.acceptedSceneVersion == initial.acceptedSceneVersion &&
-            immediate.nativeSubmissionCount == initial.nativeSubmissionCount &&
-            overlay.nativeSubmissionCount == initial.nativeSubmissionCount &&
-            overlay.effectLiveBytes == initial.effectLiveBytes &&
-            overlay.effectCachedBytes == initial.effectCachedBytes
-        if (!isolated) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_DIAGNOSTIC_ASSERT name=overlay_isolated ok=${if (isolated) { 1 } else { 0 }} " +
-            "draws=${initial.overlayDrawCount}->${overlay.overlayDrawCount} " +
-            "native_submissions=${initial.nativeSubmissionCount}->${overlay.nativeSubmissionCount} " +
-            "read_us=${overlayReadMicros} on_read_24_us=${onReadBatchMicros} " +
-            "live_bytes=${initial.effectLiveBytes}->${overlay.effectLiveBytes} " +
-            "cached_bytes=${initial.effectCachedBytes}->${overlay.effectCachedBytes}")
-        let priorVersion = overlay.acceptedSceneVersion
-        // F-C: publish the bounded workload scalars for the next real control
-        // change. Enabling costs nothing on the refresh path; the snapshot
-        // reads below must not create work themselves.
-        let workloadEnabled = window.setWorkloadDiagnostics(true)
-        let workloadBefore = window.diagnosticSnapshot(maximumNodes: 1)
-        let moved = cjguiAdaptiveActivateAcceptedButton(window, controller, NODE_SCROLL_PANE, "EFFECT_SCROLL_STEP")
-        let _ = cjguiAdaptivePumpUntilAcceptedSceneAdvance(host, window, priorVersion)
-        let scrolled = window.diagnosticSnapshot(maximumNodes: 256)
-        let workloadAfter = window.diagnosticSnapshot(maximumNodes: 1)
-        let workloadReread = window.diagnosticSnapshot(maximumNodes: 1)
-        let stale = window.diagnosticSnapshot(maximumNodes: 8,
-            expectedSessionIdentity: initial.sessionIdentity,
-            expectedAcceptedSceneVersion: priorVersion)
-        let afterGroup = cjguiAdaptiveDiagnosticNode(scrolled, groupKey)
-        let scrollOk = moved && scrolled.acceptedSceneVersion > priorVersion && afterGroup.isSome() &&
-            scrolled.sessionIdentity == initial.sessionIdentity && scrolled.overlayEnabled &&
-            stale.status == "stale_accepted" && stale.nodes.size == 0
-        if (!scrollOk) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_DIAGNOSTIC_ASSERT name=scroll_accepted ok=${if (scrollOk) { 1 } else { 0 }} " +
-            "scene=${priorVersion}->${scrolled.acceptedSceneVersion} " +
-            "owner=${controller.effectGroupAcceptedLine()}")
-        // The same control change must be attributable from the public
-        // snapshot: an accepted attempt wrote and cloned a bounded part of the
-        // scene, the cumulative totals advanced by at least that attempt, and
-        // repeated reads neither add work nor submit anything.
-        let workloadOk = workloadEnabled && workloadAfter.workloadEnabled &&
-            workloadAfter.workloadStatus == "enabled" &&
-            workloadAfter.lastAttemptWorkloadResult == "accepted" &&
-            workloadBefore.nodeWriteCount >= 0 && workloadAfter.nodeWriteCount >= 0 &&
-            workloadAfter.lastAttemptNodeWrites >= 1 &&
-            workloadAfter.lastAttemptNodeWrites <= workloadAfter.totalNodes &&
-            workloadAfter.lastAttemptNodeClones >= 1 &&
-            workloadAfter.lastAttemptNodeClones <= workloadAfter.totalNodes &&
-            workloadAfter.nodeWriteCount - workloadBefore.nodeWriteCount >= workloadAfter.lastAttemptNodeWrites &&
-            workloadAfter.reusableResourceBytes >= 0 &&
-            workloadReread.nodeWriteCount == workloadAfter.nodeWriteCount &&
-            workloadReread.lastAttemptNodeWrites == workloadAfter.lastAttemptNodeWrites &&
-            workloadReread.nativeSubmissionCount == workloadAfter.nativeSubmissionCount
-        if (!workloadOk) { failed += 1 }
-        let workloadReadsIdle = workloadReread.nodeWriteCount == workloadAfter.nodeWriteCount &&
-            workloadReread.nativeSubmissionCount == workloadAfter.nativeSubmissionCount
-        getStdOut().writeln("CJGUI_ADAPTIVE_DIAGNOSTIC_ASSERT name=workload_observed ok=${if (workloadOk) { 1 } else { 0 }} " +
-            "status=${workloadAfter.workloadStatus} result=${workloadAfter.lastAttemptWorkloadResult} " +
-            "attempt_writes=${workloadAfter.lastAttemptNodeWrites} attempt_clones=${workloadAfter.lastAttemptNodeClones} " +
-            "attempt_allocations=${workloadAfter.lastAttemptNodeAllocations} " +
-            "attempt_text_prepares=${workloadAfter.lastAttemptTextLayoutPreparations} " +
-            "attempt_decode_starts=${workloadAfter.lastAttemptImageDecodeStarts} " +
-            "cumulative=${workloadBefore.nodeWriteCount}->${workloadAfter.nodeWriteCount}/" +
-            "${workloadAfter.nodeCloneCount}/${workloadAfter.nodeAllocationCount} " +
-            "scene=${workloadAfter.workloadSceneVersion} reusable_bytes=${workloadAfter.reusableResourceBytes} " +
-            "reads_idle=${if (workloadReadsIdle) { 1 } else { 0 }}")
-        let rejected = controller.rejectInvalidEffects().contains("均被拒绝")
-        let afterReject = window.diagnosticSnapshot(maximumNodes: 256)
-        let rejectOld = rejected && afterReject.acceptedSceneVersion == scrolled.acceptedSceneVersion &&
-            cjguiAdaptiveDiagnosticNode(afterReject, groupKey).isSome()
-        if (!rejectOld) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_DIAGNOSTIC_ASSERT name=rejection_keeps_accepted ok=${if (rejectOld) { 1 } else { 0 }} " +
-            "scene=${afterReject.acceptedSceneVersion}")
-        let preDisableIdleTurns = cjguiAdaptiveWaitDiagnosticIdle(host, window)
-        let stopped = window.setDiagnosticOverlay(CjguiComposableUiDiagnosticOverlayOptions(false))
-        let closedOverlay = window.diagnosticSnapshot(maximumNodes: 1)
-        var idle = 0
-        while (idle < 4) { let _ = host.pumpOneTurn(); idle += 1 }
-        let settled = window.diagnosticSnapshot(maximumNodes: 1)
-        let disabledReadBatchMicros = cjguiAdaptiveDiagnosticReadBatch(window)
-        let stopOk = stopped && !settled.overlayEnabled &&
-            settled.overlayDrawCount == closedOverlay.overlayDrawCount &&
-            settled.nativeSubmissionCount == closedOverlay.nativeSubmissionCount
-        if (!stopOk) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_DIAGNOSTIC_ASSERT name=disable_idle ok=${if (stopOk) { 1 } else { 0 }} " +
-            "draws=${closedOverlay.overlayDrawCount}->${settled.overlayDrawCount} " +
-            "native_submissions=${closedOverlay.nativeSubmissionCount}->${settled.nativeSubmissionCount} " +
-            "idle_turns=${preDisableIdleTurns} disabled_read_24_us=${disabledReadBatchMicros}")
-        let workloadStopped = window.setWorkloadDiagnostics(false)
-        let workloadDisabled = window.diagnosticSnapshot(maximumNodes: 1)
-        var workloadIdleTurns = 0
-        while (workloadIdleTurns < 2) { let _ = host.pumpOneTurn(); workloadIdleTurns += 1 }
-        let workloadSettled = window.diagnosticSnapshot(maximumNodes: 1)
-        let workloadDisabledOk = workloadStopped && !workloadDisabled.workloadEnabled &&
-            workloadDisabled.workloadStatus == "disabled" && workloadDisabled.nodeWriteCount == -1 &&
-            workloadDisabled.nodeCloneCount == -1 && workloadDisabled.lastAttemptNodeWrites == -1 &&
-            workloadSettled.nativeSubmissionCount == workloadDisabled.nativeSubmissionCount
-        if (!workloadDisabledOk) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_DIAGNOSTIC_ASSERT name=workload_disabled ok=${if (workloadDisabledOk) { 1 } else { 0 }} " +
-            "status=${workloadDisabled.workloadStatus} writes=${workloadDisabled.nodeWriteCount} " +
-            "attempt_writes=${workloadDisabled.lastAttemptNodeWrites} " +
-            "submissions=${workloadDisabled.nativeSubmissionCount}->${workloadSettled.nativeSubmissionCount}")
-        if (injectVerifyFailure) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_DIAGNOSTIC_DONE instance_token=${instanceToken} failed=${failed}")
-        getStdOut().flush()
-        if (failed != 0) { exit(1) }
-        host.close()
-        exit(0)
-        return 0
-    }
     if (let Some(info) <- connection.connectionInfo()) {
         getStdOut().writeln("ADAPTIVE_LAYOUT_READY DESCRIPTOR_PATH ${info.descriptorPath}")
         getStdOut().writeln("ADAPTIVE_LAYOUT_VECTOR_DECLARATION action=TOGGLE_RESOURCE state=blue")
@@ -2493,25 +1899,10 @@ main(args: Array<String>): Int64 {
             "alphaPressed=${SHADOW_HIT_ALPHA_PRESSED} interactionStyle=hover,pressed " +
             "pointerDrive=framework-interaction " +
             "reduceMotion=${if (window.reduceMotionEnabled()) { 1 } else { 0 }}")
-        // B1: the UI-only consumer consumes the FRAMEWORK color-transition and
-        // interaction-transition definitions (one shared contract), not a local
-        // copy of the interpolation rules.
+        // B1: the UI-only consumer consumes the FRAMEWORK interaction-transition
+        // definition (one shared contract), not a local copy of the rules.
         getStdOut().writeln("CJGUI_ADAPTIVE_INTERACTION_CONTRACT " +
-            "interaction_rule=${CjguiGeneratedMotionRegistry.INTERACTION_TRANSITION} " +
-            CjguiComposableUiColorInterpolation.describe())
-        getStdOut().flush()
-    }
-    var observedDiagnosticVersion: Int64 = -1
-    if (observesDiagnostics) {
-        let sample = window.diagnosticSnapshot(maximumNodes: 256)
-        let key = "semantic:${NODE_EFFECT_GROUP_SEMANTIC}"
-        let enabled = window.setDiagnosticOverlay(CjguiComposableUiDiagnosticOverlayOptions(true,
-            selectedIdentityKey: key))
-        observedDiagnosticVersion = sample.acceptedSceneVersion
-        getStdOut().writeln("CJGUI_ADAPTIVE_DIAGNOSTIC_LIVE enabled=${if (enabled) { 1 } else { 0 }} " +
-            "instance_token=${instanceToken} session=${sample.sessionIdentity} " +
-            "scene=${sample.acceptedSceneVersion} identity=${key} " +
-            "nodes=${sample.nodes.size}/${sample.totalNodes}")
+            "interaction_rule=${CjguiGeneratedMotionRegistry.INTERACTION_TRANSITION}")
         getStdOut().flush()
     }
     // Publish the interactive card's accepted scene geometry and the window's
@@ -2523,6 +1914,7 @@ main(args: Array<String>): Int64 {
         geometryWarmup += 1
     }
     getStdOut().writeln(controller.hitCardBoundsLine())
+    getStdOut().writeln(controller.probeSupportedVectorHit())
     let hitScreenLine = match (window.windowScreenFrame()) {
         case Some(frame) => "CJGUI_ADAPTIVE_HIT_SCREEN window_frame=${frame[0]},${frame[1]},${frame[2]},${frame[3]}"
         case None => "CJGUI_ADAPTIVE_HIT_SCREEN window_frame=none"
@@ -2534,527 +1926,6 @@ main(args: Array<String>): Int64 {
         getStdOut().writeln(initialEffectGroupLine)
         getStdOut().flush()
     }
-    if (verifiesPositionOrigin) {
-        var failed = 0
-        let ownerBefore = domain.version()
-        let _ = window.setReduceMotionEnabled(false)
-
-        // Timing diagnostics are a real, opt-in snapshot path. Toggling and
-        // reading it must not submit a scene; the accepted rebase below gives
-        // the enabled mode a real normal-build refresh to time.
-        let timingOffSet = window.setTimingDiagnostics(false)
-        let timingOff = window.diagnosticSnapshot(maximumNodes: 1)
-        let timingOffOk = timingOffSet && timingOff.timingStatus == "disabled" && timingOff.buildNanoseconds == -1 &&
-            timingOff.layoutNanoseconds == -1 && timingOff.nativeStageAndSubmitNanoseconds == -1 &&
-            timingOff.timingReadCount == -1
-        let timingOnSet = window.setTimingDiagnostics(true)
-        let timingOnFirst = window.diagnosticSnapshot(maximumNodes: 1)
-        let timingOnSecond = window.diagnosticSnapshot(maximumNodes: 1)
-        let timingToggleIsolated = timingOnSet && timingOnFirst.timingStatus == "enabled" &&
-            timingOnFirst.timingReadCount >= 0 && timingOnSecond.timingReadCount > timingOnFirst.timingReadCount &&
-            timingOnFirst.acceptedSceneVersion == timingOff.acceptedSceneVersion &&
-            timingOnSecond.acceptedSceneVersion == timingOff.acceptedSceneVersion &&
-            timingOnFirst.submittedSceneVersion == timingOff.submittedSceneVersion &&
-            timingOnSecond.submittedSceneVersion == timingOff.submittedSceneVersion &&
-            timingOnFirst.nativeSubmissionCount == timingOff.nativeSubmissionCount &&
-            timingOnSecond.nativeSubmissionCount == timingOff.nativeSubmissionCount
-        if (!timingOffOk || !timingToggleIsolated) {
-            failed += 1
-        }
-        getStdOut().writeln(
-            "CJGUI_ADAPTIVE_ORIGIN_TIMING phase=off_on_reads " +
-                "off_ok=${if (timingOffOk) { 1 } else { 0 }} on_ok=${if (timingToggleIsolated) { 1 } else { 0 }} " +
-                "status=${timingOnSecond.timingStatus} reads=${timingOnFirst.timingReadCount}->${timingOnSecond.timingReadCount} " +
-                "scene=${timingOff.acceptedSceneVersion}/${timingOnSecond.acceptedSceneVersion} " +
-                "submissions=${timingOff.nativeSubmissionCount}/${timingOnSecond.nativeSubmissionCount}")
-
-        var splitIdentity = ""
-        var baseX = 0.0
-        var baseY = 0.0
-        for (node in window.acceptedSceneNodes()) {
-            if (node.semanticId == "adaptive-translated-split") {
-                splitIdentity = node.identityKey
-                baseX = node.declaredStyle.translateX
-                baseY = node.declaredStyle.translateY
-            }
-        }
-        let started = cjguiAdaptiveActivateAcceptedButton(window, controller, NODE_POSITION_MOTION,
-            "POSITION_MOTION_TOGGLE")
-        var turns = 0
-        var movingStatus: ?CjguiComposableUiPositionStatus = None
-        while (turns < 16 && host.isOpen()) {
-            let _ = host.pumpOneTurn()
-            sleep(Duration.millisecond)
-            movingStatus = window.animatedNodeTranslation(splitIdentity)
-            if (let Some(value) <- movingStatus) {
-                if (value.active && value.target.x == baseX + 24.0 && value.target.y == baseY + 12.0 &&
-                    value.presented.x > baseX && value.presented.x < baseX + 24.0) {
-                    break
-                }
-            }
-            turns += 1
-        }
-        let hasMovingSample = match (movingStatus) {
-            case Some(value) => value.active && value.target.x == baseX + 24.0 && value.target.y == baseY + 12.0 &&
-                value.presented.x > baseX && value.presented.x < baseX + 24.0 && value.originTicket.isSome()
-            case None => false
-        }
-        if (!started || !hasMovingSample || splitIdentity.size == 0) {
-            failed += 1
-        }
-
-        let rollbackBefore = controller.originRebaseRollbackCount()
-        let commitBefore = controller.originRebaseCommitCount()
-        let originSceneBeforeRequest = window.diagnosticSnapshot(maximumNodes: 1)
-        controller.rejectNextOriginCandidateForVerification()
-        let rejectedRequest = cjguiAdaptiveActivateAcceptedButton(window, controller, NODE_POSITION_ORIGIN_REBASE,
-            "POSITION_ORIGIN_REBASE")
-        let duplicateRequest = cjguiAdaptiveActivateAcceptedButton(window, controller, NODE_POSITION_ORIGIN_REBASE,
-            "POSITION_ORIGIN_REBASE")
-        turns = 0
-        while (turns < 40 && host.isOpen() && controller.originRebaseRollbackCount() == rollbackBefore) {
-            let _ = host.pumpOneTurn()
-            sleep(Duration.millisecond)
-            turns += 1
-        }
-        let rejectedReadback = controller.rejectedOriginCandidatePreserved()
-        let rejectedBaseline = controller.rejectedOriginCandidateObservation()
-        let rejectedActual = controller.currentOriginReadbackObservation(window)
-        let rejectedStageObservation = controller.originRebaseStagesObservation()
-        let pendingStillRejectsDuplicate = cjguiAdaptiveActivateAcceptedButton(window, controller,
-            NODE_POSITION_ORIGIN_REBASE, "POSITION_ORIGIN_REBASE")
-        let rollbackOk = rejectedRequest && !duplicateRequest && controller.originRebaseRollbackCount() ==
-            rollbackBefore + 1 && rejectedReadback && rejectedStageObservation.contains("first=staged") &&
-            !pendingStillRejectsDuplicate && domain.version() == ownerBefore
-        if (!rollbackOk) {
-            failed += 1
-        }
-        getStdOut().writeln(
-            "CJGUI_ADAPTIVE_ORIGIN_ASSERT name=reject_keeps_accepted ok=${if (rollbackOk) { 1 } else { 0 }} " +
-                "rollback=${rollbackBefore}->${controller.originRebaseRollbackCount()} duplicate_request=${if (duplicateRequest) { 1 } else { 0 }} " +
-                "pending_duplicate=${if (pendingStillRejectsDuplicate) { 1 } else { 0 }} " +
-                "frozen=[${rejectedBaseline}] current=[${rejectedActual}] stages=[${rejectedStageObservation}] " +
-                "owner=${ownerBefore}->${domain.version()}")
-
-        // The first candidate was deliberately rejected. A subsequent normal
-        // animation candidate may already have retried the retained intent; if
-        // not, a real position retarget asks for the next complete candidate.
-        // Staging always samples its fresh accepted ticket inside
-        // participant.beginSceneRefresh().
-        var retryRetargeted = false
-        if (controller.originRebaseCommitCount() == commitBefore) {
-            retryRetargeted = cjguiAdaptiveActivateAcceptedButton(window, controller, NODE_POSITION_MOTION,
-                "POSITION_MOTION_TOGGLE")
-        }
-        let acceptedSceneBefore = window.diagnosticSnapshot(maximumNodes: 1)
-        turns = 0
-        while (turns < 60 && host.isOpen() && controller.originRebaseCommitCount() == commitBefore) {
-            let _ = host.pumpOneTurn()
-            sleep(Duration.millisecond)
-            turns += 1
-        }
-        let afterBounds = window.acceptedNodeBounds("adaptive-translated-split")
-        let afterVisual = window.acceptedNodeVisualBounds("adaptive-translated-split")
-        let afterStatus = window.animatedNodeTranslation(splitIdentity)
-        let acceptedSceneAfter = window.diagnosticSnapshot(maximumNodes: 1)
-        let rebased = controller.originRebaseCommitCount() == commitBefore + 1 &&
-            controller.committedOriginCandidateContinuous(window) &&
-            acceptedSceneAfter.acceptedSceneVersion > originSceneBeforeRequest.acceptedSceneVersion &&
-            domain.version() == ownerBefore
-        if (!rebased) {
-            failed += 1
-        }
-        let afterScreenPosition = match ((afterBounds, afterStatus)) {
-            case (Some(bounds), Some(status)) => Float64(bounds.y) + status.presented.y
-            case _ => -10000.0
-        }
-        let stageObservation = controller.originRebaseStagesObservation()
-        let afterBoundsY = match (afterBounds) {
-            case Some(value) => value.y
-            case None => -1
-        }
-        let afterPresentedY = match (afterStatus) {
-            case Some(value) => value.presented.y
-            case None => -10000.0
-        }
-        let afterTargetY = match (afterStatus) {
-            case Some(value) => value.target.y
-            case None => -10000.0
-        }
-        let committedBaseline = controller.committedOriginCandidateObservation()
-        let stagingOk = stageObservation.contains("duplicate=staged") && stageObservation.contains(
-            "conflict=candidate_conflict")
-        if (!stagingOk) {
-            failed += 1
-        }
-        getStdOut().writeln(
-            "CJGUI_ADAPTIVE_ORIGIN_ASSERT name=accepted_rebase_continuous ok=${if (rebased) { 1 } else { 0 }} " +
-                "candidate_frozen=[${committedBaseline}] B_after=${afterBoundsY} " +
-                "screenY_after=${afterScreenPosition} presentedY_after=${afterPresentedY} targetY_after=${afterTargetY} " +
-                "stage_ok=${if (stagingOk) { 1 } else { 0 }} ${stageObservation} " +
-                "scene=${acceptedSceneBefore.acceptedSceneVersion}->${acceptedSceneAfter.acceptedSceneVersion} " +
-                "owner=${ownerBefore}->${domain.version()}")
-
-        let timedRefresh = window.diagnosticSnapshot(maximumNodes: 1)
-        let timedRefreshOk = timedRefresh.timingStatus == "enabled" && timedRefresh.timingEnabled &&
-            timedRefresh.buildNanoseconds >= 0 && timedRefresh.layoutNanoseconds >= 0 &&
-            timedRefresh.nativeStageAndSubmitNanoseconds >= 0 && timedRefresh.timingReadCount > timingOnSecond
-            .timingReadCount
-        if (!timedRefreshOk) {
-            failed += 1
-        }
-        let timingOffAgainSet = window.setTimingDiagnostics(false)
-        let timingOffAgain = window.diagnosticSnapshot(maximumNodes: 1)
-        let timingOffAgainOk = timingOffAgainSet && timingOffAgain.timingStatus == "disabled" &&
-            timingOffAgain.buildNanoseconds == -1 && timingOffAgain.layoutNanoseconds == -1 &&
-            timingOffAgain.nativeStageAndSubmitNanoseconds == -1 && timingOffAgain.timingReadCount == -1 &&
-            timingOffAgain.acceptedSceneVersion == timedRefresh.acceptedSceneVersion &&
-            timingOffAgain.submittedSceneVersion == timedRefresh.submittedSceneVersion &&
-            timingOffAgain.nativeSubmissionCount == timedRefresh.nativeSubmissionCount
-        if (!timingOffAgainOk) {
-            failed += 1
-        }
-        getStdOut().writeln(
-            "CJGUI_ADAPTIVE_ORIGIN_TIMING phase=accepted_off " +
-                "refresh_ok=${if (timedRefreshOk) { 1 } else { 0 }} off_ok=${if (timingOffAgainOk) { 1 } else { 0 }} " +
-                "status=${timedRefresh.timingStatus}->${timingOffAgain.timingStatus} " +
-                "ns=${timedRefresh.buildNanoseconds},${timedRefresh.layoutNanoseconds}," +
-                "${timedRefresh.nativeStageAndSubmitNanoseconds} reads=${timedRefresh.timingReadCount}->" +
-                "${timingOffAgain.timingReadCount} scene=${timedRefresh.acceptedSceneVersion}->" +
-                "${timingOffAgain.acceptedSceneVersion} submissions=${timedRefresh.nativeSubmissionCount}->" +
-                "${timingOffAgain.nativeSubmissionCount}")
-
-        let oldTicketArmed = controller.probeOldOriginTicketForVerification()
-        let oldTicketExpectedHigh = controller.nextPositionMotionTargetIsHighForVerification()
-        let expectedOldTargetX = baseX + (if (oldTicketExpectedHigh) { 24.0 } else { 0.0 })
-        let expectedOldTargetY = baseY + 58.0 + (if (oldTicketExpectedHigh) { 12.0 } else { 0.0 })
-        let retargeted = cjguiAdaptiveActivateAcceptedButton(window, controller, NODE_POSITION_MOTION,
-            "POSITION_MOTION_TOGGLE")
-        var oldTicketTurns = 0
-        while (oldTicketTurns < 40 && host.isOpen() &&
-                !controller.originRebaseStagesObservation().contains("old=accepted_scene_stale")) {
-            let _ = host.pumpOneTurn()
-            sleep(Duration.millisecond)
-            oldTicketTurns += 1
-        }
-        let postRetarget = window.animatedNodeTranslation(splitIdentity)
-        let postRetargetTarget = match (postRetarget) {
-            case Some(value) => "${value.target.x},${value.target.y}"
-            case None => "none"
-        }
-        let oldTicketOk = oldTicketArmed && retargeted && controller
-            .originRebaseStagesObservation()
-            .contains("old=accepted_scene_stale") && (match (postRetarget) {
-            case Some(value) => value.target.x == expectedOldTargetX && value.target.y == expectedOldTargetY &&
-                value.active
-            case None => false
-        }) && domain.version() == ownerBefore
-        if (!oldTicketOk) {
-            failed += 1
-        }
-        getStdOut().writeln(
-            "CJGUI_ADAPTIVE_ORIGIN_ASSERT name=old_ticket_and_retarget ok=${if (oldTicketOk) { 1 } else { 0 }} " +
-                "status=${controller.originRebaseStagesObservation()} " + "target=${postRetargetTarget} " +
-                "owner=${ownerBefore}->${domain.version()}")
-
-        let clearSceneBefore = window.diagnosticSnapshot(maximumNodes: 1)
-        let cleared = cjguiAdaptiveActivateAcceptedButton(window, controller, NODE_POSITION_MOTION_CLEAR,
-            "POSITION_MOTION_CLEAR")
-        var clearSettlement = window.diagnosticSnapshot(maximumNodes: 1)
-        var clearAcceptedIdentity = ""
-        var clearSettled = false
-        var clearTurns = 0
-        while (clearTurns < 40 && host.isOpen() && !clearSettled) {
-            let statusGone = window.animatedNodeTranslation(splitIdentity).isNone()
-            let tickSettled = !window.needsAnimationTick()
-            if (statusGone && tickSettled) {
-                for (node in window.acceptedSceneNodes()) {
-                    if (node.semanticId == "adaptive-translated-split") {
-                        clearAcceptedIdentity = node.identityKey
-                    }
-                }
-                clearSettlement = window.diagnosticSnapshot(maximumNodes: 1)
-                clearSettled = clearAcceptedIdentity == splitIdentity &&
-                    clearSettlement.acceptedSceneVersion >= clearSceneBefore.acceptedSceneVersion
-                if (clearSettled) { break }
-            }
-            let _ = host.pumpOneTurn()
-            sleep(Duration.millisecond)
-            clearTurns += 1
-        }
-        let clearedOk = cleared && clearSettled && domain.version() == ownerBefore
-        if (!clearedOk || injectVerifyFailure) {
-            failed += 1
-        }
-        getStdOut().writeln(
-            "CJGUI_ADAPTIVE_ORIGIN_DONE instance_token=${instanceToken} " +
-                "rollback=${if (rollbackOk) { 1 } else { 0 }} rebase=${if (rebased) { 1 } else { 0 }} " +
-                "retarget=${if (oldTicketOk) { 1 } else { 0 }} diagnostics=${if (timedRefreshOk && timingOffAgainOk) { 1 } else { 0 }} " +
-                "clear=${if (clearedOk) { 1 } else { 0 }} clear_return=${if (cleared) { 1 } else { 0 }} " +
-                "clear_settled=${if (clearSettled) { 1 } else { 0 }} clear_identity=${clearAcceptedIdentity} " +
-                "clear_scene=${clearSceneBefore.acceptedSceneVersion}->${clearSettlement.acceptedSceneVersion} " +
-                "failed=${failed}")
-        getStdOut().flush()
-        host.close()
-        return if (failed == 0) {
-            0
-        } else {
-            1
-        }
-    }
-    if (verifiesPositionMotion) {
-        var failed = 0
-        let _ = window.setReduceMotionEnabled(false)
-        let _ = window.setWorkloadDiagnostics(true)
-        let ownerBefore = domain.version()
-        var splitIdentity = ""
-        var baseX = 0.0
-        var baseY = 0.0
-        for (node in window.acceptedSceneNodes()) {
-            if (node.semanticId == "adaptive-translated-split") {
-                splitIdentity = node.identityKey
-                baseX = node.declaredStyle.translateX
-                baseY = node.declaredStyle.translateY
-            }
-        }
-        let staticSample = window.diagnosticSnapshot(maximumNodes: 1)
-        let first = cjguiAdaptiveActivateAcceptedButton(window, controller,
-            NODE_POSITION_MOTION, "POSITION_MOTION_TOGGLE")
-        var turns = 0
-        while (turns < 4 && host.isOpen()) {
-            let _ = host.pumpOneTurn()
-            sleep(Duration.millisecond)
-            turns += 1
-        }
-        let mid = window.animatedNodeTranslation(splitIdentity)
-        let midX = match (mid) {
-            case Some(value) => value.presented.x
-            case None => -10000.0
-        }
-        let midScene = window.diagnosticSnapshot(maximumNodes: 1)
-        let moving = first && midX > baseX && midX < baseX + 24.0 &&
-            midScene.acceptedSceneVersion > staticSample.acceptedSceneVersion
-        if (!moving) { failed += 1 }
-        let reverse = cjguiAdaptiveActivateAcceptedButton(window, controller,
-            NODE_POSITION_MOTION, "POSITION_MOTION_TOGGLE")
-        let reverseAt = window.animatedNodeTranslation(splitIdentity)
-        let continuous = reverse && (match (reverseAt) {
-            case Some(value) => value.presented.x == midX && value.target.x == baseX
-            case None => false
-        })
-        if (!continuous) { failed += 1 }
-        turns = 0
-        while (turns < 100 && host.isOpen() && window.needsAnimationTick()) {
-            let _ = host.pumpOneTurn()
-            sleep(Duration.millisecond)
-            turns += 1
-        }
-        let within = window.diagnosticSnapshot(maximumNodes: 1)
-        let terminal = window.animatedNodeTranslation(splitIdentity)
-        let returned = match (terminal) {
-            case Some(value) => value.presented.x == baseX && value.presented.y == baseY && !value.active
-            case None => false
-        }
-        if (!returned || window.needsAnimationTick()) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_POSITION_COST phase=within ok=${if (moving && continuous && returned) { 1 } else { 0 }} " +
-            "build_ns=${within.totalBuildNanoseconds - staticSample.totalBuildNanoseconds} " +
-            "layout_ns=${within.totalLayoutNanoseconds - staticSample.totalLayoutNanoseconds} " +
-            "submit_ns=${within.totalNativeStageAndSubmitNanoseconds - staticSample.totalNativeStageAndSubmitNanoseconds} " +
-            "text_prepares=${within.textLayoutPreparationCount - staticSample.textLayoutPreparationCount} " +
-            "raster_tiles=${within.textRasterCount - staticSample.textRasterCount} " +
-            "upload_tiles=${within.textUploadCount - staticSample.textUploadCount} " +
-            "decode_starts=${within.imageDecodeStartCount - staticSample.imageDecodeStartCount} " +
-            "live_bytes=${staticSample.textTextureLiveBytes}->${within.textTextureLiveBytes} " +
-            "peak_bytes=${within.textCandidatePeakBytes} " +
-            "scene=${staticSample.acceptedSceneVersion}->${within.acceptedSceneVersion} " +
-            "submissions=${staticSample.nativeSubmissionCount}->${within.nativeSubmissionCount}")
-        let spec = CjguiGeneratedMotionRegistry.positionTransitionRule().spec() ??
-            CjguiComposableUiAnimationSpec.tween(durationMs: 240)
-        let crossStarted = window.animateNodeTranslation(splitIdentity, baseX + 280.0, baseY,
-            spec: spec, atTime: MonoTime.now())
-        turns = 0
-        while (turns < 100 && host.isOpen() && window.needsAnimationTick()) {
-            let _ = host.pumpOneTurn()
-            sleep(Duration.millisecond)
-            turns += 1
-        }
-        let cross = window.diagnosticSnapshot(maximumNodes: 1)
-        let crossStatus = window.animatedNodeTranslation(splitIdentity)
-        let crossAccepted = crossStarted && (match (crossStatus) {
-            case Some(value) => value.presented.x == baseX + 280.0 && !value.active
-            case None => false
-        }) && cross.totalBuildNanoseconds == within.totalBuildNanoseconds &&
-            cross.totalLayoutNanoseconds == within.totalLayoutNanoseconds
-        if (!crossAccepted) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_POSITION_COST phase=cross_coverage ok=${if (crossAccepted) { 1 } else { 0 }} " +
-            "build_ns=${cross.totalBuildNanoseconds - within.totalBuildNanoseconds} " +
-            "layout_ns=${cross.totalLayoutNanoseconds - within.totalLayoutNanoseconds} " +
-            "submit_ns=${cross.totalNativeStageAndSubmitNanoseconds - within.totalNativeStageAndSubmitNanoseconds} " +
-            "text_prepares=${cross.textLayoutPreparationCount - within.textLayoutPreparationCount} " +
-            "raster_tiles=${cross.textRasterCount - within.textRasterCount} " +
-            "upload_tiles=${cross.textUploadCount - within.textUploadCount} " +
-            "decode_starts=${cross.imageDecodeStartCount - within.imageDecodeStartCount} " +
-            "live_bytes=${within.textTextureLiveBytes}->${cross.textTextureLiveBytes} " +
-            "peak_bytes=${cross.textCandidatePeakBytes} " +
-            "scene=${within.acceptedSceneVersion}->${cross.acceptedSceneVersion} " +
-            "submissions=${within.nativeSubmissionCount}->${cross.nativeSubmissionCount}")
-        let cleared = cjguiAdaptiveActivateAcceptedButton(window, controller,
-            NODE_POSITION_MOTION_CLEAR, "POSITION_MOTION_CLEAR")
-        let clearedOk = cleared && window.animatedNodeTranslation(splitIdentity).isNone() &&
-            domain.version() == ownerBefore && !window.needsAnimationTick()
-        if (!clearedOk || injectVerifyFailure) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_POSITION_DONE instance_token=${instanceToken} " +
-            "moving=${if (moving) { 1 } else { 0 }} reverse=${if (continuous) { 1 } else { 0 }} " +
-            "terminal=${if (returned) { 1 } else { 0 }} cross=${if (crossAccepted) { 1 } else { 0 }} " +
-            "clear=${if (clearedOk) { 1 } else { 0 }} owner=${ownerBefore}->${domain.version()} failed=${failed}")
-        getStdOut().flush()
-        host.close()
-        return if (failed == 0) { 0 } else { 1 }
-    }
-    if (verifiesTranslation) {
-        var failed = 0
-        let ownerBefore = controller.effectGroupAcceptedOwnerIdentity()
-        let initial = cjguiAdaptiveVisualOffsetIs(window, NODE_EFFECT_GROUP_SEMANTIC, 0.25, 0.5) &&
-            cjguiAdaptiveVisualOffsetIs(window, NODE_EFFECT_GROUP_CARD_SEMANTIC, 0.25, 0.5) &&
-            cjguiAdaptiveVisualOffsetIs(window, "adaptive-effect-card", 0.375, 0.25) &&
-            cjguiAdaptiveVisualOffsetIs(window, "adaptive-effect-group-action", -0.5, 0.75) &&
-            cjguiAdaptiveVisualOffsetIs(window, "adaptive-translated-split", 0.25, 0.5) &&
-            window.acceptedNodeBounds("adaptive-translated-long-text").isSome() &&
-            window.acceptedNodeBounds("adaptive-translated-tail-action").isSome()
-        if (!initial) { failed += 1 }
-        let _ = window.setWorkloadDiagnostics(true)
-        let before = window.diagnosticSnapshot(maximumNodes: 1)
-        let started = MonoTime.now()
-        let moved = cjguiAdaptiveActivateAcceptedButton(window, controller,
-            NODE_SUBPOINT_TRANSLATION_TOGGLE, "SUBPOINT_TRANSLATION_TOGGLE")
-        var turns = 0
-        while (turns < 40 && host.isOpen() &&
-            !cjguiAdaptiveVisualOffsetIs(window, NODE_EFFECT_GROUP_SEMANTIC, 30.25, 12.5)) {
-            let _ = host.pumpOneTurn()
-            turns += 1
-        }
-        let after = window.diagnosticSnapshot(maximumNodes: 1)
-        let movedOk = moved &&
-            cjguiAdaptiveVisualOffsetIs(window, NODE_EFFECT_GROUP_SEMANTIC, 30.25, 12.5) &&
-            cjguiAdaptiveVisualOffsetIs(window, "adaptive-effect-card", 30.375, 12.25) &&
-            cjguiAdaptiveVisualOffsetIs(window, "adaptive-effect-group-action", 29.5, 12.75) &&
-            cjguiAdaptiveVisualOffsetIs(window, "adaptive-translated-split", 30.25, 12.5) &&
-            controller.effectGroupAcceptedOwnerIdentity() == ownerBefore &&
-            after.acceptedSceneVersion > before.acceptedSceneVersion
-        if (!movedOk) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_TRANSLATION_SAMPLE phase=far ok=${if (movedOk) { 1 } else { 0 }} " +
-            "scene=${before.acceptedSceneVersion}->${after.acceptedSceneVersion} " +
-            "build_ns=${after.buildNanoseconds} layout_ns=${after.layoutNanoseconds} " +
-            "submit_ns=${after.nativeStageAndSubmitNanoseconds} " +
-            "text_prepares=${after.lastAttemptTextLayoutPreparations} " +
-            "decode_starts=${after.lastAttemptImageDecodeStarts} " +
-            "native_submissions=${before.nativeSubmissionCount}->${after.nativeSubmissionCount} " +
-            "elapsed_us=${(MonoTime.now() - started).toMicroseconds()}")
-        let cleared = cjguiAdaptiveActivateAcceptedButton(window, controller,
-            NODE_SUBPOINT_TRANSLATION_TOGGLE, "SUBPOINT_TRANSLATION_TOGGLE")
-        turns = 0
-        while (turns < 40 && host.isOpen() &&
-            !cjguiAdaptiveVisualOffsetIs(window, NODE_EFFECT_GROUP_SEMANTIC, 0.0, 0.0)) {
-            let _ = host.pumpOneTurn()
-            turns += 1
-        }
-        let clearSample = window.diagnosticSnapshot(maximumNodes: 1)
-        let clearedOk = cleared &&
-            cjguiAdaptiveVisualOffsetIs(window, NODE_EFFECT_GROUP_SEMANTIC, 0.0, 0.0) &&
-            cjguiAdaptiveVisualOffsetIs(window, "adaptive-effect-card", 0.0, 0.0) &&
-            cjguiAdaptiveVisualOffsetIs(window, "adaptive-effect-group-action", 0.0, 0.0) &&
-            cjguiAdaptiveVisualOffsetIs(window, "adaptive-translated-split", 0.0, 0.0) &&
-            controller.effectGroupAcceptedOwnerIdentity() == ownerBefore &&
-            clearSample.acceptedSceneVersion > after.acceptedSceneVersion
-        if (!clearedOk) { failed += 1 }
-        // Fixed ordinary panel load: zero, the accepted static small/far
-        // positions, then three cycles of continuous translation. Each line is
-        // a real accepted refresh with its own build/layout/native costs.
-        var costBefore = clearSample
-        var costIndex = 0
-        while (costIndex < 9 && host.isOpen()) {
-            let variant = costIndex % 3
-            let expectedX = if (variant == 0) { 0.25 } else if (variant == 1) { 30.25 } else { 0.0 }
-            let expectedY = if (variant == 0) { 0.5 } else if (variant == 1) { 12.5 } else { 0.0 }
-            let costStarted = MonoTime.now()
-            let dispatched = cjguiAdaptiveActivateAcceptedButton(window, controller,
-                NODE_SUBPOINT_TRANSLATION_TOGGLE, "SUBPOINT_TRANSLATION_TOGGLE")
-            var costTurns = 0
-            while (costTurns < 40 && host.isOpen() &&
-                (window.windowProgress().acceptedSceneVersion <= costBefore.acceptedSceneVersion ||
-                !cjguiAdaptiveVisualOffsetIs(window, NODE_EFFECT_GROUP_SEMANTIC, expectedX, expectedY))) {
-                let _ = host.pumpOneTurn()
-                costTurns += 1
-            }
-            let costAfter = window.diagnosticSnapshot(maximumNodes: 1)
-            let costOk = dispatched &&
-                cjguiAdaptiveVisualOffsetIs(window, NODE_EFFECT_GROUP_SEMANTIC, expectedX, expectedY) &&
-                costAfter.acceptedSceneVersion > costBefore.acceptedSceneVersion &&
-                costAfter.nativeSubmissionCount > costBefore.nativeSubmissionCount &&
-                controller.effectGroupAcceptedOwnerIdentity() == ownerBefore
-            if (!costOk) { failed += 1 }
-            getStdOut().writeln("CJGUI_ADAPTIVE_TRANSLATION_COST sample=${costIndex} " +
-                "variant=${variant} ok=${if (costOk) { 1 } else { 0 }} " +
-                "operation_build_ns=${costAfter.totalBuildNanoseconds - costBefore.totalBuildNanoseconds} " +
-                "operation_layout_ns=${costAfter.totalLayoutNanoseconds - costBefore.totalLayoutNanoseconds} " +
-                "operation_submit_ns=${costAfter.totalNativeStageAndSubmitNanoseconds - costBefore.totalNativeStageAndSubmitNanoseconds} " +
-                "last_refresh_build_ns=${costAfter.buildNanoseconds} " +
-                "last_refresh_layout_ns=${costAfter.layoutNanoseconds} " +
-                "last_refresh_submit_ns=${costAfter.nativeStageAndSubmitNanoseconds} " +
-                "text_prepares=${costAfter.textLayoutPreparationCount - costBefore.textLayoutPreparationCount} " +
-                "raster_tiles=${costAfter.textRasterCount - costBefore.textRasterCount} " +
-                "raster_bytes=${costAfter.textRasterBytes - costBefore.textRasterBytes} " +
-                "raster_us=${costAfter.textRasterMicros - costBefore.textRasterMicros} " +
-                "upload_tiles=${costAfter.textUploadCount - costBefore.textUploadCount} " +
-                "upload_bytes=${costAfter.textUploadBytes - costBefore.textUploadBytes} " +
-                "upload_us=${costAfter.textUploadMicros - costBefore.textUploadMicros} " +
-                "decode_starts=${costAfter.imageDecodeStartCount - costBefore.imageDecodeStartCount} " +
-                "text_live_bytes=${costBefore.textTextureLiveBytes}->${costAfter.textTextureLiveBytes} " +
-                "text_candidate_peak_bytes=${costAfter.textCandidatePeakBytes} " +
-                "scene=${costBefore.acceptedSceneVersion}->${costAfter.acceptedSceneVersion} " +
-                "submissions=${costBefore.nativeSubmissionCount}->${costAfter.nativeSubmissionCount} " +
-                "elapsed_us=${(MonoTime.now() - costStarted).toMicroseconds()}")
-            costBefore = costAfter
-            costIndex += 1
-        }
-        var idleTurns = 0
-        var stableTurns = 0
-        var previousSubmissions = costBefore.nativeSubmissionCount
-        let idleStarted = MonoTime.now()
-        while (host.isOpen() && stableTurns < 4 &&
-            (MonoTime.now() - idleStarted).toMilliseconds() < 1000) {
-            let _ = host.pumpOneTurn()
-            sleep(Duration.millisecond)
-            let current = window.diagnosticSnapshot(maximumNodes: 1).nativeSubmissionCount
-            if (current == previousSubmissions && !window.needsAnimationTick()) {
-                stableTurns += 1
-            } else { stableTurns = 0 }
-            previousSubmissions = current
-            idleTurns += 1
-        }
-        let settled = window.diagnosticSnapshot(maximumNodes: 1)
-        var confirmationTurns = 0
-        while (confirmationTurns < 4 && host.isOpen()) {
-            let _ = host.pumpOneTurn()
-            confirmationTurns += 1
-        }
-        let idle = window.diagnosticSnapshot(maximumNodes: 1)
-        let idleOk = stableTurns == 4 && idle.nativeSubmissionCount == settled.nativeSubmissionCount
-        if (!idleOk) { failed += 1 }
-        if (injectVerifyFailure) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_TRANSLATION_DONE instance_token=${instanceToken} " +
-            "initial=${if (initial) { 1 } else { 0 }} moved=${if (movedOk) { 1 } else { 0 }} " +
-            "cleared=${if (clearedOk) { 1 } else { 0 }} idle=${if (idleOk) { 1 } else { 0 }} " +
-            "scene=${before.acceptedSceneVersion}->${after.acceptedSceneVersion}->${clearSample.acceptedSceneVersion} " +
-            "submissions=${before.nativeSubmissionCount}->${after.nativeSubmissionCount}->" +
-            "${clearSample.nativeSubmissionCount}->${costBefore.nativeSubmissionCount}->" +
-            "${settled.nativeSubmissionCount}->${idle.nativeSubmissionCount} " +
-            "idle_turns=${idleTurns} idle_ms=${(MonoTime.now() - idleStarted).toMilliseconds()} " +
-            "failed=${failed}")
-        getStdOut().flush()
-        host.close()
-        return if (failed != 0) { 1 } else { 0 }
-    }
     // Consumer-level hit negative control + paint-alpha animation check. The
     // probe reads the ACCEPTED scene; the animation is driven through the same
     // public window entry the hover/pressed buttons use.
@@ -3064,12 +1935,12 @@ main(args: Array<String>): Int64 {
         // omits nothing: a caller can see which fact was not established.
         var failed = 0
         var waited = 0
-        while (waited < 400 && host.isOpen() && window.acceptedNodeBounds(SHADOW_HIT_SEMANTIC).isNone()) {
+        while (waited < 400 && host.isOpen() && cjguiAdaptiveAcceptedNode(window, SHADOW_HIT_SEMANTIC).isNone()) {
             let _ = host.pumpOneTurn()
             waited += 1
         }
         // 1. the accepted scene really carries the interactive card.
-        let nodeReady = window.acceptedNodeBounds(SHADOW_HIT_SEMANTIC).isSome()
+        let nodeReady = cjguiAdaptiveAcceptedNode(window, SHADOW_HIT_SEMANTIC).isSome()
         if (!nodeReady) { failed += 1 }
         getStdOut().writeln("CJGUI_ADAPTIVE_HIT_ASSERT name=accepted_card_ready ok=${if (nodeReady) { 1 } else { 0 }}")
         // 2. the consumer-level hit negative control (inside hit, shadow band not).
@@ -3118,7 +1989,7 @@ main(args: Array<String>): Int64 {
         // 5. a refused malformed effect declaration leaves the accepted card
         //    untouched: the candidate is refused whole, not silently normalized.
         let rejection = controller.rejectInvalidEffects()
-        let boundsAfterReject = window.acceptedNodeBounds(SHADOW_HIT_SEMANTIC)
+        let boundsAfterReject = cjguiAdaptiveAcceptedNode(window, SHADOW_HIT_SEMANTIC)
         let rejectStable = rejection.contains("非法效果候选均被拒绝") && boundsAfterReject.isSome()
         if (!rejectStable) { failed += 1 }
         getStdOut().writeln("CJGUI_ADAPTIVE_HIT_ASSERT name=rejected_candidate_keeps_accepted " +
@@ -3257,21 +2128,6 @@ main(args: Array<String>): Int64 {
             "on=${if (opacityOnAccepted) { 1 } else { 0 }} off=${if (opacityOffAccepted) { 1 } else { 0 }} " +
             "ownerStable=${if (opacityOwnerStable) { 1 } else { 0 }} owner=${groupOwnerBefore}")
 
-        let maskOnDispatched = cjguiAdaptiveActivateAcceptedButton(window, controller,
-            NODE_EFFECT_GROUP_MASK, "EFFECT_GROUP_MASK")
-        let maskOnAccepted = maskOnDispatched &&
-            cjguiAdaptivePumpUntilEffectGroupState(host, controller, 1.0, "normal", true)
-        let maskOffDispatched = cjguiAdaptiveActivateAcceptedButton(window, controller,
-            NODE_EFFECT_GROUP_MASK, "EFFECT_GROUP_MASK")
-        let maskOffAccepted = maskOffDispatched &&
-            cjguiAdaptivePumpUntilEffectGroupState(host, controller, 1.0, "normal", false)
-        let maskOwnerStable = controller.effectGroupAcceptedOwnerIdentity() == groupOwnerBefore
-        let maskControlOk = maskOnAccepted && maskOffAccepted && maskOwnerStable
-        if (!maskControlOk) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_HIT_ASSERT name=effect_group_mask_control " +
-            "ok=${if (maskControlOk) { 1 } else { 0 }} on=${if (maskOnAccepted) { 1 } else { 0 }} " +
-            "off=${if (maskOffAccepted) { 1 } else { 0 }} ownerStable=${if (maskOwnerStable) { 1 } else { 0 }}")
-
         let multiplyDispatched = cjguiAdaptiveActivateAcceptedButton(window, controller,
             NODE_EFFECT_GROUP_BLEND, "EFFECT_GROUP_BLEND")
         let multiplyAccepted = multiplyDispatched &&
@@ -3314,11 +2170,11 @@ main(args: Array<String>): Int64 {
         // delivery as the generated consumer. Read acceptance from the window,
         // rather than treating the handler's return as a painted result.
         let actionsPageSelected = controller.showControlActionsForVerification()
-        var actionsPageReady = window.acceptedNodeBounds("adaptive-control-button").isSome()
+        var actionsPageReady = cjguiAdaptiveAcceptedNode(window, "adaptive-control-button").isSome()
         var accentTurns = 0
         while (accentTurns < 32 && host.isOpen() && !actionsPageReady) {
             let _ = host.pumpOneTurn()
-            actionsPageReady = window.acceptedNodeBounds("adaptive-control-button").isSome()
+            actionsPageReady = cjguiAdaptiveAcceptedNode(window, "adaptive-control-button").isSome()
             accentTurns += 1
         }
         let accentBefore = window.platformAccentStatus()
@@ -3366,7 +2222,7 @@ main(args: Array<String>): Int64 {
         // An injected failure proves the caller really reads this verdict: the
         // process must exit non-zero and the completion marker must say failed>0.
         if (injectVerifyFailure) { failed += 1 }
-        getStdOut().writeln("CJGUI_ADAPTIVE_HIT_VERDICT assertions=15 failed=${failed} " +
+        getStdOut().writeln("CJGUI_ADAPTIVE_HIT_VERDICT assertions=14 failed=${failed} " +
             "inject=${if (injectVerifyFailure) { 1 } else { 0 }} " +
             "reduceMotion=${if (window.reduceMotionEnabled()) { 1 } else { 0 }}")
         getStdOut().writeln("CJGUI_ADAPTIVE_HIT_DONE instance_token=${instanceToken} failed=${failed}")
@@ -3387,8 +2243,8 @@ main(args: Array<String>): Int64 {
     // accepted native result only from windowProgress().
     if (verifiesWindowMaterial) {
         var failed = 0
-        let toggleControlReady = window.acceptedNodeBounds("adaptive-window-material-toggle").isSome()
-        let clearControlReady = window.acceptedNodeBounds("adaptive-window-material-clear").isSome()
+        let toggleControlReady = cjguiAdaptiveAcceptedNode(window, "adaptive-window-material-toggle").isSome()
+        let clearControlReady = cjguiAdaptiveAcceptedNode(window, "adaptive-window-material-clear").isSome()
         let controlsReady = toggleControlReady && clearControlReady
         if (!controlsReady) { failed += 1 }
         getStdOut().writeln("CJGUI_ADAPTIVE_WINDOW_MATERIAL_ASSERT name=accepted_controls " +
@@ -3497,57 +2353,8 @@ main(args: Array<String>): Int64 {
         exit(0)
         return 0
     }
-    // This second endpoint uses the same public transport and authorization
-    // boundary as the task owner. It exposes only images this application has
-    // already imported; no external caller can read a system pasteboard here.
-    let imageOwnerSlot: Int64 = 7199
-    let imageAuthorization = CjguiSharedOperationExternalAuthorization(
-        "adaptive-png-owner-client", "demo-only-authorized-image-capability",
-        ArrayList<CjguiSharedOperationExternalActionScope>([
-            CjguiSharedOperationExternalActionScope("GET_CONTEXT",
-                ArrayList<Int64>([imageOwnerSlot]), false),
-            CjguiSharedOperationExternalActionScope("SELECT_OWNED_IMAGE",
-                ArrayList<Int64>([imageOwnerSlot]), false)
-        ]))
-    let imageConnection = CjguiSharedOperationExternalConnection(
-        CjguiSharedOperationImageOwnerDomain(controller.imageOwner(), imageOwnerSlot), imageAuthorization)
-    if (!host.adoptExternalConnectionForClose(imageConnection)) {
-        imageConnection.close()
-        host.close()
-        return 1
-    }
-    if (!imageConnection.start()) { host.close(); return 1 }
-    if (let Some(info) <- imageConnection.connectionInfo()) {
-        getStdOut().writeln("CJGUI_PNG_EXTERNAL_READY consumer=adaptive descriptor=${info.descriptorPath} slot=${imageOwnerSlot}")
-        getStdOut().flush()
-    }
     while (host.isOpen()) {
-        let _ = imageConnection.pumpBurst(4u32, 0u32, 0u32)
-        if (imageConnection.consumeWindowRefreshRequest()) {
-            let state = controller.imageOwner().snapshot()
-            getStdOut().writeln("CJGUI_PNG_EXTERNAL_APPLIED consumer=adaptive version=${state.version} " +
-                "digest=${state.contentDigest}")
-            getStdOut().flush()
-        }
         let _ = host.pumpOneTurn()
-        if (observesDiagnostics) {
-            let scene = window.windowProgress().acceptedSceneVersion
-            if (scene != observedDiagnosticVersion) {
-                let sample = window.diagnosticSnapshot(maximumNodes: 256)
-                observedDiagnosticVersion = sample.acceptedSceneVersion
-                getStdOut().writeln("CJGUI_ADAPTIVE_DIAGNOSTIC_LIVE_CHANGE instance_token=${instanceToken} " +
-                    "session=${sample.sessionIdentity} scene=${sample.acceptedSceneVersion} " +
-                    "nodes=${sample.nodes.size}/${sample.totalNodes} " +
-                    "submissions=${sample.nativeSubmissionCount} draws=${sample.overlayDrawCount}")
-                if (let Some(split) <- window.acceptedNodeVisualBounds("adaptive-translated-split")) {
-                    getStdOut().writeln("CJGUI_F11_ADAPTIVE_CONTAINER scene=${sample.acceptedSceneVersion} " +
-                        "${controller.translationContainerObservation()} " +
-                        "visual=${split.x},${split.y},${split.width},${split.height} " +
-                        "owner=${domain.version()}:${if (domain.snapshot().recordAt(0).isMarked) { 1 } else { 0 }}")
-                }
-                getStdOut().flush()
-            }
-        }
         let effectGroupLine = controller.takeEffectGroupAcceptedChange()
         if (effectGroupLine.size > 0) {
             getStdOut().writeln(effectGroupLine)

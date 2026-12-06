@@ -59,6 +59,7 @@ static CjguiInternalRendererStatus CjguiCandidateCaretRect(
 @property(nonatomic, strong) NSMutableIndexSet *filled;
 @property(nonatomic, strong) NSMutableIndexSet *declaredImages;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSString *> *runs;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, id> *acceptedTextNodesById;
 @property(nonatomic, assign) NSUInteger ownedPacketBytes;
 @property(nonatomic, assign) uint64_t declarationCopiedCount;
 @property(nonatomic, assign) uint64_t declarationReusedCount;
@@ -69,6 +70,7 @@ static CjguiInternalRendererStatus CjguiCandidateCaretRect(
 @property(nonatomic, assign) BOOL ready;
 @property(nonatomic, assign) BOOL retiring;
 @property(nonatomic, assign) BOOL requiresDrawableLease;
+@property(nonatomic, assign) uint64_t rasterUnitReserveNs;
 @property(nonatomic, strong) id activeSourceCredential;
 @property(nonatomic, strong) CjguiResidentTextSource *residentTextSource;
 @property(nonatomic, assign) NSRange activeSelection;

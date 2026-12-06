@@ -1,4 +1,4 @@
-// Cost RED for current-accepted identity continuity across a prefix slot shift.
+// Verify current-accepted identity continuity across a prefix slot shift.
 // The seven controls are the real TAB_TITLE/TEXT_INPUT/INTEGER_INPUT shapes
 // from the filter event; a real prefix node is inserted/removed through the
 // production sync configure/set/prepare/commit path. No texture is cleared by
@@ -302,6 +302,26 @@ static BOOL pixelsEqualAcrossArms(ReorderArm *baseline, ReorderArm *cf) {
     return YES;
 }
 
+static BOOL changedShiftRepreparesOnlyChangedControl(CJGuiInternalSession *ctx, uint64_t version) {
+    uint64_t token = ctx.rendererSessionToken;
+    ReorderControl changed = kReorderControls[3];
+    CJGuiInternalComposableSceneNode *old = acceptedByIdentity(ctx, &changed);
+    NSArray<id<MTLTexture>> *oldTextures = reorderTextures(old);
+    NSArray<NSData *> *oldPixels = texturePixels(old);
+    changed.text = "COST-2026-2";
+    uint64_t before = ctx.view.textRasterCount;
+    if (CjguiConfigureComposableSceneOnMain(token, version, 8) != 0 || !declarePrefix(token, 0, version))
+        return NO;
+    for (uint32_t i = 0; i < 7; i++)
+        if (!declareControl(token, i + 1, i == 3 ? &changed : &kReorderControls[i], version)) return NO;
+    if (CjguiPrepareComposableTextResources(ctx) != 0) return NO;
+    CJGuiInternalComposableSceneNode *staged = ctx.stagedComposableNodes[4];
+    return staged != old && oldPixels.count > 0 && [texturePixels(old) isEqualToArray:oldPixels] &&
+        ![reorderTextures(staged) isEqualToArray:oldTextures] &&
+        [CjguiComposableGpuTextValue(staged) isEqualToString:@(changed.text)] &&
+        ctx.view.textRasterCount - before == 1;
+}
+
 int main(void) { @autoreleasepool {
     [NSApplication sharedApplication];
     CJGuiInternalSession *baseCtx = nil, *cfCtx = nil;
@@ -351,24 +371,26 @@ int main(void) { @autoreleasepool {
     fprintf(stderr, "REORDER_SUMMARY resource_base_us=%llu resource_cf_us=%llu delta_us=%lld "
         "total_base_us=%llu total_cf_us=%llu raster_base=%llu raster_cf=%llu "
         "upload_base=%llu upload_cf=%llu layout_base=%llu layout_cf=%llu "
-        "sealed_base=%llu sealed_cf=%llu gate_2ms=%s\n",
+        "sealed_base=%llu sealed_cf=%llu\n",
         (unsigned long long)baseMed, (unsigned long long)cfMed,
         (long long)((int64_t)baseMed - (int64_t)cfMed),
         (unsigned long long)baseTotal, (unsigned long long)cfTotal,
         (unsigned long long)baseRaster, (unsigned long long)cfRaster,
         (unsigned long long)baseUpload, (unsigned long long)cfUpload,
         (unsigned long long)baseLayout, (unsigned long long)cfLayout,
-        (unsigned long long)baseSealed, (unsigned long long)cfSealed,
-        (baseMed >= cfMed + 2000) ? "PASS" : "FAIL");
+        (unsigned long long)baseSealed, (unsigned long long)cfSealed);
     CHECK(baseline.rows[0].wrongInherited == 6 && baseline.rows[0].emptyInherited == 1 &&
           counterfactual.rows[0].wrongInherited == 6 && counterfactual.rows[0].emptyInherited == 1,
         "prefix_insert_new_slots_inherit_six_other_sources");
     CHECK(baseline.rows[1].wrongInherited == 7 && baseline.rows[1].emptyInherited == 0 &&
           counterfactual.rows[1].wrongInherited == 7 && counterfactual.rows[1].emptyInherited == 0,
         "prefix_remove_new_slots_inherit_seven_other_sources");
-    CHECK(baseline.rows[0].rasterDelta >= 7 && baseline.rows[0].uploadDelta >= 7 &&
-        baseline.rows[0].layoutDelta >= 7,
-        "baseline_really_rerasterizes_the_seven_controls");
+    for (uint32_t i = 0; i < kReorderMeasuredTransitions; i++) {
+        ReorderTransition *row = &baseline.rows[i];
+        CHECK(row->rasterDelta == 0 && row->uploadDelta == 0 &&
+              row->layoutDelta == 0 && row->sealedDelta == 0 && row->reused == 7,
+            "ordinary_shift_keeps_all_seven_accepted_textures");
+    }
     CHECK(counterfactual.rows[0].rasterDelta == 0 && counterfactual.rows[0].uploadDelta == 0 &&
         counterfactual.rows[0].layoutDelta == 0 && counterfactual.rows[0].sealedDelta == 0 &&
         counterfactual.rows[0].reused == 7,
@@ -382,6 +404,8 @@ int main(void) { @autoreleasepool {
     CHECK(baseline.rows[kReorderMeasuredTransitions - 1].textureBytes ==
           counterfactual.rows[kReorderMeasuredTransitions - 1].textureBytes,
         "reuse_keeps_actual_texture_byte_accounting_equal");
+    CHECK(changedShiftRepreparesOnlyChangedControl(baseCtx, 11),
+        "changing_text_on_a_shift_rasterizes_that_control_without_mutating_accepted_pixels");
     CjguiReleaseSession(baseToken);
     CjguiReleaseSession(cfToken);
     fprintf(stderr, "reorder_cost summary failures=%d\n", failures);

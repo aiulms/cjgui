@@ -11,7 +11,9 @@ import cjgui_shared_operation_core.*
 ///
 /// The window keeps every field private to this object, so a pass metric has
 /// exactly one writer (the pass that produced it) and one reader (the
-/// diagnostic/projection surface that publishes it).
+/// diagnostic/projection surface that publishes it). The observation-only
+/// static fields may also be cleared at attempt start, which never supplies a
+/// result and cannot admit or retain work.
 class CjguiWindowPassMetrics {
     private var buildPassCount: Int64 = 0
     private var layoutPassCount: Int64 = 0
@@ -26,6 +28,14 @@ class CjguiWindowPassMetrics {
     private var lastLayoutReuseRevalidationNodeCount: Int64 = 0
     private var lastLayoutReuseReplayedNodeCount: Int64 = 0
     private var lastLayoutReuseEntryCount: Int64 = 0
+    // Static preparation facts. They describe only the attempt that just ran;
+    // the yield reason and durations are observation, not admission inputs.
+    private var lastStaticWorkerStarts: Int64 = 0
+    private var lastStaticLayoutRewalks: Int64 = 0
+    private var lastStaticExactWidthHits: Int64 = 0
+    private var lastStaticYieldReason: String = "none"
+    private var lastStaticCandidateBuilderNanoseconds: Int64 = -1
+    private var lastLayoutPreparationNanoseconds: Int64 = -1
 
     /// Restore what a freshly constructed state holds. Both per-session entry
     /// paths (construction and projection-policy start) zeroed every metric, so
@@ -44,6 +54,34 @@ class CjguiWindowPassMetrics {
         lastLayoutReuseRevalidationNodeCount = 0
         lastLayoutReuseReplayedNodeCount = 0
         lastLayoutReuseEntryCount = 0
+        resetStaticLayoutFacts()
+    }
+
+    /// A fresh attempt reports no static work until its own slices record it.
+    func resetStaticLayoutFacts(): Unit {
+        lastStaticWorkerStarts = 0
+        lastStaticLayoutRewalks = 0
+        lastStaticExactWidthHits = 0
+        lastStaticYieldReason = "none"
+        lastStaticCandidateBuilderNanoseconds = -1
+        lastLayoutPreparationNanoseconds = -1
+    }
+
+    func recordStaticLayoutFacts(workerStarts: Int64, rewalks: Int64, exactWidthHits: Int64,
+        yieldReason: String): Unit {
+        lastStaticWorkerStarts = workerStarts
+        lastStaticLayoutRewalks = rewalks
+        lastStaticExactWidthHits = exactWidthHits
+        lastStaticYieldReason = yieldReason
+    }
+
+    /// -1 means timing was disabled or the monotonic clock was unavailable.
+    func recordStaticCandidateBuilderNanoseconds(elapsed: Int64): Unit {
+        lastStaticCandidateBuilderNanoseconds = elapsed
+    }
+
+    func recordLayoutPreparationNanoseconds(elapsed: Int64): Unit {
+        lastLayoutPreparationNanoseconds = elapsed
     }
 
     /// One accepted build declaration pass. Negative elapsed means the
@@ -121,6 +159,13 @@ class CjguiWindowPassMetrics {
     func lastLayoutReuseReplayedNodes(): Int64 {
         return lastLayoutReuseReplayedNodeCount
     }
+
+    func lastStaticWorkerStartCount(): Int64 { return lastStaticWorkerStarts }
+    func lastStaticLayoutRewalkCount(): Int64 { return lastStaticLayoutRewalks }
+    func lastStaticExactWidthHitCount(): Int64 { return lastStaticExactWidthHits }
+    func lastStaticYieldReasonValue(): String { return lastStaticYieldReason }
+    func lastStaticCandidateBuilderNs(): Int64 { return lastStaticCandidateBuilderNanoseconds }
+    func lastLayoutPreparationNs(): Int64 { return lastLayoutPreparationNanoseconds }
 
     /// Build the read-only external window context from the exact accepted
     /// scene. The window passes its own already-published facts; every pass

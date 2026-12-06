@@ -268,9 +268,6 @@ foreign {
 
     func cjgui_internal_renderer_acknowledge_present(session: UInt64, ticketId: UInt64): Int32
 
-    func cjgui_internal_renderer_test_hold_next_composable_present(session: UInt64): Int32
-    func cjgui_internal_renderer_test_resolve_pending_composable_present(session: UInt64): Int32
-
     func cjgui_internal_renderer_present_ticket_stats(
         session: UInt64,
         out: CPointer<CjguiInternalRendererPresentTicketStats>

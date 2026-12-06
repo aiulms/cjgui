@@ -2,6 +2,7 @@ package cjgui
 
 import std.collection.*
 import std.env.*
+import std.time.*
 
 @When[os == "macOS"]
 foreign {
@@ -139,6 +140,8 @@ public interface CjguiComposableUiInstalledSelectionInputProvider {
     func installedSelectionChoiceIsCurrent(choice: CjguiOwnerSelectionChoice): Bool
 }
 
+let cjguiInstalledRangeOwnerFirstPasteWithChoice: UInt32 = 6u32
+
 class CjguiSelectionTransferProofContext {
     let candidate: CjguiInternalSelectionTransferCandidate
     let sourceBody: String
@@ -183,7 +186,8 @@ class CjguiSelectionTransferProofContext {
         if (!active || inputId == 0u64 || raw.proxyGeneration != receipt.proxyGeneration ||
             raw.selectionRevision != receipt.selectionRevision ||
             raw.rendererSessionGeneration != candidate.sourceRendererSessionGeneration ||
-            raw.windowInstanceToken != candidate.sourceWindowInstanceToken || raw.flags != 2u32 ||
+            raw.windowInstanceToken != candidate.sourceWindowInstanceToken ||
+            (raw.flags != 2u32 && raw.flags != cjguiInstalledRangeOwnerFirstPasteWithChoice) ||
             raw.nonce != candidate.transferId ||
             raw.bindingEpoch != receipt.bindingEpoch ||
             raw.nodeId != candidate.targetNodeId || raw.resourceId != candidate.targetResourceId ||
@@ -966,12 +970,14 @@ class CjguiWindowInputFeedback {
     private let pressState: CjguiWindowPressState
     private let projectedFocus: CjguiWindowFocusState
     private let scenes: CjguiWindowScenePublication
+    private let pressMotion: CjguiWindowPressMotionState
 
     init(acceptedSemanticBindings: CjguiWindowSemanticBindings, controller: CjguiComposableUiController,
         displayEffects: CjguiWindowDisplayProgressState, focusNavigation: CjguiWindowFocusNavigation,
         focusPublication: CjguiWindowFocusPublication, hoverState: CjguiWindowHoverState,
         layerFocus: CjguiWindowLayerFocus, pressState: CjguiWindowPressState,
-        projectedFocus: CjguiWindowFocusState, scenes: CjguiWindowScenePublication) {
+        projectedFocus: CjguiWindowFocusState, scenes: CjguiWindowScenePublication,
+        pressMotion: CjguiWindowPressMotionState) {
         this.acceptedSemanticBindings = acceptedSemanticBindings
         this.controller = controller
         this.displayEffects = displayEffects
@@ -982,6 +988,11 @@ class CjguiWindowInputFeedback {
         this.pressState = pressState
         this.projectedFocus = projectedFocus
         this.scenes = scenes
+        this.pressMotion = pressMotion
+        pressState.bindMotionCancellation({ node =>
+            let _ = controller.applyUiEvent(CjguiComposableUiEvent(node,
+                CJGUI_COMPOSABLE_UI_EVENT_PRESS_CANCEL, "", 0, 0, scenes.input.version))
+        })
     }
 
     /// 处理一个真实指针交互意图（43 hover / 44 leave / 45 press-down / 46 press-up /
@@ -1002,8 +1013,12 @@ class CjguiWindowInputFeedback {
     func pressLeaseIsContinuous(lease: CjguiComposableUiPressLease, scene: CjguiComposableUiScene,
         candidateModalLayerId: ?String): Bool {
         let node = scene.nodeForId(lease.node.nodeId)
-        return cjguiPressLeaseIsContinuousInScene(lease, scene, candidateModalLayerId ?? layerFocus.modalLayerId(),
-            acceptedSemanticBindings.candidateEpoch(node, scene.version))
+        let modalLayerId = candidateModalLayerId ?? layerFocus.modalLayerId()
+        let epoch = acceptedSemanticBindings.candidateEpoch(node, scene.version)
+        if (let Some(handoff) <- pressState.motionHandoffForLease(lease.sequence)) {
+            return cjguiPressLeaseIsContinuousWithMotion(lease, handoff, scene, modalLayerId, epoch)
+        }
+        return cjguiPressLeaseIsContinuousInScene(lease, scene, modalLayerId, epoch)
     }
 
     func reconcilePressLeaseAfterProjection(eventSchedule: CjguiWindowEventSchedule): Unit {
@@ -1089,6 +1104,10 @@ class CjguiWindowInputFeedback {
             if (!pressState.beginPress(resolved, sequence: pressSequence, pointX: pointX, pointY: pointY,
                 scene: scenes.input, layerFocus: layerFocus, bindings: acceptedSemanticBindings)) { return false }
             focusPublication.recordProjectedFocus(resolved)
+            // The handoff is attempted only after the ordinary lease was
+            // admitted, so a refused press can never stop a product animation.
+            let _ = pressMotion.beginHandoff(pressSequence, resolved, pointX, pointY, scenes.input,
+                MonoTime.now(), pressState)
         } else if (eventKind == 46u32 || eventKind == 47u32) {
             pressState.releaseUnsequencedPress(resolved, cancelled: eventKind == 47u32)
         } else {

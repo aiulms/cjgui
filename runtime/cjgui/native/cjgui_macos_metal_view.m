@@ -3,6 +3,8 @@
 #import "cjgui_macos_owner_trace.h"
 
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 
 // Owns the layer and drawable geometry of one window. The session supplies
 // coordinate lifetime and the scene encoder. Invalidation still drops the
@@ -37,8 +39,14 @@
 
     self.metalLayer.device = self.device;
     self.metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    // Readback probe requires a blit-readable drawable.
+    // Display-only drawables permit Core Animation's display optimizations.
+    // Capture mode is selected before the layer can vend its first drawable.
+#ifdef CJGUI_INTERNAL_TESTING
     self.metalLayer.framebufferOnly = NO;
+#else
+    const char *readback = getenv("CJGUI_METAL_DRAWABLE_READBACK");
+    self.metalLayer.framebufferOnly = !(readback && strcmp(readback, "1") == 0);
+#endif
     self.metalLayer.opaque = NO;
     self.metalLayer.backgroundColor = NSColor.clearColor.CGColor;
     self.metalLayer.contentsScale = [self currentBackingScale];

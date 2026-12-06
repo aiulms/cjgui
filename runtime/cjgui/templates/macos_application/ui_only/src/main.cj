@@ -13,6 +13,10 @@ class UiOnlyStarterController <: CjguiComposableUiController {
     private var workSession: ?CjguiComposableUiWorkSession = None
     private var workStatus: String = ""
     private var startupIssue: String = ""
+    // Set only when the controller's own close decision admitted the window
+    // retirement. A dirty/refused close leaves the window open and never sets
+    // this, so the process-exit marker cannot be emitted for it.
+    private var orderlyCloseAccepted: Bool = false
 
     public init(workSessionPath!: String = "") {
         if (workSessionPath.size > 0) {
@@ -37,6 +41,8 @@ class UiOnlyStarterController <: CjguiComposableUiController {
     }
 
     public func startupFailure(): String { return startupIssue }
+
+    public func orderlyCloseWasAccepted(): Bool { return orderlyCloseAccepted }
 
     public func uiSceneVersion(): Int64 { return revision }
 
@@ -109,6 +115,9 @@ class UiOnlyStarterController <: CjguiComposableUiController {
         }
         if (event.eventKind == 27 && event.node.actionName == "DISCARD_WORK_SESSION_CLOSE" &&
             workSession.isSome()) {
+            // The human explicitly chose to discard and close: an orderly
+            // retirement through the same application-owned close path.
+            orderlyCloseAccepted = true
             return CjguiComposableUiDispatchResult(true, shouldClose: true)
         }
         return CjguiComposableUiDispatchResult(false)
@@ -127,6 +136,7 @@ class UiOnlyStarterController <: CjguiComposableUiController {
                 return CjguiComposableUiDispatchResult(true)
             }
         }
+        orderlyCloseAccepted = true
         return CjguiComposableUiDispatchResult(true, shouldClose: true)
     }
 }
@@ -149,7 +159,20 @@ main(args: Array<String>): Int64 {
     if (!host.start()) { host.close(); return 1 }
     getStdOut().writeln("CJGUI_UI_ONLY_READY")
     getStdOut().flush()
-    while (host.isOpen()) { let _ = host.pumpOneTurn() }
+    let window = host.window()
+    while (host.isOpen()) {
+        let _ = host.pumpOneTurn()
+        if (window.consumeApplicationExitRequest() && !host.requestClose()) {
+            window.requestRefresh()
+        }
+    }
     host.close()
+    // Emit the marker only after the admitted close completed teardown and
+    // only once. A dirty/refused close never leaves the pump loop; a forced
+    // process kill cannot reach this point.
+    if (controller.orderlyCloseWasAccepted()) {
+        getStdOut().writeln("CJGUI_UI_ONLY_CLOSED")
+        getStdOut().flush()
+    }
     return 0
 }

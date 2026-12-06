@@ -462,6 +462,10 @@ class PresetCard {
         for (index in 0..declarations.fieldCount()) {
             let restored = applied[index].displayText()
             if (draft[index] != restored) {
+                let fieldId = declarations.fieldAtControlIndex(index).fieldId
+                if (isTextField(fieldId)) {
+                    rememberFieldBody(fieldId, fieldVersions[index], draft[index])
+                }
                 draft[index] = restored
                 fieldVersions[index] += 1
                 changed = true

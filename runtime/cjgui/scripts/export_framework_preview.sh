@@ -112,6 +112,12 @@ def source_category(source):
         return 'license'
     if relative.startswith('skills/cjgui-app-dev/'):
         return 'skill'
+    if relative in ('public_api_stability.json', 'PUBLIC_API.md',
+                    'preview/RELEASE-NOTES.md', 'preview/MACOS_PERFORMANCE_BASELINE.md'):
+        # The first-version public contract is a delivered input, not incidental
+        # documentation: the API list, its generated guide and the cumulative
+        # release/performance notes are pinned by the closure lock.
+        return 'public-api'
     if relative == 'src/macos_owner_fixture_test.cj':
         return 'test-fixture'
     if relative == 'build.cj':
@@ -283,6 +289,16 @@ else:
         add(runtime / name, framework / name)
     add(runtime / 'preview/MACOS_CANDIDATE_SUBSET.md', 'MACOS-CANDIDATE-SUBSET.md')
     add(runtime / 'preview/MACOS_CANDIDATE_SUBSET.md', framework / 'preview/MACOS_CANDIDATE_SUBSET.md')
+    # The first-version public contract travels at the package root; the
+    # scanner ships beside the build scripts so an extracted SDK can re-run
+    # the same signature, usage-attribution and visual-group checks.
+    add(runtime / 'public_api_stability.json', 'PUBLIC-API.json')
+    add(runtime / 'PUBLIC_API.md', 'PUBLIC-API.md')
+    add(runtime / 'preview/RELEASE-NOTES.md', 'RELEASE-NOTES.md')
+    add(runtime / 'preview/MACOS_PERFORMANCE_BASELINE.md',
+        'MACOS-PERFORMANCE-BASELINE.md')
+    add(runtime / 'scripts/check_public_api.py',
+        framework / 'scripts/check_public_api.py')
     add(runtime / 'preview/MACOS_CANDIDATE.md', 'MACOS-CANDIDATE.md',
         (runtime / 'preview/MACOS_CANDIDATE.md').read_text())
     add(runtime / 'preview/FRAMEWORK_PREVIEW_MANIFEST.md', 'preview-manifest.md',
@@ -404,6 +420,9 @@ original = {source: hashlib.sha256(source.read_bytes()).hexdigest() for source, 
 essential_closure_docs = {
     runtime / 'shared_operation_core/GENERATED_EDITING.md',
     runtime / 'shared_operation_core/DOCUMENT_CLIENT.md',
+    runtime / 'PUBLIC_API.md',
+    runtime / 'preview/RELEASE-NOTES.md',
+    runtime / 'preview/MACOS_PERFORMANCE_BASELINE.md',
 }
 if linux_profile:
     essential_closure_docs.update({

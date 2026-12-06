@@ -174,7 +174,8 @@ class CjguiWindowCandidateObserver {
     func traceSubmittedCancellation(candidate: CjguiComposableUiPreparedCandidate, reason: String): Unit {
         if (preparationHandoffTraceEnabled) {
             let reasonCode = if (reason == "drawable_basis_superseded") { 1u64 }
-                else if (reason == "native_source_superseded") { 2u64 } else { 0u64 }
+                else if (reason == "native_source_superseded") { 2u64 }
+                else if (reason == "drawable_unavailable") { 3u64 } else { 0u64 }
             traceFallbackCandidate(22u32, nativeOutcome.status, candidate, 0u64, extra: reasonCode)
         }
         ownerTurns.recordPreparationCorrelation("submitted_cancel:${candidate.preparationId}",

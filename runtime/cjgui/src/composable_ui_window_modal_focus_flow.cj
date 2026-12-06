@@ -244,7 +244,7 @@ class CjguiWindowModalFocus {
             let acceptedReturn = this.consumeCandidateModalReturn(intent, installedSelection: installedSelection)
             didSetFocus = didSetFocus || acceptedReturn
         }
-        match (layerFocus.updateModal(cjguiTopModalFocusLayer(root))) {
+        match (layerFocus.updateModal(cjguiTopModalFocusLayer(root), acceptedScene: Some(scenes.input))) {
             case CjguiWindowModalFocusChange.Enter(initialNodeId) =>
                 if (!didSetFocus && initialNodeId >= 0) {
                     didSetFocus = focusNavigation.focusLayerInitialNode(initialNodeId, projectionRefresh)
@@ -281,7 +281,11 @@ class CjguiWindowModalFocus {
                 modalReturns.rememberTextBookmark(None)
             }
         }
-        layerFocus.acceptLayers(visibleLayers, scenes.rendered)
+        // The accepted transition captures the editor bookmark the open
+        // displaced, so an Escape/outside dismissal restores that exact
+        // selection rather than the layer's own initial text field.
+        layerFocus.acceptLayers(visibleLayers, scenes.rendered,
+            returnBookmark: pageFocus.lastTextBookmark())
         if (layersChanged) {
             focusPublication.recordInteraction()
         }

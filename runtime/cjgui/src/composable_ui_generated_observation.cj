@@ -141,6 +141,24 @@ public func cjguiGeneratedUiControlRoleToken(role: Int64): String {
     if (role == CJGUI_COMPOSABLE_UI_SEMANTIC_CHECKBOX) {
         return "checkbox"
     }
+    // Wave 14 U2 popup roles keep a stable presentation token so a generated-UI
+    // client can tell an action menu trigger from a value selector and can name
+    // an opened menu, its items and a dialog without reading a numeric enum.
+    if (role == CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_BUTTON) {
+        return "menu_button"
+    }
+    if (role == CJGUI_COMPOSABLE_UI_SEMANTIC_POPUP_BUTTON) {
+        return "popup_button"
+    }
+    if (role == CJGUI_COMPOSABLE_UI_SEMANTIC_MENU) {
+        return "menu"
+    }
+    if (role == CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_ITEM) {
+        return "menu_item"
+    }
+    if (role == CJGUI_COMPOSABLE_UI_SEMANTIC_DIALOG) {
+        return "dialog"
+    }
     return "none"
 }
 

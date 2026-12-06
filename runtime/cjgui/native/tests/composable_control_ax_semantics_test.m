@@ -12,12 +12,13 @@
 // AppKit projects an optional AX attribute from the class that overrides the
 // getter; compare implementations to keep the historical shared-class leak red.
 static BOOL CjguiExposesRowDisclosure(Class cls) {
-    Method base = class_getInstanceMethod([NSAccessibilityElement class], @selector(isAccessibilityDisclosed));
+    Class appKitBase = [cls isSubclassOfClass:NSScrollView.class] ? NSScrollView.class : NSAccessibilityElement.class;
+    Method base = class_getInstanceMethod(appKitBase, @selector(isAccessibilityDisclosed));
     Method disclosed = class_getInstanceMethod(cls, @selector(isAccessibilityDisclosed));
-    Method baseLevel = class_getInstanceMethod([NSAccessibilityElement class], @selector(accessibilityDisclosureLevel));
+    Method baseLevel = class_getInstanceMethod(appKitBase, @selector(accessibilityDisclosureLevel));
     Method level = class_getInstanceMethod(cls, @selector(accessibilityDisclosureLevel));
-    return (disclosed && method_getImplementation(disclosed) != method_getImplementation(base)) ||
-           (level && method_getImplementation(level) != method_getImplementation(baseLevel));
+    return (disclosed && (!base || method_getImplementation(disclosed) != method_getImplementation(base))) ||
+           (level && (!baseLevel || method_getImplementation(level) != method_getImplementation(baseLevel)));
 }
 
 static CJGuiInternalComposableSceneNode *control(uint32_t kind, uint64_t nodeId,
@@ -41,6 +42,269 @@ static CJGuiInternalComposableSceneNode *control(uint32_t kind, uint64_t nodeId,
     node.value = @"";
     return node;
 }
+
+// Supply just the accepted focus fact without creating a window or responder chain.
+@interface CjguiPopupTestOverlay : CJGuiInternalComposableSceneOverlay
+@end
+@implementation CjguiPopupTestOverlay
+- (BOOL)accessibilityNodeIsFocused:(id<CjguiMacAccessibilityNode>)node {
+    return node.node.nodeId == self.activeNodeId;
+}
+@end
+
+static CJGuiInternalComposableSceneNode *popupNode(uint32_t kind, uint64_t nodeId,
+    NSString *key, NSString *parent, NSString *label, uint32_t role, uint32_t state, uint64_t scope) {
+    CJGuiInternalComposableSceneNode *node = control(kind, nodeId, key, @"", 0);
+    CjguiInternalRendererComposableNode raw = node.node;
+    raw.semanticRole = role;
+    raw.semanticState = state;
+    raw.inputScope = scope;
+    raw.isInteractive = !CjguiAccessibilityIsPopupContainer(role);
+    raw.resourceId = (int64_t)nodeId;
+    raw.fontSize = 13;
+    raw.textAlpha = 1;
+    node.node = raw;
+    node.semanticRowKey = key;
+    node.semanticParentRowKey = parent;
+    node.semanticLabel = label;
+    return node;
+}
+
+static void acceptPopupTree(CJGuiInternalComposableSceneOverlay *overlay, NSArray *nodes) {
+    [nodes enumerateObjectsUsingBlock:^(CJGuiInternalComposableSceneNode *node, NSUInteger i, BOOL *stop) {
+        node.index = i;
+    }];
+    overlay.session.composableNodes = [nodes mutableCopy];
+    overlay.nodes = nodes;
+    [overlay reconcileAccessibilityActions];
+}
+
+static void finishPopupTurn(void) {
+    // A sentinel follows the production dispatch block on the main queue.
+    // The test drives its top-level run loop, with no time-based ordering.
+    dispatch_async(dispatch_get_main_queue(), ^{ CFRunLoopStop(CFRunLoopGetMain()); });
+    CFRunLoopRun();
+}
+
+static NSString *popupTestTarget(id target) { return [target accessibilityIdentifier] ?: @"scene"; }
+
+static BOOL popupTrace(NSMutableArray<NSString *> *log, NSString *stage, NSArray<NSString *> *expected) {
+    finishPopupTurn();
+    BOOL passed = [log isEqualToArray:expected];
+    fprintf(stderr, "%s popup_%s [%s]\n", passed ? "PASS" : "RED",
+        stage.UTF8String, [log componentsJoinedByString:@" -> "].UTF8String);
+    if (!passed) fprintf(stderr, "  expected [%s]\n", [expected componentsJoinedByString:@" -> "].UTF8String);
+    [log removeAllObjects];
+    return passed;
+}
+
+static NSEvent *popupKey(unsigned short keyCode, NSString *characters, NSEventModifierFlags flags) {
+    return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
+        timestamp:0 windowNumber:0 context:nil characters:characters
+        charactersIgnoringModifiers:characters isARepeat:NO keyCode:keyCode];
+}
+
+#define POPUP_CHECK(condition, message) do { \
+    if (!(condition)) { fprintf(stderr, "RED popup_%s\n", message); return 1; } \
+} while (0)
+
+static int popupTransitionRegression(void) {
+    unsetenv("CJGUI_AX_POPUP_ANNOUNCEMENT");
+    CJGuiInternalSession *session = [CJGuiInternalSession new];
+    CJGuiInternalComposableSceneOverlay *overlay = [[CjguiPopupTestOverlay alloc]
+        initWithFrame:NSMakeRect(0, 0, 340, 180) session:session];
+    session.composableSceneOverlay = overlay;
+    session.composableSceneVersion = 1;
+
+    NSMutableArray<NSString *> *log = [NSMutableArray array];
+    overlay.accessibilityProjection.notificationObserver =
+        ^(id target, NSAccessibilityNotificationName name, NSDictionary *info) {
+            NSCAssert(NSThread.isMainThread, @"AX notification left the main thread");
+            if ([name isEqualToString:NSAccessibilityLayoutChangedNotification]) {
+                NSMutableArray *elements = [NSMutableArray array];
+                for (id element in info[NSAccessibilityUIElementsKey]) [elements addObject:popupTestTarget(element)];
+                [log addObject:[@"layout:" stringByAppendingString:elements.count ?
+                    [elements componentsJoinedByString:@","] : popupTestTarget(target)]];
+            } else if ([name isEqualToString:CjguiAXMenuOpened] || [name isEqualToString:@"AXMenuClosed"]) {
+                [log addObject:[name isEqualToString:@"AXMenuClosed"] ?
+                    name : [NSString stringWithFormat:@"%@:%@", name, popupTestTarget(target)]];
+            } else if ([name isEqualToString:CjguiAXExpandedChanged]) {
+                [log addObject:[NSString stringWithFormat:@"expanded:%@:%d", popupTestTarget(target),
+                    (int)[target isAccessibilityExpanded]]];
+            } else if ([name isEqualToString:NSAccessibilityFocusedUIElementChangedNotification]) {
+                [log addObject:[@"focus:" stringByAppendingString:popupTestTarget(target)]];
+            } else if ([name isEqualToString:NSAccessibilityAnnouncementRequestedNotification]) {
+                [log addObject:[NSString stringWithFormat:@"announcement:%@:%@", info[NSAccessibilityAnnouncementKey],
+                    info[NSAccessibilityPriorityKey]]];
+            }
+        };
+
+    const uint32_t button = CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON;
+    const uint32_t container = CJGUI_INTERNAL_RENDERER_COMPOSABLE_LAYER_BACKDROP;
+    const uint32_t field = CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT;
+    const uint32_t expandable = CjguiAXExpandable, expanded = expandable | CjguiAXExpanded;
+    const uint32_t menuButton = CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_BUTTON;
+    const uint32_t popupButton = CJGUI_COMPOSABLE_UI_SEMANTIC_POPUP_BUTTON;
+    const uint32_t menu = CJGUI_COMPOSABLE_UI_SEMANTIC_MENU;
+    const uint32_t item = CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_ITEM;
+    const uint32_t dialog = CJGUI_COMPOSABLE_UI_SEMANTIC_DIALOG;
+
+    CJGuiInternalComposableSceneNode *editor = popupNode(field, 101, @"editor", nil, @"原编辑框", 0, 0, 0);
+    editor.value = @"123456原稿";
+    CJGuiInternalComposableSceneNode *more = popupNode(button, 102, @"more", nil, @"更多", menuButton, expandable, 0);
+    CJGuiInternalComposableSceneNode *moreOpen = popupNode(button, 102, @"more", nil, @"更多", menuButton, expanded, 0);
+    CJGuiInternalComposableSceneNode *actions = popupNode(container, 103, @"actions", @"more", @"更多操作", menu, 0, 1);
+    CJGuiInternalComposableSceneNode *search = popupNode(button, 104, @"search", @"actions", @"查找规则", item, 0, 1);
+    CJGuiInternalComposableSceneNode *selector = popupNode(button, 105, @"selector", @"actions", @"排序", popupButton, expandable, 1);
+    CJGuiInternalComposableSceneNode *selectorOpen = popupNode(button, 105, @"selector", @"actions", @"排序", popupButton, expanded, 1);
+    CJGuiInternalComposableSceneNode *options = popupNode(container, 106, @"options", @"selector", @"排序方式", menu, 0, 2);
+    CJGuiInternalComposableSceneNode *option = popupNode(button, 107, @"option", @"options", @"按名称", item, 1, 2);
+    CJGuiInternalComposableSceneNode *searchPanel = popupNode(container, 108, @"dialog", @"editor", @"查找规则", dialog, expanded, 3);
+    CJGuiInternalComposableSceneNode *query = popupNode(field, 109, @"query", @"dialog", @"查询", 0, 0, 3);
+    NSArray *base = @[editor, more];
+    NSArray *primary = @[editor, moreOpen, actions, search, selector];
+    NSArray *nested = @[editor, moreOpen, actions, search, selectorOpen, options, option];
+    NSArray *searchTree = @[editor, more, searchPanel, query];
+    CJGuiInternalComposableSceneNode *ordinaryOpener =
+        popupNode(button, 110, @"find", nil, @"查找规则", 6, 0, 0);
+    CJGuiInternalComposableSceneNode *ownedPanel =
+        popupNode(container, 108, @"dialog", @"find", @"查找规则", dialog, expanded, 3);
+    NSArray *ownedSearchTree = @[editor, more, ownedPanel, ordinaryOpener, query];
+
+    acceptPopupTree(overlay, base);
+    [overlay focusNode:editor enqueue:NO selection:NSMakeRange(6, 0) revealSelection:NO];
+    [log removeAllObjects];
+    id<NSAccessibility> opener = (id)[overlay.accessibilityProjection actionForNode:more];
+    POPUP_CHECK([opener.accessibilityRole isEqualToString:NSAccessibilityMenuButtonRole] &&
+        !opener.accessibilityExpanded && [opener.accessibilityLabel isEqual:@"更多"], "role_8_collapsed");
+
+    POPUP_CHECK([opener accessibilityPerformPress] &&
+        ((CJGuiInternalQueuedInteraction *)session.pendingInteractions.lastObject).kind ==
+            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE && log.count == 0, "AXPress_focus_prelude");
+    acceptPopupTree(overlay, primary);
+    [overlay focusNode:selector enqueue:NO];
+    [overlay focusNode:search enqueue:NO];
+    [overlay postAccessibilityFocusChangedForNode:search];
+    POPUP_CHECK(log.count == 0, "pending_before_main_delivery");
+    POPUP_CHECK(popupTrace(log, @"menu_open", @[@"expanded:more:1", @"AXMenuOpened:actions", @"focus:search"]), "menu_open_order");
+    id<NSAccessibility> actionsAX = (id)[overlay.accessibilityProjection actionForNode:actions];
+    id<NSAccessibility> searchAX = (id)[overlay.accessibilityProjection actionForNode:search];
+    id<NSAccessibility> selectorAX = (id)[overlay.accessibilityProjection actionForNode:selector];
+    POPUP_CHECK(opener.accessibilityExpanded && actionsAX.accessibilityParent == opener &&
+        [opener.accessibilityChildren isEqualToArray:@[actionsAX]] &&
+        [actionsAX.accessibilityRole isEqualToString:NSAccessibilityMenuRole] &&
+        [actionsAX.accessibilityLabel isEqual:@"更多操作"] &&
+        [searchAX.accessibilityRole isEqualToString:NSAccessibilityMenuItemRole] &&
+        searchAX.accessibilityParent == actionsAX && [searchAX.accessibilityLabel isEqual:@"查找规则"] &&
+        [selectorAX.accessibilityRole isEqualToString:NSAccessibilityPopUpButtonRole] &&
+        !selectorAX.accessibilityExpanded, "roles_8_to_11_and_owner_tree");
+
+    acceptPopupTree(overlay, nested);
+    [overlay focusNode:selectorOpen enqueue:NO]; // Outside the new submenu.
+    POPUP_CHECK(popupTrace(log, @"nested_open", @[@"expanded:selector:1", @"AXMenuOpened:options"]),
+        "nested_open_structural_before_late_focus");
+    [overlay focusNode:option enqueue:NO];
+    POPUP_CHECK(popupTrace(log, @"nested_late_focus", @[@"focus:option"]), "nested_late_focus_once");
+    id<NSAccessibility> optionAX = (id)[overlay.accessibilityProjection actionForNode:option];
+    id<NSAccessibility> optionsAX = (id)[overlay.accessibilityProjection actionForNode:options];
+    POPUP_CHECK(selectorAX.accessibilityExpanded && optionsAX.accessibilityParent == selectorAX &&
+        optionAX.accessibilitySelected && optionAX.accessibilityParent == optionsAX, "nested_roles_and_selected_state");
+    [overlay keyDown:popupKey(53, @"\x1b", 0)];
+    POPUP_CHECK(((CJGuiInternalQueuedInteraction *)session.pendingInteractions.lastObject).kind ==
+        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DISMISS_LAYER, "nested_escape_routes_dismiss");
+    acceptPopupTree(overlay, primary);
+    [overlay focusNode:selector enqueue:NO];
+    POPUP_CHECK(popupTrace(log, @"nested_escape", @[@"layout:selector", @"expanded:selector:0", @"focus:selector"]),
+        "nested_focus_bookmark");
+    POPUP_CHECK(!selectorAX.accessibilityExpanded && optionAX.accessibilityParent == nil, "nested_provider_retired");
+
+    acceptPopupTree(overlay, nested);
+    [overlay focusNode:option enqueue:NO];
+    acceptPopupTree(overlay, primary);
+    [overlay focusNode:selector enqueue:NO];
+    POPUP_CHECK(popupTrace(log, @"superseded_nested", @[]), "superseded_notifications");
+    acceptPopupTree(overlay, base);
+    [overlay focusNode:more enqueue:NO];
+    POPUP_CHECK(popupTrace(log, @"menu_close", @[@"layout:more", @"expanded:more:0", @"focus:more"]), "menu_close_order");
+    POPUP_CHECK(!opener.accessibilityExpanded && opener.accessibilityChildren.count == 0 &&
+        actionsAX.accessibilityParent == nil, "closed_popup_unlinked");
+
+    acceptPopupTree(overlay, primary);
+    [overlay focusNode:search enqueue:NO];
+    acceptPopupTree(overlay, base);
+    [overlay focusNode:more enqueue:NO];
+    acceptPopupTree(overlay, primary);
+    [overlay focusNode:search enqueue:NO];
+    POPUP_CHECK(popupTrace(log, @"rapid_reopen", @[@"expanded:more:1", @"AXMenuOpened:actions", @"focus:search"]), "rapid_reopen_order");
+
+    // The search action switches from the menu into a named dialog. Across
+    // both accepted scenes only the surviving modal destination may speak.
+    acceptPopupTree(overlay, base);
+    [overlay focusNode:editor enqueue:NO selection:NSMakeRange(6, 0) revealSelection:NO];
+    acceptPopupTree(overlay, ownedSearchTree);
+    [overlay focusNode:query enqueue:NO];
+    POPUP_CHECK(popupTrace(log, @"switch_to_dialog", @[@"layout:more", @"expanded:more:0", @"layout:dialog", @"focus:query"]),
+        "menu_to_dialog_order");
+    id<NSAccessibility> panelAX = (id)[overlay.accessibilityProjection actionForNode:ownedPanel];
+    id<NSAccessibility> findAX = (id)[overlay.accessibilityProjection actionForNode:ordinaryOpener];
+    id<NSAccessibility> queryAX = (id)[overlay.accessibilityProjection actionForNode:query];
+    POPUP_CHECK([panelAX.accessibilityRole isEqualToString:NSAccessibilityGroupRole] &&
+        [panelAX.accessibilitySubrole isEqualToString:NSAccessibilityDialogSubrole] &&
+        [panelAX.accessibilityLabel isEqual:@"查找规则"] && panelAX.accessibilityRoleDescription.length &&
+        queryAX.accessibilityParent == panelAX && [queryAX isAccessibilityFocused] &&
+        panelAX.accessibilityParent == findAX && [findAX.accessibilityRole isEqual:NSAccessibilityButtonRole],
+        "role_12_dialog_and_real_query_focus");
+
+    acceptPopupTree(overlay, base);
+    [overlay focusNode:editor enqueue:NO selection:NSMakeRange(6, 0) revealSelection:NO];
+    POPUP_CHECK(popupTrace(log, @"dialog_escape_return", @[@"layout:scene", @"focus:editor"]), "editor_focus_bookmark");
+    POPUP_CHECK(NSEqualRanges(overlay.inputProxy.selectedRange, NSMakeRange(6, 0)), "editor_utf16_bookmark");
+
+    CJGuiInternalComposableCommandMenuItem *command = [CJGuiInternalComposableCommandMenuItem new];
+    command.commandId = @"find-rule";
+    command.shortcut = @"shortcut:command+k";
+    command.enabled = YES;
+    session.composableCommandMenuItems = [NSMutableArray arrayWithObject:command];
+    [session.pendingInteractions removeAllObjects];
+    NSTextInputContext *context = overlay.inputHost.inputContext;
+    [overlay.inputHost keyDown:popupKey(40, @"k", NSEventModifierFlagCommand)];
+    CJGuiInternalQueuedInteraction *shortcut = session.pendingInteractions.lastObject;
+    POPUP_CHECK([shortcut.formText isEqualToString:command.shortcut], "cmd_k_ordinary_shortcut");
+    acceptPopupTree(overlay, searchTree);
+    [overlay focusNode:query enqueue:NO];
+    id<NSAccessibility> keyboardPanel = (id)[overlay.accessibilityProjection actionForNode:searchPanel];
+    id<NSAccessibility> editorAX = (id)[overlay.accessibilityProjection actionForNode:editor];
+    POPUP_CHECK(keyboardPanel.accessibilityParent == editorAX, "cmd_k_dialog_uses_live_declared_owner");
+    [session.pendingInteractions removeAllObjects];
+    [(id<NSTextInputClient>)overlay.inputHost insertText:@"a" replacementRange:NSMakeRange(NSNotFound, 0)];
+    POPUP_CHECK([overlay.inputProxy.string isEqual:@"a"] && log.count == 0, "first_text_callback_before_AX_delivery");
+    [(id<NSTextInputClient>)overlay.inputHost setMarkedText:@"zhong" selectedRange:NSMakeRange(5, 0)
+        replacementRange:NSMakeRange(NSNotFound, 0)];
+    POPUP_CHECK(overlay.inputHost.inputContext == context && overlay.inputProxy.hasMarkedText &&
+        NSEqualRanges(overlay.inputProxy.markedRange, NSMakeRange(1, 5)), "preedit_before_AX_delivery");
+    setenv("CJGUI_AX_POPUP_ANNOUNCEMENT", "1", 1);
+    POPUP_CHECK(popupTrace(log, @"cmd_k_ime", @[@"layout:dialog", @"focus:query", @"announcement:查找规则:50"]),
+        "ordinary_priority_popup_fallback");
+    unsetenv("CJGUI_AX_POPUP_ANNOUNCEMENT");
+    POPUP_CHECK(overlay.activeNodeId == query.node.nodeId && overlay.inputHost.inputContext == context &&
+        overlay.inputProxy.hasMarkedText, "notification_does_not_resign_input_context");
+    [(id<NSTextInputClient>)overlay.inputHost insertText:@"中" replacementRange:NSMakeRange(NSNotFound, 0)];
+    POPUP_CHECK(!overlay.inputProxy.hasMarkedText && [overlay.inputProxy.string isEqual:@"a中"], "ime_commit_once");
+    [overlay.inputHost keyDown:popupKey(53, @"\x1b", 0)];
+    POPUP_CHECK(((CJGuiInternalQueuedInteraction *)session.pendingInteractions.lastObject).kind ==
+        CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DISMISS_LAYER, "query_escape_routes_dismiss");
+    acceptPopupTree(overlay, base);
+    [overlay focusNode:editor enqueue:NO selection:NSMakeRange(6, 0) revealSelection:NO];
+    POPUP_CHECK(popupTrace(log, @"cmd_k_escape_bookmark", @[@"layout:editor", @"focus:editor"]) &&
+        overlay.inputHost.inputContext == context && overlay.activeNodeId == editor.node.nodeId &&
+        NSEqualRanges(overlay.inputProxy.selectedRange, NSMakeRange(6, 0)) &&
+        [overlay.inputProxy.string isEqual:editor.value], "escape_editor_same_context_and_caret");
+    POPUP_CHECK(overlay.window == nil, "windowless");
+    fprintf(stderr, "PASS popup_windowless keyboard_text_callbacks_context_retained\n");
+    return 0;
+}
+
+#undef POPUP_CHECK
 
 int main(void) {
     @autoreleasepool {
@@ -418,6 +682,7 @@ int main(void) {
         fprintf(stderr, "PASS field_help separate_value accepted_clear change_only retired_identity\n");
         fprintf(stderr, "PASS help_transport staged_COW prepared_COW discard_clear obsolete_preparation\n");
         fprintf(stderr, "PASS AppKit_selectors readonly_value role_actions scope_focus_selection\n");
+        if (popupTransitionRegression()) return 33;
     }
     return 0;
 }

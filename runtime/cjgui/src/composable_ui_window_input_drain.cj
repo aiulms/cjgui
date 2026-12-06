@@ -95,8 +95,8 @@ class CjguiWindowInputDrain {
         var requiresProjection = false
         let wheelBatch = scrollState.beginWheelBatch()
         var requiresInteractionPaint = eventSchedule.hasPaint
-        eventSchedule.completePaint()
         var waitMs = eventSchedule.inputDrainWait(timeoutMs)
+        eventSchedule.completePaint()
         let drainBudget = CjguiComposableUiEventDrainBudget()
         // The input trace follows one native FIFO drain as a local batch. The
         // request epoch is sampled before pumping because projection requests
@@ -220,6 +220,10 @@ class CjguiWindowInputDrain {
                     } else if (nativeEvent.eventKind == 27u32 && contextMenu.consumeOutsideActivation(nativeEvent)) {
                         // Deliberately consumed: a click outside dismisses the menu
                         // without activating the underlying node on the same press.
+                    } else if ((nativeEvent.eventKind == 27u32 || nativeEvent.eventKind == 31u32) &&
+                        nativeEvents.routeAnchoredMenuOutside(nativeEvent, surface)) {
+                        didApply = true
+                        requiresProjection = true
                     } else if ((nativeEvent.eventKind >= 27u32 && nativeEvent.eventKind <= 31u32) || nativeEvent.eventKind ==
                         36u32 || nativeEvent.eventKind == 51u32) {
                         let wheel = CjguiWindowWheelPayload(nativeEvent, internalRendererFormEventText(lifetime.sessionToken))

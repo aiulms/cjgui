@@ -240,6 +240,29 @@ CjguiInternalRendererStatus cjgui_internal_renderer_owner_handoff_complete(uint6
     });
 }
 
+static BOOL CjguiCaretBranchWaitsForOwnerFirstPaste(CJGuiInternalSession *ctx,
+    CjguiCaretInputBranch *branch) {
+    if (!branch.valid || branch != ctx.caretInputBranch ||
+        ctx.installedRangeObservedAckSequence >= ctx.installedRangeLocalTailSequence) return NO;
+    CjguiInstalledRangeIntentState *intent = ctx.claimedInstalledRangeIntent;
+    if (!intent) intent = ctx.pumpedInstalledRangeInteraction.installedRangeIntent;
+    if (!intent) {
+        for (CJGuiInternalQueuedInteraction *entry in ctx.pendingInteractions) {
+            if (entry.installedRangeIntent.value.seq == ctx.installedRangeLocalTailSequence) {
+                intent = entry.installedRangeIntent;
+                break;
+            }
+        }
+    }
+    return intent && !intent.settled && intent.caretInputBranch == branch &&
+        intent.value.flags == kCjguiInstalledRangeOwnerFirstPasteWithChoice &&
+        intent.value.seq == ctx.installedRangeLocalTailSequence &&
+        intent.value.nonce == branch.origin.candidate.nonce &&
+        intent.value.previousSeq == branch.origin.acceptedSequence &&
+        intent.value.observedAckVersion == branch.origin.acceptedVersion &&
+        CjguiFrozenCaretSourceMatchesActual(ctx, branch.origin);
+}
+
 static BOOL CjguiRetainAfterCaretText(CJGuiInternalComposableInputProxy *proxy,
     id argument, NSRange replacementRange, uint32_t kind) {
     CJGuiInternalComposableSceneOverlay *overlay=proxy.composableOverlay;
@@ -248,7 +271,8 @@ static BOOL CjguiRetainAfterCaretText(CJGuiInternalComposableInputProxy *proxy,
     CjguiOwnerSelectionHandoff *h=ctx.ownerSelectionHandoff;
     BOOL rootPending=h.valid && !h.completed && branch==h.branch;
     if(!branch || !branch.valid || ctx.materializingAfterCaretInput) return NO;
-    if(branch.lastProducedSequence==branch.settledSequence && !rootPending) {
+    if(branch.lastProducedSequence==branch.settledSequence && !rootPending &&
+        !CjguiCaretBranchWaitsForOwnerFirstPaste(ctx, branch)) {
         // Publication settles the root, not the original admitted suffix.
         // A new producer must remain behind any earlier held text; otherwise
         // its local range tail prevents that FIFO head from ever reaching ACK.

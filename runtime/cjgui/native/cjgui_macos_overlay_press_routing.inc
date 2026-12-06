@@ -226,6 +226,7 @@
     } else {
         if (!CjguiEnqueueComposableInteraction(self.session,
             CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE, pressed.index, @"", NSMakeRange(0, 0))) return;
+        [[self ensureAccessibilityProjection] noteDirectPopupActivationForNode:pressed];
         self.session.pendingInteractions.lastObject.bindingEpoch = sequence;
         if (command.valid && command.activated && command.pressSequence==sequence) {
             CJGuiInternalQueuedInteraction *queued=self.session.pendingInteractions.lastObject;

@@ -213,6 +213,8 @@ static void CjguiReserveStandardEditShortcutsForComposableOwner(
               (unsigned long long)session.composableDataTransferVersion,
               reserveCopy ? @"yes" : @"no", reservePaste ? @"yes" : @"no");
     }
+    CjguiSuppressStandardEditShortcut(editMenu, @selector(cut:),
+        CjguiComposableActiveScopeDeclaresShortcut(session, @"shortcut:command+x"));
     CjguiSuppressStandardEditShortcut(editMenu, @selector(copy:), reserveCopy);
     CjguiSuppressStandardEditShortcut(editMenu, @selector(paste:), reservePaste);
     CjguiSuppressStandardEditShortcut(
@@ -235,6 +237,7 @@ static NSArray *gCjguiInstalledComposableCommandMenuProjection;
 static NSArray *CjguiComposableCommandMenuProjection(CJGuiInternalSession *session, NSString *appName) {
     NSMutableArray *projection=[NSMutableArray arrayWithObjects:appName,
         @(NSApp.keyWindow.windowNumber),@(session.rendererSessionToken),@(session.sessionGeneration),
+        @(CjguiComposableActiveScopeDeclaresShortcut(session, @"shortcut:command+x")),
         @(CjguiComposableActiveNonTextTransferOwnsShortcut(session,@"shortcut:command+c",CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_SOURCE)),
         @(CjguiComposableActiveNonTextTransferOwnsShortcut(session,@"shortcut:command+v",CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET)),
         @(CjguiComposableMenuDeclaresShortcut(session,@"shortcut:command+z")),

@@ -129,7 +129,7 @@ class CjguiWindowEventSchedule {
         }
         // Keep active animation turns bounded to one frame while allowing an
         // idle window to retain its ordinary native wait.
-        if (animationDriver.needsTick() && waitMs > CJGUI_COMPOSABLE_UI_ANIMATION_FRAME_WAIT_MS) {
+        if ((animationDriver.needsTick() || paintPending) && waitMs > CJGUI_COMPOSABLE_UI_ANIMATION_FRAME_WAIT_MS) {
             waitMs = CJGUI_COMPOSABLE_UI_ANIMATION_FRAME_WAIT_MS
         }
         return waitMs
@@ -180,7 +180,10 @@ class CjguiWindowEventSchedule {
             }
         }
         if (animationDriver.needsTick() || scrollState.hasActiveWindowActivities() || refreshState.requested ||
-            presentSettlement.hasPending() || preparation.nativeCandidate().isSome() || eventPending ||
+            presentSettlement.hasPending() || preparation.nativeCandidate().isSome() ||
+            // A coalesced interaction paint keeps its own bounded fallback
+            // turn even when no animation channel and no native ticket exists.
+            eventPending || paintPending ||
             nativeLifetime.hasCloseIntent || nativeLifetime.discardReason.size > 0 || focusRequests.hasPendingSemanticFocus()) {
             return min(requestedMs, 16u32)
         }

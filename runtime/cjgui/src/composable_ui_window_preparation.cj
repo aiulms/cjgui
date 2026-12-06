@@ -23,9 +23,11 @@ class CjguiWindowPreparationState {
                 if (!budget.retainPreparedOwner(lifetime.sessionToken)) {
                     return CjguiCandidateOwnerAdmission.CapacityRefused
                 }
-                candidate.preparedTurn = budget.turnIdentity()
                 this.retainNativeCandidate(candidate)
-                budget.needsReadyContinuation()
+                if (!candidate.canContinueInTurn()) {
+                    candidate.preparedTurn = budget.turnIdentity()
+                    budget.needsReadyContinuation()
+                }
                 observer.recordCandidateLifecycle("create", "native_preparation")
                 refresh.recordReason("refresh_preparing_resources")
                 refresh.retain()
@@ -287,10 +289,12 @@ class CjguiComposableUiPreparedScenePacket {
 
     private func validPreparedSemanticMetadata(node: CjguiComposableUiLayoutNode): Bool {
         return node.semanticRole >= CJGUI_COMPOSABLE_UI_SEMANTIC_AUTO &&
-            node.semanticRole <= CJGUI_COMPOSABLE_UI_SEMANTIC_CHECKBOX && node.semanticLevel >= 0 &&
+            node.semanticRole <= CJGUI_COMPOSABLE_UI_SEMANTIC_MAX_ROLE && node.semanticLevel >= 0 &&
             node.semanticLevel <= 64 && node.semanticIncarnation >= 0 &&
             (!node.semanticExpanded || node.semanticExpandable) &&
-            (node.semanticRole != CJGUI_COMPOSABLE_UI_SEMANTIC_TREE_ROW || !node.semanticKey.isEmpty())
+            (node.semanticRole != CJGUI_COMPOSABLE_UI_SEMANTIC_TREE_ROW || !node.semanticKey.isEmpty()) &&
+            cjguiComposableUiPopupRoleIssue(node.semanticRole, node.semanticKey, node.semanticLabel,
+                node.semanticParentKey, node.semanticExpandable, node.semanticExpanded).isEmpty()
     }
 
     func buildNativeNodeRequest(): CjguiPreparedNativeNodeRequest {
@@ -403,11 +407,18 @@ class CjguiComposableUiPreparedScenePacket {
         readyValue = false
     }
 
+    func canUsePrefetchedDrawable(): Bool { return operationState.nonce == 0u64 }
+
     func stepOperation(candidate: CjguiComposableUiPreparedCandidate,
         budget: CjguiOwnerTurnBudget, data: CjguiPreparationOperationData): CjguiPreparationOperationResult {
         ownedProtocolUsedValue = internalRendererUsesOwnedPreparationOperations()
+        let revision = candidate.handoffRevision()
         var result = internalRendererStepPreparationOperation(candidate.session, candidate.preparationId,
             budget.deadlineNs(), operationState, data)
+        if (result.state == 1u32 && CjguiWindowShortPreparation.waitForHandoff(candidate, budget, revision)) {
+            result = internalRendererStepPreparationOperation(candidate.session, candidate.preparationId,
+                budget.deadlineNs(), operationState, data)
+        }
         if (result.state == 4u32) { result.state = 2u32; result.status = CJGUI_INTERNAL_RENDERER_SCENE_STALE }
         if (result.state == 2u32 && result.stop == 2u32) { budget.needsReadyContinuation() }
         return result
@@ -746,8 +757,13 @@ class CjguiComposableUiPreparedScenePacket {
         // A pending result yields, rather than polling the same async resource
         // repeatedly through synchronous main dispatch in one owner round.
         if (flow.budgetAdmits(12000, "prepared_advance")) {
-            let (status, ready) = internalRendererAdvanceComposablePreparation(candidate.session,
+            let revision = candidate.handoffRevision()
+            let initial = internalRendererAdvanceComposablePreparation(candidate.session,
                 candidate.preparationId, budget.deadlineNs())
+            let (status, ready) = if (initial[0] == CJGUI_INTERNAL_RENDERER_OK && !initial[1] &&
+                CjguiWindowShortPreparation.waitForHandoff(candidate, budget, revision)) {
+                internalRendererAdvanceComposablePreparation(candidate.session, candidate.preparationId, budget.deadlineNs())
+            } else { initial }
             flow.reportStatus(status)
             if (status == CJGUI_INTERNAL_RENDERER_SCENE_STALE) {
                 // The native preparation froze the actual TextKit source. A
@@ -829,6 +845,20 @@ class CjguiComposableUiPreparedCandidate {
     func attachSelectionTransfer(value: CjguiCandidateSelectionTransfer): Unit { capturedSelection = Some(value) }
     var preparedTurn: Int64 = -1
     var modalReturn: ?CjguiCandidateModalReturn = None
+    private let shortPreparation: Bool
+
+    func canContinueInTurn(): Bool {
+        return shortPreparation && modalReturn.isNone() && selectionTransfer.isNone()
+    }
+
+    func submitReserveMicroseconds(): Int64 {
+        return if (canContinueInTurn()) { 6000 } else { 14000 }
+    }
+
+    func handoffRevision(): UInt64 {
+        return if (canContinueInTurn()) { cjguiSchedulingWorkRevision() } else { 0u64 }
+    }
+
     func adoptViewportDemand(epoch: Int64, bases: ArrayList<CjguiStaticLayoutViewportBasis>): Unit {
         viewportDemandEpochValue = epoch
         viewportDemandBasesValue = bases
@@ -853,6 +883,7 @@ class CjguiComposableUiPreparedCandidate {
         this.root = root
         this.paintScene = scene
         this.previousScene = previousScene
+        this.shortPreparation = previousScene.version > 0 && CjguiWindowShortPreparation.admits(sceneNodes)
         this.declaredVersion = declaredVersion
         this.businessOwnerRevision = businessOwnerRevision
         this.viewport = viewport

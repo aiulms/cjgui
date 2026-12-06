@@ -62,3 +62,33 @@ func ordinaryPacketBudgetYieldSchedulesReadyOwnerWork(): Unit {
         } finally { budget.end(); window.close() }
     })
 }
+
+@When[os == "macOS"]
+@Test
+func smallRefreshStartsNativePacketInItsBuildingTurn(): Unit {
+    cjguiMacosOwnerTestOrDirect({ =>
+        let controller = OrdinaryRefreshContinuationController()
+        let window = CjguiComposableUiWindow(controller)
+        let budget = CjguiOwnerTurnBudget()
+        try {
+            @Assert(window.start(), true)
+            window.useOwnerTurnBudget(budget)
+            let startupDeadline = MonoTime.now() + Duration.second * 3
+            while (MonoTime.now() < startupDeadline &&
+                (window.acceptedNodeText("ready-owner-label") != Some("revision 1") || window.isStartingPending())) {
+                @Assert(budget.begin(budgetMicroseconds: 100000), true)
+                let _ = CjguiComposableUiWindowTurnScheduler.pumpWithoutExternalInRound(window, 100u32, 16u32, true)
+                budget.end()
+            }
+            @Assert(window.acceptedNodeText("ready-owner-label"), Some("revision 1"))
+            @Assert(window.isStartingPending(), false)
+            controller.revision += 1
+            window.requestRefresh()
+            @Assert(budget.begin(budgetMicroseconds: 100000), true)
+            let _ = window.refreshIfNeeded()
+            // A settled or actively preparing packet has left its empty cursor.
+            // No assertion depends on the display's next drawable being ready.
+            @Assert(window.schedulingObservation().contains(":0:0:0:0:false:false:false"), false)
+        } finally { budget.end(); window.close() }
+    })
+}

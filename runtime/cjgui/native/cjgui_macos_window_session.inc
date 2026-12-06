@@ -229,6 +229,12 @@
 @property(nonatomic, assign) uint64_t observedMetalCompletionFrameIndex;
 @property(nonatomic, assign) uint64_t observedMetalFailureFrameIndex;
 @property(nonatomic, assign) int64_t observedMetalGpuDurationMicros;
+// Newest candidate/interaction drawable lease consumed by a submitted frame.
+// Its matching Ready drawable carries a presented handler that records the
+// terminal here, so Cangjie can coalesce follow-up animation paints only until
+// the first frame is actually displayed. Main-thread owned.
+@property(nonatomic, assign) uint64_t firstFramePresentationRequest;
+@property(nonatomic, assign) uint32_t firstFramePresentationTerminal;
 // Published only after command-buffer commit. These scalars describe the
 // newest exact effect submission; an older GPU callback cannot overwrite it.
 @property(nonatomic, assign) uint64_t effectSubmittedSceneVersion;
@@ -280,6 +286,8 @@
 @property(nonatomic, assign) BOOL sourceHandoffInputBlocked;
 @property(nonatomic, assign) uint64_t ownedTextSourceNodeId;
 @property(nonatomic, assign) int64_t ownedTextSourceResourceId;
+@property(nonatomic, assign) BOOL ownedTextClipboardEnabled;
+@property(nonatomic, assign) uint64_t nextOwnedTextClipboardEventId;
 @property(nonatomic, assign) uint32_t ownedTextSourceNodeKind;
 @property(nonatomic, strong) CjguiInstalledRangeIntentState *installedRangeReservation;
 @property(nonatomic, readonly) CjguiDeferredTextDraft *deferredTextDraft;

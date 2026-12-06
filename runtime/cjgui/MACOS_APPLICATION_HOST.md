@@ -464,6 +464,21 @@ native 退出后，Host 才调用 `applicationExitDidCommit()`。
 其他 app 或用户进程作决定。多窗口应用仍需由自己的 provider 评估全部参与窗口，不能把单窗口 controller 直接当作
 全局业务裁决器。
 
+### 冷启动、无 key window 与 accepted-ready 退出请求
+
+标准 Quit 在 native delegate 中只合并成一个**进程级待处理意图**，然后立即返回；它不会在主线程同步等待仓颉，也不会在每次重复 Quit 时生成第二个意图。唯一的消费点是正常应用回合（`macos_application_host.cj` 的 `consumeNativeApplicationExitIntent`），因此冷启动 pre-first-frame、窗口尚未成为 key window、或首帧尚未 accepted 时到达的 Quit 都会被保留，而不是丢弃。
+
+- **有 key window**：正常回合按窗口身份查找 key window，并调用该窗口的 `consumeApplicationExitRequest()`。只有该窗口的 retained intent 为真时才返回一次 `true`。
+- **无 key window**：只有在进程级 loop reference registry 证明本 Host 是唯一生命周期所有者、且 `takeUnkeyedExitRequest(applicationIdentity)` 成功时才交给同一消费入口；多个所有者或身份不匹配时意图继续待决，失败关闭（fail closed），绝不任意挑一个 sibling window。
+- **一次性消费**：`consumeApplicationExitRequest()` 成功时清除窗口内的 retained intent 并调用 native `internalRendererCompleteApplicationExitRequest()` 清除确认；同一意图第二次调用返回 `false`。确认清除后，新的 Quit 可以再次被受理（retry admitted）。
+- **accepted-ready 保护**：消费发生在正常 pump 之后，`host.requestClose()` 只表示“已受理应用自己的本地关闭决策”，不表示窗口已经关闭。`requestClose()` 仍走 controller 的 `requestWindowClose()` 与原生 preflight/commit；业务拒绝时窗口、connection 和意图边界保持可用；只有 native commit 成功后才通知 `windowCloseDidCommit()`。窗口级 `CLOSE` 不会被升级为应用级退出，应用级 Quit 也不会替其他 app 或用户进程作决定。
+- **普通单窗退出**：Host 未配置 `exitDecisionProvider` 时，`host.requestApplicationExit()` 返回 `false` 表示本轮不提交，窗口与连接继续可用；配置 provider 后，provider 的 Bool 是业务许可，不是 native 提交完成。提交、取消和重试分别由 `applicationExitDidCommit()` / `applicationExitDidCancel()` 与下一轮正常回合接续。
+- **Visual Status Card**：人类会话在每次正常 pump/readback 后调用 `VisualQuitIntentLatch.consumeOnce({=> window.consumeApplicationExitRequest()}, {=> host.requestClose()})`。latch 保证整个会话至多消费一次；红 X、应用 Quit 菜单和人类循环消费到的标准 Quit 都进入同一个 `requestWindowClose()` 守卫回调，重复 Quit 或 Quit-after-red-X 不会写第二个 `SESSION_END`。完成会话写 `complete`，提前退出写 `incomplete`；observer 只读该 marker，不参与应用决策。
+
+实现位置：`src/macos_application_host.cj`（native intent 消费、无 key window 所有者判定、`requestClose()` / `requestApplicationExit()`）、`src/composable_ui_window_close_requests.cj`（retained intent 与 native acknowledgement）、`src/composable_ui_window.cj`（公开 `consumeApplicationExitRequest()`），F6 卡片见 `f6_final_kit/visual_status_card_main.cj` 的 `VisualQuitIntentLatch`。
+
+`CjguiComposableUiWindow.consumeApplicationExitRequest()` 与 `CjguiMacosApplicationHost.requestClose()` 是 `supported` 公开成员，源码兼容承诺见 `PUBLIC_API.md`（封板 SDK 根目录的 `PUBLIC-API.md`）。本节其余内部流程、探针和实现细节仍按 Experimental 说明，不构成二进制 ABI 承诺。
+
 本轮证据范围：退出决策 testing ABI 目标的 5 个定向用例、shared-core socket reservation 的 2 个用例，
 以及独立 native production-source fixture 均有各自结果；testing ABI 不代表 HID。Mixed normal consumer
 结果证明指定输入／双窗关闭链、保存与 endpoint 清理，不证明 VoiceOver、16/32ms 性能或资源循环验收。

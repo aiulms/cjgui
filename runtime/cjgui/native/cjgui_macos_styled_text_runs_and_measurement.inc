@@ -392,9 +392,12 @@ static CjguiInternalRendererStatus CjguiFreezeStyledMeasurement(const char *text
         .textMaxLines=limit,.textOverflow=overflow};
     node.value=value;node.styleRunsSignature=encoded;
     if (!CjguiComposableFont(node)) return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED;
-    CjguiInternalRendererStatus status=CjguiComposableValidateSelectionBackgroundRuns(encoded,value);
-    if (status) return status;
-    NSData *decoded=CjguiComposableDecodeStyleRuns(encoded);
+    NSData *decoded = nil;
+    if (encoded.length) {
+        CjguiInternalRendererStatus status = CjguiComposableValidateSelectionBackgroundRuns(encoded, value);
+        if (status) return status;
+        decoded = CjguiComposableDecodeStyleRuns(encoded);
+    }
     NSUInteger byteLength=strlen(text),count=decoded.length/sizeof(CjguiInternalTextStyleRun);
     if (encoded.length && !count) return CJGUI_INTERNAL_RENDERER_STYLE_RUN_INVALID;
     const CjguiInternalTextStyleRun *items=decoded.bytes;
@@ -467,7 +470,8 @@ int32_t cjgui_async_composable_styled_text_begin(const char *text,uint64_t byteL
     uint32_t overflow,const char *runs,uint64_t *outHandle) {
     if (!outHandle) return CJGUI_ASYNC_MEASURE_INVALID_ARGUMENT;
     *outHandle=0;
-    if (!text || byteLength>131072 || strnlen(text,(size_t)byteLength+1)!=byteLength)
+    size_t runBytes = runs ? strnlen(runs, 65537) : 0;
+    if (!text || byteLength>131072 || strnlen(text,(size_t)byteLength+1)!=byteLength || runBytes > 65536)
         return CJGUI_ASYNC_MEASURE_INVALID_ARGUMENT;
     __block CJGuiInternalComposableSceneNode *node=nil;
     __block NSAttributedString *frozen=nil;__block NSFont *font=nil;
@@ -478,7 +482,6 @@ int32_t cjgui_async_composable_styled_text_begin(const char *text,uint64_t byteL
     }};
     if (CjguiIsMainThread()) snapshot();else dispatch_sync(dispatch_get_main_queue(),snapshot);
     if (status) return CJGUI_ASYNC_MEASURE_INVALID_ARGUMENT;
-    size_t runBytes=runs?strlen(runs):0;
     int result=CjguiAsyncTextMetricsBeginPrepared((const uint8_t *)text,(size_t)byteLength,font,width,
         (size_t)byteLength+runBytes,^(CjguiAsyncTextMetrics *metrics){
             CjguiInternalRendererTextMeasurement value={0};

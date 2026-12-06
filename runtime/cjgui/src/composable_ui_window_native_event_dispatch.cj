@@ -96,6 +96,14 @@ class CjguiWindowNativeEventDispatch {
         return dispatch.didApply || dispatch.shouldClose
     }
 
+    func routeAnchoredMenuOutside(event: InternalRendererPumpResult, surface: CjguiWindowInputActions): Bool {
+        if (let Some(dispatch) <- contextMenu.dispatchAnchoredMenuOutside(event, focusPublication)) {
+            if (dispatch.shouldClose) { surface.close() }
+            return dispatch.didApply || dispatch.shouldClose
+        }
+        return false
+    }
+
     func routeContextMenuOutsideFocus(event: InternalRendererPumpResult, surface: CjguiWindowInputActions): Bool {
         let dispatch = match (contextMenu.dispatchOutsideFocus(event, focusPublication)) {
             case Some(value) => value
@@ -128,6 +136,15 @@ class CjguiWindowNativeEventDispatch {
         } else if (kind >= 43u32 && kind <= 47u32) {
             let (paint, help) = inputFeedback.dispatchPumpedInteraction(event)
             return CjguiWindowNativeEventEffect(projection: help, paint: paint)
+        } else if (kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_OWNED_TEXT_CLIPBOARD_PASTE) {
+            if (let Some(provider) <- (controller as CjguiComposableUiOwnedTextClipboardProvider)) {
+                if (let Some(paste) <- cjguiOwnedTextClipboardPaste(event, nativeLifetime)) {
+                    let dispatched = provider.applyOwnedTextClipboardPaste(paste)
+                    return CjguiWindowNativeEventEffect(applied: dispatched.didApply,
+                        projection: dispatched.didApply && !dispatched.shouldClose, close: dispatched.shouldClose)
+                }
+            }
+            return CjguiWindowNativeEventEffect()
         } else if ((kind >= 48u32 && kind <= 50u32) || kind == 53u32 || kind == 54u32) {
             let transfer = dataTransferState.dispatchPumpEvent(event, nativeLifetime, nativeOutcome, controller, transferLedger)
             if (let Some(delivery) <- transfer.dispatch) {

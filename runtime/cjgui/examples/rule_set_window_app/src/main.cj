@@ -248,8 +248,7 @@ class CjguiRuleSetVirtualListSource <: CjguiComposableUiVariableHeightListSource
                     CjguiComposableUiInteractionState.NONE
                 }, identity: Some(rowScope.local("select"))))
         let itemScope = cardScope.child("rule_${item.resourceId}")
-        row.add(
-            cjguiComposableScopedActionRow(
+        let actions = cjguiComposableScopedActionRow(
                 itemScope.child("actions"),
                 "rule-card-actions-${item.resourceId}",
                 ArrayList<CjguiComposableUiActionItem>(
@@ -262,9 +261,11 @@ class CjguiRuleSetVirtualListSource <: CjguiComposableUiVariableHeightListSource
                                 fontFamily: bodyStyle.fontFamily), semanticId: "rule-card-edit-${item.resourceId}")
                     ]
                 ),
-                CjguiComposableUiStyle(fixedHeight: 30, gap: 5)
-            )
-        )
+                CjguiComposableUiStyle(fixedHeight: 30, gap: 5))
+        for (action in actions.children()) {
+            if (action.actionName == "OPEN_RULE_CARD_MENU") { action.semanticLabel = "${item.title}的操作" }
+        }
+        row.add(actions)
         return row
     }
 }
@@ -321,6 +322,27 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
     private let uiCloseGuard: CjguiUiDocumentCloseGuard = CjguiUiDocumentCloseGuard()
     private var uiCloseGuardActive: Bool = false
     private var uiCloseGuardNotice: String = ""
+    /// ONE close coordinator shared by the red close button, ⌘W, ⌘Q and the
+    /// application Close command. It remembers which asset has already been
+    /// settled for its exact current fact, so no disposition is re-asked while
+    /// nothing changed, and a disposition for one asset never discards the
+    /// other one.
+    private let closeCoordinator: CjguiRuleSetCloseCoordinator = CjguiRuleSetCloseCoordinator()
+    private var closeDecisionView: CjguiRuleSetCloseDecision
+    /// Application-owned path draft for a pathless RULES document. The close
+    /// panel exposes it only while the rules asset needs a real Save As target.
+    private var ruleClosePathInput: String = ""
+    /// The exact field a failed human Save must reveal. A selection change puts
+    /// the record's detail in the next accepted scene; the focus request is
+    /// flushed after that scene is accepted, never guessed before it.
+    private var pendingSaveFocusRecordId: Int64 = -1
+    private var pendingSaveFocusFieldId: String = ""
+    private var pendingSaveFocusFieldResourceId: Int64 = 0
+    private var lastSaveFocusToken: String = ""
+    /// The app-authored default detail seed is provenance-bearing: only THIS
+    /// ticket's accepted structure may become a clean pathless UI baseline.
+    private var seedBaselineToken: Int64 = 0
+    private var seedBaselineAdopted: Bool = false
     /// Set when the user settled the document facts and the business close
     /// agreed; the host turn loop performs the real window close.
     private var pendingCloseRequested: Bool = false
@@ -449,6 +471,7 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
         this.enabledSelect = declaredEnabled.select
         this.editDialogReturnTarget = None
         this.editDialogReturnRecordId = -1
+        this.closeDecisionView = CjguiRuleSetCloseDecision.empty()
         let selection = CjguiComposableUiCollectionSelection()
         this.collectionSelection = selection
         this.collectionPrunedVersion = -1
@@ -572,6 +595,11 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
     /// submitted candidate; its acceptance becomes visible here without a
     /// second session-owned interface tree.
     public func finishUiDocumentAction(window: CjguiComposableUiWindow): Unit {
+        let adopted = settleDefaultSeedBaseline()
+        if (adopted.size > 0) {
+            localRevision += 1
+            window.requestRefresh()
+        }
         let done = settleStartupDocument()
         if (done.reason == "ui_document_pending" || done.reason == "ui_document_no_submission" || done.reason ==
             "ui_document_ticket_mismatch") {
@@ -671,7 +699,48 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
         if (!submitted.candidateAccepted) {
             return "rejected:${submitted.reason}"
         }
+        // Record the provenance of the app-authored seed. Only this ticket's
+        // accepted structure may become the clean pathless UI baseline.
+        seedBaselineToken = submitted.candidateToken
+        seedBaselineAdopted = false
         return "submitted:${submitted.candidateToken}"
+    }
+
+    /// Adopt the app-authored default detail as the clean pathless UI baseline
+    /// once that exact seed candidate is accepted. This is what distinguishes
+    /// "the software's own untouched starting seed" from "the user authored a
+    /// pathless UI": the former never raises a fake UI-save prompt and is never
+    /// written to an empty path. A later accepted change keeps the digest
+    /// different and therefore remains genuinely unsaved.
+    public func settleDefaultSeedBaseline(): String {
+        if (seedBaselineToken <= 0 || seedBaselineAdopted) { return "" }
+        if (uiDocumentPathInput.size > 0) { return "" }
+        if (uiDocumentLoaded() || hasPendingStartupDocument()) { return "" }
+        let state = documentSession.stateFor(generatedRegion)
+        let ticket = generatedRegion.uiDocumentTicket(seedBaselineToken)
+        if (!cjguiRuleSetSeedBaselineEligible(uiDocumentPathInput, uiDocumentLoaded(),
+                hasPendingStartupDocument(), true, state)) {
+            return ""
+        }
+        if (!cjguiRuleSetSeedBaselineMatches(ticket.acceptedVersion,
+                generatedRegion.acceptedUiDocument().version, ticket.known)) {
+            return ""
+        }
+        let accepted = generatedRegion.acceptedUiDocument()
+        documentSession.adoptAcceptedBaseline(accepted.version, accepted.digest)
+        seedBaselineAdopted = true
+        getStdOut().writeln("RULE_SET_UI_SEED_BASELINE adopted version=${accepted.version} " +
+            "sha=${accepted.digest} token=${seedBaselineToken}")
+        getStdOut().flush()
+        return "adopted:${accepted.version}:${accepted.digest}"
+    }
+
+    /// Test/observation seam: the exact pathless seed provenance facts.
+    public func seedBaselineState(): String {
+        let state = documentSession.stateFor(generatedRegion)
+        return "token=${seedBaselineToken} adopted=${seedBaselineAdopted} " +
+            "path=${state.path.size} saved=${state.savedDigest.size} " +
+            "accepted=${state.acceptedVersion}:${state.acceptedDigest} unsaved=${state.unsaved}"
     }
 
     /// The default detail is an ordinary public document: one runtime
@@ -1326,8 +1395,19 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
         // Save. Every other command stays reachable through the named menu and
         // its existing command declaration.
         titleRow.add(command(15, "save", "保存", "SAVE", role: CjguiRuleSetCommandRole.PRIMARY))
-        titleRow.add(scopedLocalPresentationButton(18, "open-rule-set-menu", "更多", "OPEN_PRESENTATION_MENU", 68,
-            presentationScope.local("open-menu"), styleName: "rule_secondary_action"))
+        let moreTriggerKey = "open-menu"
+        let moreTrigger = scopedLocalPresentationButton(18, "open-rule-set-menu", "更多",
+            "OPEN_PRESENTATION_MENU", 68, presentationScope.local(moreTriggerKey),
+            styleName: "rule_secondary_action")
+        // U2: the opener is an action-menu button (AXMenuButton), and its
+        // expanded state is the SAME revision that mounts the menu layer.
+        let moreIssue = cjguiComposableUiDeclarePopupTrigger(moreTrigger, CJGUI_RULE_SET_MORE_TRIGGER_KEY,
+            role: CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_BUTTON, label: "更多", expanded: layerMode == "menu")
+        if (moreIssue.size > 0) {
+            getStdOut().writeln("RULE_SET_POPUP_DECLARATION target=more issue=${moreIssue}")
+            getStdOut().flush()
+        }
+        titleRow.add(moreTrigger)
         header.add(titleRow)
         // The close protection is ordinary scene content at the top of the
         // scrolling page, so a blocked close is visible after the same
@@ -1349,7 +1429,17 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
         filterRow.add(
             cjguiComposableButton(25, "rule-list-filter-clear", "清除", "CLEAR_RULE_FILTER", -1,
                 presentationButtonStyle(52), enabled: collectionView.query().size > 0))
-        filterRow.add(localPresentationButton(27, "open-record-search", "查找规则 ⌘K", "OPEN_RECORD_SEARCH", 110))
+        let searchTrigger = localPresentationButton(27, "open-record-search", "查找规则 ⌘K", "OPEN_RECORD_SEARCH", 110)
+        // U2: `查找规则` stays an ordinary action button. Only its stable key
+        // participates in the search panel's named-dialog relationship; the
+        // panel itself owns dialog role/initial focus/return bookmark.
+        let findIssue = cjguiComposableUiDeclarePopupOpener(searchTrigger, CJGUI_RULE_SET_FIND_OPENER_KEY,
+            label: CJGUI_RULE_SET_FIND_OPENER_LABEL)
+        if (findIssue.size > 0) {
+            getStdOut().writeln("RULE_SET_POPUP_DECLARATION target=find issue=${findIssue}")
+            getStdOut().flush()
+        }
+        filterRow.add(searchTrigger)
         if (collectionView.query().size > 0) {
             filterRow.add(
                 cjguiComposableText(26, "rule-list-filter-count",
@@ -1605,7 +1695,8 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
         // detail declares its title and status directly so the tab/field
         // subtree keeps its existing layout depth.
         detail.add(cjguiComposableText(31, "detail-title", if (renderedSelectedId >= 0) {
-            "当前规则草稿"
+            let name = form.fieldForResourceId(CjguiRuleSetEditingDomain.formLabelResourceId).appliedValue.displayText()
+            if (name.isEmpty()) { "当前规则草稿" } else { "${name} · 草稿" }
         } else {
             "请选择或新增一条规则"
         }, headingStyle))
@@ -1789,24 +1880,38 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             // ORIGINAL node ids and semantic ids from the old header row, so
             // the command table, keyboard bindings and external discovery keep
             // addressing the same controls. Presentation toggles stay here too.
-            let menu = cjguiComposableAnchoredLayer(500, "rule-set-menu", "rule-set-menu", "menu", "open-rule-set-menu",
-                18,
+            let menu = cjguiComposableAnchoredLayerWithReference(500, "rule-set-menu", "rule-set-menu", "menu",
+                moreTrigger.semanticId, CjguiComposableUiNodeReference.scoped(presentationScope, moreTriggerKey),
                 CjguiComposableUiStyle(fixedWidth: 168, fixedHeight: 380, background: theme.card.background,
                     border: theme.card.border, padding: 6, gap: 4))
-            menu.add(command(12, "delete", "删除所选", "DELETE_RECORD"))
-            menu.add(command(13, "undo", "撤销", "UNDO"))
-            menu.add(command(14, "redo", "重做", "REDO"))
-            menu.add(command(16, "new", "清空新建", "NEW"))
-            menu.add(command(17, "discard", "放弃修改", "DISCARD"))
-            menu.add(localPresentationButton(29, "open-rule-set-editor", "编辑草稿", "OPEN_EDIT_DIALOG", 156))
-            menu.add(localPresentationButton(501, "menu-toggle-presentation", "外观/字体", "TOGGLE_PRESENTATION", 156))
+            // U2: the menu root is a named destination owned by the `更多`
+            // opener; every visible row is a menu item of THAT menu (the
+            // nested-dialog menu below repeats the same relationship).
+            let menuIssue = cjguiComposableUiDeclareMenuLayer(menu, CJGUI_RULE_SET_MORE_MENU_KEY,
+                CJGUI_RULE_SET_MORE_TRIGGER_KEY, label: CJGUI_RULE_SET_MORE_MENU_LABEL)
+            if (menuIssue.size > 0) {
+                getStdOut().writeln("RULE_SET_POPUP_DECLARATION target=more-menu issue=${menuIssue}")
+                getStdOut().flush()
+            }
+            menu.add(moreMenuItem(command(12, "delete", "删除所选", "DELETE_RECORD"),
+                "rules-more-delete", "删除所选"))
+            menu.add(moreMenuItem(command(13, "undo", "撤销", "UNDO"), "rules-more-undo", "撤销"))
+            menu.add(moreMenuItem(command(14, "redo", "重做", "REDO"), "rules-more-redo", "重做"))
+            menu.add(moreMenuItem(command(16, "new", "清空新建", "NEW"), "rules-more-new", "清空新建"))
+            menu.add(moreMenuItem(command(17, "discard", "放弃修改", "DISCARD"), "rules-more-discard", "放弃修改"))
+            menu.add(moreMenuItem(localPresentationButton(29, "open-rule-set-editor", "编辑草稿",
+                "OPEN_EDIT_DIALOG", 156), "rules-more-editor", "编辑草稿"))
+            menu.add(moreMenuItem(localPresentationButton(501, "menu-toggle-presentation", "外观/字体",
+                "TOGGLE_PRESENTATION", 156), "rules-more-presentation", "外观/字体"))
             // The application-menu command follows focus into this layer. Give
             // its visible action a distinct stable identity, rather than
             // allowing the command to point through the active layer at the
             // header action behind it.
-            menu.add(scopedLocalPresentationButton(502, "menu-toggle-beacon", "切换图标", "TOGGLE_BEACON", 156,
-                presentationScope.local("menu-toggle-beacon")))
-            menu.add(localPresentationButton(503, "menu-close", "关闭菜单", "CLOSE_LAYER", 156))
+            menu.add(moreMenuItem(scopedLocalPresentationButton(502, "menu-toggle-beacon", "切换图标",
+                "TOGGLE_BEACON", 156, presentationScope.local("menu-toggle-beacon")),
+                "rules-more-beacon", "切换图标"))
+            menu.add(moreMenuItem(localPresentationButton(503, "menu-close", "关闭菜单", "CLOSE_LAYER", 156),
+                "rules-more-close", "关闭菜单"))
             host.add(menu)
         }
         if (layerMode == "columns") {
@@ -1920,9 +2025,13 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
                 "rule-card-menu-${activeRecordId}", "menu", "rule-row-${activeRecordId}", menuAnchor,
                 CjguiComposableUiStyle(fixedWidth: 170, fixedHeight: 70, background: theme.card.background,
                     border: theme.card.border, padding: 6, gap: 4))
-            menu.add(
-                cjguiComposableButton(531, "rule-card-menu-edit-${activeRecordId}", "编辑草稿", "OPEN_RULE_CARD_EDIT",
-                    activeRecordId, presentationButtonStyle(150)))
+            let edit = cjguiComposableButton(531, "rule-card-menu-edit-${activeRecordId}", "编辑草稿",
+                "OPEN_RULE_CARD_EDIT", activeRecordId, presentationButtonStyle(150))
+            if (let Some(form) <- domain.formSnapshotForRecord(activeRecordId)) {
+                let name = form.fieldForResourceId(CjguiRuleSetEditingDomain.formLabelResourceId).appliedValue.displayText()
+                if (!name.isEmpty()) { edit.semanticLabel = "${name}的操作，编辑草稿" }
+            }
+            menu.add(edit)
             menu.add(
                 cjguiComposableButton(532, "rule-card-menu-close-${activeRecordId}", "关闭菜单", "CLOSE_LAYER",
                     activeRecordId, presentationButtonStyle(150)))
@@ -2073,7 +2182,18 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             }
             let dialogActions = cjguiComposableHorizontal(512, "rule-dialog-actions",
                 CjguiComposableUiStyle(fixedHeight: 34, gap: 8))
-            dialogActions.add(localPresentationButton(513, "dialog-more", "更多", "OPEN_DIALOG_MENU", 64))
+            let dialogMoreTrigger = localPresentationButton(513, "dialog-more", "更多", "OPEN_DIALOG_MENU", 64)
+            // U2 nested menu: the dialog's own `更多` is a menu button whose
+            // expanded state is exactly the revision that mounts the submenu.
+            let dialogMoreIssue = cjguiComposableUiDeclarePopupTrigger(dialogMoreTrigger,
+                CJGUI_RULE_SET_DIALOG_MORE_TRIGGER_KEY,
+                role: CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_BUTTON, label: "更多",
+                expanded: layerMode == "edit-menu")
+            if (dialogMoreIssue.size > 0) {
+                getStdOut().writeln("RULE_SET_POPUP_DECLARATION target=dialog-more issue=${dialogMoreIssue}")
+                getStdOut().flush()
+            }
+            dialogActions.add(dialogMoreTrigger)
             dialogActions.add(command(dialogActionNodeId(renderedSelectedId, 0), "dialog-apply", "应用草稿", "APPLY",
                 operationResourceId: renderedSelectedId))
             dialogActions.add(command(dialogActionNodeId(renderedSelectedId, 1), "dialog-cancel", "取消草稿", "CANCEL",
@@ -2081,13 +2201,23 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             dialog.add(dialogActions);
             host.add(dialog)
             if (layerMode == "edit-menu") {
-                let submenu = cjguiComposableAnchoredLayer(520, "rule-dialog-menu", "rule-dialog-menu", "menu",
-                    "rule-set-edit-dialog", 513,
+                let submenu = cjguiComposableAnchoredLayerWithReference(520, "rule-dialog-menu", "rule-dialog-menu", "menu",
+                    dialogMoreTrigger.semanticId, CjguiComposableUiNodeReference.manual(dialogMoreTrigger.nodeId),
                     CjguiComposableUiStyle(fixedWidth: 150, fixedHeight: 64, background: theme.card.background,
                         border: theme.card.border, padding: 6, gap: 4))
-                submenu.add(
-                    localPresentationButton(521, "dialog-menu-presentation", "外观/字体", "TOGGLE_PRESENTATION", 134))
-                submenu.add(localPresentationButton(522, "dialog-menu-close", "关闭菜单", "CLOSE_LAYER", 134))
+                let submenuIssue = cjguiComposableUiDeclareMenuLayer(submenu,
+                    CJGUI_RULE_SET_DIALOG_MORE_MENU_KEY, CJGUI_RULE_SET_DIALOG_MORE_TRIGGER_KEY,
+                    label: CJGUI_RULE_SET_DIALOG_MORE_MENU_LABEL)
+                if (submenuIssue.size > 0) {
+                    getStdOut().writeln("RULE_SET_POPUP_DECLARATION target=dialog-more-menu issue=${submenuIssue}")
+                    getStdOut().flush()
+                }
+                submenu.add(dialogMoreMenuItem(
+                    localPresentationButton(521, "dialog-menu-presentation", "外观/字体", "TOGGLE_PRESENTATION", 134),
+                    "rules-dialog-more-presentation", "外观/字体"))
+                submenu.add(dialogMoreMenuItem(
+                    localPresentationButton(522, "dialog-menu-close", "关闭菜单", "CLOSE_LAYER", 134),
+                    "rules-dialog-more-close", "关闭菜单"))
                 host.add(submenu)
             }
         }
@@ -2100,27 +2230,13 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
     /// actions are ordinary application buttons; the framework never closes
     /// the window or writes business data here.
     private func buildUiCloseGuardPanel(theme: CjguiComposableUiTheme): CjguiComposableUiNode {
-        let panel = cjguiComposableVertical(2830, "rule-ui-close-guard",
-            CjguiComposableUiStyle(gap: 6, padding: 10, border: theme.card.border,
-                borderWidth: 1, cornerRadius: theme.card.cornerRadius, fixedWidth: 420))
-        panel.add(cjguiComposableText(2831, "rule-ui-close-guard-title",
-            "关闭前的界面文档检查", presentationTextStyle(theme.heading)))
-        panel.add(cjguiComposableText(2832, "rule-ui-close-guard-reason",
-            "${uiCloseGuardNotice}\n保存界面不会应用业务草稿；放弃界面变更也不会改动业务内容。",
-            CjguiComposableUiStyle(fontSize: 12.0, lineHeight: 17.0)))
-        let bar = cjguiComposableWrap(2833, "rule-ui-close-guard-actions",
-            CjguiComposableUiStyle(gap: 6), rowGap: 4)
-        bar.add(cjguiComposableButton(2834, "rule-ui-close-guard-save",
-            "保存界面并关闭", "RULE_UI_CLOSE_SAVE_ALL", -1, theme.primaryAction,
-            interactionStyle: theme.primaryActionInteraction))
-        bar.add(cjguiComposableButton(2835, "rule-ui-close-guard-discard",
-            "放弃界面变更并关闭", "RULE_UI_CLOSE_DISCARD", -1, theme.secondaryAction,
-            interactionStyle: theme.secondaryActionInteraction))
-        bar.add(cjguiComposableButton(2836, "rule-ui-close-guard-cancel",
-            "取消关闭", "RULE_UI_CLOSE_CANCEL", -1, theme.secondaryAction,
-            interactionStyle: theme.secondaryActionInteraction))
-        panel.add(bar)
-        return panel
+        // The state machine, seed provenance and the dual-asset wording live
+        // in rule_set_close_flow.cj; this window only supplies the current
+        // decision and the two app-owned path drafts.
+        return cjguiRuleSetBuildClosePanel(closeDecisionView, uiDocumentPathInput, ruleClosePathInput,
+            uiCloseGuardNotice, theme, presentationTextStyle(theme.heading),
+            CjguiComposableUiStyle(fontSize: 12.0, lineHeight: 17.0, textColor: theme.body.textColor,
+                fontFamily: theme.body.fontFamily))
     }
 
     /// Two REAL field/layout combinations over the SAME owner form. The
@@ -2191,7 +2307,7 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
                     booleanOperationActionName: "EDIT_DRAFT_BOOLEAN"))
             fieldIndex += 1
         }
-        column.add(detailApplyRow(41, recordId))
+        column.add(detailApplyRow(41, recordId, inputStyle.textColor))
         return column
     }
 
@@ -2298,6 +2414,16 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
         // popup anchor resolves; the caller's semantic id stays the AX name.
         let trigger = enabledSelect.trigger(nodeId: nodeId)
         trigger.semanticLabel = "启用：${enabledSelect.selectedLabel()}"
+        // U2: this is a genuine value selector, not an action menu: the
+        // opener is AXPopUpButton and its expanded state follows the SAME
+        // revision that mounts the Select popup layer.
+        let selectIssue = cjguiComposableUiDeclarePopupTrigger(trigger, "rules-enabled-select",
+            role: CJGUI_COMPOSABLE_UI_SEMANTIC_POPUP_BUTTON,
+            label: "启用状态", expanded: enabledSelect.isOpen())
+        if (selectIssue.size > 0) {
+            getStdOut().writeln("RULE_SET_POPUP_DECLARATION target=enabled-select issue=${selectIssue}")
+            getStdOut().flush()
+        }
         let bound = enabledTooltip.bind(trigger, "启用或停用该规则；应用草稿后写入",
             reference: enabledSelect.triggerReference())
         // The always-visible radio presentation reuses the ONE public choice
@@ -2315,10 +2441,12 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
         return group
     }
 
-    private func detailApplyRow(nodeId: Int64, recordId: Int64): CjguiComposableUiNode {
+    private func detailApplyRow(nodeId: Int64, recordId: Int64, textColor: CjguiComposableUiColor): CjguiComposableUiNode {
         let applyRow = cjguiComposableHorizontal(nodeId, "draft-actions",
             CjguiComposableUiStyle(fixedHeight: 34, gap: 8))
-        applyRow.add(cjguiComposableSpacer(nodeId + 900, "draft-actions-spacer"))
+        applyRow.add(cjguiComposableText(nodeId + 900, "draft-actions-spacer", "应用到规则，保存到文件",
+            CjguiComposableUiStyle(growX: 1, fontSize: 10.5, textColor: textColor,
+                textMaxLines: 1, textOverflow: "ellipsis")))
         // ONE primary action per task area: the detail's main action is Apply;
         // Cancel stays the secondary counterpart of the SAME draft decision.
         applyRow.add(command(detailActionNodeId(recordId, 0), "apply", "应用", "APPLY",
@@ -2415,14 +2543,24 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             localRevision += 1
             return result
         }
-        // The UI path entry is application-owned; the scoped field's semantic
-        // id identifies it. (28 is TEXT_CHANGED as the framework routes it.)
+        // The UI path entries are application-owned; the scoped field semantic
+        // ids identify them. (28 is TEXT_CHANGED as the framework routes it.)
         // A path DRAFT is not a file association: it is read when a path
         // command arrives below. Rebuilding the whole scene on every keystroke
         // would replace the live text session needlessly; the native field
         // already owns the visible draft until the next ordinary projection.
         if (event.eventKind == 28 &&
-            event.node.semanticId == documentWorkspace.pathFieldSemanticId()) {
+            (event.node.semanticId == documentWorkspace.pathFieldSemanticId() ||
+             event.node.semanticId == CJGUI_RULE_SET_CLOSE_UI_PATH_FIELD ||
+             event.node.semanticId == CJGUI_RULE_SET_CLOSE_RULES_PATH_FIELD)) {
+            if (event.node.semanticId == CJGUI_RULE_SET_CLOSE_RULES_PATH_FIELD) {
+                // A pathless RULES Save As target typed in the close panel.
+                ruleClosePathInput = event.text
+                getStdOut().writeln("RULE_SET_CLOSE_RULES_PATH_INPUT size=${event.text.size} " +
+                    "text=${event.text}")
+                getStdOut().flush()
+                return CjguiComposableUiDispatchResult(true)
+            }
             // Bounded A2 evidence: the exact text the CONSUMER received for
             // each keystroke, so a native/consumer divergence is attributable.
             pathInputEvents += 1
@@ -2453,43 +2591,24 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             }
         }
         if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE &&
-            event.node.actionName == "RULE_UI_CLOSE_SAVE_ALL") {
-            let issue = uiCloseGuard.saveUnsaved({ workspace => uiDocumentPathInput })
-            if (issue.size > 0) {
-                uiCloseGuardNotice = "保存界面被拒：${issue}；可换路径另存，或取消关闭继续编辑"
-                localRevision += 1
-                getStdOut().writeln("RULE_SET_UI_CLOSE save_all refused=${issue}")
-                getStdOut().flush()
-                return CjguiComposableUiDispatchResult(false)
-            }
-            uiCloseGuardActive = false
-            localRevision += 1
-            getStdOut().writeln("RULE_SET_UI_CLOSE save_all=done")
-            getStdOut().flush()
-            closeAfterUiFactsSettled()
-            return CjguiComposableUiDispatchResult(true)
+            event.node.actionName == CJGUI_RULE_SET_CLOSE_SAVE_UI) {
+            return saveUiDocumentForClose()
         }
         if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE &&
-            event.node.actionName == "RULE_UI_CLOSE_DISCARD") {
-            // Discarding UI-document changes writes NOTHING; the business
-            // domain's own close policy still runs below. The one-shot flag
-            // releases only THIS close attempt.
-            uiCloseGuard.discardUnsaved()
-            uiCloseGuardActive = false
-            localRevision += 1
-            getStdOut().writeln("RULE_SET_UI_CLOSE discard_ui")
-            getStdOut().flush()
-            closeAfterUiFactsSettled()
-            return CjguiComposableUiDispatchResult(true)
+            event.node.actionName == CJGUI_RULE_SET_CLOSE_DISCARD_UI) {
+            return discardUiDocumentForClose()
         }
         if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE &&
-            event.node.actionName == "RULE_UI_CLOSE_CANCEL") {
-            uiCloseGuardActive = false
-            uiCloseGuardNotice = ""
-            localRevision += 1
-            getStdOut().writeln("RULE_SET_UI_CLOSE cancel")
-            getStdOut().flush()
-            return CjguiComposableUiDispatchResult(true)
+            event.node.actionName == CJGUI_RULE_SET_CLOSE_SAVE_RULES) {
+            return saveRulesDocumentForClose()
+        }
+        if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE &&
+            event.node.actionName == CJGUI_RULE_SET_CLOSE_DISCARD_RULES) {
+            return discardRulesDocumentForClose()
+        }
+        if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_ACTIVATE &&
+            event.node.actionName == CJGUI_RULE_SET_CLOSE_CANCEL) {
+            return cancelCloseAttempt()
         }
         let generatedResult = generatedRegion.handleEvent(event)
         if (generatedResult.didApply) {
@@ -2601,6 +2720,7 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
                 ""
             };
             if (layerMode.size == 0) {
+                activeRecordId = -1
                 clearEditDialogReturnTarget()
             }
             localRevision += 1
@@ -2609,17 +2729,22 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
         if (event.eventKind == 30 && node.nodeId == 21) {
             // A bound viewport is the single scroll authority. Retain the old
             // local fallback only for any legacy node without that binding.
-            if (node.scrollViewport.isNone()) {
+            let dismissMenu = layerMode == "menu" || layerMode == "columns" ||
+                layerMode == "views" || layerMode == "record-menu"
+            let unbound = node.scrollViewport.isNone()
+            if (unbound) {
                 if (collectionView.mode() == "grid") {
                     cardListState.scrollByViewport(event.text)
                 } else {
                     listState.scrollByViewport(event.text)
                 }
             }
-            layerMode = ""
-            activeRecordId = -1
-            localRevision += 1
-            return CjguiComposableUiDispatchResult(true)
+            if (dismissMenu) {
+                layerMode = ""
+                activeRecordId = -1
+            }
+            if (unbound || dismissMenu) { localRevision += 1 }
+            return CjguiComposableUiDispatchResult(unbound || dismissMenu)
         }
         // A pointer press produces FOCUS(31) followed by ACTIVATE(27); only
         // ACTIVATE carries that gesture's Command/Shift. Consume the real
@@ -3102,10 +3227,17 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
                 // Capture the public return reference for the EXISTING modal
                 // machinery. `editingFocusReference` is the live text editor;
                 // `focusedNodeReference` covers a just-focused ordinary control.
-                let returnTarget = match (panelWindow) {
-                    case Some(value) => value.editingFocusReference() ?? value.focusedNodeReference() ??
-                        CjguiComposableUiNodeReference.manual(29)
-                    case None => CjguiComposableUiNodeReference.manual(29)
+                let returnTarget = if (node.semanticId == "open-rule-set-editor") {
+                    // This row disappears with its menu. The surviving More
+                    // control is the opener for this route, including after
+                    // the dialog's own submenu temporarily takes focus.
+                    CjguiComposableUiNodeReference.scoped(presentationScope, "open-menu")
+                } else {
+                    match (panelWindow) {
+                        case Some(value) => value.editingFocusReference() ?? value.focusedNodeReference() ??
+                            CjguiComposableUiNodeReference.manual(29)
+                        case None => CjguiComposableUiNodeReference.manual(29)
+                    }
                 }
                 editDialogReturnTarget = Some(returnTarget)
                 editDialogReturnRecordId = renderedSelectedId
@@ -3166,8 +3298,9 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
                     CjguiComposableUiNodeReference.manual(27)
                 case None => CjguiComposableUiNodeReference.manual(27)
             }
-            recordSearchPanel.open("查找规则", items, returnTarget,
-                hint: "输入名称筛选；↑ ↓ 选择，Enter 定位，Esc 取消")
+            recordSearchPanel.open(CJGUI_RULE_SET_FIND_OPENER_LABEL, items, returnTarget,
+                hint: "输入名称筛选；↑ ↓ 选择，Enter 定位，Esc 取消",
+                openerKey: CJGUI_RULE_SET_FIND_OPENER_KEY)
             localRevision += 1
             return CjguiComposableUiDispatchResult(true)
         }
@@ -3241,6 +3374,20 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             localRevision += 1
             return CjguiComposableUiDispatchResult(false)
         }
+        // U1: the blue 保存 is the human transaction. It validates every
+        // outstanding draft, applies the run and persists one snapshot; no
+        // separate 应用 click is required. The explicit 应用/取消 controls and
+        // the external SAVE_RULE_SET contract stay exactly as they were.
+        if (node.actionName == "SAVE") {
+            return saveRulesFromHuman()
+        }
+        if (node.actionName == "SAVE_AS") {
+            return saveRulesAsFromHuman(filePath)
+        }
+        // The application's Close command shares the red X / ⌘W / ⌘Q decision.
+        if (node.actionName == "CLOSE") {
+            return requestWindowClose()
+        }
         let result = if (node.actionName == "SELECT_RECORD") {
             domain.selectCollectionItemFromHuman(node.resourceId)
         } else if (node.actionName == "CREATE_RECORD") {
@@ -3253,14 +3400,10 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             domain.undoFromHuman()
         } else if (node.actionName == "REDO") {
             domain.redoFromHuman()
-        } else if (node.actionName == "SAVE") {
-            domain.saveFromHuman()
         } else if (node.actionName == "NEW") {
             domain.newUntitledFromHuman()
         } else if (node.actionName == "DISCARD") {
             domain.discardUnsavedContentFromHuman()
-        } else if (node.actionName == "SAVE_AS") {
-            domain.saveAsFromHuman(filePath)
         } else if (node.actionName == "OPEN") {
             domain.openFromHuman(filePath)
         } else if (node.actionName == "APPLY" && commandOwner >= 0) {
@@ -3271,8 +3414,6 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             let itemId = commandOwner
             domain.cancelDraftForCollectionItemFromHuman(itemId, domain.draftVersionForCollectionItem(itemId),
                 domain.baseAppliedVersionForCollectionItem(itemId))
-        } else if (node.actionName == "CLOSE") {
-            domain.requestCloseFromHuman()
         } else {
             CjguiSharedOperationActionResult(false, false, 0, 0, "unknown_ui_action")
         }
@@ -3296,35 +3437,438 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
     }
 
     public func requestWindowClose(): CjguiComposableUiDispatchResult {
-        // UI-document facts settle first and become visible through the
-        // ordinary refresh; only a clean document state reaches the business
-        // close policy. The system close button, ⌘W and ⌘Q all arrive here.
-        let blocking = uiCloseGuard.settleAndReport()
-        if (blocking.size > 0) {
-            uiCloseGuardActive = true
-            uiCloseGuardNotice = blocking
-            let _ = rootViewport.requestOffset(0)
-            localRevision += 1
-            // A native close request carries no input event; wake the ordinary
-            // scene loop so the blocked decision becomes visible immediately.
-            if (let Some(value) <- panelWindow) { value.requestRefresh() }
-            getStdOut().writeln("RULE_SET_UI_CLOSE blocked reason=${blocking}")
+        // ONE decision for the red close button, ⌘W, ⌘Q and the application
+        // Close command (all arrive here). A submitted UI ticket is settled and
+        // a preview cancelled through the shared guard; the guard's own
+        // discard one-shot is never consumed because the coordinator owns the
+        // cross-asset dispositions.
+        let _ = closeCoordinator.beginAttempt()
+        // A submitted ticket (startup or interactive) is settled through the
+        // shared guard. A preview is NOT silently cancelled here: the close
+        // decision names it and leaves the explicit confirm/cancel to the user.
+        let beforeMode = documentSession.stateFor(generatedRegion).mode
+        if (beforeMode == "submitted" || hasPendingStartupDocument()) {
+            let _ = uiCloseGuard.inspectAndReport()
+        }
+        let decision = refreshCloseDecision()
+        if (!decision.canClose) {
+            publishCloseDecision(decision)
+            getStdOut().writeln("RULE_SET_UI_CLOSE blocked ${decision.describe()} " +
+                "message=[${decision.message}]")
             getStdOut().flush()
             return CjguiComposableUiDispatchResult(false, shouldClose: false)
         }
-        let result = domain.requestCloseFromHuman();
+        let result = domain.requestCloseFromHuman()
         // UI clean does not imply the RULE document is clean. A business
         // refusal must be visible in the same refresh and must keep the window
         // open; a clean decision reaches the host as a real close request.
         getStdOut().writeln("RULE_SET_UI_CLOSE business applied=${result.applied} reason=${result.reason}")
         getStdOut().flush()
         if (!result.applied) {
+            closeCoordinator.cancelAttempt()
+            closeDecisionView = CjguiRuleSetCloseDecision.empty()
             inputNotice = "未关闭：${result.reason}"
             let _ = rootViewport.requestOffset(0)
+            localRevision += 1
+            if (let Some(value) <- panelWindow) { value.requestRefresh() }
+            return CjguiComposableUiDispatchResult(false, shouldClose: false)
+        }
+        closeCoordinator.noteCloseAccepted()
+        closeDecisionView = CjguiRuleSetCloseDecision.empty()
+        uiCloseGuardActive = false
+        uiCloseGuardNotice = ""
+        inputNotice = ""
+        localRevision += 1
+        return CjguiComposableUiDispatchResult(true, shouldClose: true)
+    }
+
+    /// Evaluate both assets over their CURRENT facts and publish the visible
+    /// decision. This method performs no writes and no business mutation.
+    private func refreshCloseDecision(): CjguiRuleSetCloseDecision {
+        let state = CjguiRuleSetCloseState.capture(domain, documentSession, generatedRegion,
+            hasPendingStartupDocument())
+        let decision = closeCoordinator.evaluate(state)
+        closeDecisionView = decision
+        return decision
+    }
+
+    private func publishCloseDecision(decision: CjguiRuleSetCloseDecision): Unit {
+        closeDecisionView = decision
+        uiCloseGuardActive = !decision.canClose
+        uiCloseGuardNotice = decision.message
+        if (!decision.canClose) {
+            let _ = rootViewport.requestOffset(0)
+            localRevision += 1
+            // A native close request carries no input event; wake the ordinary
+            // scene loop so the blocked decision becomes visible immediately.
             if (let Some(value) <- panelWindow) { value.requestRefresh() }
         }
+    }
+
+    /// Settle one asset and re-evaluate the OTHER one over its current facts.
+    /// A settled asset is not shown again unless its own fact changed, and a
+    /// disposition for one asset never closes over the other's dirty state.
+    private func finishCloseDisposition(channel: String): CjguiComposableUiDispatchResult {
+        let decision = refreshCloseDecision()
+        if (!decision.canClose) {
+            publishCloseDecision(decision)
+            getStdOut().writeln("RULE_SET_UI_CLOSE ${channel} remaining ${decision.describe()}")
+            getStdOut().flush()
+            return CjguiComposableUiDispatchResult(true, shouldClose: false)
+        }
+        uiCloseGuardActive = false
+        uiCloseGuardNotice = ""
         localRevision += 1
-        return CjguiComposableUiDispatchResult(result.applied, shouldClose: result.applied)
+        getStdOut().writeln("RULE_SET_UI_CLOSE ${channel} settled")
+        getStdOut().flush()
+        closeAfterUiFactsSettled()
+        return CjguiComposableUiDispatchResult(true)
+    }
+
+    private func cancelCloseAttempt(): CjguiComposableUiDispatchResult {
+        closeCoordinator.cancelAttempt()
+        closeDecisionView = CjguiRuleSetCloseDecision.empty()
+        uiCloseGuardActive = false
+        uiCloseGuardNotice = ""
+        inputNotice = ""
+        localRevision += 1
+        getStdOut().writeln("RULE_SET_UI_CLOSE cancel")
+        getStdOut().flush()
+        return CjguiComposableUiDispatchResult(true)
+    }
+
+    /// Save ONLY the UI-document asset. A genuinely pathless UI gets a real
+    /// path entry; an empty path is refused visibly and never written as "".
+    private func saveUiDocumentForClose(): CjguiComposableUiDispatchResult {
+        let state = documentSession.stateFor(generatedRegion)
+        if (state.mode == "submitted" || state.mode == "preview") {
+            uiCloseGuardActive = true
+            uiCloseGuardNotice = "界面载入尚未结算，暂不能保存；请稍后重试或取消关闭"
+            localRevision += 1
+            getStdOut().writeln("RULE_SET_UI_CLOSE save_ui refused=${state.mode}")
+            getStdOut().flush()
+            return CjguiComposableUiDispatchResult(false)
+        }
+        let typed = uiDocumentPathInput
+        let target = if (typed.size > 0) { typed } else { state.path }
+        if (target.size == 0) {
+            uiCloseGuardActive = true
+            uiCloseGuardNotice = "界面文档还没有保存路径：请输入路径后选择“另存界面”；不会向空路径写入"
+            localRevision += 1
+            getStdOut().writeln("RULE_SET_UI_CLOSE save_ui refused=ui_document_path_empty")
+            getStdOut().flush()
+            return CjguiComposableUiDispatchResult(false)
+        }
+        let sameAssociated = state.path.size > 0 && (typed.size == 0 || typed == state.path)
+        let result = if (sameAssociated) {
+            documentSession.save(generatedRegion)
+        } else {
+            documentSession.saveAs(generatedRegion, target)
+        }
+        if (!result.applied) {
+            uiCloseGuardActive = true
+            uiCloseGuardNotice = "保存界面被拒：${result.reason}；可换路径另存，或取消关闭继续编辑"
+            localRevision += 1
+            getStdOut().writeln("RULE_SET_UI_CLOSE save_ui refused=${result.reason} target=${target}")
+            getStdOut().flush()
+            return CjguiComposableUiDispatchResult(false)
+        }
+        closeCoordinator.noteUiSaved()
+        getStdOut().writeln("RULE_SET_UI_CLOSE save_ui done path=${target} reason=${result.reason}")
+        getStdOut().flush()
+        return finishCloseDisposition("ui_saved")
+    }
+
+    /// Discard ONLY the UI-document asset. No file is written and the business
+    /// owner is not touched. The coordinator records the exact UI fact so a
+    /// later business refusal cannot resurrect this prompt while the UI stays
+    /// unchanged.
+    private func discardUiDocumentForClose(): CjguiComposableUiDispatchResult {
+        let state = CjguiRuleSetCloseState.capture(domain, documentSession, generatedRegion,
+            hasPendingStartupDocument())
+        if (state.uiMode == "submitted" || state.uiMode == "preview") {
+            uiCloseGuardActive = true
+            uiCloseGuardNotice = "界面载入尚未结算，暂不能放弃；请稍后重试或取消关闭"
+            localRevision += 1
+            getStdOut().writeln("RULE_SET_UI_CLOSE discard_ui refused=${state.uiMode}")
+            getStdOut().flush()
+            return CjguiComposableUiDispatchResult(false)
+        }
+        if (!state.uiUnsaved) {
+            return finishCloseDisposition("ui_clean")
+        }
+        closeCoordinator.noteUiDiscarded(state)
+        getStdOut().writeln("RULE_SET_UI_CLOSE discard_ui accepted write=false")
+        getStdOut().flush()
+        return finishCloseDisposition("ui_discarded")
+    }
+
+    /// Save ONLY the rules asset through the D01 human transaction. A pathless
+    /// document asks for a real target; a failed validation keeps every draft,
+    /// the on-disk original and moves focus to the first offending field.
+    private func saveRulesDocumentForClose(): CjguiComposableUiDispatchResult {
+        let snapshot = domain.snapshot()
+        var result: CjguiRuleSetHumanSaveResult
+        if (snapshot.filePath.size > 0) {
+            result = domain.saveFromHumanTransaction()
+        } else {
+            let path = ruleClosePathInput
+            if (path.size == 0) {
+                uiCloseGuardActive = true
+                uiCloseGuardNotice = "规则集尚未关联文件：请输入路径后选择“另存规则”；取消则保留草稿"
+                localRevision += 1
+                getStdOut().writeln("RULE_SET_UI_CLOSE save_rules refused=no_file_path")
+                getStdOut().flush()
+                return CjguiComposableUiDispatchResult(false)
+            }
+            result = domain.saveAsFromHumanTransaction(path)
+        }
+        if (!result.saved) {
+            let message = ruleSaveFailureMessage(result)
+            uiCloseGuardActive = true
+            uiCloseGuardNotice = message
+            inputNotice = message
+            focusSaveIssue(result)
+            localRevision += 1
+            getStdOut().writeln("RULE_SET_UI_CLOSE save_rules refused=${result.reason} " +
+                "issues=${result.issues.size} focus=${lastSaveFocusToken}")
+            getStdOut().flush()
+            return CjguiComposableUiDispatchResult(false)
+        }
+        closeCoordinator.noteRulesSaved()
+        inputNotice = ""
+        lastSaveFocusToken = ""
+        getStdOut().writeln("RULE_SET_UI_CLOSE save_rules done path=${result.filePath} " +
+            "records=${result.savedRecordIds.size} version=${result.versionAfter}")
+        getStdOut().flush()
+        return finishCloseDisposition("rules_saved")
+    }
+
+    /// Discard ONLY the rules asset. The domain's explicit discard entry keeps
+    /// its existing meaning (restore the last persisted snapshot, or clear a
+    /// pathless document). Red X / ⌘W / ⌘Q then re-evaluate the UI asset.
+    private func discardRulesDocumentForClose(): CjguiComposableUiDispatchResult {
+        let before = CjguiRuleSetCloseState.capture(domain, documentSession, generatedRegion,
+            hasPendingStartupDocument())
+        if (!before.rulesHasUnsaved) {
+            return finishCloseDisposition("rules_clean")
+        }
+        let result = domain.discardUnsavedContentFromHuman()
+        if (!result.applied) {
+            uiCloseGuardActive = true
+            uiCloseGuardNotice = "放弃规则修改未应用：${result.reason}"
+            localRevision += 1
+            getStdOut().writeln("RULE_SET_UI_CLOSE discard_rules refused=${result.reason}")
+            getStdOut().flush()
+            return CjguiComposableUiDispatchResult(false)
+        }
+        closeCoordinator.noteRulesDiscarded(before)
+        inputNotice = ""
+        getStdOut().writeln("RULE_SET_UI_CLOSE discard_rules reason=${result.reason}")
+        getStdOut().flush()
+        return finishCloseDisposition("rules_discarded")
+    }
+
+    /// The blue 保存 route: one transaction validates every outstanding draft,
+    /// applies the run and persists a single snapshot.
+    private func saveRulesFromHuman(): CjguiComposableUiDispatchResult {
+        return finishHumanRuleSave("save", domain.saveFromHumanTransaction())
+    }
+
+    /// The explicit 另存为 route uses the same transaction against the path
+    /// the application's file-path draft holds.
+    private func saveRulesAsFromHuman(path: String): CjguiComposableUiDispatchResult {
+        if (path.size == 0) {
+            inputNotice = "未保存：请先填写规则文件路径"
+            localRevision += 1
+            getStdOut().writeln("RULE_SET_HUMAN_SAVE channel=save_as refused=no_file_path")
+            getStdOut().flush()
+            return CjguiComposableUiDispatchResult(false)
+        }
+        return finishHumanRuleSave("save_as", domain.saveAsFromHumanTransaction(path))
+    }
+
+    private func finishHumanRuleSave(channel: String,
+        result: CjguiRuleSetHumanSaveResult): CjguiComposableUiDispatchResult {
+        if (result.saved) {
+            inputNotice = ""
+            lastSaveFocusToken = ""
+            pendingSaveFocusRecordId = -1
+            pendingSaveFocusFieldId = ""
+            pendingSaveFocusFieldResourceId = 0
+            localRevision += 1
+            getStdOut().writeln("RULE_SET_HUMAN_SAVE channel=${channel} saved=true " +
+                "records=${result.savedRecordIds.size} version=${result.versionAfter} " +
+                "path=${result.filePath}")
+            getStdOut().flush()
+            return CjguiComposableUiDispatchResult(true)
+        }
+        let message = ruleSaveFailureMessage(result)
+        inputNotice = message
+        focusSaveIssue(result)
+        localRevision += 1
+        getStdOut().writeln("RULE_SET_HUMAN_SAVE channel=${channel} saved=false " +
+            "reason=${result.reason} conflict=${result.conflict} issues=${result.issues.size} " +
+            "focus=${lastSaveFocusToken} path=${result.filePath}")
+        getStdOut().flush()
+        return CjguiComposableUiDispatchResult(false)
+    }
+
+    private func ruleSaveFailureMessage(result: CjguiRuleSetHumanSaveResult): String {
+        if (result.reason == "invalid_drafts") {
+            let issue = result.firstIssue()
+            let label = match (issue) {
+                case Some(value) => if (value.fieldLabel.size > 0) { value.fieldLabel } else { value.fieldId }
+                case None => ""
+            }
+            if (label.size == 0) {
+                return "未保存：有未通过的草稿校验；草稿与磁盘原件保留"
+            }
+            let reasonText = match (issue) {
+                case Some(value) => ruleSaveIssueText(value.code)
+                case None => ""
+            }
+            return "未保存：${label}未通过校验（${reasonText}）；草稿与磁盘原件保留"
+        }
+        if (result.reason == "stale_draft") {
+            return "未保存：草稿基于的已应用版本已变化；请重新载入或取消草稿"
+        }
+        if (result.reason == "external_file_conflict") {
+            return "未保存：磁盘文件已被外部修改；请重新载入或另存"
+        }
+        if (result.reason == "save_in_progress") {
+            return "未保存：另一个实例正在保存，请稍后重试"
+        }
+        if (result.reason == "save_target_exists") {
+            return "未保存：另存目标已存在且不是当前文件，请换一个路径"
+        }
+        if (result.reason == "file_read_failed") {
+            return "未保存：无法读取目标文件，请检查路径"
+        }
+        if (result.reason == "file_write_failed") {
+            return "未保存：无法写入目标文件，请检查权限"
+        }
+        if (result.reason == "no_file_path") {
+            return "未保存：还没有规则文件路径，请先填写路径另存"
+        }
+        return "未保存：${result.reason}"
+    }
+
+    private func ruleSaveIssueText(code: String): String {
+        if (code == "rule_label_required") { return "规则名称不能为空" }
+        if (code == "rule_label_too_long") { return "规则名称过长" }
+        if (code == "retention_count_required") { return "请填写保留天数" }
+        if (code == "retention_count_invalid") { return "保留天数必须是整数" }
+        if (code == "retention_count_out_of_range") { return "保留天数超出允许范围" }
+        if (code == "excluded_type_required") { return "排除类型不能为空" }
+        if (code == "excluded_type_too_long") { return "排除类型过长" }
+        if (code == "rule_notes_too_long") { return "备注过长" }
+        if (code == "stale_draft") { return "草稿基础版本已变化" }
+        return code
+    }
+
+    /// Move the record selection to the first offending record and remember the
+    /// exact field. When the record is already displayed the accepted field is
+    /// focused immediately; otherwise the request is flushed after the next
+    /// accepted scene so it can never land on the PREVIOUS record's editor.
+    private func focusSaveIssue(result: CjguiRuleSetHumanSaveResult): Unit {
+        if (result.focusedRecordId < 0) {
+            lastSaveFocusToken = ""
+            return
+        }
+        lastSaveFocusToken = "${result.focusedRecordId}:${result.focusedFieldId}"
+        if (result.focusedFieldId == "baseAppliedRevision") {
+            pendingSaveFocusRecordId = -1
+            pendingSaveFocusFieldId = ""
+            pendingSaveFocusFieldResourceId = 0
+            if (domain.selectedRecordId() != result.focusedRecordId) {
+                let _ = domain.selectRecordFromHuman(result.focusedRecordId)
+            }
+            return
+        }
+        let alreadySelected = domain.selectedRecordId() == result.focusedRecordId
+        if (!alreadySelected) {
+            let selected = domain.selectRecordFromHuman(result.focusedRecordId)
+            if (!selected.applied) { return }
+        }
+        pendingSaveFocusRecordId = result.focusedRecordId
+        pendingSaveFocusFieldId = result.focusedFieldId
+        pendingSaveFocusFieldResourceId = result.focusedFieldResourceId
+        if (alreadySelected) {
+            flushPendingSaveFocus()
+        }
+    }
+
+    private func flushPendingSaveFocus(): Unit {
+        if (pendingSaveFocusFieldId.size == 0) { return }
+        if (pendingSaveFocusRecordId >= 0 && domain.selectedRecordId() != pendingSaveFocusRecordId) {
+            return
+        }
+        if (let Some(window) <- panelWindow) {
+            // The standard detail names every editor `field-<id>`; the compact
+            // retention composite keeps its own declared semantic id. Try the
+            // current layout's real identities only.
+            let candidates = if (pendingSaveFocusFieldId == "retentionCount") {
+                ["field-retentionCount", "compact-field-group-retentionCount-editor"]
+            } else {
+                ["field-${pendingSaveFocusFieldId}"]
+            }
+            for (semanticId in candidates) {
+                if (window.focusAcceptedSemanticNode(semanticId)) {
+                    getStdOut().writeln("RULE_SET_SAVE_FOCUS record=${pendingSaveFocusRecordId} " +
+                        "field=${pendingSaveFocusFieldId} resource=${pendingSaveFocusFieldResourceId} " +
+                        "node=${semanticId}")
+                    getStdOut().flush()
+                    pendingSaveFocusRecordId = -1
+                    pendingSaveFocusFieldId = ""
+                    pendingSaveFocusFieldResourceId = 0
+                    break
+                }
+            }
+        }
+    }
+
+    /// Observation seam for tests and field-focus diagnostics.
+    public func lastSaveFocus(): String {
+        return lastSaveFocusToken
+    }
+
+    public func pendingSaveFocus(): String {
+        if (pendingSaveFocusRecordId >= 0 || pendingSaveFocusFieldId.size > 0) {
+            return "${pendingSaveFocusRecordId}:${pendingSaveFocusFieldId}"
+        }
+        return lastSaveFocusToken
+    }
+
+    public func closeDecisionSummary(): String {
+        return closeDecisionView.describe()
+    }
+
+    public func closeCoordinatorSummary(): String {
+        return closeCoordinator.summary()
+    }
+
+    public func closePanelActive(): Bool {
+        return uiCloseGuardActive
+    }
+
+    public func closePanelMessage(): String {
+        return uiCloseGuardNotice
+    }
+
+    public func searchPanelDiagnostics(): String {
+        return "open=${recordSearchPanel.isOpen()} opener=${recordSearchPanel.openerKey()} " +
+            "role=${recordSearchPanel.popupRole()} expanded=${recordSearchPanel.popupExpanded()} " +
+            "state=${recordSearchPanel.transitionState()} closeReason=${recordSearchPanel.closeReason()} " +
+            "queryChanges=${recordSearchPanel.queryChangeCount()}"
+    }
+
+    public func ruleClosePathDraft(): String {
+        return ruleClosePathInput
+    }
+
+    public func inputNoticeText(): String {
+        return inputNotice
     }
 
     /// The document facts are settled and the user chose to close: the host
@@ -3481,6 +4025,10 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
         // event identity table become the accepted interface together with the
         // scene the window accepted.
         generatedRegion.commitSceneRefresh()
+        // A failed human Save asked for the first offending record/field. The
+        // record selection was changed before this refresh; focusing only NOW
+        // guarantees the request lands on the newly accepted record's editor.
+        flushPendingSaveFocus()
     }
     public func disposeSceneRefreshResources(): Unit {
         let _ = documentWorkspace.closeHistory()
@@ -3570,6 +4118,29 @@ class CjguiRuleSetComposableController <: CjguiComposableUiController & CjguiCom
             CjguiRuleSetEditingDomain.ruleSetResourceId, painted, interactionStyle: interaction,
             identity: Some(identity))
     }
+    /// Declare one item of the main `更多` menu (U2). The item keeps its ordinary
+/// button action; only the stable key/parent relationship is added.
+    private func moreMenuItem(node: CjguiComposableUiNode, key: String,
+        label: String): CjguiComposableUiNode {
+        return popupMenuItem(node, key, CJGUI_RULE_SET_MORE_MENU_KEY, label)
+    }
+
+    /// Declare one item of the edit dialog's nested `更多` menu.
+    private func dialogMoreMenuItem(node: CjguiComposableUiNode, key: String,
+        label: String): CjguiComposableUiNode {
+        return popupMenuItem(node, key, CJGUI_RULE_SET_DIALOG_MORE_MENU_KEY, label)
+    }
+
+    private func popupMenuItem(node: CjguiComposableUiNode, key: String, menuKey: String,
+        label: String): CjguiComposableUiNode {
+        let issue = cjguiComposableUiDeclareMenuItem(node, key, menuKey, label: label)
+        if (issue.size > 0) {
+            getStdOut().writeln("RULE_SET_POPUP_DECLARATION item=${key} issue=${issue}")
+            getStdOut().flush()
+        }
+        return node
+    }
+
     private func presentationButtonStyle(width: Int64): CjguiComposableUiStyle {
         let base = if (usesDarkAppearance) {
             CjguiComposableUiTheme.beaconDark().card
@@ -6277,8 +6848,14 @@ func ruleSetInputNoticeKeepsRejectedApplyAndPendingSaveVisible(): Unit {
         @Assert(ruleSetInputNoticeEvent(controller, "apply", 27), false)
         @Assert(ruleSetInputNoticeStatus(controller).startsWith("未应用："), true)
         @Assert(labelFieldState(domain).validationError.size > 0, true)
+        // Wave 14 U1: the blue Save now runs the human transaction. An invalid
+        // draft is refused by validation (not by the obsolete "apply first"
+        // gate), the offending record/field becomes the focus request, and
+        // both the drafts and the on-disk original stay untouched.
         @Assert(ruleSetInputNoticeEvent(controller, "save", 27), false)
-        @Assert(ruleSetInputNoticeStatus(controller).contains("unapplied_drafts_require_apply_or_cancel"), true)
+        @Assert(ruleSetInputNoticeStatus(controller).contains("规则名称"), true)
+        @Assert(ruleSetInputNoticeStatus(controller).contains("草稿与磁盘原件保留"), true)
+        @Assert(controller.lastSaveFocus(), "1:label")
         @Assert(labelFieldState(domain).draftText, "")
         @Assert(domain.snapshot().recordById(1).label, "Rule")
         @Assert(retentionField(domain).draftText, "3")

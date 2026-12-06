@@ -380,10 +380,12 @@ class CjguiWindowSceneNodeWriter {
 
     func stageSemanticMetadata(sessionToken: UInt64, index: Int64, node: CjguiComposableUiLayoutNode): Int32 {
         if (node.semanticRole < CJGUI_COMPOSABLE_UI_SEMANTIC_AUTO ||
-            node.semanticRole > CJGUI_COMPOSABLE_UI_SEMANTIC_CHECKBOX || node.semanticLevel < 0 ||
+            node.semanticRole > CJGUI_COMPOSABLE_UI_SEMANTIC_MAX_ROLE || node.semanticLevel < 0 ||
             node.semanticLevel > 64 || node.semanticIncarnation < 0 ||
             (node.semanticExpanded && !node.semanticExpandable) ||
-            (node.semanticRole == CJGUI_COMPOSABLE_UI_SEMANTIC_TREE_ROW && node.semanticKey.isEmpty())) {
+            (node.semanticRole == CJGUI_COMPOSABLE_UI_SEMANTIC_TREE_ROW && node.semanticKey.isEmpty()) ||
+            !cjguiComposableUiPopupRoleIssue(node.semanticRole, node.semanticKey, node.semanticLabel,
+                node.semanticParentKey, node.semanticExpandable, node.semanticExpanded).isEmpty()) {
             return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
         }
         let status = internalRendererSetComposableSemanticMetadata(sessionToken, UInt32(index),
@@ -437,7 +439,7 @@ func cjguiNativeTabStopMetadata(node: CjguiComposableUiLayoutNode): (UInt64, UIn
 
 func cjguiNativeSemanticRole(node: CjguiComposableUiLayoutNode): UInt32 {
     return UInt32(if (node.semanticRole >= CJGUI_COMPOSABLE_UI_SEMANTIC_AUTO &&
-        node.semanticRole <= CJGUI_COMPOSABLE_UI_SEMANTIC_CHECKBOX) { node.semanticRole } else { 0 })
+        node.semanticRole <= CJGUI_COMPOSABLE_UI_SEMANTIC_MAX_ROLE) { node.semanticRole } else { 0 })
 }
 
 private func cjguiNativeSemanticState(node: CjguiComposableUiLayoutNode,
@@ -468,10 +470,12 @@ private func cjguiNativeSemanticState(node: CjguiComposableUiLayoutNode,
 func cjguiNativeSemanticMetadataFields(node: CjguiComposableUiLayoutNode):
     (Int32, String, String, String, String, String) {
     if (node.semanticRole < CJGUI_COMPOSABLE_UI_SEMANTIC_AUTO ||
-        node.semanticRole > CJGUI_COMPOSABLE_UI_SEMANTIC_CHECKBOX || node.semanticLevel < 0 ||
+        node.semanticRole > CJGUI_COMPOSABLE_UI_SEMANTIC_MAX_ROLE || node.semanticLevel < 0 ||
         node.semanticLevel > 64 || node.semanticIncarnation < 0 ||
         (node.semanticExpanded && !node.semanticExpandable) ||
-        (node.semanticRole == CJGUI_COMPOSABLE_UI_SEMANTIC_TREE_ROW && node.semanticKey.isEmpty())) {
+        (node.semanticRole == CJGUI_COMPOSABLE_UI_SEMANTIC_TREE_ROW && node.semanticKey.isEmpty()) ||
+        !cjguiComposableUiPopupRoleIssue(node.semanticRole, node.semanticKey, node.semanticLabel,
+            node.semanticParentKey, node.semanticExpandable, node.semanticExpanded).isEmpty()) {
         return (CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR, "", "", "", "", "")
     }
     return (CJGUI_INTERNAL_RENDERER_OK, cjguiWindowNativeSemanticBindingKey(node), node.semanticKey,

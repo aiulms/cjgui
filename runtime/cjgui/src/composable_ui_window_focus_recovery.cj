@@ -4,6 +4,26 @@ import std.collection.*
 import std.convert.*
 import std.env.*
 
+@When[os == "macOS"]
+foreign func write(fd: Int32, bytes: CPointer<UInt8>, count: UIntNative): IntNative
+
+@When[os == "macOS"]
+func cjguiWriteAtomicTraceLine(line: String): Unit {
+    // Keep each measurement in one write to the same descriptor as the runner's stdout.
+    // A leading separator prevents a buffered neighbouring logger's prefix from hiding this row.
+    let bytes = ("\n" + line + "\n").toArray()
+    unsafe {
+        let raw = acquireArrayRawData(bytes)
+        let _ = write(1, raw.pointer, UIntNative(bytes.size))
+        releaseArrayRawData(raw)
+    }
+}
+
+@When[os != "macOS"]
+func cjguiWriteAtomicTraceLine(line: String): Unit {
+    println(line)
+}
+
 /// Opt-in developer observation for focus/scroll and viewport commit. It owns
 /// only bounded scalar counters and the last observed wheel raw id; the window
 /// still decides which accepted boundary asks it to write a line. Nothing here
@@ -72,7 +92,7 @@ class CjguiWindowFocusScrollTracer {
         if (viewportCommitTraceRows >= limit) {
             if (viewportCommitTraceRows == limit && viewportCommitTraceAcceptedOnly) {
                 viewportCommitTraceRows += 1
-                println("CJGUI_VIEWPORT_COMMIT_LIMIT session=${sessionToken} truncated=true limit=${limit}")
+                cjguiWriteAtomicTraceLine("CJGUI_VIEWPORT_COMMIT_LIMIT session=${sessionToken} truncated=true limit=${limit}")
             }
             return
         }
@@ -81,7 +101,7 @@ class CjguiWindowFocusScrollTracer {
             if (let Some(viewport) <- node.scrollViewport) {
                 viewportCommitTraceRows += 1
                 if (viewportCommitTraceAcceptedOnly) {
-                    println("CJGUI_VIEWPORT_COMMIT phase=accepted basis=${basis} frame=${frame} " +
+                    cjguiWriteAtomicTraceLine("CJGUI_VIEWPORT_COMMIT phase=accepted basis=${basis} frame=${frame} " +
                         "session=${sessionToken} generation=${cjguiInputLinkTraceGeneration(sessionToken)} node=${node.nodeId} " +
                         "window_session=${windowSessionIdentity} layout_scene=${geometryLayoutVersion} " +
                         cjguiFocusScrollViewportTargetFacts(viewport, scene.version,
@@ -96,7 +116,7 @@ class CjguiWindowFocusScrollTracer {
                     case Some(value) => value.visualBounds(target.bounds).y
                     case None => Float64(target.bounds.y)
                 }
-                println("CJGUI_VIEWPORT_COMMIT phase=${phase} basis=${basis} " +
+                cjguiWriteAtomicTraceLine("CJGUI_VIEWPORT_COMMIT phase=${phase} basis=${basis} " +
                     cjguiFocusScrollViewportTargetFacts(viewport, scene.version,
                         unsafe { cjgui_internal_renderer_owner_clock_ns() }) +
                     " projected=${viewport.projectedOffset()} clip=${node.bounds.y}:${node.bounds.height}" +

@@ -74,6 +74,14 @@ public class CjguiInstalledSelectionCompletion {
             receipt.projectionVersion == candidate.targetProjectionVersion
     }
 
+    func matchesOriginalTicket(expected: CjguiTextSelectionTicket): Bool {
+        return sourceSemantic.contextEpoch == expected.contextEpoch &&
+            sourceSemantic.mirrorRevision == expected.mirrorRevision &&
+            sourceSemantic.contentVersion == expected.contentVersion &&
+            sourceSemantic.sourceVersion == expected.sourceVersion &&
+            sourceSemantic.selectionRevision == expected.selectionRevision
+    }
+
     func matches(selected: CjguiSourceSelectionSnapshot, current: CjguiTextSelectionTicket,
         binding: UInt64, windowSession: UInt64): Bool {
         let frozen = this.sourceSelection

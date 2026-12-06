@@ -1,5 +1,8 @@
 # CJGUI macOS 开发预览
 
+包版本为 `0.0.0`。公共 API 清单共 632 项，其中 `supported` 383 项（顶层 351 项、成员 32 项），
+`experimental` 249 项。逐项分类见 [PUBLIC-API.json](PUBLIC-API.json)。
+
 开发 AI 可使用随包的 [cjgui-app-dev 技能](framework/cjgui/skills/cjgui-app-dev/SKILL.md)：
 按应用实际依赖检索同版文档/声明，分别记录参考源、构建与运行身份。可直接读取技能文件，
 或在包根运行 `python3 framework/cjgui/skills/cjgui-app-dev/scripts/install.py --host codex`；
@@ -10,7 +13,7 @@ DSH 可选 `--host dsh`，确认扫描共享目录的工具可选 `--host agents
 本版创建器为新应用生成 AGENTS.md，接入技能的任务触发入口；已有项目可用技能的
 `scripts/activate.py --project APP` 追加入口。宿主须实际加载该项目规则，文件存在不代表模型已使用。
 
-这是 experimental 源码开发包，面向 Apple Silicon（arm64）macOS。需要自行安装 **Cangjie 1.1.3 cjnative、Xcode Command Line Tools 和 Python 3.11+（本轮3.14，使用标准库 tomllib）**；`xcrun` 应能找到有效的 macOS SDK。runner 声明最低部署目标12.0，实际交付只按本次宿主系统验收，未验证全部旧版macOS。包中没有整套SDK或预编译CJO／BC／对象。
+这是面向 Apple Silicon（arm64）macOS 的源码开发预览包。需要自行安装 **Cangjie 1.1.3 cjnative、Xcode Command Line Tools 和 Python 3.11+（本轮3.14，使用标准库 tomllib）**；`xcrun` 应能找到有效的 macOS SDK。runner 声明最低部署目标12.0，实际交付只按本次宿主系统验收，未验证全部旧版macOS。包中没有整套SDK或预编译CJO／BC／对象。
 
 解压后在本目录打开终端，创建自己的应用（父目录须存在、目的目录须不存在）：
 
@@ -21,6 +24,11 @@ cd "../My Print Tool"
 ./run.sh --commands
 # 只构建：./run.sh --build-only
 ```
+
+
+Xcode 27 的 SDK 若让 Cangjie 1.1.3 的 `lld` 报 TAPI 或 `.tbd` 解析错误，
+可在示例目录选用已安装的 Command Line Tools macOS 15.4 SDK。
+`CJ_GUI_SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk ./run.sh --build-only`
 
 `run.sh` 从相对path依赖指向的本包构建框架、shared core和原生实现，日志中的 `source_origin` 给出实际输入。首次构建才生成缓存，不需要作者工作区。不要继承其他项目的 `CJGUI_NATIVE_SOURCE_DIR` 覆盖；需要时可显式设置 `CJ_GUI_SDKROOT` 选择自己的系统SDK。重建需要SDK；完成的 `target/release/CJGUIMixedFormStarter.app` 已携带两项Cangjie运行库，可以直接打开，无需源码包或SDK。该App仅本机ad-hoc签名，未公证，不是正式发行安装包。
 
@@ -389,7 +397,10 @@ python3 client.py keyboard --descriptor DESCRIPTOR
 python3 client.py keyboard-rearrange --descriptor DESCRIPTOR
 ```
 
-它直接引用本包的框架和 `framework/rule_set_application`。示例保留原有可选检查入口，不必重跑历史整套验收。[集合用法](consumers/generated_collection/README.md)、[布局](framework/cjgui/LAYOUT_PRIMITIVES.md)、[字段与反馈](framework/cjgui/FIELD_CONTROLS.md)。
+它直接引用本包的框架和 `framework/rule_set_application`。示例保留原有可选检查入口，不必重跑历史整套验收。[集合用法](consumers/generated_collection/README.md)、
+`consumers/adaptive_layout_public_consumer/README.md`（default `full` profile；源码树为
+`examples/adaptive_layout_public_consumer/README.md`）中的 `polyline`/`simplePolygon`
+完整样例、[布局](framework/cjgui/LAYOUT_PRIMITIVES.md)、[字段与反馈](framework/cjgui/FIELD_CONTROLS.md)。
 
 打开已有规则文件时，可进入 `consumers/rule_set_window_app` 运行 `./run.sh --open ./existing-rules.cjgui-rules`，再通过界面保存；相对路径由现有 owner 解析为同一绝对目标。该消费者包含列表／表格／卡片、窄窗布局与生成字段，仍直接消费本包公共组件。它与上面的内存打印模板用途不同。
 
@@ -398,6 +409,17 @@ python3 client.py keyboard-rearrange --descriptor DESCRIPTOR
 锁集合须覆盖本包发布模板的普通仓颉源；缺少模板主文件或辅助模块会明确拒绝导出，避免交付无法建项的空壳。
 模板测试源可不纳入锁集合。导出不包含 target、native/lib、旧 artifacts 或预置编译缓存。
 
-改业务与布局见 [混合表单一页接入](framework/cjgui/templates/macos_application/mixed_form/README.md)，宿主生命周期与打包配置见 [macOS应用宿主](framework/cjgui/MACOS_APPLICATION_HOST.md)。[本次候选说明](MACOS-CANDIDATE.md)、[包内容说明](preview-manifest.md) 与 `source-manifest.json` 记录支持边界和实际导出身份。所有新增API为experimental；实际 VoiceOver 按候选说明中的版本／实例范围验证，其他平台、全IME／严格性能及旧native harness失败独立保留，不能由本包建项成功推定通过。
+改业务与布局见 [混合表单一页接入](framework/cjgui/templates/macos_application/mixed_form/README.md)，宿主生命周期与打包配置见 [macOS应用宿主](framework/cjgui/MACOS_APPLICATION_HOST.md)。[本次候选说明](MACOS-CANDIDATE.md)、[包内容说明](preview-manifest.md) 与 `source-manifest.json` 记录支持边界和实际导出身份。
+
+`supported` 子集的源码兼容承诺限于 macOS 首版候选线，遵循 `additive_only` 规则，
+`abi_promise=none`。清单外的公共符号按 `experimental` 处理，这一子集的接口仍可能变化。
+特效、动画和矢量图形三组入口（8/18/16 项）及 7 个 F6 宿主/事件/节点生命周期
+成员已列入 `supported`。F6 包外自动窗口证据记录 19/19 项断言通过。人工观察仍待完成，
+正式签核由包外验证账本按最终导出身份登记。
+v1 已完成真实 1 GiB 文稿编辑，整篇跨文稿复制粘贴最高干净往返档为 128 MiB
+（32 MiB 与 128 MiB 均完成），1 GiB 整篇跨稿未测。性能与容量细节见包根
+`MACOS-PERFORMANCE-BASELINE.md`（源码树 `preview/MACOS_PERFORMANCE_BASELINE.md`）。
+
+实际 VoiceOver 按候选说明中的版本／实例范围验证，其他平台、全IME／严格性能及旧native harness失败独立保留，不能由本包建项成功推定通过。
 
 本包包含当前表单反馈：手写／生成区的错误与 Apply 状态来自同一 owner 快照；typed client 的 `form_state()`（`client.py read`）直接提供合法／非法／未知、原错误、版本和动作原因，`cancel` 使用原还原动作。非法草稿可保留并修正，不把“可编辑”当成“校验通过”。

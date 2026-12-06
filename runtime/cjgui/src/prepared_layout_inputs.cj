@@ -184,6 +184,16 @@ class CjguiPreparedLayoutInputs {
     // enters this bounded map, and a different candidate starts empty.
     private let intrinsicHeights = HashMap<Int64, Int64>()
     var intrinsicHeightStable: Bool = false
+    var staticPlacementPure: Bool = false
+    var staticProgress: ?CjguiStaticLayoutProgress = None
+    private var cursor: ?CjguiStaticLayoutCursor = None
+
+    func staticCursor(): ?CjguiStaticLayoutCursor {
+        if (let Some(progress) <- staticProgress && cursor.isNone()) {
+            cursor = Some(CjguiStaticLayoutCursor(progress))
+        }
+        return cursor
+    }
     func cachedIntrinsicHeight(width: Int64): ?Int64 {
         return if (intrinsicHeightStable) { intrinsicHeights.get(width) } else { None }
     }
@@ -229,6 +239,7 @@ class CjguiPreparedLayoutInputs {
     private init(other: CjguiPreparedLayoutInputs) {
         original = other.original; frozenStyle = other.frozenStyle
         intrinsicHeightStable = other.intrinsicHeightStable
+        staticPlacementPure = other.staticPlacementPure
         splitFirst = other.splitFirst; splitRevision = other.splitRevision; tabsKey = other.tabsKey
         originalState = other.originalState; basisState = other.basisState
         workingState = if (let Some(state) <- basisState) { Some(state.preparedLayoutCopy()) } else { None }
@@ -304,13 +315,23 @@ private func cjguiFreezePreparedLayoutNode(node: CjguiComposableUiNode, width: I
     // Do not memoize a height that can depend on mutable materialization.
     // A fixed-height child is already an immutable contribution to its parent.
     var stableHeight = list.isNone()
+    let mode = node.layoutMode()
+    var purePlacement = list.isNone() && node.virtualListState().isNone() &&
+        node.nodeKind != CJGUI_COMPOSABLE_UI_SCROLL_AREA && node.nodeKind != CJGUI_COMPOSABLE_UI_LAYER_HOST &&
+        !node.isTabsContainer() && !node.isSplitView() && !node.style.clipsContent && node.layoutIssue().isEmpty() &&
+        (mode == CJGUI_COMPOSABLE_UI_LAYOUT_NORMAL || mode == CJGUI_COMPOSABLE_UI_LAYOUT_ADAPTIVE_ROW)
     for (child in node.children()) {
+        if (child.preparedLayoutInputs.isNone() || !child.preparedLayoutInputs.getOrThrow().staticPlacementPure) {
+            purePlacement = false
+        }
         if (child.style.fixedHeight <= 0 &&
             (child.preparedLayoutInputs.isNone() || !child.preparedLayoutInputs.getOrThrow().intrinsicHeightStable)) {
             stableHeight = false
         }
     }
-    node.preparedLayoutInputs.getOrThrow().intrinsicHeightStable = stableHeight
+    let inputs = node.preparedLayoutInputs.getOrThrow()
+    inputs.intrinsicHeightStable = stableHeight
+    inputs.staticPlacementPure = purePlacement
 }
 
 private func cjguiPreparedMaximum(a: Int64, b: Int64): Int64 { return if (a > b) { a } else { b } }

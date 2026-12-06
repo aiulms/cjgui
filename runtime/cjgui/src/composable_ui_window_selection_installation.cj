@@ -147,6 +147,13 @@ class CjguiWindowSelectionInstallation {
         let result = (Int64(CJGUI_INTERNAL_RENDERER_OK), request.anchor16, request.focus16)
         focusPublication.recordRestoredSelection(node, result[1], result[2])
         textPositions.invalidatePlainAffinity()
+        if (!request.commitSourceSelection) {
+            if (let Some(selected) <- ownerSelection) {
+                selectionRestore.ordinaryInstallation = Some(CjguiContextMenuReturnReceipt(request.id,
+                    nativeLifetime.sessionToken, textBinding.nativeEpoch, request.semantic.contextEpoch,
+                    selected, request.nodeId, request.resourceId, request.nodeKind, request.value))
+            }
+        }
         request.publish()
         ownerTurns.traceOwnerPhase("selection_publish", publishStarted)
         textSelectionTransfer.endInstall()

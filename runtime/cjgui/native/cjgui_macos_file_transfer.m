@@ -947,6 +947,24 @@ __attribute__((visibility("hidden")))
     return YES;
 }
 
+- (BOOL)appendFrozenTransferOrRetainTerminal:(CJGuiInternalQueuedInteraction *)queued {
+    if ([_host appendFrozenTransfer:queued]) {
+        [_host noteTransferWork];
+        return YES;
+    }
+    // Keep a fallback terminal slot for every admitted asynchronous read.
+    // Immediate rejections may only consume the remaining slots, otherwise
+    // a full interaction FIFO could strand a public reading receipt.
+    NSUInteger reserved = MIN((NSUInteger)64, _fileReads.count);
+    if (queued.kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED &&
+        _terminalFacts.count < 64 - reserved) {
+        [_terminalFacts addObject:queued];
+        [_host noteTransferWork];
+        return YES;
+    }
+    return NO;
+}
+
 // A frozen result refers to the original target, even if a new scene
 // removed it. The Cangjie owner must settle that request as stale.
 - (BOOL)enqueueFrozenTarget:(CjguiInternalRendererComposableDataTransferItem)target
@@ -969,21 +987,32 @@ __attribute__((visibility("hidden")))
     queued.dataTransferSourceKind = @"local_file_url";
     queued.dataTransferSourceIdentity = @"macos";
     queued.dataTransferSourceId = 0;
-    if ([_host appendFrozenTransfer:queued]) {
-        [_host noteTransferWork];
-        return YES;
-    }
-    // Keep a fallback terminal slot for every admitted asynchronous read.
-    // Immediate rejections may only consume the remaining slots, otherwise
-    // a full interaction FIFO could strand a public reading receipt.
-    NSUInteger reserved = MIN((NSUInteger)64, _fileReads.count);
-    if (kind == CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED &&
-        _terminalFacts.count < 64 - reserved) {
-        [_terminalFacts addObject:queued];
-        [_host noteTransferWork];
-        return YES;
-    }
-    return NO;
+    return [self appendFrozenTransferOrRetainTerminal:queued];
+}
+
+- (BOOL)enqueueOwnedTextPasteCapacityRefusal:(CjguiInternalRendererComposableDataTransferItem)target
+    sourceResourceId:(int64_t)sourceResourceId {
+    if (!_host || target.nodeId == 0 || target.projectionVersion == 0 || target.bindingEpoch == 0 ||
+        target.expectedOwnerVersion < 0 || sourceResourceId <= 0 ||
+        (target.nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+         target.nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT)) return NO;
+    CJGuiInternalTransferDeliveryIdentity *identity = [self prepareDirectDelivery];
+    if (!identity) return NO;
+    CJGuiInternalQueuedInteraction *queued = [[CJGuiInternalQueuedInteraction alloc]
+        initWithKind:CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FILE_TRANSFER_REJECTED
+        recordIndex:CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DATA_TRANSFER_PASTE
+        selectionStart:0 selectionEnd:0 formText:@"text_paste_resource_budget" nodeId:target.nodeId
+        projectionVersion:target.projectionVersion resourceId:target.resourceId nodeKind:target.nodeKind];
+    if (!queued) return NO;
+    queued.bindingEpoch = target.bindingEpoch;
+    queued.expectedOwnerVersion = target.expectedOwnerVersion;
+    queued.dataTransferEventId = ++_nextEventId;
+    queued.transferDeliveryIdentity = identity;
+    queued.dataTransferFormat = @"cjgui.owned-text-paste-status";
+    queued.dataTransferSourceKind = @"owned_text_paste";
+    queued.dataTransferSourceIdentity = @"macos";
+    queued.dataTransferSourceId = sourceResourceId;
+    return [self appendFrozenTransferOrRetainTerminal:queued];
 }
 
 - (void)finishFileTransfer:(CJGuiInternalFileTransferOperation *)operation batch:(BOOL)batch

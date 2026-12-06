@@ -117,6 +117,7 @@ static void CjguiTraceContextMenuArm(CJGuiInternalSession *ctx, CJGuiInternalQue
 static void CjguiArmModalExitInputForMenu(CJGuiInternalSession *ctx,NSEvent *event,
     CJGuiInternalQueuedInteraction *interaction,uint64_t contextMenuRequest) {
     BOOL menu=interaction.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_MENU_COMMAND;
+    BOOL windowCommand=interaction.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND;
     BOOL contextMenu=contextMenuRequest && event.type==NSEventTypeLeftMouseUp &&
         interaction.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE;
     BOOL trace=getenv("CJGUI_EARLY_KEY_TRACE") && ctx.layerInputArmTraceCount<32;
@@ -134,21 +135,22 @@ static void CjguiArmModalExitInputForMenu(CJGuiInternalSession *ctx,NSEvent *eve
             (unsigned long long)ctx.inputDequeueSerial,(unsigned long long)ctx.ownedTextSessionBindingEpoch,
             (unsigned long long)ctx.retainedAfterCaretInputBytes);
     }
-    if((menu || interaction.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND) &&
+    if((menu || windowCommand) &&
         interaction.commandSource.completionPolicy==1)return;
     CJGuiInternalComposableSceneOverlay *o=ctx.composableSceneOverlay;
     CJGuiInternalComposableSceneNode *target=[o activeFocusableNode];
     if(!ctx || !event || (event.type!=NSEventTypeKeyDown && !contextMenu &&
             !(menu && (event.type==NSEventTypeLeftMouseDown || event.type==NSEventTypeRightMouseDown))) ||
-        (event.window!=ctx.window && !(menu && !event.windowNumber &&
-            interaction.commandSourceWasKeyWindow && NSApp.keyWindow==ctx.window)) ||
+        (event.window!=ctx.window && !(interaction.commandSourceWasKeyWindow &&
+            ((menu && !event.windowNumber && NSApp.keyWindow==ctx.window) ||
+             (windowCommand && CjguiIsWindowlessModalKeyEquivalent(ctx,event))))) ||
         !interaction || ctx.destroyed || !target ||
         o.inputProxy.hasMarkedText || o.compositionTerminalInFlight ||
         (interaction.kind!=CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE &&
          interaction.kind!=CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND &&
          interaction.kind!=CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_MENU_COMMAND &&
          interaction.kind!=CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_DISMISS_LAYER) ||
-        ((menu || interaction.kind==CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_WINDOW_COMMAND) &&
+        ((menu || windowCommand) &&
          (!interaction.commandSource.isValid || interaction.commandFocusScope!=target.node.inputScope)) ||
         ctx.nextModalExitIdentity==UINT64_MAX)return;
     if (contextMenu && (target.node.nodeId!=interaction.nodeId ||

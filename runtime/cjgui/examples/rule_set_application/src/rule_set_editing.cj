@@ -72,7 +72,7 @@ public class CjguiRuleSetSnapshot {
 
 }
 
-private struct CjguiRuleSetDraftIssues {
+internal struct CjguiRuleSetDraftIssues {
     let label: String
     let retention: String
     let excludedType: String
@@ -93,7 +93,7 @@ private struct CjguiRuleSetDraftIssues {
     }
 }
 
-private class CjguiMutableRuleSetRecord {
+internal class CjguiMutableRuleSetRecord {
     let id: Int64
     var label: String
     var enabled: Bool
@@ -225,9 +225,9 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     private static let maximumChanges: Int64 = 64
     private static let maximumRememberedRequests: Int64 = 128
 
-    private let lock: Mutex
+    internal let lock: Mutex
     private let binding: CjguiSharedFormBinding
-    private let records: ArrayList<CjguiMutableRuleSetRecord>
+    internal let records: ArrayList<CjguiMutableRuleSetRecord>
     // Derived owner-local ID index.  The array remains the ordered business
     // truth; structural writes update this index in the same domain lock.
     private let recordsById: HashMap<Int64, CjguiMutableRuleSetRecord>
@@ -237,7 +237,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     private let appliedRequests: HashMap<String, CjguiRuleSetAppliedRequest>
     private let appliedRequestOrder: ArrayList<String>
     private let instanceIdentity: String
-    private var versionValue: Int64
+    internal var versionValue: Int64
     private var appliedCollectionRevisionValue: Int64
     private var selectedId: Int64
     private var nextId: Int64
@@ -250,9 +250,9 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     private var contentChangeKeys: ArrayList<Int64> = ArrayList<Int64>()
     private var contentChangeUsable: Bool = false
     private var documentGeneration: Int64
-    private var currentFilePath: String
-    private var lastPersistedPayload: String
-    private var status: String
+    internal var currentFilePath: String
+    internal var lastPersistedPayload: String
+    internal var status: String
     // This is window presentation state, but its single owner is still the
     // rule-set domain so local pointer input and authorized external writes
     // share one CAS/version boundary. It is intentionally not serialized as
@@ -640,6 +640,12 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
 
     public func saveAsFromHuman(path: String): CjguiSharedOperationActionResult { return synchronized(lock) { saveUnlocked(path, true) } }
     public func saveFromHuman(): CjguiSharedOperationActionResult { return synchronized(lock) { saveUnlocked(currentFilePath, false) } }
+
+    /// Human Save transaction; legacy Save and explicit Apply/Cancel are unchanged.
+    public func saveFromHumanTransaction(): CjguiRuleSetHumanSaveResult { return synchronized(lock) { CjguiRuleSetHumanSaveTransaction(this).run(currentFilePath, false) } }
+    public func saveAsFromHumanTransaction(path: String): CjguiRuleSetHumanSaveResult { return synchronized(lock) { CjguiRuleSetHumanSaveTransaction(this).run(path, true) } }
+    /// True when at least one record holds an unapplied draft.
+    public func hasUnappliedDrafts(): Bool { return synchronized(lock) { hasUnappliedDraftUnlocked() } }
     public func openFromHuman(path: String): CjguiSharedOperationActionResult { return openPath(path) }
     public func hasUnsavedContent(): Bool { return synchronized(lock) { hasUnsavedContentUnlocked() } }
 
@@ -1000,7 +1006,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     }
 
     private func selectedUnlocked(): ?CjguiMutableRuleSetRecord { return recordForIdUnlocked(selectedId) }
-    private func recordForIdUnlocked(id: Int64): ?CjguiMutableRuleSetRecord { return recordsById.get(id) }
+    internal func recordForIdUnlocked(id: Int64): ?CjguiMutableRuleSetRecord { return recordsById.get(id) }
 
     /// Whether a record with this id is live; owner-addressed reads use it to
     /// refuse unknown/deleted owners instead of borrowing another record.
@@ -1439,7 +1445,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         return rejected(false, "nothing_to_redo")
     }
 
-    private func recordUndoUnlocked() { undoHistory.add(historyEntryUnlocked()); while (let Some(_) <- redoHistory.remove()) {} }
+    internal func recordUndoUnlocked() { undoHistory.add(historyEntryUnlocked()); while (let Some(_) <- redoHistory.remove()) {} }
     private func historyEntryUnlocked(): CjguiRuleSetHistoryEntry {
         let applied = ArrayList<CjguiRuleSetRecord>()
         for (record in records) { applied.add(record.appliedProjection()) }
@@ -1458,12 +1464,14 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         for (target in entry.records) {
             if (let Some(current) <- recordForIdUnlocked(target.id)) {
                 if (!sameAppliedRecord(current, target)) {
-                    current.label = target.label; current.enabled = target.enabled; current.retentionCount = target.retentionCount; current.excludedType = target.excludedType
+                    current.label = target.label; current.enabled = target.enabled; current.retentionCount = target.retentionCount
+                    current.excludedType = target.excludedType; current.notes = target.notes
                     current.appliedRevision += 1; resetDraftUnlocked(current); current.draftVersion += 1
                 }
                 restored.add(current)
             } else {
-                restored.add(CjguiMutableRuleSetRecord(target.id, target.label, target.enabled, target.retentionCount, target.excludedType))
+                restored.add(CjguiMutableRuleSetRecord(target.id, target.label, target.enabled, target.retentionCount,
+                    target.excludedType, notes: target.notes))
             }
         }
         for (record in records) { let _ = recordsById.remove(record.id) }
@@ -1480,7 +1488,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         return ids
     }
 
-    private func commitContentUnlocked(resourceIds: ArrayList<Int64>, kind: String) {
+    internal func commitContentUnlocked(resourceIds: ArrayList<Int64>, kind: String) {
         versionValue += 1; appliedCollectionRevisionValue += 1; status = "内容已更新；尚未保存"
         // Classify the change for the tree projection in ONE place. Only a pure
         // label rewrite can be patched by key; creation, deletion, copy,
@@ -1519,7 +1527,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
             return Some(CjguiRuleSetContentChange(version, versionValue, ids, labels))
         }
     }
-    private func appendChangeUnlocked(resourceId: Int64, kind: String) {
+    internal func appendChangeUnlocked(resourceId: Int64, kind: String) {
         changes.addLast(CjguiSharedOperationChangeEntry(versionValue, resourceId, kind))
         if (changes.size > CjguiRuleSetEditingDomain.maximumChanges) {
             if (let Some(removed) <- changes.removeFirst()) { historyFloorVersion = removed.version }
@@ -1539,7 +1547,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     }
 
     /// Qualifies the exact draft without changing it or publishing an error.
-    private func draftIssuesUnlocked(record: CjguiMutableRuleSetRecord): CjguiRuleSetDraftIssues {
+    internal func draftIssuesUnlocked(record: CjguiMutableRuleSetRecord): CjguiRuleSetDraftIssues {
         let label = if (record.draftLabel.size == 0) {
             "rule_label_required"
         } else if (record.draftLabel.size > 128) {
@@ -1579,8 +1587,8 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     private func publishedIssue(recorded: String, current: String): String {
         return if (recorded == current) { recorded } else { "" }
     }
-    private func clearValidationUnlocked(record: CjguiMutableRuleSetRecord) { record.labelError = ""; record.retentionError = ""; record.excludedError = ""; record.notesError = "" }
-    private func hasUnappliedDraftUnlocked(record: CjguiMutableRuleSetRecord): Bool {
+    internal func clearValidationUnlocked(record: CjguiMutableRuleSetRecord) { record.labelError = ""; record.retentionError = ""; record.excludedError = ""; record.notesError = "" }
+    internal func hasUnappliedDraftUnlocked(record: CjguiMutableRuleSetRecord): Bool {
         return record.draftLabel != record.label || record.draftEnabled != record.enabled ||
             record.draftRetentionCount != record.retentionCount.toString() || record.draftExcludedType != record.excludedType ||
             record.draftNotes != record.notes
@@ -1612,7 +1620,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     /// A file target is stored absolute so every later save, lease, temp
     /// directory and conflict read addresses the same file even when the
     /// caller supplied a current-directory relative name.
-    private func absoluteRuleSetPath(path: String): String {
+    internal func absoluteRuleSetPath(path: String): String {
         if (path.size == 0) { return path }
         let target = Path(path)
         if (target.isAbsolute()) { return target.normalize().toString() }
@@ -1644,7 +1652,7 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         }
     }
 
-    private func saveUnlocked(path: String, isSaveAs: Bool): CjguiSharedOperationActionResult {
+    internal func saveUnlocked(path: String, isSaveAs: Bool): CjguiSharedOperationActionResult {
         if (path.size == 0) { return rejected(false, "no_file_path") }
         let targetPath = absoluteRuleSetPath(path)
         if (hasUnappliedDraftUnlocked()) {
@@ -1669,13 +1677,24 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
         // Both validation reads happen after the lease is held. A cooperating
         // first writer can therefore commit, after which this instance reads a
         // changed payload and reports a conflict rather than overwriting it.
-        if (isSaveAs && currentFilePath != path && exists(path)) { return rejected(false, "save_target_exists") }
+        let payload = serializeUnlocked()
+        let failure = writeSnapshotUnlocked(path, isSaveAs, payload)
+        if (failure.size > 0) { return rejected(false, failure) }
+        let versionBefore = versionValue
+        currentFilePath = path; lastPersistedPayload = payload; versionValue += 1; status = "规则集已原子保存"
+        appendChangeUnlocked(CjguiRuleSetEditingDomain.ruleSetResourceId, "file_saved")
+        return accepted(versionBefore, "saved")
+    }
+
+    /// Shared temp-write / conflict-recheck / atomic-replace sequence. It
+    /// performs no domain mutation; "" means the replacement is committed.
+    private func writeSnapshotUnlocked(path: String, isSaveAs: Bool, payload: String): String {
+        if (isSaveAs && currentFilePath != path && exists(path)) { return "save_target_exists" }
         if (!isSaveAs && currentFilePath == path) {
             try {
-                if (!exists(path) || String.fromUtf8(File.readFrom(path)) != lastPersistedPayload) { return rejected(false, "external_file_conflict") }
-            } catch (_) { return rejected(false, "file_read_failed") }
+                if (!exists(path) || String.fromUtf8(File.readFrom(path)) != lastPersistedPayload) { return "external_file_conflict" }
+            } catch (_) { return "file_read_failed" }
         }
-        let payload = serializeUnlocked()
         let targetPath = Path(path)
         try {
             let temporaryDirectory = Directory.createTemp(targetPath.parent)
@@ -1688,21 +1707,33 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
                 if (!isSaveAs && currentFilePath == path &&
                     (!exists(path) || String.fromUtf8(File.readFrom(path)) != lastPersistedPayload)) {
                     let _ = removeIfExists(temporaryDirectory, recursive: true)
-                    return rejected(false, "external_file_conflict")
+                    return "external_file_conflict"
                 }
-                let versionBefore = versionValue
                 rename(temporaryPath, to: targetPath, overwrite: true)
-                let _ = removeIfExists(temporaryDirectory, recursive: true)
-                currentFilePath = path; lastPersistedPayload = payload; versionValue += 1; status = "规则集已原子保存"
-                appendChangeUnlocked(CjguiRuleSetEditingDomain.ruleSetResourceId, "file_saved")
-                return accepted(versionBefore, "saved")
+                // The rename is the commit point; cleanup is best effort.
+                try { let _ = removeIfExists(temporaryDirectory, recursive: true) } catch (_) {}
+                return ""
             } catch (_) {
                 try { let _ = removeIfExists(temporaryDirectory, recursive: true) } catch (_) {}
-                return rejected(false, "file_write_failed")
+                return "file_write_failed"
             }
         } catch (_) {
-            return rejected(false, "file_write_failed")
+            return "file_write_failed"
         }
+    }
+
+    /// Writes a candidate under the shared lease without publishing applied
+    /// state. An existing lease means `save_in_progress`; an unwritable
+    /// destination means `file_write_failed`.
+    internal func persistHumanSaveSnapshotUnlocked(path: String, isSaveAs: Bool, payload: String): String {
+        if (let Some(leasePath) <- acquireSaveLease(path)) {
+            holdLeaseForCrashProbeIfRequested()
+            let failure = writeSnapshotUnlocked(path, isSaveAs, payload)
+            releaseSaveLease(leasePath)
+            return failure
+        }
+        if (exists(Path("${path}.cjgui-save-lock"))) { return "save_in_progress" }
+        return "file_write_failed"
     }
 
     private func acquireSaveLease(path: String): ?Path {
@@ -1727,15 +1758,27 @@ public class CjguiRuleSetEditingDomain <: CjguiSharedRangeCollectionEditorDomain
     }
 
     private func serializeUnlocked(): String {
+        return serializeRuleSetWithDraftValuesUnlocked(HashMap<Int64, CjguiRuleSetHumanSaveApplied>())
+    }
+
+    /// Serializes applied records with transaction values overlaid by id; it
+    /// never mutates a record, so a failed write preserves every draft.
+    internal func serializeRuleSetWithDraftValuesUnlocked(values: HashMap<Int64, CjguiRuleSetHumanSaveApplied>): String {
         let payload = StringBuilder()
         // Version 2 adds the note as a seventh RECORD token. Version 1 files
         // remain readable and load a note as the empty default.
         payload.append("CJGUI_RULE_SET 2\nNEXT_ID ${nextId}\nSELECTED ${selectedId}\n")
         for (record in records) {
+            var label = record.label; var enabled = record.enabled; var retention = record.retentionCount
+            var excluded = record.excludedType; var notes = record.notes
+            if (let Some(value) <- values.get(record.id)) {
+                label = value.label; enabled = value.enabled; retention = value.retentionCount
+                excluded = value.excludedType; notes = value.notes
+            }
             // The empty note keeps one non-empty token: a trailing space would
             // split away and make a v2 line indistinguishable from v1.
-            let notesToken = if (record.notes.size == 0) { "-" } else { encodeHex(record.notes) }
-            payload.append("RECORD ${record.id} ${if (record.enabled) { 1 } else { 0 }} ${record.retentionCount} ${encodeHex(record.label)} ${encodeHex(record.excludedType)} ${notesToken}\n")
+            let notesToken = if (notes.size == 0) { "-" } else { encodeHex(notes) }
+            payload.append("RECORD ${record.id} ${if (enabled) { 1 } else { 0 }} ${retention} ${encodeHex(label)} ${encodeHex(excluded)} ${notesToken}\n")
         }
         payload.append("END\n")
         return payload.toString()

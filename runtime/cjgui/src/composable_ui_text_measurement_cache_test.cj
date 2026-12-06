@@ -548,3 +548,194 @@ func measurementSliceYieldDiscardsOnlyTouchedViewportAndMatchesCanonicalGeometry
         budget.end(); first.discardStagedExtents(); second.discardStagedExtents(); window.close()
     }
 }
+
+private class ExactIndexProbeMeasurer <: CjguiComposableUiTextMeasurer {
+    var callCount: Int64 = 0
+    public func measure(value: String, style: CjguiComposableUiStyle,
+        maximumWidth: Int64): CjguiComposableUiTextMeasurement {
+        callCount += 1
+        return CjguiComposableUiTextMeasurement(maximumWidth + value.size, 18, 18, 14)
+    }
+}
+
+@Test
+func exactTextMeasurementIndexRejectsCollidingBucketEntries(): Unit {
+    let index = HashMap<String, ArrayList<CjguiInternalRendererTextMeasurementCacheEntry>>()
+    let style = CjguiComposableUiStyle(fontSize: 14.0)
+    let changedStyle = CjguiComposableUiStyle(fontSize: 15.0)
+    let stored = CjguiInternalRendererTextMeasurementCacheEntry("alpha", style.fontSize, style.fontWeight,
+        style.fontFamily, style.letterSpacing, style.lineHeight, 160, 0,
+        CjguiComposableUiTextMeasurement(100, 18, 18, 14))
+    let bucket = ArrayList<CjguiInternalRendererTextMeasurementCacheEntry>([stored])
+    let _ = index.add("forced-collision", bucket)
+    // The bucket key is intentionally wrong for this entry: only the full
+    // equality predicate may certify a hit.
+    @Assert(cjguiTextMeasurementIndexFind(index, "forced-collision", "alpha", style, 160, 0).isSome(), true)
+    @Assert(cjguiTextMeasurementIndexFind(index, "forced-collision", "alpha", style, 159, 0).isNone(), true)
+    @Assert(cjguiTextMeasurementIndexFind(index, "forced-collision", "alphi", style, 160, 0).isNone(), true)
+    @Assert(cjguiTextMeasurementIndexFind(index, "forced-collision", "alpha", changedStyle, 160, 0).isNone(), true)
+    @Assert(cjguiTextMeasurementIndexFind(index, "absent-bucket", "alpha", style, 160, 0).isNone(), true)
+}
+
+@Test
+func layoutMeasurementIndexMatchesOriginalStyleWidthSemantics(): Unit {
+    let base = ExactIndexProbeMeasurer()
+    let measurer = CjguiComposableUiLayoutMeasurer(base)
+    let style = CjguiComposableUiStyle(fontSize: 14.0, letterSpacing: 0.5)
+    let changedLines = CjguiComposableUiStyle(fontSize: 14.0, letterSpacing: 0.5, textMaxLines: 2)
+    let tinted = CjguiComposableUiStyle(fontSize: 14.0, letterSpacing: 0.5,
+        textColor: CjguiComposableUiColor(1.0, 0.0, 0.0, 1.0))
+    let _ = measurer.measure("same query", style, 100)
+    let _ = measurer.measure("same query", style, 100)
+    @Assert(base.callCount, 1)
+    let _ = measurer.measure("same query", style, 101)
+    @Assert(base.callCount, 2)
+    let _ = measurer.measure("same query", changedLines, 100)
+    @Assert(base.callCount, 3)
+    let _ = measurer.measure("same query", tinted, 100)
+    @Assert(base.callCount, 4)
+}
+
+@Test
+func preparedExactWidthIndexDoesNotBorrowAnotherWidth(): Unit {
+    // This test owns the exact-width index, not window startup. Seed the base
+    // cache directly so no native session or GUI window is required.
+    let budget = CjguiOwnerTurnBudget()
+    let base = CjguiInternalRendererTextMeasurer(0u64)
+    let style = CjguiComposableUiStyle(fontSize: 14.0)
+    let value = "exact width index text"
+    @Assert(base.retainPreparedMeasurement(value, style, 160, 0,
+        CjguiComposableUiTextMeasurement(120, 18, 18, 14), base.layoutMeasurementEnvironmentKey()), true)
+    @Assert(base.retainPreparedMeasurement(value, style, 80, 0,
+        CjguiComposableUiTextMeasurement(60, 36, 18, 14), base.layoutMeasurementEnvironmentKey()), true)
+    let pins = CjguiPreparedStaticTextMeasurer(base, budget)
+    base.beginMeasurementPass()
+    let wide = pins.measure(value, style, 160)
+    let _ = pins.measure(value, style, 80)
+    @Assert(pins.pinCount(), 2)
+    let reused = pins.measure(value, style, 160)
+    @Assert(pins.exactWidthHitCount(), 3)
+    @Assert(reused.width, wide.width)
+    @Assert(reused.height, wide.height)
+    @Assert(base.measurementPassNativeCallCount(), 0)
+    // A third width is a genuinely different key. Probe the exact index
+    // without starting a worker (the test harness may run tests off-main).
+    @Assert(pins.pinnedMeasurement(value, style, 79, 0).isNone(), true)
+    @Assert(pins.pinnedMeasurement(value, style, 160, 0).isSome(), true)
+    @Assert(pins.pinnedMeasurement(value, style, 80, 0).isSome(), true)
+    @Assert(pins.pinCount(), 2)
+    pins.release()
+    @Assert(pins.pinCount(), 0)
+    @Assert(pins.pinnedMeasurement(value, style, 160, 0).isNone(), true)
+}
+
+@Test
+func exactSessionMeasurementIndexRetainsLruAndInvalidatesWithoutWindow(): Unit {
+    let base = CjguiInternalRendererTextMeasurer(0u64)
+    let style = CjguiComposableUiStyle()
+    let metric = CjguiComposableUiTextMeasurement(60, 18, 18, 14)
+    let environment = base.layoutMeasurementEnvironmentKey()
+    for (index in 0..128) {
+        @Assert(base.retainPreparedMeasurement("entry-${index}", style, 542, 0, metric, environment), true)
+    }
+    @Assert(base.cachedMeasurement("entry-0", style, 542, 0).isSome(), true)
+    @Assert(base.retainPreparedMeasurement("overflow", style, 542, 0, metric, environment), true)
+    @Assert(base.cachedMeasurement("entry-1", style, 542, 0).isNone(), true)
+    @Assert(base.cachedMeasurement("entry-0", style, 542, 0).isSome(), true)
+    @Assert(base.cachedMeasurement("entry-0", style, 543, 0).isNone(), true)
+    @Assert(base.measurementCacheEntryCount(), 128)
+    base.useMeasurementEnvironment(1u64)
+    @Assert(base.cachedMeasurement("entry-0", style, 542, 0).isNone(), true)
+    @Assert(base.measurementCacheEntryCount(), 0)
+}
+
+@Test
+func preparedStaticCancellationClearsExactIndexAndPins(): Unit {
+    // Cancellation of the candidate-owned index is independent of window
+    // startup. Seed the base copy directly so no native session is required.
+    let budget = CjguiOwnerTurnBudget()
+    let base = CjguiInternalRendererTextMeasurer(0u64)
+    let style = CjguiComposableUiStyle(fontSize: 14.0)
+    let value = "cancel release probe"
+    @Assert(base.retainPreparedMeasurement(value, style, 320, 0,
+        CjguiComposableUiTextMeasurement(120, 18, 18, 14), base.layoutMeasurementEnvironmentKey()), true)
+    let pins = CjguiPreparedStaticTextMeasurer(base, budget)
+    base.beginMeasurementPass()
+    let _ = pins.measure(value, style, 320)
+    @Assert(pins.pinCount(), 1)
+    @Assert(pins.pinnedMeasurement(value, style, 320, 0).isSome(), true)
+    pins.release()
+    @Assert(pins.pinCount(), 0)
+    @Assert(pins.retainedKeyBytes(), 0)
+    @Assert(pins.pinnedMeasurement(value, style, 320, 0).isNone(), true)
+    // No pending native worker remains after cancellation.
+    @Assert(pins.pollPendingMultiline(), true)
+}
+
+@Test
+func cancelledAsyncMeasurementHandlesBecomeStale(): Unit {
+    // Release is idempotent and makes both private worker identities stale
+    // immediately; this uses the Cangjie handle contract without starting a
+    // native job or requiring a window.
+    let style = CjguiComposableUiStyle(fontSize: 14.0)
+    let textJob = CjguiAsyncTextMetricsJob("cancel text probe", style, 320, 0x2a2au64)
+    textJob.release(false)
+    let (textStatus, _, _) = textJob.poll()
+    @Assert(textStatus, CJGUI_ASYNC_MEASURE_STALE_HANDLE)
+    textJob.release(true)
+    let (textAgain, _, _) = textJob.poll()
+    @Assert(textAgain, CJGUI_ASYNC_MEASURE_STALE_HANDLE)
+    let multilineJob = CjguiAsyncMultilineHeightJob("cancel multiline probe", style, 320, 0x2b2bu64)
+    multilineJob.release(false)
+    let (multilineStatus, _, _) = multilineJob.poll()
+    @Assert(multilineStatus, CJGUI_ASYNC_MEASURE_STALE_HANDLE)
+    multilineJob.release(true)
+    let (multilineAgain, _, _) = multilineJob.poll()
+    @Assert(multilineAgain, CJGUI_ASYNC_MEASURE_STALE_HANDLE)
+}
+
+@Test
+func frozenStaticWorkingTreeValidatesDeclarationsOnce(): Unit {
+    let measurer = CjguiComposableUiFallbackTextMeasurer()
+    let bounds = CjguiComposableUiRect(0, 0, 320, 200)
+
+    let root = cjguiComposableVertical(9920, "declaration-reuse-root", CjguiComposableUiStyle())
+    root.add(cjguiComposableText(9921, "declaration-reuse-text", "hello",
+        CjguiComposableUiStyle(fontSize: 14.0)))
+    // The production attempt re-enters the exact same frozen working root;
+    // reuse the same object so the receipt is scoped to that tree.
+    let working = root.cloneForWindowCandidate()
+    let check = CjguiComposableUiLayoutDeclarationCheck(working)
+    let first = CjguiComposableUiLayoutEngine.layoutWithMetricsInternal(working, bounds, 1, measurer,
+        declarationCheck: check)
+    let second = CjguiComposableUiLayoutEngine.layoutWithMetricsInternal(working, bounds, 2, measurer,
+        declarationCheck: check)
+    @Assert(first.scene.isValid(), true)
+    @Assert(second.scene.isValid(), true)
+    @Assert(check.validationCount, 1)
+
+    let invalidRoot = cjguiComposableVertical(9930, "declaration-reuse-invalid", CjguiComposableUiStyle())
+    let scroll = cjguiComposableScrollArea(9931, "declaration-reuse-scroll",
+        CjguiComposableUiScrollViewport(), CjguiComposableUiStyle(fixedWidth: 200, fixedHeight: 100))
+    scroll.add(cjguiComposableText(9932, "invalid-a", "a", CjguiComposableUiStyle()))
+    scroll.add(cjguiComposableText(9933, "invalid-b", "b", CjguiComposableUiStyle()))
+    invalidRoot.add(scroll)
+    let invalidWorking = invalidRoot.cloneForWindowCandidate()
+    let wrongRoot = CjguiComposableUiLayoutEngine.layoutWithMetricsInternal(invalidWorking, bounds, 3, measurer,
+        declarationCheck: check)
+    @Assert(wrongRoot.scene.isValid(), false)
+    @Assert(check.validationCount, 1)
+    let invalidCheck = CjguiComposableUiLayoutDeclarationCheck(invalidWorking)
+    let refusedFirst = CjguiComposableUiLayoutEngine.layoutWithMetricsInternal(invalidWorking, bounds, 3,
+        measurer, declarationCheck: invalidCheck)
+    let refusedSecond = CjguiComposableUiLayoutEngine.layoutWithMetricsInternal(invalidWorking, bounds, 4,
+        measurer, declarationCheck: invalidCheck)
+    @Assert(refusedFirst.scene.isValid(), false)
+    @Assert(refusedFirst.scene.layoutError(), "scroll_area_requires_at_most_one_child")
+    @Assert(refusedSecond.scene.layoutError(), "scroll_area_requires_at_most_one_child")
+    @Assert(invalidCheck.validationCount, 1)
+    // The public entry receives no receipt and still validates every call.
+    let publicRefused = CjguiComposableUiLayoutEngine.layoutWithMetrics(invalidRoot.cloneForWindowCandidate(),
+        bounds, 5, measurer)
+    @Assert(publicRefused.scene.layoutError(), "scroll_area_requires_at_most_one_child")
+}

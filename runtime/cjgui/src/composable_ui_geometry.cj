@@ -239,6 +239,26 @@ public let CJGUI_COMPOSABLE_UI_SEMANTIC_BUTTON: Int64 = 6
 
 public let CJGUI_COMPOSABLE_UI_SEMANTIC_CHECKBOX: Int64 = 7
 
+/// Popup/menu semantic roles added by Wave 14 U2. These are transport values
+/// in the same stable numbering space as 0..7; native AppKit role mapping is a
+/// separate projection. `8`/`9` are generic triggers that expose the accepted
+/// expanded state, `10`/`11` name an owned menu and its items, and `12` names a
+/// dialog so assistive technology can announce a destination instead of an
+/// unqualified focus change.
+public let CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_BUTTON: Int64 = 8
+
+public let CJGUI_COMPOSABLE_UI_SEMANTIC_POPUP_BUTTON: Int64 = 9
+
+public let CJGUI_COMPOSABLE_UI_SEMANTIC_MENU: Int64 = 10
+
+public let CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_ITEM: Int64 = 11
+
+public let CJGUI_COMPOSABLE_UI_SEMANTIC_DIALOG: Int64 = 12
+
+/// Highest role the declaration, preparation and scene validators accept. It is
+/// a transport bound only; it is never an AppKit enum or business permission.
+public let CJGUI_COMPOSABLE_UI_SEMANTIC_MAX_ROLE: Int64 = 12
+
 /// Stability: experimental.
 public class CjguiComposableUiColor {
     public let red: Float64

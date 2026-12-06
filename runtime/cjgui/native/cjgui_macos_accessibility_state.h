@@ -7,6 +7,18 @@
 @class CJGuiInternalComposableSceneNode, CJGuiInternalComposableSceneOverlay;
 @class CJGuiInternalComposableAccessibilityProxyScroller;
 
+// Shared with the Cangjie scene declaration. These values travel in the
+// existing semanticRole field without changing the renderer node layout.
+enum {
+    CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_BUTTON = 8,
+    CJGUI_COMPOSABLE_UI_SEMANTIC_POPUP_BUTTON = 9,
+    CJGUI_COMPOSABLE_UI_SEMANTIC_MENU = 10,
+    CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_ITEM = 11,
+    CJGUI_COMPOSABLE_UI_SEMANTIC_DIALOG = 12,
+    CJGUI_COMPOSABLE_UI_SEMANTIC_MAX_ROLE = CJGUI_COMPOSABLE_UI_SEMANTIC_DIALOG
+};
+CJGUI_MACOS_NATIVE_PRIVATE BOOL CjguiAccessibilityIsPopupControl(uint32_t role);
+
 // The AX graph reads accepted node facts through this interface. The scene
 // and its editable TextKit objects remain owned by the renderer.
 @protocol CjguiMacAccessibilityNode <NSObject>
@@ -79,4 +91,10 @@ __attribute__((visibility("hidden")))
 - (void)postValueChangedForNode:(id<CjguiMacAccessibilityNode>)node;
 - (void)postSelectionChangedForNode:(id<CjguiMacAccessibilityNode>)node;
 - (void)postFocusChangedForNode:(id<CjguiMacAccessibilityNode>)node;
+- (void)performPopupActivationFocus:(void (^)(void))focus;
+- (void)noteDirectPopupActivationForNode:(id<CjguiMacAccessibilityNode>)node;
+#ifdef CJGUI_INTERNAL_TESTING
+@property(nonatomic, copy) void (^notificationObserver)(id target, NSAccessibilityNotificationName name,
+                                                        NSDictionary *userInfo);
+#endif
 @end

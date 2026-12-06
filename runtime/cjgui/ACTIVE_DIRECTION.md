@@ -35,7 +35,7 @@
 
 ### E · macOS
 
-**2026-12-04 E 当前 · macOS 首版收口首轮仍按用户要求暂停。** CJGUI 宿主拆分已合入本地 `main`（`6d1f4333`）。r75 已复核封板。Pharos 高刷写作四单已分版本独立关单，窄窗拼音正式包为 `37062cb5`，当时的 CJGUI 基线为 `5956d2a2`。恢复后由原执行聊天接续源码右键撤销、快速另存路径、同签名高刷回归，并以 68 张卡片测三次首次切窄。后续按首版任务书验首页滚动 Metal 资源、普通交互 p95 的 16/32 ms、真实 1 GiB 编辑、真人触控板和 VoiceOver，完成受支持接口及特效、动画、矢量能力的包外 SDK 验收。[本轮交付目标（本机）](../../work/first-version-closure-20261127/20261203-首轮写存与性能.md) · [r75 独立复核（本机）](../../work/prototype-public-observation-20261114/r75-author-create-record/review-20261127/REVIEW.md) · [首版任务与通过条件](../../docs/ai/2026-11-27-macos-first-version-closure-prompt.md)
+**2026-12-06 E 当前 · macOS 首版已达成（Wave 14E 有条件批准封版收口）。** S10-R2 双导出源码 SDK 逐字节一致（1,028 文件、source-lock 997/997、PUBLIC_API.md 零漂移、原生测试符号 0/331、36/36 `.o` 匹配，glm-5.3-flash 通过）。原始 Harbor 68 卡整页 808→542 pt 首帧 58.0 ms（Metal）/54.5–56.1 ms（SCK）稳低 100 ms；Pharos R4 通过 U3.1–U3.5/H1/H2/U4 主路径，真人复测刷新报错 4,843→0；Visual Card 自动 19/19 与 S09 真人观测通过；RuleSet 通过 R1–R3 与「更多」真人旁白。已知保留项转入首版后队列：C2 千条规则 Metal p95 33.2–36.4 ms（owner <6 ms，按方案 A 结案）、RuleSet「查找规则 ⌘K」首焦抢断旁白、S10D-R2 两例合成 0 字节/空行 Delete→`#` 边界及同进程热重开回执，以及 Pharos 编辑器「局部源码」体验打磨。[Wave 14E 终审裁决（本机）](../../work/first-version-closure-20261127/dispatch-20261204-wave14/wave14e-astra-final-adjudication/WAVE14E_FINAL_ADJUDICATION.md) · [首版任务与通过条件](../../docs/ai/2026-11-27-macos-first-version-closure-prompt.md)
 
 
 ### CJGUI 应用开发技能

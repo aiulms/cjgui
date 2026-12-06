@@ -12,6 +12,7 @@ class CjguiWindowSelectionRestoreState {
     private var sceneVersion: Int64 = -1
     private var latestId: Int64 = 0
     private var lastTerminalId: Int64 = -1
+    var ordinaryInstallation: ?CjguiContextMenuReturnReceipt = None
     private var lastTerminalReason = "none"
     private var viewportRetryId: Int64 = -1
     private var automaticTicket: ?CjguiTextSelectionTicket = None

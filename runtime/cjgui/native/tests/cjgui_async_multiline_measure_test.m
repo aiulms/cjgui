@@ -1,6 +1,8 @@
 #define CJGUI_ASYNC_MULTILINE_MEASURE_TESTING 1
 #import "../cjgui_async_multiline_measure.h"
 
+#import "../cjgui_macos_owner_trace.h"
+
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -229,6 +231,48 @@ static int runUnicode72KiBWorkerDiagnostic(NSFont *font) {
     return 0;
 }
 
+static int verifyPreparedSiblingCapacity(NSFont *font) {
+    CjguiAsyncMultilineMeasureTestCloseWorkerGate();
+    const uint8_t input[] = "styled";
+    CjguiAsyncMultilineMeasureHandle siblings[3] = {0};
+    CjguiAsyncPreparedTextWork measure = ^int(CjguiAsyncTextMetrics *metrics) {
+        *metrics = (CjguiAsyncTextMetrics){.width = 71, .height = 40, .lineHeight = 20, .baseline = 15};
+        return 1;
+    };
+    for (size_t i = 0; i < 3; i++) {
+        CHECK(CjguiAsyncTextMetricsBeginPrepared(input, sizeof(input) - 1, font, 200 + i, 12,
+            measure, &siblings[i]) == CJGUI_ASYNC_MEASURE_STARTED, "styled siblings fit generic slot budget");
+    }
+    CHECK(CjguiAsyncMultilineMeasureTestWaitForWorkerGate(3000), "styled worker reaches generic gate");
+    CjguiAsyncMultilineMeasureHandle overflow = 0;
+    CHECK(CjguiAsyncTextMetricsBeginPrepared(input, sizeof(input) - 1, font, 204, 12,
+        measure, &overflow) == CJGUI_ASYNC_MEASURE_DEFERRED_CAPACITY && !overflow,
+        "fourth styled sibling gets backpressure");
+    CjguiAsyncMultilineMeasureHandle plain = 0;
+    CHECK(CjguiAsyncTextMetricsBegin(input, sizeof(input) - 1, font, 201, &plain) == CJGUI_ASYNC_MEASURE_STARTED,
+        "styled work leaves short plain text slot available");
+    CjguiAsyncTextMetrics metrics = {0};
+    CjguiAsyncMultilineMeasureFailure failure = CJGUI_ASYNC_MEASURE_FAILURE_NONE;
+    CHECK(pollTextMetricsReady(plain, &metrics, &failure, 3000), "short job completes with generic lane blocked");
+    CHECK(CjguiAsyncMultilineMeasureRelease(plain, CJGUI_ASYNC_MEASURE_RELEASE_CONSUMED) == CJGUI_ASYNC_MEASURE_READY,
+        "consume short result");
+    CHECK(CjguiAsyncMultilineMeasureRelease(siblings[1], CJGUI_ASYNC_MEASURE_RELEASE_ABANDONED) ==
+        CJGUI_ASYNC_MEASURE_CANCELLED, "retire one queued styled sibling");
+    CjguiAsyncMultilineMeasureTestOpenWorkerGate();
+    for (size_t i = 0; i < 3; i += 2) {
+        CHECK(pollTextMetricsReady(siblings[i], &metrics, &failure, 3000), "surviving styled sibling completes");
+        CHECK(metrics.width == 71 && metrics.height == 40 && metrics.lineHeight == 20 && metrics.baseline == 15,
+            "surviving styled sibling preserves exact metrics");
+        CHECK(CjguiAsyncMultilineMeasureRelease(siblings[i], CJGUI_ASYNC_MEASURE_RELEASE_CONSUMED) ==
+            CJGUI_ASYNC_MEASURE_READY, "consume styled result");
+    }
+    CjguiAsyncMultilineMeasureTestStats stats = {0};
+    getStats(&stats);
+    CHECK(stats.occupiedSlots == 0 && stats.reservedInputBytes == 0, "styled batch retires every slot and byte");
+    printf("STYLED_SIBLINGS PASS generic=3 short=1 cancelled=1\n");
+    return 0;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSFont *font = [NSFont systemFontOfSize:13.0];
@@ -252,8 +296,16 @@ int main(int argc, const char *argv[]) {
         CHECK(CjguiAsyncMultilineMeasurePoll(asciiHandle, &height, &failure) == CJGUI_ASYNC_MEASURE_PENDING,
             "first poll is nonblocking pending");
         memset(ascii.mutableBytes, 'z', ascii.length);
+        uint64_t ownerBefore = CjguiOwnerTraceNanoseconds();
         CjguiAsyncMultilineMeasureTestOpenWorkerGate();
         CHECK(pollReady(asciiHandle, &height, &failure, 10000), "ASCII worker completes");
+        uint64_t ownerAfter = CjguiOwnerTraceNanoseconds();
+        uint64_t serviceStart = CjguiAsyncMultilineMeasureTestServiceStartNs(asciiHandle);
+        CHECK(ownerBefore <= serviceStart && serviceStart <= ownerAfter,
+            "worker service timestamp is in the mach absolute owner clock interval");
+        printf("SCALAR_CLOCK PASS owner_before=%llu service_start=%llu owner_after=%llu\n",
+            (unsigned long long)ownerBefore, (unsigned long long)serviceStart,
+            (unsigned long long)ownerAfter);
         CHECK(height == asciiExpected, "16 KiB copied input has exact main-thread height");
         for (int i = 0; i < 4; i++) {
             uint32_t repeatedHeight = 0;
@@ -773,6 +825,7 @@ int main(int argc, const char *argv[]) {
         getStats(&stats);
         CHECK(stats.occupiedSlots == 0 && stats.reservedInputBytes == 0,
             "all worker and consumer references drain");
+        CHECK(verifyPreparedSiblingCapacity(font) == 0, "prepared sibling batch");
         printf("ASYNC_MULTILINE_MEASURE PASS slots=%u reserved_bytes=%zu layouts_started=%llu layouts_completed=%llu ascii_height=%u newline_height=%u unicode_height=%u\n",
             stats.occupiedSlots, stats.reservedInputBytes,
             (unsigned long long)stats.layoutJobsStarted,

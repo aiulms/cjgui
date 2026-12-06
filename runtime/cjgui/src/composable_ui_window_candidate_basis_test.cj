@@ -93,3 +93,47 @@ func staticLayoutAdmissionKeepsNodeCapacityWithoutWindow(): Unit {
     root.add(cjguiComposableText(9999, "capacity-overflow", "", CjguiComposableUiStyle()))
     @Assert(layout.canPrepare(root, 1, None, basis, turns), false)
 }
+
+private class BasisVirtualListSource <: CjguiComposableUiVirtualListSource {
+    public func itemCount(): Int64 { return 4 }
+    public func itemAt(index: Int64): CjguiComposableUiVirtualListItem {
+        return CjguiComposableUiVirtualListItem("item-${index}", index, "item ${index}")
+    }
+    public func indexForKey(key: String): Int64 { return -1 }
+    public func buildRow(item: CjguiComposableUiVirtualListItem, isSelected: Bool,
+        isFocused: Bool): CjguiComposableUiNode {
+        return cjguiComposableText(9500 + item.resourceId, "row-${item.resourceId}", item.title,
+            CjguiComposableUiStyle(fixedHeight: 20))
+    }
+}
+
+@Test
+func staticLayoutAdmissionRecordsDynamicMaterialization(): Unit {
+    let focus = CjguiWindowFocusState()
+    let controller = CandidateBasisReentrantController(focus)
+    let lifetime = CjguiWindowNativeLifetime()
+    let scenes = CjguiWindowScenePublication()
+    let binding = CjguiWindowTextBinding()
+    let refresh = CjguiWindowRefreshState()
+    let viewState = CjguiWindowViewState(1)
+    let basis = CjguiWindowCandidateBasis(controller, 1, lifetime, scenes, binding, refresh, focus,
+        viewState, CjguiComposableUiAnimationDriver(1), CjguiWindowInteractionPaint(), CjguiWindowScrollState())
+    let layout = CjguiWindowLayoutPreparation()
+    let correlation = CjguiWindowPreparationCorrelation(enabled: false, endSemantic: "", selection: false)
+    let turns = CjguiWindowOwnerTurns(lifetime, CjguiWindowLayoutSliceTrace(false), layout, basis, correlation)
+    let plain = cjguiComposableVertical(9600, "static-admission-root", CjguiComposableUiStyle())
+    plain.add(cjguiComposableText(9601, "static-admission-text", "hello", CjguiComposableUiStyle()))
+    @Assert(layout.canPrepare(plain, 1, None, basis, turns), true)
+    @Assert(layout.staticTreeHasDynamicMaterialization(), false)
+    // A list source with state is admitted, but it may replace children during
+    // a solve; the declaration receipt must stay disabled for that tree.
+    let dynamic = cjguiComposableVertical(9610, "dynamic-admission-root", CjguiComposableUiStyle())
+    dynamic.add(cjguiComposableVirtualList(9611, "dynamic-admission-list", 9612,
+        BasisVirtualListSource(), CjguiComposableUiVirtualListState(), 20, 0, 0,
+        CjguiComposableUiStyle(fixedWidth: 200, fixedHeight: 100)))
+    @Assert(layout.canPrepare(dynamic, 1, None, basis, turns), true)
+    @Assert(layout.staticTreeHasDynamicMaterialization(), true)
+    // A later static admission resets the fact for its own tree.
+    @Assert(layout.canPrepare(plain, 1, None, basis, turns), true)
+    @Assert(layout.staticTreeHasDynamicMaterialization(), false)
+}

@@ -9,7 +9,7 @@
 
 [官网 cjgui.com](https://www.cjgui.com) · [快速开始](#快速开始) · [渲染管线](#纯自绘渲染管线) · [开发文档](runtime/cjgui/README.md) · [实时进展](runtime/cjgui/ACTIVE_DIRECTION.md) · [GitHub](https://github.com/aiulms/cjgui) · `Apache-2.0`
 
-<sub>当前阶段：开发预览（公共 API 仍为 experimental · 源码与 SDK 随仓库分发 · 尚无二进制安装包）</sub>
+<sub>当前阶段：macOS 首版已达成（2026-12-06 有条件封版收口 · 源码与独立 SDK 随仓库分发 · 公共 API 清单零漂移 · 尚无预编译二进制安装包）</sub>
 
 </div>
 
@@ -124,7 +124,7 @@ class UiOnlyStarterController <: CjguiComposableUiController {
 
 | 平台 | 角色与图形底座 | 当前进展 |
 | --- | --- | --- |
-| **macOS** | 参考主平台 · `AppKit + Metal` | 首版候选收口中：已完成窗口宿主拆分、源码 SDK 导出与 `source-lock`、特效/动画/矢量、系统拼音与正文写存链路；正在真实长文编辑器消费场景上持续推进高刷写作、普通交互 16/32 ms、首次切窄与 1 GiB 大稿编辑验收。 |
+| **macOS** | 参考主平台 · `AppKit + Metal` | **首版已达成（2026-12-06 有条件封版收口）**：双导出源码 SDK 逐字节一致（`source-lock` 997/997、`PUBLIC_API.md` 零漂移、生产归档 0 原生测试符号）；原始 68 卡整页首次切窄 808→542 pt 首帧 54.5–58.0 ms（<100 ms）；真实长文消费者 Pharos Mark 完成全选/剪贴/中文输入/撤销重做/返回首页与惯性一击选中实测（0 刷新报错）；规则集保存/关闭与「更多」弹层旁白实测通过。保留项（千条规则 Metal 呈现 p95 33.2–36.4 ms vs 32 ms、查找规则弹窗旁白抢焦、两例合成 0 字节边界）记入后续迭代。 |
 | **Windows** | 同核推进 · 共享核心迁移 | 已完成独立预览包、双窗连续编辑、部分预设菜单与系统 IME 验证，持续向共享核心收口。 |
 | **Linux (X11)** | 同核推进 · 共享核心 | 已跑通窗口、组透明度隔离合成、普通负载（启动约 0.3s、静置 0 重绘）与包外建项；Wayland、物理 GPU、读屏与 IME 待验。 |
 | **HarmonyOS** | 同核推进 · 共享核心 | 正在复用仓颉共享核心推进原生接入与真机验证。 |

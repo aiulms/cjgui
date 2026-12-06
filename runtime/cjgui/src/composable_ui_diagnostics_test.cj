@@ -422,6 +422,45 @@ func projectionPassMetricsCountTheMeasuredLayoutAtCandidateEntry(): Unit {
 }
 
 @Test
+func projectionPassMetricsPublishStaticPreparationFacts(): Unit {
+    let pass = CjguiWindowPassMetrics()
+    pass.recordStaticLayoutFacts(3, 2, 7, "worker_pending")
+    @Assert(pass.lastStaticWorkerStartCount(), 3)
+    @Assert(pass.lastStaticLayoutRewalkCount(), 2)
+    @Assert(pass.lastStaticExactWidthHitCount(), 7)
+    @Assert(pass.lastStaticYieldReasonValue(), "worker_pending")
+    pass.recordStaticCandidateBuilderNanoseconds(11)
+    pass.recordLayoutPreparationNanoseconds(13)
+    @Assert(pass.lastStaticCandidateBuilderNs(), 11)
+    @Assert(pass.lastLayoutPreparationNs(), 13)
+    // A fresh attempt must not inherit a previous attempt's static facts.
+    pass.resetStaticLayoutFacts()
+    @Assert(pass.lastStaticWorkerStartCount(), 0)
+    @Assert(pass.lastStaticLayoutRewalkCount(), 0)
+    @Assert(pass.lastStaticExactWidthHitCount(), 0)
+    @Assert(pass.lastStaticYieldReasonValue(), "none")
+    @Assert(pass.lastStaticCandidateBuilderNs(), -1)
+    @Assert(pass.lastLayoutPreparationNs(), -1)
+}
+
+@Test
+func cancelledPreparationKeepsTheLayoutTimingSentinel(): Unit {
+    let diagnostics = CjguiWindowDiagnostics()
+    let pass = CjguiWindowPassMetrics()
+    let lifetime = CjguiWindowNativeLifetime()
+    let scenes = CjguiWindowScenePublication()
+    let basis = CjguiWindowCandidateBasis(DiagnosticAcceptedController(), 1, lifetime, scenes,
+        CjguiWindowTextBinding(), CjguiWindowRefreshState(), CjguiWindowFocusState(), CjguiWindowViewState(1),
+        CjguiComposableUiAnimationDriver(1), CjguiWindowInteractionPaint(), CjguiWindowScrollState())
+    let turns = CjguiWindowOwnerTurns(lifetime, CjguiWindowLayoutSliceTrace(false), CjguiWindowLayoutPreparation(),
+        basis, CjguiWindowPreparationCorrelation(enabled: false, endSemantic: "", selection: false))
+    diagnostics.beginWorkloadAttempt(lifetime, turns, scenes, pass)
+    diagnostics.recordLayoutNanoseconds(13)
+    diagnostics.finalizeWorkloadAttempt(lifetime.sessionToken, "cancelled", -1, -1, turns, scenes, pass)
+    @Assert(diagnostics.testTiming().layoutNanoseconds, -1)
+}
+
+@Test
 func tabBindingTraceHonorsTheSharedCapAndExplicitReset(): Unit {
     let diagnostics = CjguiWindowDiagnostics()
     let tabs = CjguiComposableUiTabsState("main")

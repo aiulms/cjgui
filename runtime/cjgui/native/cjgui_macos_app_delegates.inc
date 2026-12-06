@@ -1,6 +1,26 @@
 @interface CJGuiInternalApplicationTerminationDelegate : NSObject <NSApplicationDelegate>
 @end
 
+static BOOL CjguiEnqueueApplicationExit(CJGuiInternalSession *session) {
+    if (session.composableNodes.count != 0) {
+        return CjguiEnqueueComposableInteraction(session,
+            CJGUI_INTERNAL_RENDERER_EVENT_APPLICATION_EXIT_REQUESTED, 0, @"", NSMakeRange(0, 0));
+    }
+
+    // Before first acceptance there is no control identity. Quit is a
+    // lifecycle event, so keep it in the exact key session's FIFO with no
+    // node instead of routing it to an arbitrary process-loop owner.
+    if (CjguiPendingInteractionOccupancy(session) >= kCjguiPendingInteractionCapacity) return NO;
+    CJGuiInternalQueuedInteraction *intent = [[CJGuiInternalQueuedInteraction alloc]
+        initWithKind:CJGUI_INTERNAL_RENDERER_EVENT_APPLICATION_EXIT_REQUESTED
+        recordIndex:0 selectionStart:0 selectionEnd:0 formText:@""
+        nodeId:0 projectionVersion:session.composableSceneVersion resourceId:-1 nodeKind:0];
+    if (!intent) return NO;
+    [session.pendingInteractions addObject:intent];
+    CjguiOwnerPumpTicketNoteWork(session);
+    return YES;
+}
+
 @implementation CJGuiInternalApplicationTerminationDelegate
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
@@ -29,9 +49,7 @@
         cjgui_internal_renderer_owner_notify_work();
         return NSTerminateCancel;
     }
-    if (!CjguiEnqueueComposableInteraction(session,
-                                            CJGUI_INTERNAL_RENDERER_EVENT_APPLICATION_EXIT_REQUESTED,
-                                            0, @"", NSMakeRange(0, 0))) {
+    if (!CjguiEnqueueApplicationExit(session)) {
         CjguiCloseDelegateTrace("enqueue_refused", session.rendererSessionToken);
         // Do not close a live framework application merely because its FIFO
         // is full. The unchanged owner remains usable and a later Quit can

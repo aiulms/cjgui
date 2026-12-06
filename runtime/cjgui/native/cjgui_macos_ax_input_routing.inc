@@ -156,7 +156,17 @@
     if (actionSequence) CjguiCaptureDeclaredCommandTextContext(self.session,live,actionSequence,
         CjguiCommandProducerActualAXPair,"AXPRESS","new_command_AXPress");
     CjguiCommandTextContext *command = actionSequence ? self.session.commandTextContext : nil;
-    @try { [self focusNode:live enqueue:YES]; }
+    @try {
+        if (CjguiAccessibilityIsPopupControl(live.node.semanticRole) || live.semanticRowKey.length > 0) {
+            // AXPress already addresses this control. Its synchronous focus
+            // prelude must not compete with the accepted popup destination.
+            [[self ensureAccessibilityProjection] performPopupActivationFocus:^{
+                [self focusNode:live enqueue:YES];
+            }];
+        } else {
+            [self focusNode:live enqueue:YES];
+        }
+    }
     @finally { if (command && self.session.commandTextContext == command) command.capturingFocus = NO; }
     if (kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BOOLEAN_INPUT) {
         NSString *next = [live.value isEqualToString:@"true"] ? @"false" : @"true";
@@ -171,7 +181,12 @@
     }
     BOOL queued = CjguiEnqueueComposableInteraction(self.session,
         CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE, live.index, @"", NSMakeRange(0, 0));
-    if (queued) CjguiStampActualActivationPair(self.session, firstPendingIndex);
+    if (queued) {
+        // AXPress has no opener focus prelude to protect. Clear any unclaimed
+        // pointer activation so it cannot delay this AX destination.
+        [[self ensureAccessibilityProjection] noteDirectPopupActivationForNode:nil];
+        CjguiStampActualActivationPair(self.session, firstPendingIndex);
+    }
     CJGuiInternalQueuedInteraction *actual = queued ? self.session.pendingInteractions.lastObject : nil;
     if (command && command == self.session.commandTextContext && command.valid) {
         BOOL exactPair = actual.bindingEpoch == 0 && actual.activationPrefix.bindingEpoch != 0 &&

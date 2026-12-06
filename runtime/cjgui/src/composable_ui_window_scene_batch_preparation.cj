@@ -195,7 +195,8 @@ class CjguiWindowSceneBatchPreparation {
     func settleSubmittedFrame(candidate: CjguiComposableUiPreparedCandidate, stageStarted: ?MonoTime,
         status: Int32, ticketId: UInt64, observer: CjguiWindowCandidateObserver,
         metrics: CjguiWindowPassMetrics, preparation: CjguiWindowPreparationState,
-        settlement: CjguiWindowPresentSettlement, failure: CjguiWindowProjectionFailure): Bool {
+        settlement: CjguiWindowPresentSettlement, cancellation: CjguiWindowCandidateCancellation,
+        failure: CjguiWindowProjectionFailure): Bool {
         if (candidate.packet.syncFallback) { observer.traceFallbackCandidate(9u32, status, candidate, 0u64) }
         let elapsed = if (let Some(begin) <- stageStarted) {
             let value = (MonoTime.now() - begin).toNanoseconds()
@@ -215,7 +216,17 @@ class CjguiWindowSceneBatchPreparation {
         }
         if (outcome.status != CJGUI_INTERNAL_RENDERER_OK && outcome.status != CJGUI_INTERNAL_RENDERER_READBACK_FAILED) {
             if (outcome.status == CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE) {
-                return true
+                if (getVariable("CJGUI_DRAWABLE_RESIZE_TRACE").isSome() ||
+                    getVariable("CJGUI_DRAWABLE_RESIZE_PROBE").isSome()) {
+                    println("CJGUI_DRAWABLE_RESIZE CORE_REFUSAL status=${status} " +
+                        "prelude=${candidate.packet.preludeProgress()} preparation=${candidate.preparationId} " +
+                        "cangjie_accepted=${candidate.previousScene.version} candidate=${candidate.paintScene.version}")
+                }
+                if (let Some(cancelStatus) <- cancellation.cancelSubmitted(candidate, "drawable_unavailable")) {
+                    return failure.rejectParticipantCandidate(candidate.participant, cancelStatus,
+                        reason: "native_preparation_cancel_failed", selectionTransfer: candidate.selectionTransfer)
+                }
+                return false
             }
             let _ = failure.rejectParticipantCandidate(candidate.participant, outcome.status,
                 selectionTransfer: candidate.selectionTransfer, reason: "present_settlement_rejected",

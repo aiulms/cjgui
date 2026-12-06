@@ -141,6 +141,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let pageFocus = CjguiWindowPageFocus()
     private let hoverState: CjguiWindowHoverState
     private let pressState = CjguiWindowPressState()
+    private let pressMotion: CjguiWindowPressMotionState
     private let layerFocus = CjguiWindowLayerFocus()
     private let modalReturns = CjguiWindowModalReturn()
     private let inputLinkTrace = CjguiWindowInputLinkTracer()
@@ -166,6 +167,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private let identityRegistry: CjguiComposableUiIdentityRegistry
     private let animationDriver: CjguiComposableUiAnimationDriver
     private let interactionPaint = CjguiWindowInteractionPaint()
+    // Per-window first-frame presentation custody. It only defers redundant
+    // follow-up interaction/animation paint submissions.
+    private let firstFramePresentationGate = CjguiWindowFirstFramePresentationGate()
     private let motionClock: CjguiWindowAnimationClock
     private let motionCoordinator: CjguiWindowMotionCoordinator
     private let closeLifecycleTrace = CjguiCloseLifecycleTrace(
@@ -215,6 +219,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.identityRegistry = CjguiComposableUiIdentityRegistry()
         let animationEpoch = MonoTime.now()
         this.animationDriver = CjguiComposableUiAnimationDriver(instanceToken)
+        this.pressMotion = CjguiWindowPressMotionState(animationDriver)
         this.motionClock = CjguiWindowAnimationClock(animationEpoch, nativeLifetime, animationDriver, interactionPaint)
         this.candidateBasis = CjguiWindowCandidateBasis(controller, instanceToken, nativeLifetime, scenes,
             textBinding, refreshState, projectedFocus, viewState, animationDriver, interactionPaint, scrollState)
@@ -233,9 +238,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         this.eventSchedule = CjguiWindowEventSchedule(nativeLifetime, ownerTurns, animationDriver,
             scrollState, preparation, layoutPreparation, presentSettlement, refreshState, focusRequests,
             activationPrefixGate, nativeOutcome, scenes)
-        this.motionCoordinator = CjguiWindowMotionCoordinator(nativeLifetime, scenes, identityRegistry,
+        let motionCoordinator = CjguiWindowMotionCoordinator(nativeLifetime, scenes, identityRegistry,
             projectionRevisions, presentSettlement, displayEffects, interactionPaint, animationDriver,
             eventSchedule, motionClock)
+        this.motionCoordinator = motionCoordinator
+        // The stop is the same validated channel stop the public translation
+        // API exposes. It never authorizes activation; the press lease does.
+        this.pressMotion.bindStopPositionHandler({ key, atTime =>
+            motionCoordinator.stopNodeTranslation(key, atTime).applied })
+        this.pressState.bindPressMotion(this.pressMotion)
         this.projectionDeclaration = CjguiWindowProjectionDeclaration(controller, startup, ownerTurns,
             selectionPaintState, diagnostics, passMetrics, identityRegistry)
         this.focusPublication = CjguiWindowFocusPublication(controller, displayEffects, identityRegistry,
@@ -261,7 +272,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             nativeLifetime, nativeOutcome, pageFocus, projectedFocus, scenes, focusRequests, scrollState,
             acceptedSemanticBindings, identityRegistry)
         this.inputFeedback = CjguiWindowInputFeedback(acceptedSemanticBindings, controller, displayEffects,
-            focusNavigation, focusPublication, hoverState, layerFocus, pressState, projectedFocus, scenes)
+            focusNavigation, focusPublication, hoverState, layerFocus, pressState, projectedFocus, scenes,
+            this.pressMotion)
         this.interactionStage = CjguiWindowInteractionStage(sceneNodeWriter, projectedFocus, scenes,
             projectionRevisions, dataTransferState, diagnostics, nativeLifetime, nativeOutcome, ownerTurns,
             inputLinkTrace, commandState, windowBackground, interactionPaint, inputFeedback,
@@ -617,17 +629,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 return advanceStaticLayoutPreparation(candidate)
             }
             if (let Some(candidate) <- preparation.nativeCandidate()) {
-                let action = match (preparedScheduling.next(candidate, viewport, declaredVersion)) {
-                    case CjguiWindowPreparedStep.Resolve(resolved) => resolved
-                    case CjguiWindowPreparedStep.Advance(budget) =>
-                        let progress = advancePreparedCandidate(candidate, budget)
-                        preparedScheduling.afterAdvance(candidate, budget, progress)
-                }
-                match (action) {
-                    case CjguiWindowPreparedAction.Wait => return false
-                    case CjguiWindowPreparedAction.Rebuild => return syncProjection(viewport, controller.uiSceneVersion())
-                    case CjguiWindowPreparedAction.Submit => return submitPreparedCandidate(candidate)
-                }
+                return continuePreparedCandidate(candidate, viewport, declaredVersion)
             }
             if (let Some(settled) <- projectionRefresh.admitFreshProjection(viewport, declaredVersion,
                 windowBackground, ownerTurns, nativeLifetime, startup)) { return settled }
@@ -650,12 +652,22 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         candidateObserver.recordCandidateLifecycle("retain", "layout_preparation")
         let budget = match (ownerTurnBudget) { case Some(value) => value; case None => return false }
         if (!candidate.claimTurn(budget, eventSchedule.inSharedWaitTail)) { return false }
+        let preparationStarted = diagnosticTimerStart()
         let trace = cjguiOwnerTraceRecord(3u32, sessionToken, ownerTurns.ownerTraceTurnIdentity(), candidate.attemptId,
             0u64, UInt64.Max, 94u32, 0u64)
         try {
-            let ready = match (staticLayoutAdvance.advance(candidate, budget)) {
-                case Some(value) => value
-                case None => return false
+            // Keep the preparation phase to the candidate advance itself;
+            // finishProjectionLayout's preparation/commands/native phases own
+            // their existing timings. The inner finally records even a
+            // no-progress or refusal return.
+            let ready = try {
+                match (staticLayoutAdvance.advance(candidate, budget)) {
+                    case Some(value) => value
+                    case None => return false
+                }
+            } finally {
+                candidate.recordPreparationNanoseconds(diagnosticElapsedNanoseconds(preparationStarted))
+                passMetrics.recordLayoutPreparationNanoseconds(candidate.totalPreparationNanoseconds())
             }
             let (root, result) = ready
             return finishProjectionLayout(root, result, candidate.participant, candidate.viewport,
@@ -681,6 +693,21 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     @When[os != "Windows"]
     private func freezeCandidateSelectionObservation(root: CjguiComposableUiNode): ?CjguiSelectionGeometryRequest { return None }
+
+    private func continuePreparedCandidate(candidate: CjguiComposableUiPreparedCandidate,
+        viewport: InternalRendererViewportResult, declaredVersion: Int64): Bool {
+        let action = match (preparedScheduling.next(candidate, viewport, declaredVersion)) {
+            case CjguiWindowPreparedStep.Resolve(resolved) => resolved
+            case CjguiWindowPreparedStep.Advance(budget) =>
+                let progress = advancePreparedCandidate(candidate, budget)
+                preparedScheduling.afterAdvance(candidate, budget, progress)
+        }
+        match (action) {
+            case CjguiWindowPreparedAction.Wait => return false
+            case CjguiWindowPreparedAction.Rebuild => return syncProjection(viewport, controller.uiSceneVersion())
+            case CjguiWindowPreparedAction.Submit => return submitPreparedCandidate(candidate)
+        }
+    }
 
     private func advancePreparedCandidate(candidate: CjguiComposableUiPreparedCandidate,
         budget: CjguiOwnerTurnBudget): Int64 {
@@ -748,9 +775,13 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 }
             if (let Some(budget) <- ownerTurnBudget) {
                 if (budget.isActive() && layoutPreparation.canPrepare(root, instanceToken, textBinding.session, candidateBasis, ownerTurns)) {
-                    match (staticCandidateBuilder.prepare(preparedRoot, frozenBasis, participant, viewport,
+                    let staticBuilderStarted = diagnosticTimerStart()
+                    let buildResult = staticCandidateBuilder.prepare(preparedRoot, frozenBasis, participant, viewport,
                         declaredVersion, candidateVersion,
-                        (candidateWindowBackgroundToken, candidateWindowBackgroundColorScheme), scrollLayout, budget)) {
+                        (candidateWindowBackgroundToken, candidateWindowBackgroundColorScheme), scrollLayout, budget)
+                    passMetrics.recordStaticCandidateBuilderNanoseconds(
+                        diagnosticElapsedNanoseconds(staticBuilderStarted))
+                    match (buildResult) {
                         case CjguiStaticCandidateBuildResult.BasisChanged =>
                             return projectionFailure.rejectParticipantCandidate(participant, CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR,
                                 reason: "static_layout_build_basis_changed")
@@ -878,7 +909,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 candidateDataTransferBindings, (candidateWindowBackgroundToken, candidateWindowBackgroundColorScheme),
                 nodes, inputScopes, (selectionPaint, candidateSelection, selectionObservation))
             if (!nativeCandidateConstruction.admit(candidate, modalFocus, modalReturns, projectionFailure,
-                preparation, ownerTurns, candidateObserver)) { return false }
+                preparation, ownerTurns, candidateObserver)) {
+                if (candidate.canContinueInTurn() &&
+                    preparation.nativeCandidate().map({ held => held.preparationId }) == Some(candidate.preparationId) &&
+                    !nativeLifetime.closeStopsNewOwnerWork() &&
+                    eventSchedule.admitProjectionDemand(windowBackground, inputLinkTrace, projectionRefresh)) {
+                    return continuePreparedCandidate(candidate, viewport, declaredVersion)
+                }
+                return false
+            }
             return submitPreparedCandidate(candidate)
         } catch (e: Exception) {
             let _ = e
@@ -960,13 +999,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
                 scenes, projectedFocus, inputLinkTrace)
             let frame = internalRendererPresentComposableScene(sessionToken)
             if (!sceneBatchPreparation.settleSubmittedFrame(candidate, stageAndSubmitStarted, frame.status,
-                frame.ticketId, candidateObserver, passMetrics, preparation, presentSettlement, projectionFailure)) {
+                frame.ticketId, candidateObserver, passMetrics, preparation, presentSettlement,
+                candidateCancellation, projectionFailure)) {
                 return false
-            }
-            if (frame.status == CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE) {
-                acceptedCandidate = true
-                candidateObserver.traceFallbackCandidate(11u32, lastNativeStatus, candidate, 0u64)
-                return finishAcceptedPreparedCandidate(candidate, Int64(frame.frameIndex), 0u8)
             }
             acceptedCandidate = true
             candidateObserver.traceFallbackCandidate(10u32, lastNativeStatus, candidate, 0u64)
@@ -1020,6 +1055,51 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return sceneNodeWriter.stageVisualGeometry(sessionToken, scene)
     }
 
+    // A submitted candidate or interaction frame is the owner's first visual
+    // frame. Until its exact drawable reports a presentation terminal, only
+    // follow-up animation/interaction submissions are coalesced. Input drain,
+    // domain dispatch and full projection refresh never consult this gate.
+    private func coalesceFollowUpInteractionPaint(): Bool {
+        if (!firstFramePresentationGate.needsNativeObservation) { return false }
+        let (status, drawableRequest, terminal) = internalRendererFirstFramePresentation(sessionToken)
+        if (status != CJGUI_INTERNAL_RENDERER_OK) {
+            firstFramePresentationGate.reset()
+            return false
+        }
+        let now = unsafe { cjgui_internal_renderer_owner_clock_ns() }
+        if (!firstFramePresentationGate.shouldCoalesce(drawableRequest, terminal, Int64(now))) {
+            return false
+        }
+        eventSchedule.deferPaint()
+        return true
+    }
+
+    // A present that did not submit this frame must not keep the old native
+    // request in custody. A newer consumed request starts a fresh window.
+    private func invalidateFirstFramePresentationCustody(): Unit {
+        if (!firstFramePresentationGate.needsNativeObservation) { return }
+        let (status, drawableRequest, _) = internalRendererFirstFramePresentation(sessionToken)
+        if (status != CJGUI_INTERNAL_RENDERER_OK) {
+            firstFramePresentationGate.reset()
+        } else {
+            firstFramePresentationGate.invalidate(drawableRequest)
+        }
+    }
+
+    /// Service a retained candidate whose exact drawable is already Ready
+    /// before unrelated external/input work in this woken owner turn.
+    func serviceReadyRetainedCandidateBeforeInput(afterSharedWait!: Bool = false): Bool {
+        let candidate = match (preparation.nativeCandidate()) {
+            case Some(value) => value
+            case None => return false
+        }
+        if (!cjguiShouldServiceReadyCandidateBeforeInput(isWindowOpen, this.closeStopsNewOwnerWork(), true,
+            internalRendererRetainedCandidateDrawableReady(sessionToken, candidate.preparationId,
+                UInt64(candidate.paintScene.version)))) { return false }
+        let previous = eventSchedule.enterWaitTail(afterSharedWait)
+        try { return refreshIfNeeded() } finally { eventSchedule.leaveWaitTail(previous) }
+    }
+
     // Submit a paint-only frame when the current owner, scene and drawable permit it.
     private func refreshInteractionPaintIfNeeded(): Bool {
         if (let Some(finished) <- eventSchedule.gateInteractionPaint()) { return finished }
@@ -1030,6 +1110,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         }
         let candidateBusinessOwnerRevision = match (interactionStage.eligibleOwnerRevision(controller,
             projectionRefresh, eventSchedule)) { case Some(value) => value; case None => return false }
+        // Coalesce only the redundant follow-up frame. The deferred-paint flag
+        // keeps the newest animation/interaction intent for the terminal wake.
+        if (coalesceFollowUpInteractionPaint()) { return false }
         let (paintScene, candidateVersion, interactionDataTransferBindings, stageStarted) =
             match (interactionStage.resolveAndStage(candidateBusinessOwnerRevision)) {
             case CjguiWindowInteractionStageResult.Unchanged => return true
@@ -1048,7 +1131,19 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         let frame = match (interactionStage.submit(paintScene, interactionDataTransferBindings, stageStarted,
             selectionObservation, presentSettlement, eventSchedule, projectionFailure)) {
             case CjguiWindowInteractionSubmitResult.Accepted(value) => value
-            case CjguiWindowInteractionSubmitResult.Finished(done) => return done
+            case CjguiWindowInteractionSubmitResult.Finished(done) =>
+                // A real present failure (including a missing drawable after
+                // the lease was consumed) must not leave follow-up paint
+                // waiting on an unsubmitted frame. Gate refusals before
+                // consumption keep the existing custody.
+                if (nativeOutcome.status != CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING &&
+                    nativeOutcome.status != CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) {
+                    invalidateFirstFramePresentationCustody()
+                    if (nativeOutcome.status == CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE) {
+                        eventSchedule.deferPaint()
+                    }
+                }
+                return done
         }
         return finishAcceptedInteractionPaint(paintScene: paintScene, issuedVersion: candidateVersion,
             dataTransferBindings: interactionDataTransferBindings, nativeFrame: frame.frameIndex,
@@ -1162,6 +1257,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             // native input lease. Menu guards follow that accepted boundary even
             // when the application host deferred this window's publication.
             reconcileContextMenuAfterAcceptedScene()
+            // The just-accepted frame may still be awaiting presentation. The
+            // next paint attempt observes that exact drawable once and either
+            // coalesces follow-up work or releases it immediately.
+            firstFramePresentationGate.noteSubmittedFrame()
             return projectionFailure.completeAcceptedScene(modalReturn, localText)
         } finally {
             this.endOwnerTracePhase(106u32, phaseStarted)
@@ -1193,6 +1292,7 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             refreshState.settleSynchronousInteractionPaint()
         }
         reconcileContextMenuAfterAcceptedScene()
+        firstFramePresentationGate.noteSubmittedFrame()
         return true
     }
 
@@ -1467,6 +1567,15 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
     private func diagnosticTimerStart(): ?MonoTime {
         if (!diagnostics.timingEnabled()) { return None }
         return Some(MonoTime.now())
+    }
+
+    /// -1 keeps "not measured" distinct from a real zero-duration phase.
+    private func diagnosticElapsedNanoseconds(started: ?MonoTime): Int64 {
+        if (let Some(begin) <- started) {
+            let value = (MonoTime.now() - begin).toNanoseconds()
+            return if (value < 0) { 0 } else { value }
+        }
+        return -1
     }
 
     /// Diagnostic hooks used by the product's opt-in owner trace. Native
@@ -1762,6 +1871,8 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         return contextMenu.requestContextMenuForFocusedNode()
     }
 
+    func testContextOwnerHandoff(): CjguiWindowOwnerHandoff { return ownerHandoff }
+
     private func reconcileContextMenuAfterAcceptedScene(): Unit { contextMenu.reconcile(selectionRestoration) }
 
     // Animation and platform appearance
@@ -1824,6 +1935,46 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     public func animatedNodeTranslation(identityKey: String): ?CjguiComposableUiPositionStatus {
         return motionCoordinator.animatedNodeTranslation(identityKey)
+    }
+
+    /// Opt one accepted translation owner into the press-during-motion
+    /// handoff. While that owner's translation animation is active, a
+    /// stationary press on a participating visible descendant docks the owner
+    /// at its displayed offset and keeps the ordinary press lease continuous
+    /// across the bounded correction. The callback runs synchronously at
+    /// press-down: record policy state only; do not project, dispatch or mutate
+    /// the controller from it.
+    public func registerPressMotionContainer(identityKey: String,
+        acceptsTarget!: (CjguiComposableUiLayoutNode) -> Bool = { _ => true },
+        onDock!: (CjguiComposableUiPressMotionDock) -> Unit = { _ => () }): Bool {
+        return pressMotion.register(identityKey, acceptsTarget, onDock)
+    }
+
+    public func unregisterPressMotionContainer(identityKey: String): Bool {
+        return pressMotion.unregister(identityKey)
+    }
+
+    /// True when this wheel delta may move the registered owner. The docked
+    /// gesture keeps owning its remaining momentum: such deltas are reported
+    /// false and the caller must consume them without moving content. A wheel
+    /// that begins a new gesture (or a phase-less legacy wheel) resets the
+    /// suppression and is admitted.
+    public func pressMotionAdmitsWheel(identityKey: String,
+        delta: CjguiComposableUiWheelDelta): Bool {
+        return pressMotion.admitsWheel(identityKey, delta)
+    }
+
+    /// Explicitly end momentum suppression for one owner, for a new drag or
+    /// other gesture the wheel phases cannot identify. Returns true when a
+    /// suppression existed.
+    public func resetPressMotionMomentum(identityKey: String): Bool {
+        return pressMotion.resetMomentum(identityKey)
+    }
+
+    /// The most recent dock receipt, or `None` before any handoff. The dock
+    /// callback already received the same immutable facts.
+    public func lastPressMotionDock(): ?CjguiComposableUiPressMotionDock {
+        return pressMotion.lastDock()
     }
 
     /// Experimental. Stage the translation compensation ticket on the current full candidate. Rejection discards it.
@@ -2779,8 +2930,10 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
         sourceAnchorByte: Int64, sourceFocusByte: Int64, proxyStart16: Int64, proxyEnd16: Int64,
         publish: () -> Unit, proxyOnlyPaint!: Bool = false, retainedInputSequence!: UInt64 = 0u64): CjguiSelectionSubmission {
         if (!contextMenu.isSelecting()) {
+            let publication = contextMenu.parkedTextHitPublication(ticket,
+                { => selectionReceipts.currentInstallation() }, publish)
             return selectionSubmission.submitSource(ticket, sourceAnchorByte, sourceFocusByte, proxyStart16, proxyEnd16,
-                publish, proxyOnlyPaint: proxyOnlyPaint, retainedInputSequence: retainedInputSequence)
+                publication, proxyOnlyPaint: proxyOnlyPaint, retainedInputSequence: retainedInputSequence)
         }
         let publication = contextMenu.selectionPublication(ticket, sourceAnchorByte, sourceFocusByte,
             { => selectionReceipts.currentInstallation() }, publish, modalReturns)

@@ -1,3 +1,4 @@
+#ifdef CJGUI_INTERNAL_TESTING
 // Test-only wheel-region query. It runs the SAME production routing rule as
 // `routeScrollAtPoint` (topmost scroll area or wheelScrollable container whose
 // rect and clip contain the point) and reports the owner instead of enqueuing an
@@ -36,6 +37,7 @@ cjgui_internal_renderer_test_composable_scroll_owner_at_point(uint64_t session, 
     });
     return status;
 }
+#endif
 // 2026-09-26(B2):accepted 文本几何出口 —— **完全照 :12573 `cjgui_internal_renderer_node_rect` 同族同形**
 // (session → CjguiLookupSession → ctx.destroyed/ctx.view 检查 → ctx.composableSceneOverlay.nodes
 //  按 node.node.nodeId 匹配 → 写 C 出参 → 具名状态码)。几何取自**已持留的 accepted 排版产物**,

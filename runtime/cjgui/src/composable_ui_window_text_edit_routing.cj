@@ -202,6 +202,10 @@ class CjguiWindowCapturedRangeInput {
                 return this.routeCapturedSelectionTransferInput(claim, context)
             }
         }
+        if (claim.raw.flags == cjguiInstalledRangeOwnerFirstPasteWithChoice) {
+            let _ = internalRendererAckInstalledRange(nativeLifetime.sessionToken, claim, false, session.contentVersion())
+            return false
+        }
         let plan = cjguiSettleCapturedInstalledRange(claim, session, scenes.input, nativeLifetime.sessionToken,
             textBinding.nativeEpoch,
             textBinding.surface,

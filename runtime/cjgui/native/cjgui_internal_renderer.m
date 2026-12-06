@@ -1343,6 +1343,7 @@ static void CjguiAdvanceDragEdgeDemand(CjguiDragEdgeDemand *d,uint64_t now,
 #include "cjgui_macos_frame_cadence_trace.inc"
 
 #include "cjgui_macos_drawable_acquisition.inc"
+#include "cjgui_macos_drawable_resize_probe.inc"
 
 // CADisplayLink retains its target. The target must not retain the view whose
 // dirty state owns the link; detach/close and dealloc can retire it normally.
@@ -1375,6 +1376,7 @@ API_AVAILABLE(macos(14.0))
 #include "cjgui_macos_owner_handoff_and_caret.inc"
 
 #include "cjgui_macos_installed_range_and_selection_geometry.inc"
+#include "cjgui_macos_owned_text_clipboard.inc"
 
 #include "cjgui_macos_selection_transfer_capture.inc"
 

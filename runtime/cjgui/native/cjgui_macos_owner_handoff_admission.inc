@@ -1,4 +1,6 @@
 // Original selection handoff and installed-range admission.
+static const uint32_t kCjguiInstalledRangeOwnerFirstPaste = 4u;
+static const uint32_t kCjguiInstalledRangeOwnerFirstPasteWithChoice = 6u;
 
 // The original source click changes the selection on the same version.
 // Its authorizing receipt is the actual B of this transfer.
@@ -558,28 +560,52 @@ CjguiInternalRendererStatus cjgui_internal_renderer_ack_installed_range(
                 ![state.preBody isEqualToData:basis.sourceUtf8] ||
                 state.postBody.length > UINT64_MAX - basis.candidate.sourceStartByte)
                 return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+            BOOL ownerFirst = v.flags == kCjguiInstalledRangeOwnerFirstPasteWithChoice;
+            if (ownerFirst) {
+                CjguiOwnerSelectionHandoff *h = ctx.ownerSelectionHandoff;
+                CjguiCaretInputSnapshot *actual = CjguiCaptureCaretInputSnapshot(ctx);
+                NSRange selection = actual.selection;
+                if (!h.valid || h.sealed || h.completed || !h.branch.valid ||
+                    h.branch != ctx.caretInputBranch || h.rangeNonce != v.nonce || h.cutoffRange != v.seq ||
+                    h.generation != v.rendererSessionGeneration || h.windowToken != v.windowInstanceToken ||
+                    h.contextEpoch != v.contextEpoch || h.bindingEpoch != v.bindingEpoch ||
+                    !actual || h.initialA.proxy != actual.proxy || h.initialA.proxyGeneration != v.proxyGeneration ||
+                    actual.proxyGeneration != v.proxyGeneration || h.initialA.selectionRevision != v.selectionRevision ||
+                    actual.selectionRevision != v.selectionRevision ||
+                    selection.location != v.selectionStart16 || NSMaxRange(selection) != v.selectionEnd16 ||
+                    ![state.preBody isEqualToData:actual.body] || ![state.preBody isEqualToData:h.initialA.body])
+                    return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+            }
             uint64_t oldBasisBytes = CjguiInstalledRangeStateBytes(basis);
-            uint64_t nextBasisBytes = state.postBody.length;
+            uint64_t nextBasisBytes = ownerFirst ? oldBasisBytes : state.postBody.length;
             uint64_t releasing = state.chargedBytes;
             uint64_t retained = oldBasisBytes + releasing;
             if (nextBasisBytes > CJGUI_INSTALLED_RANGE_BYTE_CAPACITY ||
                 ctx.installedRangeBytesUsed < retained ||
                 ctx.installedRangeBytesUsed - retained > CJGUI_INSTALLED_RANGE_BYTE_CAPACITY - nextBasisBytes)
                 return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-            basis.sourceUtf8 = state.postBody;
             ctx.installedRangeBytesUsed = ctx.installedRangeBytesUsed - retained + nextBasisBytes;
-            CjguiInternalInstalledRangeCandidate updatedBasis = basis.candidate;
-            // Only the actual first whole replacement establishes source 0.
-            // Queued suffixes keep their captured old root and ACK=0 identity.
-            if (v.wholeChoiceNonce) updatedBasis.sourceStartByte = 0;
-            updatedBasis.sourceEndByte = updatedBasis.sourceStartByte + state.postBody.length;
-            basis.candidate = updatedBasis;
+            if (!ownerFirst) {
+                basis.sourceUtf8 = state.postBody;
+                CjguiInternalInstalledRangeCandidate updatedBasis = basis.candidate;
+                // Only the actual first whole replacement establishes source 0.
+                // Queued suffixes keep their captured old root and ACK=0 identity.
+                if (v.wholeChoiceNonce) updatedBasis.sourceStartByte = 0;
+                updatedBasis.sourceEndByte = updatedBasis.sourceStartByte + state.postBody.length;
+                basis.candidate = updatedBasis;
+            }
             ctx.installedRangeObservedAckSequence = v.seq;
             ctx.installedRangeObservedAckVersion = receiptVersionAfter;
             CjguiSettleInstalledRangeLocalEditForAck(ctx, state, v);
             CjguiAdvanceCaretInputFromOwnerRangeAck(ctx,state,v);
+            if (ownerFirst && getenv("CJGUI_TRACE_IME_PUMP"))
+                fprintf(stderr, "CJGUI_OWNER_FIRST_PASTE phase=acked transfer=%llu seq=%llu owner=%lld actual_proxy=%u\n",
+                    (unsigned long long)v.nonce, (unsigned long long)v.seq, (long long)receiptVersionAfter,
+                    v.preBodyUtf8Length);
         } else {
             basis.chainClosed = YES;
+            if (v.flags == kCjguiInstalledRangeOwnerFirstPasteWithChoice && state.caretInputBranch == ctx.caretInputBranch)
+                CjguiRejectCaretInputBranch(ctx, state.caretInputBranch, "owner_first_paste_refused");
             uint64_t releasing = state.chargedBytes;
             ctx.installedRangeBytesUsed = ctx.installedRangeBytesUsed >= releasing
                 ? ctx.installedRangeBytesUsed - releasing : 0;

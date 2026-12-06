@@ -148,11 +148,20 @@ int main(int argc,char **argv) { @autoreleasepool {
         "candidate_background_staged");
     CHECK(cjgui_internal_renderer_promote_composable_preparation(token,81)==CJGUI_INTERNAL_RENDERER_OK,
         "candidate_preparation_promoted_without_early_drawable");
+    cjgui_internal_renderer_test_drawable_gate_close();pthread_t candidateWatchdog;
+    BOOL candidateWatchdogStarted=releaseGateAfter(90,&candidateWatchdog);
     uint32_t reserved=0;
     CjguiInternalRendererStatus reserveStatus=cjgui_internal_renderer_reserve_composable_drawable(
         token,81,3,&reserved);
+    CHECK(reserveStatus==CJGUI_INTERNAL_RENDERER_OK && !reserved &&
+        cjgui_internal_renderer_retained_candidate_drawable_ready(token,81,3)==0,
+        "retained_candidate_has_no_ready_drawable_while_acquiring");
     if(reserveStatus==CJGUI_INTERNAL_RENDERER_OK && !reserved) waitCandidateDrawable(token,81,3);
-    CHECK(reserveStatus==CJGUI_INTERNAL_RENDERER_OK &&
+    BOOL candidateWatchdogJoined=candidateWatchdogStarted && pthread_join(candidateWatchdog,NULL)==0;
+    CHECK(candidateWatchdogJoined &&
+        cjgui_internal_renderer_retained_candidate_drawable_ready(token,81,3)==1 &&
+        cjgui_internal_renderer_retained_candidate_drawable_ready(token,80,3)==0 &&
+        cjgui_internal_renderer_retained_candidate_drawable_ready(token,81,2)==0 &&
         CjguiStagedDrawableLeaseIsCurrent(ctx,ctx.stagedFrameResourceProof),
         "selection_ready_candidate_owns_exact_real_drawable_lease");
     ctx.windowContentHost=ctx.window.contentView;
@@ -161,6 +170,7 @@ int main(int argc,char **argv) { @autoreleasepool {
     [ctx.windowContentHost addSubview:ctx.windowOpaqueFallbackView positioned:NSWindowBelow relativeTo:nil];
     CjguiInternalRendererFrameObservation observation={0};
     uint64_t candidateFrame=ctx.view.frameIndex;
+    uint64_t candidateDrawableRequest=ctx.view.drawableAcquireSlot.requestSequence;
     CjguiInternalRendererStatus candidate=cjgui_internal_renderer_present_composable_scene(token,&observation);
     fprintf(stderr,"CANDIDATE_RESULT status=%u scene=%llu frame_before=%llu frame_after=%llu staged_proof=%p view_proof=%p slot=%u\n",
         candidate,(unsigned long long)ctx.composableSceneVersion,(unsigned long long)candidateFrame,
@@ -170,6 +180,24 @@ int main(int argc,char **argv) { @autoreleasepool {
         ctx.composableSceneVersion==3 && ctx.view.frameIndex==candidateFrame+1 &&
         ctx.view.drawableAcquireSlot.state==0 && ctx.view.preparedFrameResourceProof==nil,
         "normal_candidate_consumes_bound_drawable_only_after_commit_and_encode");
+    uint64_t firstFrameRequest=0;uint32_t firstFrameTerminal=0;
+    CHECK(cjgui_internal_renderer_retained_candidate_drawable_ready(token,81,3)==0 &&
+        cjgui_internal_renderer_first_frame_presentation(token,&firstFrameRequest,&firstFrameTerminal)==
+            CJGUI_INTERNAL_RENDERER_OK &&
+        firstFrameRequest==candidateDrawableRequest &&
+        firstFrameTerminal<=2u,
+        "candidate_consume_tracks_exact_first_frame_presentation");
+    // The native owner records only the matching drawable's terminal. A stale
+    // lease terminal cannot release a newer first frame.
+    CjguiRecordPresentedDrawableTerminal(token,ctx.sessionGeneration,candidateDrawableRequest,1u);
+    uint64_t afterTerminal=0;uint32_t terminalAfter=0;
+    CHECK(cjgui_internal_renderer_first_frame_presentation(token,&afterTerminal,&terminalAfter)==
+            CJGUI_INTERNAL_RENDERER_OK && afterTerminal==candidateDrawableRequest &&
+        terminalAfter!=0u, "matching_drawable_terminal_releases_first_frame");
+    CjguiRecordPresentedDrawableTerminal(token,ctx.sessionGeneration,candidateDrawableRequest+1000u,2u);
+    CHECK(cjgui_internal_renderer_first_frame_presentation(token,&afterTerminal,&terminalAfter)==
+            CJGUI_INTERNAL_RENDERER_OK && afterTerminal==candidateDrawableRequest &&
+        terminalAfter!=0u, "unrelated_terminal_keeps_newest_first_frame_custody");
 
     cjgui_internal_renderer_test_drawable_gate_close();pthread_t resizeWatchdog;
     BOOL resizeWatchdogStarted=releaseGateAfter(120,&resizeWatchdog);
@@ -211,6 +239,9 @@ int main(int argc,char **argv) { @autoreleasepool {
     CHECK((legacyPresent==0 || legacyPresent==CJGUI_INTERNAL_RENDERER_READBACK_FAILED) &&
         ctx.composableSceneVersion==4 && ctx.view.frameIndex==legacyFrame+1,
         "legacy_zero_deadline_candidate_still_really_presents");
+    CHECK(cjgui_internal_renderer_first_frame_presentation(token,&afterTerminal,&terminalAfter)==
+            CJGUI_INTERNAL_RENDERER_OK && afterTerminal==0 && terminalAfter==0,
+        "committed_candidate_without_lease_clears_old_first_frame_custody");
 
     [overlay scheduleAcceptedScenePresent];[overlay presentAcceptedSceneIfNeeded];
     uint64_t replacementFrame=ctx.view.frameIndex;

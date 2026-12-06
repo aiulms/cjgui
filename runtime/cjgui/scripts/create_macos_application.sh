@@ -47,7 +47,7 @@ RELATIVE_FRAMEWORK="$(python3 -c 'import os, sys; print(os.path.relpath(os.path.
 
 python3 - "$TEMPLATE_DIR" "$DESTINATION" "$RELATIVE_FRAMEWORK" "$FRAMEWORK_ROOT" <<'PY'
 from pathlib import Path
-import json, shutil, subprocess, sys
+import json, shutil, stat, subprocess, sys
 
 source, destination = map(Path, sys.argv[1:3])
 relative = sys.argv[3]
@@ -60,8 +60,14 @@ try:
         target = destination / child.name
         if child.is_dir():
             shutil.copytree(child, target, ignore=shutil.ignore_patterns(*ignored))
+            copied_paths = (target, *target.rglob('*'))
         else:
             shutil.copy2(child, target)
+            copied_paths = (target,)
+        # An unpacked SDK can be sealed read-only. Its new app belongs to the
+        # developer and must permit rewriting manifests and editing sources.
+        for copied in copied_paths:
+            copied.chmod(copied.stat().st_mode | stat.S_IWUSR)
     # Each destination language gets its own string escaping. A path is data,
     # including spaces, $, backticks and quotes; it must never become shell code.
     escaped_string = json.dumps(relative, ensure_ascii=False)[1:-1]

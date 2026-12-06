@@ -1,11 +1,17 @@
 // AppKit admission and paint wake for the drawable resource owner.
 
+static void CjguiCancelPresentationReadback(CJGuiInternalSession *ctx, const char *stage);
+static void CjguiTracePresentationAcquisition(CJGuiInternalSession *ctx, CjguiDrawableAcquireSlot *slot,
+    id<CAMetalDrawable> drawable, const char *stage);
+
 static BOOL CjguiDrawableSlotIdentityMatches(CjguiDrawableAcquireSlot *slot,
     CJGuiInternalSession *ctx,uint64_t preparationId,uint64_t projectionVersion) {
     return ctx && CjguiDrawableSlotMatchesView(slot, ctx.view, ctx.rendererSessionToken,
         ctx.sessionGeneration, preparationId, projectionVersion);
 }
 static void CjguiCancelDrawableSlot(CJGuiInternalSession *ctx) {
+    if (ctx.destroyed || ctx.closeRequested)
+        CjguiCancelPresentationReadback(ctx, ctx.destroyed ? "readback_retired" : "readback_closed");
     CjguiDrawableAcquireSlot *slot=ctx.view.drawableAcquireSlot;
     if (!slot) return;
     if (slot.state==1) CjguiCancelInFlightDrawable(slot);
@@ -13,6 +19,72 @@ static void CjguiCancelDrawableSlot(CJGuiInternalSession *ctx) {
         CjguiFrameCadenceDrawableEvent(ctx,"acquire_drop",slot,0,YES);
         CjguiClearDrawableSlot(slot);
     }
+}
+// The exact frame that consumes a candidate/interaction lease records the
+// drawable's own presentation terminal. Zero preserved here means "still
+// awaiting presentation"; the Cangjie owner never fabricates a display time.
+void CjguiRecordPresentedDrawableTerminal(uint64_t session, uint64_t generation,
+    uint64_t drawableRequest, uint32_t terminal) {
+    if (!session || !generation || !drawableRequest || !terminal) return;
+    if (!CjguiIsMainThread()) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CjguiRecordPresentedDrawableTerminal(session, generation, drawableRequest, terminal);
+        });
+        return;
+    }
+    CJGuiInternalSession *live=CjguiLookupSession(session);
+    if (!live || live.destroyed || live.closeRequested || live.sessionGeneration!=generation) return;
+    // A terminal for an older lease cannot release the newest first frame.
+    // First terminal wins for the exact current request.
+    if (live.firstFramePresentationRequest!=drawableRequest ||
+        live.firstFramePresentationTerminal!=0) return;
+    live.firstFramePresentationTerminal=terminal;
+    cjgui_internal_renderer_owner_notify_work();
+}
+static BOOL CjguiStagedDrawableLeaseIsCurrent(CJGuiInternalSession *ctx,
+    CjguiPreparedFrameResourceProof *proof);
+
+static BOOL CjguiRetainedCandidateDrawableReadyOnMain(uint64_t session,
+    uint64_t preparationId, uint64_t projectionVersion) {
+    CJGuiInternalSession *live=CjguiLookupSession(session);
+    if (!live || live.destroyed || live.closeRequested || !live.view || live.view.invalidated)
+        return NO;
+    CjguiDrawableAcquireSlot *slot=live.view.drawableAcquireSlot;
+    CjguiPreparedFrameResourceProof *proof=live.stagedFrameResourceProof;
+    return slot && slot.state==2 &&
+        CjguiDrawableSlotIdentityMatches(slot,live,preparationId,projectionVersion) &&
+        proof.preparationId==preparationId && proof.sceneVersion==projectionVersion &&
+        CjguiStagedDrawableLeaseIsCurrent(live,proof);
+}
+uint32_t cjgui_internal_renderer_retained_candidate_drawable_ready(uint64_t session,
+    uint64_t preparationId, uint64_t projectionVersion) {
+    if (CjguiIsMainThread())
+        return CjguiRetainedCandidateDrawableReadyOnMain(session,preparationId,projectionVersion)?1u:0u;
+    if (!gCjguiMainThreadDispatchEnabled) return 0;
+    __block uint32_t ready=0;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        ready=CjguiRetainedCandidateDrawableReadyOnMain(session,preparationId,projectionVersion)?1u:0u;
+    });
+    return ready;
+}
+uint32_t cjgui_internal_renderer_first_frame_presentation(uint64_t session,
+    uint64_t *outDrawableRequest, uint32_t *outTerminal) {
+    if (!outDrawableRequest || !outTerminal) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    *outDrawableRequest=0;*outTerminal=0;
+    __block uint32_t status=CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
+    void (^read)(void)=^{
+        CJGuiInternalSession *live=CjguiLookupSession(session);
+        if (!live || live.destroyed) return;
+        status=CJGUI_INTERNAL_RENDERER_OK;
+        *outDrawableRequest=live.firstFramePresentationRequest;
+        *outTerminal=live.firstFramePresentationTerminal;
+    };
+    if (CjguiIsMainThread()) read();
+    else {
+        if (!gCjguiMainThreadDispatchEnabled) return CJGUI_INTERNAL_RENDERER_NOT_MAIN_THREAD;
+        dispatch_sync(dispatch_get_main_queue(),read);
+    }
+    return status;
 }
 // A local edit may be encoded before the owner ACK. Only that exact
 // texture in a committed frame discharges the edit's paint obligation.
@@ -53,7 +125,10 @@ static BOOL CjguiMayPresentReadyDragPaint(CJGuiInternalSession *ctx) {
 }
 static void CjguiRecordDrawableTransition(id context, const char *stage,
     CjguiDrawableAcquireSlot *slot, BOOL mainThread) {
-    CjguiFrameCadenceDrawableEvent((CJGuiInternalSession *)context, stage, slot, 0, mainThread);
+    CJGuiInternalSession *ctx = (CJGuiInternalSession *)context;
+    if (strcmp(stage, "acquire_request") == 0)
+        CjguiCancelPresentationReadback(ctx, "readback_superseded");
+    CjguiFrameCadenceDrawableEvent(ctx, stage, slot, 0, mainThread);
 }
 
 static CjguiFrameCadenceRecord CjguiCaptureDrawableTransition(id context, CjguiDrawableAcquireSlot *slot) {
@@ -82,6 +157,7 @@ static void CjguiAdmitDrawableCompletion(CjguiDrawableAcquireSlot *slot, CJGuiIn
     }
     CjguiPublishReadyDrawable(slot, drawable);
     CjguiFrameCadenceDrawableEvent(live,"acquire_ready",slot,publicationThread,publicationMain);
+    CjguiTracePresentationAcquisition(live, slot, drawable, "acquire_ready");
     // Ordinary interaction paint shares the unbound A resource
     // slot and the existing deferred-paint flag in Cangjie.
     // Readiness must wake that owner as well as display-only A.
@@ -215,6 +291,7 @@ static BOOL CjguiConsumeDrawableLease(CJGuiInternalSession *ctx,CjguiDrawableLea
     *outDrawable=lease.drawable;
     ctx.view.lastDrawableAcquireRequest=lease.requestSequence;
     CjguiFrameCadenceDrawableEvent(ctx,"acquire_consume",lease.slot,0,YES);
+    CjguiTracePresentationAcquisition(ctx, lease.slot, *outDrawable, "acquire_consume");
     CjguiClearDrawableSlot(lease.slot);
     if (ctx.composablePreparation) cjgui_internal_renderer_owner_notify_work();
     if (ctx.stagedFrameResourceProof.requiresDrawableLease)
@@ -231,7 +308,7 @@ static BOOL CjguiStagedDrawableLeaseIsCurrent(CJGuiInternalSession *ctx,
         CjguiDrawableSlotIdentityMatches(lease.slot,ctx,proof.preparationId,proof.sceneVersion);
 }
 static void CjguiRetirePreparationDrawableLease(CJGuiInternalSession *ctx,CjguiComposablePreparation *p) {
-    if (!p || !p.frameResourceProof) return;
+    if (!p) return;
     CjguiDrawableLease *lease=(CjguiDrawableLease *)p.frameResourceProof.drawableLease;
     p.frameResourceProof.drawableLease=nil;
     CjguiDrawableAcquireSlot *slot=lease ? lease.slot : ctx.view.drawableAcquireSlot;

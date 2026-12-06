@@ -38,6 +38,7 @@ class CjguiWindowStaticCandidateBuilder {
         declaredVersion: Int64, candidateVersion: Int64, background: (String, UInt32),
         scrollLayout: ?(Int64, Int64), budget: CjguiOwnerTurnBudget): CjguiStaticCandidateBuildResult {
         let (ownerRevision, selectionPaint, root, candidateSelection, selectionObservation) = preparedRoot
+        let reuseDeclarationCheck = !layout.staticTreeHasDynamicMaterialization()
         if (!basis.staticBuildBasisMatches(declaredVersion, ownerRevision, frozen)) {
             return CjguiStaticCandidateBuildResult.BasisChanged
         }
@@ -61,7 +62,7 @@ class CjguiWindowStaticCandidateBuilder {
             background[0], background[1], frozenCommands, frozen[0], lifetime.sessionToken, frozen[1], frozen[3],
             frozen[4], viewportBases, CjguiPreparedStaticTextMeasurer(measurerState.current, budget),
             selectionPaint: selectionPaint, candidateSelection: candidateSelection, selectionObservation: selectionObservation,
-            preparationDependency: frozen[2], scrollLayout: scrollLayout)
+            preparationDependency: frozen[2], scrollLayout: scrollLayout, reuseDeclarationCheck: reuseDeclarationCheck)
         layout.retainStaticLayout(candidate)
         observer.recordCandidateLifecycle("create", "layout_preparation")
         refresh.recordReason("refresh_preparing_measurements")

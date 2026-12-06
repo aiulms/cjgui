@@ -554,6 +554,117 @@ static BOOL CjguiReserveInstalledRangeEdit(CJGuiInternalComposableSceneOverlay *
     return YES;
 }
 
+typedef NS_ENUM(NSInteger, CjguiOwnerFirstPasteOutcome) {
+    CjguiOwnerFirstPasteNotApplicable,
+    CjguiOwnerFirstPasteEnqueued,
+    CjguiOwnerFirstPasteRefused,
+    CjguiOwnerFirstPasteBudgetRefused
+};
+
+static CjguiOwnerFirstPasteOutcome CjguiRefusePlainPasteCapacity(
+    CJGuiInternalSession *ctx, CjguiInstalledRangeState *basis) {
+    if (ctx.ownedTextSourceNodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT &&
+        ctx.ownedTextSourceResourceId > 0 && ctx.selectionReceiptTransferId == basis.selectionTransferId &&
+        ctx.selectionReceiptSceneVersion == basis.candidate.installedSceneVersion &&
+        ctx.selectionReceiptBindingEpoch == basis.candidate.bindingEpoch &&
+        ctx.selectionReceiptOwnerVersion == ctx.installedRangeObservedAckVersion) {
+        CjguiInternalRendererComposableDataTransferItem target = {0};
+        target.nodeId = basis.candidate.nodeId;
+        target.resourceId = basis.candidate.resourceId;
+        target.nodeKind = basis.proxyNodeKind;
+        target.projectionVersion = ctx.composableSceneVersion;
+        target.bindingEpoch = basis.candidate.bindingEpoch;
+        target.expectedOwnerVersion = ctx.installedRangeObservedAckVersion;
+        BOOL delivered = [ctx.transfers enqueueOwnedTextPasteCapacityRefusal:target
+            sourceResourceId:ctx.ownedTextSourceResourceId];
+        if (getenv("CJGUI_TRACE_IME_PUMP"))
+            fprintf(stderr, "CJGUI_OWNER_FIRST_PASTE phase=capacity_notice transfer=%llu owner=%lld queued=%d\n",
+                (unsigned long long)basis.selectionTransferId, (long long)target.expectedOwnerVersion, delivered);
+    }
+    return CjguiOwnerFirstPasteBudgetRefused;
+}
+
+// Source-owned paste keeps the installed adapter's actual A unchanged.
+static CjguiOwnerFirstPasteOutcome CjguiQueueOwnerFirstPlainPaste(
+    CJGuiInternalComposableSceneOverlay *overlay, NSString *insert) {
+    CJGuiInternalSession *ctx = overlay.session;
+    CjguiInstalledRangeState *basis = ctx.installedRangeBasis;
+    if (!insert.length || !basis.hasReceipt || !basis.selectionTransferId ||
+        basis.proxyNodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT ||
+        !CjguiInstalledRangeBasisMatchesActual(ctx, overlay))
+        return CjguiOwnerFirstPasteNotApplicable;
+
+    NSString *actual = overlay.inputProxy.string ?: @"";
+    NSRange range = overlay.inputProxy.selectedRange;
+    if (range.location == NSNotFound || range.location > actual.length ||
+        range.length > actual.length - range.location) return CjguiOwnerFirstPasteRefused;
+    NSUInteger oldBytes = [actual lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    NSUInteger removedBytes = [[actual substringWithRange:range] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    NSUInteger insertedBytes = [insert lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if (oldBytes > 65536u || oldBytes < removedBytes) return CjguiOwnerFirstPasteRefused;
+    if (insertedBytes <= 65536u - (oldBytes - removedBytes)) return CjguiOwnerFirstPasteNotApplicable;
+    if (!ctx.window.isKeyWindow || overlay.applyingProjection || ctx.installedRangeReservation ||
+        ctx.claimedInstalledRangeIntent || ctx.pumpedInstalledRangeIntent ||
+        ctx.installedRangeLocalTailSequence != ctx.installedRangeObservedAckSequence ||
+        (ctx.ownerSelectionHandoff.valid && !ctx.ownerSelectionHandoff.completed) ||
+        ctx.selectionTransferId) return CjguiOwnerFirstPasteRefused;
+    // Same before + insertion + projected post bound used by kind 51.
+    // Premark only arithmetic capacity refusal; other admission errors have
+    // a different cause. Do not allocate the rejected post.
+    uint64_t stableBytes = oldBytes + oldBytes - removedBytes;
+    uint64_t byteLimit = CJGUI_INSTALLED_RANGE_BYTE_CAPACITY / 3u;
+    if (stableBytes > byteLimit || insertedBytes > (byteLimit - stableBytes) / 2u)
+        return CjguiRefusePlainPasteCapacity(ctx, basis);
+    uint64_t charged = (stableBytes + 2u * insertedBytes) * 3u;
+    if (ctx.installedRangeBytesUsed > CJGUI_INSTALLED_RANGE_BYTE_CAPACITY - charged ||
+        ctx.installedRangeBytesReserved > CJGUI_INSTALLED_RANGE_BYTE_CAPACITY - charged - ctx.installedRangeBytesUsed)
+        return CjguiRefusePlainPasteCapacity(ctx, basis);
+    if (!CjguiReserveInstalledRangeEdit(overlay, range, insert)) return CjguiOwnerFirstPasteRefused;
+
+    CjguiInstalledRangeIntentState *state = ctx.installedRangeReservation;
+    CjguiCaretInputSnapshot *source = CjguiCaptureCaretInputSnapshot(ctx);
+    if (!source || ctx.activeCaretNavigation ||
+        (ctx.caretInputBranch.valid &&
+         ctx.caretInputBranch.lastProducedSequence != ctx.caretInputBranch.settledSequence)) {
+        CjguiRetireInstalledRangeReservation(ctx, state);
+        return CjguiOwnerFirstPasteRefused;
+    }
+    for (CJGuiInternalQueuedInteraction *queued in ctx.pendingInteractions) {
+        if (queued.afterCaretTextInput || queued.originalCommandKey) {
+            CjguiRetireInstalledRangeReservation(ctx, state);
+            return CjguiOwnerFirstPasteRefused;
+        }
+    }
+    CjguiCaretInputBranch *branch = [CjguiCaretInputBranch new];
+    branch.origin = source;
+    branch.result = source;
+    branch.settledSequence = ctx.lastVerticalInputSequence;
+    branch.lastProducedSequence = branch.settledSequence;
+    branch.valid = YES;
+    state.caretInputBranch = branch;
+    CjguiInternalInstalledRangeIntent intent = state.value;
+    intent.flags |= kCjguiInstalledRangeOwnerFirstPaste;
+    state.value = intent;
+    NSData *pre = [actual dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
+    if (![pre isEqualToData:basis.sourceUtf8] || ![state.preBody isEqualToData:pre] ||
+        !CjguiEnqueueInstalledRangeInteraction(ctx, state, NO)) {
+        CjguiRetireInstalledRangeReservation(ctx, state);
+        return CjguiOwnerFirstPasteRefused;
+    }
+    uint64_t charge = state.chargedBytes;
+    CjguiRetireInstalledRangeReservation(ctx, state);
+    ctx.installedRangeBytesUsed += charge;
+    ctx.installedRangeLocalTailSequence = intent.seq;
+    ctx.caretInputBranch = branch;
+    if (intent.wholeChoiceNonce == ctx.installedWholeChoiceNonce) ctx.installedWholeChoiceNonce = 0;
+    CjguiCancelSourceProxyPreparation(ctx);
+    if (getenv("CJGUI_TRACE_IME_PUMP"))
+        fprintf(stderr, "CJGUI_OWNER_FIRST_PASTE phase=enqueued transfer=%llu seq=%llu pre=%u insert=%u projected=%u\n",
+            (unsigned long long)intent.nonce, (unsigned long long)intent.seq,
+            intent.preBodyUtf8Length, intent.replacementUtf8Length, intent.postBodyUtf8Length);
+    return CjguiOwnerFirstPasteEnqueued;
+}
+
 static BOOL CjguiCompleteInstalledRangeReservation(CJGuiInternalComposableSceneOverlay *overlay) {
     CJGuiInternalSession *ctx = overlay.session;
     CjguiInstalledRangeIntentState *state = ctx.installedRangeReservation;

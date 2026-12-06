@@ -290,7 +290,9 @@ class CjguiWindowSelectionTransfer {
         }
         if (let Some(context) <- held.proofContext) {
             if (held.decision.accepted) {
-                context.currentTargetBody = held.claim.postBody
+                if (held.claim.raw.flags != cjguiInstalledRangeOwnerFirstPasteWithChoice) {
+                    context.currentTargetBody = held.claim.postBody
+                }
                 context.lastInputSequence = held.claim.raw.seq
             } else {
                 context.active = false
@@ -490,9 +492,18 @@ class CjguiWindowSelectionTransfer {
         }
         nativeOutcome.recordStatus(CJGUI_INTERNAL_RENDERER_OK)
         nativeOutcome.recordFailure("none")
-        pendingSelectionTransferProof = Some(CjguiSelectionTransferProofContext(
-            candidate, sourceBody, ticket.value, pointerDispatch: pointerInput.selectionDispatch()))
+        this.recordPreparedOrdinaryTransfer(candidate, sourceBody, ticket, pointerInput.selectionDispatch())
         return Some(transferId)
+    }
+
+    // Keep the original ticket with the native capture. The installed receipt
+    // will pair it with the new selection revision after owner adoption.
+    func recordPreparedOrdinaryTransfer(candidate: CjguiInternalSelectionTransferCandidate,
+        sourceBody: String, ticket: CjguiAcceptedSelectionTicket,
+        pointerDispatch: ?CjguiMacTextPointerSelectionDispatch): Unit {
+        pendingSelectionTransferProof = Some(CjguiSelectionTransferProofContext(
+            candidate, sourceBody, ticket.value, pointerDispatch: pointerDispatch,
+            sourceSemantic: Some(ticket.semantic)))
     }
 
     /// Decide one exact prepared B against its actual A and owner reservation.

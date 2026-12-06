@@ -85,7 +85,7 @@ struct CjguiInputLinkTraceRows {
         if (let Some(stream) <- output) {
             stream.write((line + "\n").toArray())
         } else {
-            getStdOut().writeln(line)
+            cjguiWriteAtomicTraceLine(line)
         }
     }
 }

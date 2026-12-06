@@ -507,6 +507,7 @@ class CjguiWindowDiagnostics {
         }
         recordEnableTrace(lifetime.sessionToken, turns.ownerTraceTurnIdentity())
         timingAttemptActive = true
+        passMetrics.resetStaticLayoutFacts()
         if (!workloadDiagnosticsEnabled || !isWindowOpen ||
             sessionToken == CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN) {
             workloadAttemptBaseValid = false
@@ -533,6 +534,7 @@ class CjguiWindowDiagnostics {
         try {
             if (timingAttemptActive) {
                 timingAttemptActive = false
+                if (result == "cancelled") { lastRefreshTiming.layoutNanoseconds = -1 }
                 let build = lastRefreshTiming.buildNanoseconds
                 let layout = lastRefreshTiming.layoutNanoseconds
                 let native = lastRefreshTiming.nativeStageAndSubmitNanoseconds
@@ -595,7 +597,14 @@ class CjguiWindowDiagnostics {
                         "commands_ns=${t.commandBindingNanoseconds} compare_ns=${t.sameSceneComparisonNanoseconds} " +
                         "native_ns=${t.nativeStageAndSubmitNanoseconds} nodes=${t.candidateNodeCount} " +
                         "measurement_calls=${facts.measurementCalls} layout_hits=${facts.layoutHits} " +
-                        "layout_replayed=${facts.layoutReplayed} writes=${workloadLastNodeWrites} " +
+                        "layout_replayed=${facts.layoutReplayed} " +
+                        "static_workers=${passMetrics.lastStaticWorkerStartCount()} " +
+                        "static_rewalks=${passMetrics.lastStaticLayoutRewalkCount()} " +
+                        "exact_width_hits=${passMetrics.lastStaticExactWidthHitCount()} " +
+                        "yield_reason=${passMetrics.lastStaticYieldReasonValue()} " +
+                        "static_builder_ns=${passMetrics.lastStaticCandidateBuilderNs()} " +
+                        "layout_preparation_ns=${passMetrics.lastLayoutPreparationNs()} " +
+                        "writes=${workloadLastNodeWrites} " +
                         "clones=${workloadLastNodeClones} text_preparations=${workloadLastTextLayoutPreparations}")
                 } else {
                     getStdOut().writeln("CJGUI_REFRESH_COST v=1 session=${sessionToken} limit_exceeded=1 capacity=256")

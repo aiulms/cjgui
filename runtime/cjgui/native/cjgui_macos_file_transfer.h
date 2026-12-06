@@ -67,6 +67,8 @@ __attribute__((visibility("hidden")))
 - (void)stampDirectDelivery:(CJGuiInternalTransferDeliveryIdentity *)identity on:(CJGuiInternalQueuedInteraction *)interaction
     item:(CJGuiInternalComposableDataTransferItem *)item bytes:(NSData *)bytes
     sourceKind:(NSString *)sourceKind sourceIdentity:(NSString *)sourceIdentity sourceId:(int64_t)sourceId;
+- (BOOL)enqueueOwnedTextPasteCapacityRefusal:(CjguiInternalRendererComposableDataTransferItem)target
+    sourceResourceId:(int64_t)sourceResourceId;
 - (BOOL)chargeRetainedBytesAgainst:(NSUInteger *)remaining forImageBatch:(BOOL)batch
                              queue:(id<NSFastEnumeration>)queue;
 - (CjguiInternalRendererStatus)beginFileTransfer:(CJGuiInternalComposableDataTransferItem *)item

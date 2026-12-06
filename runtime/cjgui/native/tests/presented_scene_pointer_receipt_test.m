@@ -418,6 +418,39 @@ int main(void) {
         TestFifo(ctx, session, original);
         TestAsyncFifo(ctx, session, original);
 
+        // First-frame interaction-paint custody is a scalar presentation fact:
+        // it neither advances a frame/ticket nor fabricates a presented time.
+        uint64_t custodyRequest = 0;
+        uint32_t custodyTerminal = 0;
+        CHECK(cjgui_internal_renderer_first_frame_presentation(session, &custodyRequest, &custodyTerminal) ==
+                CJGUI_INTERNAL_RENDERER_OK && custodyRequest == 0 && custodyTerminal == 0,
+            "fresh_session_has_no_first_frame_custody");
+        ctx.firstFramePresentationRequest = 77;
+        ctx.firstFramePresentationTerminal = 0;
+        CjguiRecordPresentedDrawableTerminal(session, generation + 1, 77, 1);
+        CjguiRecordPresentedDrawableTerminal(session, generation, 76, 1);
+        CHECK(cjgui_internal_renderer_first_frame_presentation(session, &custodyRequest, &custodyTerminal) ==
+                CJGUI_INTERNAL_RENDERER_OK && custodyRequest == 77 && custodyTerminal == 0,
+            "wrong_generation_and_stale_request_leave_current_frame_waiting");
+        CjguiRecordPresentedDrawableTerminal(session, generation, 77, 2);
+        CHECK(cjgui_internal_renderer_first_frame_presentation(session, &custodyRequest, &custodyTerminal) ==
+                CJGUI_INTERNAL_RENDERER_OK && custodyRequest == 77 && custodyTerminal == 2,
+            "matching_skipped_presented_terminal_is_observable");
+        CjguiRecordPresentedDrawableTerminal(session, generation, 77, 1);
+        CHECK(cjgui_internal_renderer_first_frame_presentation(session, &custodyRequest, &custodyTerminal) ==
+                CJGUI_INTERNAL_RENDERER_OK && custodyRequest == 77 && custodyTerminal == 2,
+            "first_terminal_wins_without_fabricating_presented_time");
+        CjguiRecordPresentedDrawableTerminal(session, generation, 78, 1);
+        CHECK(cjgui_internal_renderer_first_frame_presentation(session, &custodyRequest, &custodyTerminal) ==
+                CJGUI_INTERNAL_RENDERER_OK && custodyRequest == 77 && custodyTerminal == 2,
+            "stale_lease_terminal_cannot_release_newer_custody");
+        ctx.firstFramePresentationRequest = 0;
+        ctx.firstFramePresentationTerminal = 0;
+        CjguiRecordPresentedDrawableTerminal(session, generation, 79, 1);
+        CHECK(cjgui_internal_renderer_first_frame_presentation(session, &custodyRequest, &custodyTerminal) ==
+                CJGUI_INTERNAL_RENDERER_OK && custodyRequest == 0 && custodyTerminal == 0,
+            "terminal_without_consumed_lease_never_arms_custody");
+
         original.eventNanoseconds = 114;
         uint64_t newCoordinate = 0;
         CHECK(CjguiAdvanceCoordinateLifetimeEpoch(session, generation, &newCoordinate) && newCoordinate != coordinate,

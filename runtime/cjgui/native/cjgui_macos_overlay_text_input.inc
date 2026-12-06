@@ -466,6 +466,16 @@ static BOOL CjguiEnqueueComposableShortcut(CJGuiInternalSession *session, NSStri
     return queued;
 }
 
+// AppKit can dispatch cut: directly to the proxy, without a keyDown or
+// performKeyEquivalent. Consume a declared Cut even when queuing fails so
+// the same gesture cannot fall through to the proxy's paragraph storage.
+static BOOL CjguiRouteDeclaredCut(CJGuiInternalSession *session) {
+    NSString *shortcut = @"shortcut:command+x";
+    if (!CjguiComposableActiveScopeDeclaresShortcut(session, shortcut)) return NO;
+    if (!CjguiAcceptedTextWriteIsReadOnly(session)) (void)CjguiEnqueueComposableShortcut(session, shortcut);
+    return YES;
+}
+
 - (BOOL)textView:(NSTextView *)textView doCommandBySelector:(SEL)selector {
     if (getenv("CJGUI_EARLY_KEY_TRACE") && [self.inputProxy isKindOfClass:[CJGuiInternalComposableInputProxy class]])
         CjguiEarlyKeyTrace(self.session, ((CJGuiInternalComposableInputProxy *)self.inputProxy).keyDeliveryTraceEvent, "do_command", 0);
@@ -473,6 +483,7 @@ static BOOL CjguiEnqueueComposableShortcut(CJGuiInternalSession *session, NSStri
         (selector == @selector(deleteBackward:) || selector == @selector(deleteForward:) ||
          selector == @selector(cut:) || selector == @selector(paste:) ||
          selector == @selector(undo:) || selector == @selector(redo:))) return YES;
+    if (textView == self.inputProxy && selector == @selector(cut:) && CjguiRouteDeclaredCut(self.session)) return YES;
     (void)textView;
     // A1 统一普通文字意图（Astra Q5）：会话拥有的文字表面（source 绑定节点或
     // 呈现 TEXT）的删除/移动/Shift 扩选选择器不再让 NSTextView 默认执行（那
@@ -1050,8 +1061,10 @@ static BOOL CjguiEnqueueComposableShortcut(CJGuiInternalSession *session, NSStri
         }
         if (activeNode && [key isEqualToString:@"v"]) {
             NSPasteboard *pb = [NSPasteboard generalPasteboard];
+            if (CjguiEventIsExactCommandCharacter(event, @"v") && CjguiTryOwnedTextClipboardPaste(self, pb)) return;
             NSString *content = CjguiReadPlainTextFromPasteboard(pb);
             if (content.length > 0) {
+                if (CjguiQueueOwnerFirstPlainPaste(self, content) != CjguiOwnerFirstPasteNotApplicable) return;
                 NSRange target = self.inputProxy.selectedRange;
                 [self.inputProxy shouldChangeTextInRange:target
                                        replacementString:content];

@@ -86,11 +86,14 @@ class CjguiWindowCandidateCancellation {
         }
         let status = outcome.status
         if (status != CJGUI_INTERNAL_RENDERER_OK) { return Some(status) }
-        if (let Some(value) <- candidate.selectionTransfer) {
-            let _ = restoration.abortCandidateTransfer(value.context.candidate.transferId)
-        }
         if (lifetime.sessionToken != CJGUI_INTERNAL_RENDERER_INVALID_SESSION_TOKEN && lifetime.isOpen) {
-            let _ = internalRendererDiscardComposableSceneCandidate(lifetime.sessionToken)
+            let discarded = internalRendererDiscardComposableSceneCandidate(lifetime.sessionToken)
+            if (discarded != CJGUI_INTERNAL_RENDERER_OK) { return Some(discarded) }
+        }
+        if (let Some(value) <- candidate.selectionTransfer) {
+            if (!restoration.abortCandidateTransfer(value.context.candidate.transferId)) {
+                return Some(CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR)
+            }
         }
         rollback.cancelSubmitted(candidate, reason)
         outcome.recordStatus(CJGUI_INTERNAL_RENDERER_OK)

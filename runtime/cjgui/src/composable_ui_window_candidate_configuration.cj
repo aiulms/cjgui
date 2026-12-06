@@ -118,6 +118,9 @@ class CjguiWindowCandidateConfiguration {
 
     func reserveDrawable(candidate: CjguiComposableUiPreparedCandidate, useOwnedPreparation: Bool): (Int32, Bool) {
         if (useOwnedPreparation) {
+            if (candidate.packet.canUsePrefetchedDrawable() &&
+                internalRendererRetainedCandidateDrawableReady(lifetime.sessionToken, candidate.preparationId,
+                    UInt64(candidate.paintScene.version))) { return (CJGUI_INTERNAL_RENDERER_OK, true) }
             let data = CjguiPreparationOperationData(10u32)
             data.values[0] = UInt64(candidate.paintScene.version)
             let result = candidate.packet.stepOperation(candidate, turns.budget.getOrThrow(), data)

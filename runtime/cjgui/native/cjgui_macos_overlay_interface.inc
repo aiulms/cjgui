@@ -99,11 +99,13 @@
 // Attribute-affecting fields only (font/color). A width-only change must not
 // rewrite attributes over the whole document.
 @property(nonatomic, copy) NSString *activeTextAttributeSignature;
+#ifdef CJGUI_INTERNAL_TESTING
 // Projection-phase wall times (setNodesFromProjection), cumulative. Callers
 // take deltas around a declared sample; they never merge with stage/commit.
 @property(nonatomic, assign) uint64_t testProjectionAccessibilityMicros;
 @property(nonatomic, assign) uint64_t testProjectionInputMicros;
 @property(nonatomic, assign) uint64_t testProjectionRefreshMicros;
+#endif
 // Fallback fonts are a derived presentation property of the one active
 // TextKit graph. They are prepared after an edit transaction, never by a
 // second text owner or during the synchronous text-change callback.

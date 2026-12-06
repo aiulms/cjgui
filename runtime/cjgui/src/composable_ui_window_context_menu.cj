@@ -29,16 +29,30 @@ class CjguiRestoredContextMenuCommand {
     let commandId: String
     let interaction: UInt64
     let before: CjguiSourceSelectionSnapshot
+    // Effective ticket at registration: the request's own frozen ticket, or
+    // the guarded ticket adopted for an accepted off-caret text hit.
+    let ticket: CjguiTextSelectionTicket
+    let intent: CjguiContextRestoreIntent
     let apply: () -> Bool
     var restoreId: Int64 = -1
 
     init(request: CjguiComposableUiContextMenuRequest, commandId: String, interaction: UInt64,
-        before: CjguiSourceSelectionSnapshot, apply: () -> Bool) {
+        before: CjguiSourceSelectionSnapshot, ticket: CjguiTextSelectionTicket,
+        intent: CjguiContextRestoreIntent, apply: () -> Bool) {
         this.request = request
         this.commandId = commandId
         this.interaction = interaction
         this.before = before
+        this.ticket = ticket
+        this.intent = intent
         this.apply = apply
+    }
+
+    /// Record the proxy restore queued by the accepted menu dismissal. The
+    /// handoff, not the mutable field, owns the terminal state.
+    func noteRestoreId(value: Int64): Unit {
+        this.restoreId = value
+        this.intent.dismiss(value)
     }
 
     func sameDocument(value: CjguiSourceSelectionSnapshot): Bool {
@@ -111,6 +125,14 @@ class CjguiWindowContextMenu {
     private var contextMenuRequestSequence: Int64 = 0
     private var contextMenuAcceptedSceneVersion: Int64 = -1
     private var contextMenuDismissReason: String = ""
+    // Origin/session facts frozen with the request. A pointer request may
+    // adopt the ticket of an accepted off-caret text hit; a keyboard request
+    // never does, and a rebind or context change refuses the adoption.
+    private var contextMenuRequestOriginValue: String = ""
+    private var contextMenuRequestSession: ?CjguiTextSession = None
+    private var contextMenuRequestContextEpoch: Int64 = -1
+    private var collectingTextHit: Int64 = -1
+    private var adoptedTextHit: ?CjguiContextTextHitTicket = None
     private var contextMenuOutsideSuppressNodeId: Int64 = -1
     private var contextMenuOutsideSuppressResourceId: Int64 = -1
     private var contextMenuOutsideSuppressNodeKind: Int64 = -1
@@ -158,11 +180,13 @@ class CjguiWindowContextMenu {
             for (candidate in nativeInputScene.nodes()) {
                 if (candidate.layerId == request.layerId) { layer = candidate; break }
             }
-            let ticketFields = match (request.selectionTicket) {
+            let ticketFields = match (this.effectiveSelectionTicket(request)) {
                 case Some(ticket) => "binding_epoch=${request.bindingEpoch} context_epoch=${ticket.contextEpoch} source_version=${ticket.sourceVersion} content_version=${ticket.contentVersion} mirror_revision=${ticket.mirrorRevision} selection_revision=${ticket.selectionRevision}"
                 case None => "binding_epoch=${request.bindingEpoch} context_epoch=none source_version=none content_version=none mirror_revision=none selection_revision=none"
             }
-            getStdOut().writeln("CJGUI_CONTEXT_MENU phase=installed request_id=${request.requestId} node=${request.nodeId} resource=${request.resourceId} kind=${request.nodeKind} identity=${request.identityKey} scene=${nativeInputScene.version} selection=${request.selectionAnchor16},${request.selectionFocus16} proxy_selection=${request.proxySelectionStart16},${request.proxySelectionEnd16} ${ticketFields} host=${request.hostLocalX},${request.hostLocalY} viewport=${nativeInputScene.viewport.x},${nativeInputScene.viewport.y},${nativeInputScene.viewport.width},${nativeInputScene.viewport.height} rect=${layer.bounds.x},${layer.bounds.y},${layer.bounds.width},${layer.bounds.height} layer_rect=${layer.bounds.x},${layer.bounds.y},${layer.bounds.width},${layer.bounds.height} layer=${request.layerId}")
+            let effectiveSelection = this.effectiveSelection16(request)
+            let effectiveProxy = this.effectiveProxySelection16(request)
+            getStdOut().writeln("CJGUI_CONTEXT_MENU phase=installed request_id=${request.requestId} node=${request.nodeId} resource=${request.resourceId} kind=${request.nodeKind} identity=${request.identityKey} scene=${nativeInputScene.version} selection=${effectiveSelection[0]},${effectiveSelection[1]} proxy_selection=${effectiveProxy[0]},${effectiveProxy[1]} ${ticketFields} host=${request.hostLocalX},${request.hostLocalY} viewport=${nativeInputScene.viewport.x},${nativeInputScene.viewport.y},${nativeInputScene.viewport.width},${nativeInputScene.viewport.height} rect=${layer.bounds.x},${layer.bounds.y},${layer.bounds.width},${layer.bounds.height} layer_rect=${layer.bounds.x},${layer.bounds.y},${layer.bounds.width},${layer.bounds.height} layer=${request.layerId}")
             getStdOut().flush()
             return
         }
@@ -172,16 +196,20 @@ class CjguiWindowContextMenu {
             // Only an unchanged frozen ticket may restore the prior selection;
             // requestTextSelectionRestore creates a fresh, identity-bound
             // installation request and is superseded by any later selection.
-            if (request.selectionTicket.isSome() && request.proxySelectionStart16 >= 0 &&
-                request.proxySelectionEnd16 >= request.proxySelectionStart16 &&
+            // An off-caret hit uses the ticket adopted after the consumer
+            // installed the hit selection, including its native proxy range.
+            let effectiveTicket = this.effectiveSelectionTicket(request)
+            let effectiveProxy = this.effectiveProxySelection16(request)
+            if (effectiveTicket.isSome() && effectiveProxy[0] >= 0 &&
+                effectiveProxy[1] >= effectiveProxy[0] &&
                 this.contextMenuRequestMatches(request)) {
                 restoreId = restoration.requestProxy(request.nodeId, request.resourceId, request.nodeKind,
-                    request.value, request.proxySelectionStart16, request.proxySelectionEnd16, preserveInitialIntent: false)
+                    request.value, effectiveProxy[0], effectiveProxy[1], preserveInitialIntent: false)
             }
             if (let Some(command) <- restoredCommand) {
                 if (command.request.requestId == request.requestId) {
                     if (restoreId < 0) { this.cancelRestoredCommand("menu_restore_unavailable") }
-                    else { command.restoreId = restoreId }
+                    else { command.noteRestoreId(restoreId) }
                 }
             }
             retireRequest()
@@ -218,10 +246,61 @@ class CjguiWindowContextMenu {
     func commandCount(): Int64 { return contextMenuCommands.size }
     func commandAt(index: Int64): CjguiContextMenuDeclaredCommand { return contextMenuCommands[index] }
 
+    private func adoptedTicketFor(request: CjguiComposableUiContextMenuRequest):
+        ?CjguiContextTextHitTicket {
+        let adopted = match (adoptedTextHit) {
+            case Some(value) => value
+            case None => return None
+        }
+        if (adopted.requestId != request.requestId) { return None }
+        return Some(adopted)
+    }
+
+    /// The ticket a request may act on: its own frozen ticket, or the guarded
+    /// ticket adopted for an accepted off-caret text hit. Never both.
+    private func effectiveSelectionTicket(request: CjguiComposableUiContextMenuRequest):
+        ?CjguiTextSelectionTicket {
+        if (let Some(ticket) <- request.selectionTicket) { return Some(ticket) }
+        return match (this.adoptedTicketFor(request)) {
+            case Some(value) => Some(value.ticket)
+            case None => None
+        }
+    }
+
+    private func effectiveSelection16(request: CjguiComposableUiContextMenuRequest): (Int64, Int64) {
+        return match (this.adoptedTicketFor(request)) {
+            case Some(value) => (value.anchor16, value.focus16)
+            case None => (request.selectionAnchor16, request.selectionFocus16)
+        }
+    }
+
+    private func effectiveProxySelection16(request: CjguiComposableUiContextMenuRequest): (Int64, Int64) {
+        return match (this.adoptedTicketFor(request)) {
+            case Some(value) => (value.proxyStart16, value.proxyEnd16)
+            case None => (request.proxySelectionStart16, request.proxySelectionEnd16)
+        }
+    }
+
     func startRequest(): Unit {
         contextMenuRequestSequence += 1
         contextMenuCommands.clear()
         selectionToReturn = None
+        adoptedTextHit = None
+        contextMenuRequestOriginValue = ""
+        contextMenuRequestSession = None
+        contextMenuRequestContextEpoch = -1
+    }
+
+    /// Freeze the origin and owner session with the request. Adoption compares
+    /// these against the live binding; it never reads them back into the
+    /// immutable public request value.
+    func recordRequestOrigin(origin: String, session: ?CjguiTextSession): Unit {
+        contextMenuRequestOriginValue = origin
+        contextMenuRequestSession = session
+        contextMenuRequestContextEpoch = match (session) {
+            case Some(value) => value.contextEpochValue()
+            case None => -1
+        }
     }
 
     func publishRequest(request: CjguiComposableUiContextMenuRequest): Unit {
@@ -234,6 +313,7 @@ class CjguiWindowContextMenu {
         activeContextMenuRequest = None
         contextMenuCommands.clear()
         contextMenuAcceptedSceneVersion = -1
+        adoptedTextHit = None
     }
 
     func setDismissReason(reason: String): Unit { contextMenuDismissReason = reason }
@@ -305,7 +385,8 @@ class CjguiWindowContextMenu {
                 case CjguiContextMenuCommandSource.RequestLocal =>
                     target = acceptedCommandTarget(nativeInputScene, declaration, identityRegistry)
             }
-            if (targetOwnsRequest(target, request, focusScopeId)) {
+            if (targetOwnsRequest(target, request, focusScopeId,
+                this.effectiveSelectionTicket(request).isSome())) {
                 return Some(CjguiContextMenuResolvedCommand(target, declared.source, declared.returnRowId))
             }
         }
@@ -337,7 +418,8 @@ class CjguiWindowContextMenu {
             case CjguiContextMenuCommandSource.RequestLocal =>
                 target = acceptedCommandTarget(nativeInputScene, command, identityRegistry)
         }
-        if (!targetOwnsRequest(target, request, focusScopeId)) { return false }
+        if (!targetOwnsRequest(target, request, focusScopeId,
+            this.effectiveSelectionTicket(request).isSome())) { return false }
         return declareCommand(command, source, returnRowId: returnRowId)
     }
 
@@ -363,8 +445,9 @@ class CjguiWindowContextMenu {
     }
 
     private func targetOwnsRequest(target: CjguiComposableUiLayoutNode,
-        request: CjguiComposableUiContextMenuRequest, focusScopeId: String): Bool {
-        let ticketOwnsText = request.selectionTicket.isSome() && target.nodeKind == CJGUI_COMPOSABLE_UI_TEXT
+        request: CjguiComposableUiContextMenuRequest, focusScopeId: String,
+        hasTextTicket: Bool): Bool {
+        let ticketOwnsText = hasTextTicket && target.nodeKind == CJGUI_COMPOSABLE_UI_TEXT
         return target.nodeId == request.nodeId && target.resourceId == request.resourceId &&
             target.nodeKind == request.nodeKind && target.identityKey == request.identityKey &&
             target.value == request.value && target.isEnabled && target.inputScopeId == focusScopeId &&
@@ -379,8 +462,8 @@ class CjguiWindowContextMenu {
 
     func requestMatches(request: CjguiComposableUiContextMenuRequest,
         scene: CjguiComposableUiScene, textSessionBindingEpoch: UInt64,
-        ownedTextSession: ?CjguiTextSession): Bool {
-        if (textSessionBindingEpoch != request.bindingEpoch) { return false }
+        ownedTextSession: ?CjguiTextSession, adoptedBinding!: ?UInt64 = None): Bool {
+        if (textSessionBindingEpoch != (adoptedBinding ?? request.bindingEpoch)) { return false }
         let node = scene.nodeForId(request.nodeId)
         if (node.nodeId != request.nodeId || node.resourceId != request.resourceId ||
             node.nodeKind != request.nodeKind || node.identityKey != request.identityKey || node.value != request.value) {
@@ -418,6 +501,7 @@ class CjguiWindowContextMenu {
             getStdOut().flush()
         }
         this.startRequest()
+        this.recordRequestOrigin(origin, textBinding.session)
         let binding = textBinding.nativeEpoch
         var ticket: ?CjguiTextSelectionTicket = None
         var contextEpoch: Int64 = -1
@@ -467,7 +551,10 @@ class CjguiWindowContextMenu {
             "identity=${request.identityKey} host=${request.hostLocalX},${request.hostLocalY} " +
             "scene=${scenes.input.version}")
         getStdOut().flush()
-        if (consumer.requestContextMenu(request)) { return true }
+        let previous = collectingTextHit
+        collectingTextHit = request.requestId
+        let accepted = try { consumer.requestContextMenu(request) } finally { collectingTextHit = previous }
+        if (accepted) { return true }
         this.withdrawGuard(request, nativeLifetime.sessionToken)
         this.retireRequest()
         consumer.contextMenuRequestEnded(request.requestId, "request_refused")
@@ -616,32 +703,67 @@ class CjguiWindowContextMenu {
             case Some(value) => value
             case None => return None
         }
-        if (resolved.returnRowId < 0 || request.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT ||
-            restoredCommand.isSome()) {
+        if (resolved.returnRowId < 0 ||
+            (request.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
+                request.nodeKind != CJGUI_COMPOSABLE_UI_TEXT)) {
             let _ = commandRefused(requestId, commandId, scenes.input.version, "text_return_not_admitted")
             return None
         }
-        let before = match (textBinding.session) {
-            case Some(value) => match (value.sourceSelectionSnapshot()) {
-                case Some(selection) => selection
-                case None => return None
-            }
-            case None => return None
+        // Duplicate activation of the same request is an explicit refusal; the
+        // one-shot handoff is never stacked or replaced.
+        if (restoredCommand.isSome()) {
+            let _ = commandRefused(requestId, commandId, scenes.input.version,
+                "restored_command_already_registered")
+            return None
+        }
+        let ticket = match (this.effectiveSelectionTicket(request)) {
+            case Some(value) => value
+            case None =>
+                let _ = commandRefused(requestId, commandId, scenes.input.version,
+                    "text_selection_ticket_unavailable")
+                return None
+        }
+        let session = match (textBinding.session) {
+            case Some(value) => value
+            case None =>
+                let _ = commandRefused(requestId, commandId, scenes.input.version, "document_binding_missing")
+                return None
+        }
+        let before = match (session.sourceSelectionSnapshot()) {
+            case Some(value) => value
+            case None =>
+                let _ = commandRefused(requestId, commandId, scenes.input.version, "document_selection_missing")
+                return None
+        }
+        let intent = CjguiContextRestoreIntent(requestId, commandId, scenes.input.version,
+            textBinding.nativeEpoch, ticket, before)
+        let refusal = intent.start(session)
+        if (refusal.size > 0) {
+            let _ = commandRefused(requestId, commandId, scenes.input.version, refusal)
+            return None
         }
         let interaction = internalRendererModalExitInteraction(nativeLifetime.sessionToken)
-        restoredCommand = Some(CjguiRestoredContextMenuCommand(request, commandId, interaction, before, apply))
+        this.trackRestoredCommand(CjguiRestoredContextMenuCommand(request, commandId, interaction, before,
+            ticket, intent, apply))
         this.setDismissReason("command_return")
         dismiss()
         println("CJGUI_CONTEXT_MENU phase=command_registered request_id=${requestId} " +
-            "command_id=${commandId} interaction=${interaction}")
+            "command_id=${commandId} interaction=${interaction} intent=${cjguiContextRestoreIntentStateCode(intent.state())} " +
+            "context_epoch=${ticket.contextEpoch} source_version=${before.version} " +
+            "anchor=${before.anchorByte} focus=${before.focusByte}")
         return Some(CjguiComposableUiDispatchResult(true))
     }
 
     func cancelRestoredCommand(reason: String): Unit {
         if (let Some(command) <- restoredCommand) {
             restoredCommand = None
+            command.intent.cancel(reason)
             this.retireRestoredInvocation(command, reason)
         }
+    }
+
+    func trackRestoredCommand(command: CjguiRestoredContextMenuCommand): Unit {
+        restoredCommand = Some(command)
     }
 
     func hasRestoredCommand(): Bool { return restoredCommand.isSome() }
@@ -677,38 +799,80 @@ class CjguiWindowContextMenu {
             case Some(value) => value
             case None => this.cancelRestoredCommand("document_selection_missing"); return false
         }
-        if (session.contextEpochValue() != command.request.contextEpoch ||
+        // The effective ticket names the request's own frozen selection or the
+        // guarded ticket adopted for an accepted off-caret text hit.
+        if (session.contextEpochValue() != command.ticket.contextEpoch ||
             !command.matchesRestoredSource(before)) {
             this.cancelRestoredCommand("document_or_selection_changed")
             return false
         }
-        if (command.restoreId < 0) { return false }
+        if (command.restoreId < 0) {
+            if (command.intent.awaitRestore()) {
+                getStdOut().writeln("CJGUI_CONTEXT_MENU phase=restored_wait " +
+                    "request_id=${command.request.requestId} command_id=${command.commandId} " +
+                    "reason=menu_restore_pending")
+                getStdOut().flush()
+            }
+            return false
+        }
         let state = restoration.stateForRequest(command.restoreId)
+        command.intent.observeRestoreState(state)
         if (state == "pending" || state == "need_prepare_installation") { return false }
         if (state != "installed") {
             this.cancelRestoredCommand("text_return_${state}")
             return false
         }
-        let returned = match (completion) {
+        let receipt = match (restoration.ordinaryInstallationFor(command.restoreId)) {
+            case Some(value) => Some(value)
+            case None => completion.map({ value => CjguiContextMenuReturnReceipt.fromTransfer(value) })
+        }
+        let returned = match (receipt) {
             case Some(value) => value
             case None => this.cancelRestoredCommand("text_return_receipt_unavailable"); return false
         }
+        return this.dispatchInstalledCommand(command, session, before, returned, ownerHandoff)
+    }
+
+    func dispatchInstalledCommand(command: CjguiRestoredContextMenuCommand, session: CjguiTextSession,
+        before: CjguiSourceSelectionSnapshot, returned: CjguiContextMenuReturnReceipt,
+        ownerHandoff: CjguiWindowOwnerHandoff): Bool {
         let request = command.request
         let target = scenes.input.nodeForId(request.nodeId)
         if (returned.requestId != command.restoreId || returned.windowSession != nativeLifetime.sessionToken ||
-            returned.sourceContextEpoch != request.contextEpoch || !cjguiSameSourceChoice(returned.sourceSelection, before) ||
+            returned.bindingEpoch != textBinding.nativeEpoch ||
+            returned.sourceContextEpoch != command.ticket.contextEpoch ||
+            !cjguiSameSourceChoice(returned.sourceSelection, before) ||
             returned.targetNodeId != request.nodeId || returned.targetResourceId != request.resourceId ||
             returned.targetNodeKind != request.nodeKind || target.identityKey != request.identityKey ||
-            target.value != request.value || cjguiContextMenuSceneHasLayer(scenes.input, request.layerId)) {
+            returned.targetBody != request.value || target.value != request.value) {
             this.cancelRestoredCommand("text_return_receipt_mismatch")
+            return false
+        }
+        // Installation can finish on the current input scene while the
+        // successor that retires the menu is still pending presentation.
+        if (cjguiContextMenuSceneHasLayer(scenes.input, request.layerId)) { return false }
+        // The versioned handoff admits exactly one canonical invocation. A
+        // duplicate observation, a changed version/binding/selection or an
+        // unavailable restore is named and cancelled; it never dispatches.
+        let admission = command.intent.admit(session, textBinding.nativeEpoch, scenes.input.version,
+            command.restoreId, returned.requestId, returned.sourceContextEpoch, returned.sourceSelection)
+        if (admission == "restored_command_not_ready") { return false }
+        if (admission.size > 0) {
+            this.cancelRestoredCommand(admission)
             return false
         }
         let previous = ownerHandoff.current()
         restoredCommand = None
         var heldKeysTransferred = false
         try {
-            if (!command.apply()) { return false }
-            if (command.interaction != 0u64) {
+            if (!command.apply()) {
+                command.intent.settle(false, "restored_command_apply_refused")
+                let _ = commandRefused(request.requestId, command.commandId, scenes.input.version,
+                    "restored_command_apply_refused")
+                return false
+            }
+            command.intent.settle(true, "")
+            if (command.interaction != 0u64 && returned.transferId != 0u64) {
                 if (let Some(change) <- ownerHandoff.current()) {
                     let old = previous.map({ value => value.identity }) ?? 0u64
                     let sameReturn = change.sourceCompletion.map({ value => value.transferId == returned.transferId }) ?? false
@@ -720,7 +884,7 @@ class CjguiWindowContextMenu {
                         case _ => false
                     }
                     if (change.identity != old && bodyMutation &&
-                        change.context == request.contextEpoch && sameReturn && changed &&
+                        change.context == command.ticket.contextEpoch && sameReturn && changed &&
                         cjguiSameSourceChoice(change.before, before)) {
                         heldKeysTransferred = internalRendererBindContextMenuReturnHandoff(nativeLifetime.sessionToken,
                             command.interaction, UInt64(request.requestId), change.identity) == CJGUI_INTERNAL_RENDERER_OK
@@ -729,14 +893,42 @@ class CjguiWindowContextMenu {
             }
             println("CJGUI_CONTEXT_MENU phase=command_accepted request_id=${request.requestId} " +
                 "command_id=${command.commandId} restore_id=${returned.requestId} transfer=${returned.transferId} " +
-                "successors_transferred=${heldKeysTransferred}")
+                "successors_transferred=${heldKeysTransferred} " +
+                "intent=${cjguiContextRestoreIntentStateCode(command.intent.state())} " +
+                "admissions=${command.intent.admissionCount()} applications=${command.intent.applicationCount()}")
             return true
         } finally {
+            // An exception or an uncovered early return must not leave the
+            // intent observable as dispatchable without a settlement.
+            match (command.intent.state()) {
+                case CjguiContextRestoreIntentState.Dispatching => command.intent.settle(false, "restored_command_dispatch_incomplete")
+                case _ => ()
+            }
             if (!heldKeysTransferred && command.interaction != 0u64) {
                 internalRendererCancelContextMenuReturn(nativeLifetime.sessionToken, command.interaction,
                     UInt64(request.requestId), "menu_action_history_handoff_unavailable")
             }
         }
+    }
+
+    func dispatchAnchoredMenuOutside(event: InternalRendererPumpResult,
+        focusPublication: CjguiWindowFocusPublication): ?CjguiComposableUiDispatchResult {
+        if (event.nodeKind != UInt32(CJGUI_COMPOSABLE_UI_LAYER_BACKDROP) || !event.pointerGeometryAccepted ||
+            Int64(event.projectionVersion) != scenes.input.version) { return None }
+        let target = scenes.input.resolvePointerTarget(Int64(event.nodeId), event.resourceId,
+            Int64(event.nodeKind), Int64(event.projectionVersion))
+        let layer = cjguiAcceptedAnchoredMenuForSurface(scenes.input, target)
+        if (layer.nodeId < 0) { return None }
+        let x = Int64(event.pointerX)
+        let y = Int64(event.pointerY)
+        if (layer.bounds.contains(x, y) && layer.containsResolvedClip(x, y)) { return None }
+        focusPublication.rememberInteraction(layer, 36, 0, 0)
+        let dispatch = controller.applyUiEvent(CjguiComposableUiEvent(layer, 36, "outside", 0, 0,
+            scenes.input.version, pointerX: x, pointerY: y))
+        if (event.eventKind == 31u32 && dispatch.didApply) {
+            this.suppressOutsideActivation(target, scenes.input.version)
+        }
+        return Some(dispatch)
     }
 
     func dispatchOutsideFocus(event: InternalRendererPumpResult,
@@ -814,7 +1006,115 @@ class CjguiWindowContextMenu {
     }
 
     func contextMenuRequestMatches(request: CjguiComposableUiContextMenuRequest): Bool {
-        return this.requestMatches(request, scenes.input, textBinding.nativeEpoch, textBinding.session)
+        let textHit = this.adoptedTicketFor(request)
+        if (!this.requestMatches(request, scenes.input, textBinding.nativeEpoch, textBinding.session,
+            adoptedBinding: textHit.map({ value => value.bindingEpoch }))) {
+            return false
+        }
+        // An adopted hit ticket is request-owned state, not a field of the
+        // immutable public request. Revalidate it at every boundary exactly
+        // like a frozen request ticket: same binding, document and selection.
+        let adopted = match (textHit) {
+            case Some(value) => value
+            case None => return true
+        }
+        let session = match (textBinding.session) {
+            case Some(value) => value
+            case None => return false
+        }
+        return textBinding.nativeEpoch == adopted.bindingEpoch && session.isBound() &&
+            session.contextEpochValue() == adopted.contextEpoch &&
+            session.selectionTicketMatches(adopted.ticket)
+    }
+
+    /// Admit an accepted off-caret pointer text hit into the active request.
+    /// The consumer calls this implicitly by declaring a restored row after it
+    /// mapped the captured point and installed the hit selection. Adoption is
+    /// one-shot per request and names every refusal instead of silently
+    /// downgrading the request. The native proxy read is optional evidence for
+    /// the later dismissal restore; it never authorizes selection authority.
+    func parkedTextHitPublication(ticket: CjguiAcceptedSelectionTicket,
+        completion: () -> ?CjguiInstalledSelectionCompletion, publish: () -> Unit): () -> Unit {
+        let request = match (this.currentRequest()) { case Some(value) => value; case None => return publish }
+        if (collectingTextHit != request.requestId || contextMenuRequestOriginValue != "pointer" ||
+            request.selectionTicket.isSome() || request.nodeKind != CJGUI_COMPOSABLE_UI_TEXT ||
+            request.bindingEpoch != ticket.bindingEpoch || textBinding.nativeEpoch != ticket.bindingEpoch ||
+            request.projectionVersion != ticket.sceneVersion || request.nodeId != ticket.nodeId ||
+            request.resourceId != ticket.resourceId || request.nodeKind != ticket.nodeKind ||
+            request.value != ticket.value) { return publish }
+        return { =>
+            if (this.currentRequest().map({ value => value.requestId }) == Some(request.requestId)) {
+                if (let Some(installed) <- completion()) {
+                    this.adoptParkedTextHit(request, ticket, installed)
+                }
+            }
+            publish()
+        }
+    }
+
+    // Only the publication closure of the selection submitted while handling
+    // this pointer request can advance its expected binding. A later native
+    // target change or a new source choice cannot sign that earlier request.
+    private func adoptParkedTextHit(request: CjguiComposableUiContextMenuRequest,
+        ticket: CjguiAcceptedSelectionTicket, installed: CjguiInstalledSelectionCompletion): Unit {
+        if (installed.windowSession != nativeLifetime.sessionToken ||
+            installed.targetBindingEpoch != textBinding.nativeEpoch ||
+            installed.targetBindingEpoch != request.bindingEpoch + 1u64 ||
+            installed.targetNodeId != ticket.nodeId || installed.targetResourceId != ticket.resourceId ||
+            installed.targetNodeKind != ticket.nodeKind || installed.targetBody != ticket.value ||
+            installed.targetSceneVersion != scenes.input.version ||
+            !installed.matchesOriginalTicket(ticket.semantic)) { return }
+        let session = match (textBinding.session) { case Some(value) => value; case None => return }
+        let selected = match (session.sourceSelectionSnapshot()) { case Some(value) => value; case None => return }
+        if (!installed.matches(selected, session.freezeSelectionTicket(), textBinding.nativeEpoch,
+            nativeLifetime.sessionToken)) { return }
+        let _ = this.adoptOffCaretTextTicket(request, parked: Some(installed))
+    }
+
+    private func adoptOffCaretTextTicket(request: CjguiComposableUiContextMenuRequest,
+        parked!: ?CjguiInstalledSelectionCompletion = None): Bool {
+        if (request.selectionTicket.isSome()) { return true }
+        if (this.adoptedTicketFor(request).isSome()) { return true }
+        let node = scenes.input.nodeForId(request.nodeId)
+        let nativeSelection = internalRendererReadComposableSelection(nativeLifetime.sessionToken,
+            request.nodeId, request.resourceId, request.nodeKind, scenes.input.version, request.value)
+        var proxyStart: Int64 = -1
+        var proxyEnd: Int64 = -1
+        if (nativeSelection[0] == CJGUI_INTERNAL_RENDERER_OK) {
+            proxyStart = nativeSelection[1]
+            proxyEnd = nativeSelection[2]
+        }
+        let expectedBinding = match (parked) {
+            case Some(value) =>
+                proxyStart = value.targetSelectionStart16
+                proxyEnd = value.targetSelectionEnd16
+                value.targetBindingEpoch
+            case None => request.bindingEpoch
+        }
+        let adoption = cjguiAdoptContextTextHitTicket(this.contextMenuRequestOriginValue, request.requestId,
+            request.projectionVersion, scenes.input.version, expectedBinding,
+            this.contextMenuRequestContextEpoch, request.nodeId, request.resourceId, request.nodeKind,
+            request.identityKey, request.value, node, this.contextMenuRequestSession, textBinding.session,
+            textBinding.nativeEpoch, proxyStart, proxyEnd)
+        let ticket = match (adoption.ticket) {
+            case Some(value) => value
+            case None =>
+                getStdOut().writeln("CJGUI_CONTEXT_MENU phase=text_hit_refused request_id=${request.requestId} " +
+                    "node=${request.nodeId} resource=${request.resourceId} kind=${request.nodeKind} " +
+                    "origin=${this.contextMenuRequestOriginValue} scene=${scenes.input.version} " +
+                    "reason=${adoption.reasonCode()}")
+                getStdOut().flush()
+                return false
+        }
+        adoptedTextHit = Some(ticket)
+        getStdOut().writeln("CJGUI_CONTEXT_MENU phase=text_hit_adopted request_id=${request.requestId} " +
+            "node=${ticket.nodeId} resource=${ticket.resourceId} kind=${ticket.nodeKind} " +
+            "scene=${ticket.sceneVersion} binding=${ticket.bindingEpoch} context=${ticket.contextEpoch} " +
+            "source_version=${ticket.ticket.sourceVersion} content_version=${ticket.ticket.contentVersion} " +
+            "selection_revision=${ticket.ticket.selectionRevision} anchor16=${ticket.anchor16} " +
+            "focus16=${ticket.focus16} proxy_selection=${ticket.proxyStart16},${ticket.proxyEnd16}")
+        getStdOut().flush()
+        return true
     }
 
     func installContextMenuGuard(request: CjguiComposableUiContextMenuRequest): Bool {
@@ -849,9 +1149,19 @@ class CjguiWindowContextMenu {
         returnRowId!: Int64 = -1): Bool {
         let request = match (this.currentRequest()) { case Some(value) => value; case None => return false }
         if (request.requestId != requestId || !command.isValid() || command.id.size == 0 ||
-            !command.isEnabled || !contextMenuRequestMatches(request)) { return false }
-        if (returnRowId >= 0 && (!internalRendererAtomicModalReturnSupported() || request.selectionTicket.isNone() ||
-            (request.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT && request.nodeKind != CJGUI_COMPOSABLE_UI_TEXT))) {
+            !command.isEnabled) { return false }
+        // The restored-row declaration is the consumer's signal that it has
+        // mapped the captured off-caret point and installed the hit selection.
+        // Adopt the now-current ticket before validating the request, then
+        // revalidate the adopted ticket below.
+        if (returnRowId >= 0 && request.selectionTicket.isNone() && !this.adoptOffCaretTextTicket(request)) {
+            return false
+        }
+        if (!contextMenuRequestMatches(request)) { return false }
+        if (returnRowId >= 0 && (!internalRendererAtomicModalReturnSupported() ||
+            this.effectiveSelectionTicket(request).isNone() ||
+            (request.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
+                request.nodeKind != CJGUI_COMPOSABLE_UI_TEXT))) {
             return false
         }
         return this.declareBoundCommand(request, command, source, scenes.input, commandState,

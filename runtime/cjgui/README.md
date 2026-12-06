@@ -1,9 +1,113 @@
 # CJGUI runtime 与样例
 
-更新：2026-10-19。状态：[ACTIVE_DIRECTION.md](ACTIVE_DIRECTION.md)。本页说明已有 API 与使用入口，不另定义项目定位、架构或当前任务；规范归属见[文档导航](../../docs/README.md)。
-仓颉包当前名为 cjgui，版本 0.0.0，输出 static；不承诺稳定公共 API。
+更新：2026-12-05。状态：[ACTIVE_DIRECTION.md](ACTIVE_DIRECTION.md)。本页说明已有 API 与使用入口，不另定义项目定位、架构或当前任务；规范归属见[文档导航](../../docs/README.md)。
+仓颉包当前名为 cjgui，版本 0.0.0，输出 static。首版候选的 `supported` 清单按
+`additive_only` 承诺源码向后兼容；不宣布正式版本号、stable 或二进制 ABI。
 
-## 从 SDK 开始（DS49 公共子集，experimental）
+## 首版候选公共 API（0.0.0）
+
+唯一事实源是本目录的 [public_api_stability.json](public_api_stability.json)；
+生成文档为 [PUBLIC_API.md](PUBLIC_API.md)，由 `scripts/check_public_api.py write-doc`
+产出，不手改。当前 format 1 清单共 632 项，其中 383 个 `supported`（顶层 351、成员 32）和
+249 个 `experimental`；清单外公共符号默认 `experimental`，`Internal` 与 macOS
+不可用符号不进入 `supported`。兼容规则为 `additive_only`，`abi_promise` 为 `none`。
+下文各节的仓颉 API 按清单逐项分级。类型的兼容范围以已登记的声明和成员签名为准。
+
+- `supported` 在同一首版候选线内不改名、不删除，不改既有参数的顺序、类型、是否必填
+  和默认值语义；允许新增符号、新增重载和新增可选命名参数。
+- 枚举新增或删除取值会破坏使用方的穷举匹配，按不兼容变更处理。
+- 需要移除或破坏性变更时，先标 `deprecated` 并写入
+  [preview/RELEASE-NOTES.md](preview/RELEASE-NOTES.md)，至少保留一个候选周期。
+- 清单覆盖顶层声明与成员声明；成员按 `owner.member` / `owner.init` 登记，
+  `init` 保留全部公开重载。逐项签名见 [PUBLIC_API.md](PUBLIC_API.md)。
+
+### supported 范围索引
+
+| 范围 | supported 数 | 代表入口 |
+| --- | ---: | --- |
+| host | 15 | `CjguiMacosApplicationHost`、`CjguiMacosApplication`、`cjguiCreatePlatformApplicationHost` |
+| layout | 154 | `CjguiComposableUiWindow`、`CjguiComposableUiStyle`、`cjguiComposableScrollArea`、`cjguiComposableVirtualList` |
+| fields | 20 | `CjguiSharedFormFieldDescriptor`、`CjguiNumericStepper`、`CjguiSelect`、`CjguiTooltip` |
+| commands | 13 | `CjguiComposableUiCommand`、`CjguiCommandPalette`、`CjguiContextCommandMenu` |
+| identity | 4 | `CjguiComposableUiIdentity`、`CjguiComposableUiNodeReference` |
+| business | 35 | `CjguiSharedOperationWindowProjection`、`CjguiSharedOperationExternalConnection` |
+| document | 28 | `CjguiTextSession`、`CjguiUiDocumentWorkspace`、`CjguiGeneratedUiDocumentSession` |
+| generated | 32 | `CjguiGeneratedUiCapabilityCatalog`、`CjguiGeneratedUiWindowRegion`、`CjguiGeneratedUiFormBinding` |
+| collection | 40 | `CjguiGeneratedCollectionView`、`CjguiComposableUiCollectionSelection`、`CjguiCompositeComponentFactory` |
+| visual_effects | 8 | 见下节三组视觉入口 |
+| visual_animation | 18 | 见下节三组视觉入口 |
+| visual_vector | 16 | 见下节三组视觉入口 |
+| 合计 | 383 | 顶层 351 项、成员 32 项 |
+
+完整入口名称与逐项签名见 [PUBLIC_API.md](PUBLIC_API.md)；
+[候选子集](preview/MACOS_CANDIDATE_SUBSET.md) 按清单原样列出全部 351 个顶层和
+32 个成员入口（23 个视觉成员、7 个 F6 宿主/事件/节点生命周期成员和 2 个 Wave 14 关闭成员）。
+
+### 三组视觉入口（§3F）
+
+三组入口共 42 项（特效 8、动画 18、矢量图形 16）已列入 `supported` 供签名检查。
+F6 包外状态卡的自动窗口证据记录 19/19 项断言通过（渐变、裁剪投影、折线、
+填充/描边多边形、缩放命中、tween 重定目标与减少动态效果）。人工观察仍待完成，
+正式签核由包外验证账本按最终导出身份登记。完整限制与源码位置见 [PUBLIC_API.md](PUBLIC_API.md)
+和[候选子集](preview/MACOS_CANDIDATE_SUBSET.md)。
+
+- 特效 8 项：`CjguiComposableUiLinearGradient`、`CjguiComposableUiLinearGradient.init`、
+  `CjguiComposableUiGradientStop`、`CjguiComposableUiGradientStop.init`、
+  `CjguiComposableUiShadowStyle`、`CjguiComposableUiShadowStyle.init`、
+  `CjguiComposableUiColor.init`、`CjguiComposableUiStyle.init`。容器用
+  `clipsContent`/`cornerRadius` 裁剪时，验收同时看「裁剪容器内子节点外投影」：
+  容器内保留子节点投影，容器边界外按裁剪链裁掉子节点外投影。
+- 动画 18 项：`CjguiComposableUiWindow.animateNodeTranslation`、
+  `CjguiComposableUiWindow.animatedNodeTranslation`、`CjguiComposableUiWindow.needsAnimationTick`、
+  `CjguiComposableUiWindow.setReduceMotionEnabled`、`CjguiComposableUiWindow.reduceMotionEnabled`、
+  `CjguiComposableUiAnimationSpec`、`CjguiComposableUiAnimationSpec.tween`、
+  `CjguiComposableUiAnimationSpec.spring`、`CjguiComposableUiAnimationEasing`、
+  `CjguiComposableUiPositionStatus`、`CjguiComposableUiReduceMotion`、
+  `CjguiComposableUiReduceMotion.isEnabled`、`CjguiComposableUiPositionValue`、
+  `CjguiComposableUiPositionStatus.target`、`CjguiComposableUiPositionStatus.presented`、
+  `CjguiComposableUiPositionStatus.active`、`CjguiComposableUiPositionValue.x`、
+  `CjguiComposableUiPositionValue.y`。
+- 矢量图形 16 项：`cjguiComposableVectorGraphic`、`CjguiComposableUiVectorGeometry`、
+  `CjguiComposableUiVectorGeometry.polyline`、`CjguiComposableUiVectorGeometry.simplePolygon`、
+  `CjguiComposableUiVectorPoint`、`CjguiComposableUiVectorPoint.init`、
+  `CjguiComposableUiVectorColor`、`CjguiComposableUiVectorColor.init`、
+  `CjguiComposableUiVectorPaint`、`CjguiComposableUiVectorPaint.init`、
+  `CJGUI_COMPOSABLE_UI_VECTOR_CAP_BUTT`、`CJGUI_COMPOSABLE_UI_VECTOR_CAP_ROUND`、
+  `CJGUI_COMPOSABLE_UI_VECTOR_CAP_SQUARE`、`CJGUI_COMPOSABLE_UI_VECTOR_JOIN_MITER`、
+  `CJGUI_COMPOSABLE_UI_VECTOR_JOIN_BEVEL`、`CJGUI_COMPOSABLE_UI_VECTOR_JOIN_ROUND`。
+  F6 放大后点原范围之外的新增几何区域并核同一业务状态，再点外接框内的几何外空白
+  并核状态保持。
+
+F6 状态卡使用的 7 个宿主/事件/节点生命周期成员——`CjguiComposableUiEvent.eventKind`、
+`CjguiComposableUiNode.add`、`CjguiMacosApplicationHost.close`、
+`CjguiMacosApplicationHost.isOpen`、`CjguiMacosApplicationHost.pumpOneTurn`、
+`CjguiMacosApplicationHost.start`、`CjguiMacosApplicationHost.window`——也登记为
+`supported`。Wave 14 增补 `CjguiMacosApplicationHost.requestClose` 和
+`CjguiComposableUiWindow.consumeApplicationExitRequest`，支持本地关闭决策和单次消费应用退出请求。
+
+### 性能、容量与随包交付
+
+历史 r32/r43/r55/r70/r72 原数及版本终点见
+[macOS 性能与容量基线](preview/MACOS_PERFORMANCE_BASELINE.md)。
+v1 的首页滚动资源已通过两进程各 19/19 篇笔记的固定负载验证。受改动影响的首页资源、
+首次切窄和 16/32 ms 交互待合流复测。真实 1 GiB 文稿编辑已在 v1 完成：原稿 1,073,741,824 B（SHA-256
+`5a12178877d7fd4f8335e873b582075b6ab8b4810a66b91fd1224463c7905283`），用
+PharosMarkR73（可执行文件 SHA-256 `e84fff6c…f47e`）完成首/中/尾编辑、跨块替换、
+撤销/重做、保存、退出和新进程重开续写；首存 1,073,741,333 B
+`3e7d997e…f59f`，二存 1,073,741,336 B `9638e09e…ab54`。整篇跨稿复制粘贴的
+最高干净往返档为 128 MiB（32 MiB 与 128 MiB 均完成），1 GiB 整篇跨稿未测，
+不以历史轮次代替当前候选结果。
+
+导出包根包含 `PUBLIC-API.json`、`PUBLIC-API.md`、`RELEASE-NOTES.md` 和
+`MACOS-PERFORMANCE-BASELINE.md`；`check_public_api.py` 随包进入
+`framework/cjgui/scripts/`。清单、文档和扫描脚本都进入 format-2
+source-lock/source-manifest 的交付闭包。包内复核：
+
+```sh
+python3 framework/cjgui/scripts/check_public_api.py check   --root framework/cjgui --stability PUBLIC-API.json
+```
+
+## 从 SDK 开始
 
 本包提供一个源码 SDK，而不是五份历史补丁：`scripts/export_framework_preview.sh DEST
 --profile full` 导出后，包根 README 给出创建、构建、运行与公开编辑命令。普通开发者
@@ -40,8 +144,9 @@ policy: REPLACE) 校验文件并最多提交一次；普通事件循环调用既
 使用 CjguiUiDocumentCloseGuard。startupPending() 和 startupResult() 读取该操作的
 准确结果，关闭先结算也不会丢失终态。底层等价入口为 session 的
 beginStartup(surface, path, policy: ...)、startupPending(surface)、startupResult(surface)；
-既有 manual/scoped 构造器及预览/确认入口保持兼容。这组 API 仍是 experimental，正常
-窗口接入范围为 macOS Rules 和 mixed-form；其他平台不据此宣称已验。
+既有 manual/scoped 构造器及预览/确认入口保持兼容。工作区和会话类型以清单登记的
+`supported` 声明为准，未登记的成员为 `experimental`。正常窗口接入范围为
+macOS Rules 和 mixed-form。
 
 结果保留 token/path/version/fileDigest/startup；未提交的版本为 -1，文件摘要来自实际
 读入字节，不能用当前 accepted 摘要反推。UNKNOWN、错误票据及预算耗尽保持未完成；
@@ -61,16 +166,18 @@ beginStartup(surface, path, policy: ...)、startupPending(surface)、startupResu
 放弃界面不改业务内容；在途票据拒绝退出并等待原结算，取消后可继续编辑。多个工作区
 全部检查后才进入业务策略，提示经既有刷新立即可见。Python 的 `ui-export`/
 `ui-import`/`ui-apply` 与窗口命令消费同一格式；导入计划按 JSON 类型严格解析，
-端点、accepted 版本/完整摘要、目录和 REMOVE 任一不符即具名拒绝。Cangjie API
-`CjguiGeneratedUiDocumentSession` 为 experimental，范围见
+端点、accepted 版本/完整摘要、目录和 REMOVE 任一不符即具名拒绝。
+`CjguiGeneratedUiDocumentSession` 类型声明为 `supported`，会话语义见
 [GENERATED_EDITING.md](shared_operation_core/GENERATED_EDITING.md#窗口内界面文档会话experimental)。
 
-可选的会话内界面历史也属于 experimental：给同一 session 传
+可选的会话内界面历史使用 `CjguiUiDocumentHistoryPolicy` 和
+`CjguiUiDocumentHistoryAccess`，两项类型声明均为 `supported`。给同一 session 传
 `historyPolicy: Some(CjguiUiDocumentHistoryPolicy())`，workspace 增加“撤销界面 / 重做界面”
 及公开同路请求。默认 32 个完整接受点/2 MiB，按数量和 UTF-8 序列化字节独立裁剪；
 版本始终单调，只有准确票据终态与当前完整 digest 相符才移动历史。业务 owner、文件保存
 基线和现有正文 Cmd-Z 各守原协议；不传策略的旧消费者保持关闭。mixed 与 Rules 共用
-`CjguiUiDocumentHistoryAccess` 接通，协议2/Surface1.0为可选扩展，旧端缺失事实保持未知。
+`CjguiUiDocumentHistoryAccess` 接通。协议 2 / Surface 1.0 将会话历史作为可选扩展，
+`UI_DOCUMENT_HISTORY` 仍报告 `stability=experimental`，旧端缺失事实保持未知。
 详见 [公共编辑工具](shared_operation_core/GENERATED_EDITING.md#optional-ui-document-undoredo-experimental)。
 
 一条最小公开链（在 `shared_operation_core/` 下，路径换成应用打印的描述符）：
@@ -106,12 +213,12 @@ python3 cjgui_generated_edit.py DESCRIPTOR ui-apply import.json
 - probe/：针对性探针，不是正常库消费的替代品。
 - native/scripts/：相关验证入口。
 
-## Experimental：定义可组合窗口
+## 定义可组合窗口
 
-当前是通用主链初版，API 仍为 experimental。文字/资源、多行文档、通用鼠标选择、键盘焦点/动作与动态绑定生命周期已有针对性实现和当前窗口验证；完整边界见 [ACTIVE_DIRECTION.md](ACTIVE_DIRECTION.md)。
+当前是通用主链初版；清单外的入口仍为 experimental，清单内的 `supported` 入口按首版候选的源码兼容规则。文字/资源、多行文档、通用鼠标选择、键盘焦点/动作与动态绑定生命周期已有针对性实现和当前窗口验证；完整边界见 [ACTIVE_DIRECTION.md](ACTIVE_DIRECTION.md)。
 
 普通 macOS app 不再复制 sample launcher、native 编译或 bundle 过程；请用
-[Experimental macOS 应用宿主](MACOS_APPLICATION_HOST.md) 的
+[macOS 应用宿主](MACOS_APPLICATION_HOST.md) 的
 `CjguiMacosApplicationHost`、`cjgui_macos_app.sh` 与统一 runner。两个现有窗口
 消费者是这个入口的兼容实例，而非新应用的 native 依赖。
 
@@ -123,10 +230,10 @@ python3 cjgui_generated_edit.py DESCRIPTOR ui-apply import.json
 没有隐式连接当前工作区时，使用 `scripts/export_framework_preview.sh` 导出源码预览后再创建。runner 的
 `source_origin`/`resource_origin` 日志用于核对实际预览来源；验证时清除继承的
 `CJGUI_NATIVE_SOURCE_DIR`，但不删除开发者的显式覆盖能力。完整的工具链选择、路径依赖、资源和预览边界见
-[Experimental macOS 应用宿主](MACOS_APPLICATION_HOST.md)。
+[macOS 应用宿主](MACOS_APPLICATION_HOST.md)。
 
-`src/composable_ui.cj` 与 `src/composable_ui_window.cj` 是当前的实验性
-开发者入口。应用在仓颉中构造纵向/横向容器、文字、按钮、文本/整数/布尔
+`src/composable_ui.cj` 与 `src/composable_ui_window.cj` 提供组件和窗口入口。
+应用在仓颉中构造纵向/横向容器、文字、按钮、文本/整数/布尔
 编辑器和滚动区，并为节点提供稳定 `nodeId`、资源 ID、动作名及样式；布局器
 一次计算的 bounds/clip 同时供 Metal 矩形、命中、焦点、无障碍和事件版本校验
 使用。原生层只接收这一份通用场景，不能增加领域字段或页面排列分支。
@@ -152,7 +259,10 @@ Enter/Esc 仍由文本服务处理，不把组合确认当作普通单行回车�
 `bindCommand("save"|"undo"|"redo", nodeId)` 把 Command 快捷键映射到已有语义按钮，而非向
 native 写业务规则。
 
-### macOS 系统全屏与窗口事实（experimental）
+### macOS 系统全屏与窗口事实
+
+`CjguiMacosApplication` 和 `CjguiMacosApplicationHost` 的类型声明为 `supported`。
+本节的全屏方法和 `CjguiMacosApplicationWindowState` 未登记，按 `experimental` 处理。
 
 `CjguiMacosApplication.requestFullScreen(identifier, enabled)`只接受本应用仍存活的窗口身份／代次；
 `true` 表示请求已受理。随后通过 `windowState(identifier)` 读取系统的实际进入／退出结果，
@@ -167,7 +277,10 @@ native 写业务规则。
 最小化／恢复继续使用系统窗口控件；本接口不建立另一套窗口或业务状态。
 本轮只接 macOS，其他平台未新增全屏适配，不据此声明跨平台可用。
 
-### accepted 文字位置、选择恢复与上下文菜单（experimental）
+### accepted 文字位置、选择恢复与上下文菜单
+
+`CjguiTextSession` 和 `CjguiComposableUiContextMenuRequestHandler` 的类型声明为
+`supported`。`CjguiAcceptedTextPosition` 和 `cjguiComposableContextMenuLayer` 为 `experimental`。
 
 窗口 hit/caret/水平/垂直导航共用 accepted 排版中的 `CjguiAcceptedTextPosition`，以 layout lease/stop ID 保留真实行及 primary/alternate 分支；byte+affinity 为兼容投影。重新排版使旧位置失效，查询失败须按具名结果处理。应用完成 SourceMap 转换后，使用窗口 `freezeAcceptedSelection`／`commitAcceptedSelection`提交完整票与源／代理范围；选择在精确 native 安装和 session 提交后一次发布。
 
@@ -177,7 +290,7 @@ controller 实现 `CjguiComposableUiContextMenuRequestHandler`提供内容，框
 
 `positionWorkCounts()`提供正常构建的 process-local prepares、queries、line-builds、cache-hits；计时未启用时标 unavailable。macOS 原件与未扩展范围见 [E 最终证据](</Users/jiangxuanyang/Desktop/cangjie/artifacts/e-macos-position-20260930/evidence-index.json>)，签名／指纹见 [产品 H 最小契约](</Users/jiangxuanyang/Desktop/Pharos Mark/artifacts/e-text-position-20260929/m1-m2-overnight/README.md#h-可消费最小契约不要求-h-追逐在途文件>)；本节不承诺稳定 API 或 OHOS V1。
 
-### 树形数据与多选（experimental）
+### 树形数据与多选
 
 `composable_ui_tree.cj` 提供与既有虚拟列表共用的树入口，应用只实现数据来源：
 
@@ -200,7 +313,7 @@ controller 实现 `CjguiComposableUiContextMenuRequestHandler`提供内容，框
 `CjguiComposableUiTreeSelection.snapshot()` 返回 keys/focus/anchor/选择与投影版本；窗口控件点击事件带
 `modifierFlags`（AppKit 位，见 `CJGUI_UI_MODIFIER_*`），消费者据此实现普通点击/Cmd/Shift 语义。
 
-### 虚拟卡片网格（experimental）
+### 虚拟卡片网格
 
 `composable_ui_card_grid.cj` 在既有可变高度虚拟列表上按实际内容宽度排等高卡片，只物化可见行加
 overscan。卡片身份是 `instanceKey + itemKey`，列数变化用 `rowKeyForItem` 映射到当前行并复用列表
@@ -208,7 +321,7 @@ overscan。卡片身份是 `instanceKey + itemKey`，列数变化用 `rowKeyForI
 上限 48 UTF-8 字节，超长明确拒绝而不哈希。用法、重排锚点和边界见
 [CARD_GRID.md](CARD_GRID.md)，正常消费者见 [rule_set_window_app](examples/rule_set_window_app/src/main.cj)。
 
-### 公共布局原语（experimental，macOS）
+### 公共布局原语（macOS）
 
 `composable_ui.cj` 在普通纵向/横向节点上提供 `Stack`、横向 `Wrap`、
 `AspectRatio` 和 `Spacer`，复用同一布局引擎的测量、约束、复用签名、裁剪和
@@ -223,7 +336,7 @@ overscan。卡片身份是 `instanceKey + itemKey`，列数变化用 `rowKeyForI
 图片卡（含真实编辑角标），草稿操作行用 `Spacer`。约束、示例、生成属性名、
 支持范围与定向测试见 [LAYOUT_PRIMITIVES.md](LAYOUT_PRIMITIVES.md)。
 
-### 字段控件与状态反馈（experimental，macOS）
+### 字段控件与状态反馈（macOS）
 
 `composable_ui_field_controls.cj` 提供公共数值步进和稳定 key 单选组，
 `composable_ui_feedback.cj` 提供状态消息、内容状态和确定/忙碌进度。它们只
@@ -243,7 +356,12 @@ overscan。卡片身份是 `instanceKey + itemKey`，列数变化用 `rowKeyForI
 构建器；`notification_threshold_window_app` 是不同字段配置的轻量消费入口。
 用法、边界和生成属性见 [FIELD_CONTROLS.md](FIELD_CONTROLS.md)。
 
-### 运行时生成式接入（experimental，已接通公开闭环）
+<a id="运行时生成式接入experimental已接通公开闭环"></a>
+
+### 运行时生成式接入
+
+`CjguiGeneratedUiCapabilityCatalog` 等已登记的声明为 `supported`。
+`CjguiGeneratedUiBindingProvider` 为 `experimental`。
 
 应用注册能力目录（组件/属性/动作/字段 + 深度/节点/属性/字符串上限），外部经既有连接提交受限结构描述，
 经校验与既有组件展开后进入同一场景接受链；字段、草稿与动作仍在原业务 owner。
@@ -259,7 +377,7 @@ overscan。卡片身份是 `instanceKey + itemKey`，列数变化用 `rowKeyForI
     let result = holder.submit(decodedCandidate, provider)   // 拒绝时保留上一份已接受结构与路由
     section.add(holder.buildAccepted(provider))
 
-公开入口（`experimental`，客户端见 `shared_operation_core/client.py`）：
+公开协议命令（客户端见 `shared_operation_core/client.py`）：
 
     client.py DESCRIPTOR generated-capabilities        # 能力目录（含 bounds）
     client.py DESCRIPTOR generated-structure           # 已接受结构 + 结构版本
@@ -292,7 +410,7 @@ unknown_action / unknown_field / max_depth_exceeded / max_nodes_exceeded / prope
 structure_version_conflict / malformed_node。参见[生成契约](../../docs/core/AI_NATIVE_UI_SEMANTICS.md#运行时生成与修改界面)与
 [生成式阶段方案](../../docs/plans/2026-09-19-runtime-generated-ui-milestone.md)。
 
-公共面版本与支持事实（experimental，additive-only）：`generated-capabilities` 在既有目录正文中新增三种行，旧读者忽略它们：
+公共协议版本、可用能力与证据由 `generated-capabilities` 的下列三类记录发布，旧读者会忽略这些记录。
 
     SURFACE version=1.0 stability=experimental compatibility=additive_only protocol=2 subset=host,layout,fields,commands,identity,generated,read_write
     SUPPORT component <kind> state=available reason=registered source=catalog_registration
@@ -303,11 +421,11 @@ structure_version_conflict / malformed_node。参见[生成契约](../../docs/co
 
 `SUPPORT` 由注册/准入的同一张表派生：只有注册成功的项才会被列出，`available` 不是自由文本的后端承诺；未列出的项是 unknown，不能当作可用。操作目录未启用的能力（例如根 `windowBackground`）会如实发布 `unavailable` 及准入原因；应用另可用 `catalog.declareSupportFact(kind, item, "fallback"|"unavailable", reason)` 声明被缩减或不可用的项，与注册表矛盾的声明会被拒绝（`available` 不可手写）。`EVIDENCE` 单独表示交付证据，默认 `unverified`；应用用 `catalog.declareDeliveryEvidence(item, state, reason)` 声明 `verified|unverified`。typed 客户端（`cjgui_generated_client.py`）提供 `capabilities().surface`、`support_for(kind, item)`、`evidence_for(item)`，`fallback`/`unavailable`/`unverified` 是彼此独立的状态。
 
-typed 客户端对 `SURFACE` 做具名兼容检查：没有该行的旧生产方按原格式继续可读（不推断兼容等级）；同主版本的新增键保留在 `surface.extra`；未知主版本、未知 `protocol` 或未知 `compatibility` 以带原值的 `GeneratedUiError` 拒绝，不把无法读取的协议当作旧协议解析。当前本地候选声明 `version=1.0`、`protocol=2`、`compatibility=additive_only`，公共子集为 `host,layout,fields,commands,identity,generated,read_write`；这些入口仍是 experimental，不因新增兼容检查改名为 stable。
+typed 客户端对 `SURFACE` 做具名兼容检查：没有该行的旧生产方按原格式继续可读（不推断兼容等级）；同主版本的新增键保留在 `surface.extra`；未知主版本、未知 `protocol` 或未知 `compatibility` 以带原值的 `GeneratedUiError` 拒绝，不把无法读取的协议当作旧协议解析。`SURFACE` 的 `stability=experimental` 描述生成协议。仓颉符号各自的 `supported` / `experimental` 等级以清单为准。
 
-拒绝结果保留既有 `ERROR <code>` 前缀；owner 写准入拒绝还会携带 `DETAIL_HEX`、`VERSION` 与 `TARGET` token。typed 客户端把它们解析为 `GeneratedUiRemoteError` 的 `code/detail/versions/target`，未知 code 以 `unknown=True` 原样保留。默认调用和旧响应格式保持兼容；本面仍是 experimental，不宣布稳定 API。
+拒绝结果保留既有 `ERROR <code>` 前缀；owner 写准入拒绝还会携带 `DETAIL_HEX`、`VERSION` 与 `TARGET` token。typed 客户端把它们解析为 `GeneratedUiRemoteError` 的 `code/detail/versions/target`，未知 code 以 `unknown=True` 原样保留。默认调用和旧响应格式保持兼容。
 
-### 应用复合组件：同一声明、多对象、持续编辑（experimental）
+### 应用复合组件：同一声明、多对象、持续编辑
 
 `CjguiCompositeComponentSpec` + `CjguiCompositeComponentFactory` 让应用把一段界面声明为一种 kind，由框架为**每个实例**分配元素身份并解析 owner 绑定；工厂只能使用框架给的身份（返回其它节点 id 会被展开审计拒绝），因此两个实例不可能共享节点或串写对象。实例的 owner 由 provider 的 instance-aware 方法解析：
 
@@ -377,7 +495,7 @@ owner event；测试会条件恢复其读到的剪贴板内容。它是受控 Ap
 bundle 窗口上串起外部授权调用与窗口编辑/复制粘贴；跨窗脚本以真实鼠标拖动验证同进程跨窗口 drop。
 这些同样是自动化验证，不等同于人工物理输入。
 
-### 公共整数滑块（experimental，macOS 已接入）
+### 公共整数滑块（macOS 已接入）
 
 `cjguiComposableSlider(id, semanticId, value, minimum, maximum, step, style)` 保留原调用形式；
 现在由共同布局用普通圆角矩形画轨道、填充和滑块头，原 slider 节点仍是唯一输入／AX 目标。
@@ -406,7 +524,7 @@ Mac AX 发布整数值／范围及增减动作。正常消费者为 [generated_c
 的同字段双呈现；AX API、原始键鼠与实际 VoiceOver 分别记证。共同 Cangjie 代码不依赖外部 GUI
 框架，其他平台的本簇编译、绘制、输入和无障碍未验，不能据此称已支持。
 
-### 交互状态与主题（experimental）
+### 交互状态与主题
 
 `CjguiComposableUiInteractionStyle` 是 `CjguiComposableUiStyle` 的可选 paint 覆盖：它只接受
 `background`、`border`、`textColor` 与 `borderWidth`，所以 hover 等状态不能改变 padding、尺寸、字体或
@@ -451,7 +569,10 @@ scale 入口保留 8、128、960 个控件各 30 次跨控件 hover 的原始单
 节点 paint 更新、零 build/layout/文本测量增量。它用于检测局部更新回退，不把 `pump_ns` 解释成 GPU 完成、
 物理呈现或人工输入延迟。
 
-### 效果组与 alpha 遮罩（experimental，macOS）
+### 效果组与 alpha 遮罩（macOS）
+
+`CjguiComposableUiEffectGroup` 类型声明为 `supported`。
+`CjguiComposableUiLinearAlphaMask` 为 `experimental`。
 
 `CjguiComposableUiStyle(effectGroup: Some(CjguiComposableUiEffectGroup(...)))` 把节点背景、阴影、文字、
 图片、控件及其子树先按原绘制顺序合成，再对整个结果施加可选 `CjguiComposableUiLinearAlphaMask` 和组
@@ -465,7 +586,8 @@ AX 和业务 owner 继续使用原几何与身份。
 `70,multiply,0,0,0,100,0:0|100:100`；wire 数值为 0..100 的整数百分比，入场后转换为归一化值。
 属性缺席继承命名样式，`none` 或空字符串明确清除。非法候选
 会以稳定原因和属性 path 整份拒绝，旧 accepted 场景保留。生成外部客户端、手写应用和导出预览分别见
-`examples/generated_panel_consumer/`、`examples/adaptive_layout_public_consumer/` 与
+`examples/generated_panel_consumer/`、
+[`examples/adaptive_layout_public_consumer/`](examples/adaptive_layout_public_consumer/README.md) 与
 `scripts/export_framework_preview.sh`。
 
 macOS 使用非 sRGB 格式 `BGRA8Unorm`，按现有 sRGB 数值分量合成，不宣称线性光运算。组离屏目标存
@@ -483,7 +605,8 @@ macOS 使用非 sRGB 格式 `BGRA8Unorm`，按现有 sRGB 数值分量合成，�
 两个通道共享窗口单调时钟和调度，但分别投影：节点 paint 通道只改本节点 paint alpha，组通道只改组的
 绝对 opacity，由 renderer 一次作用于该组展平后的子树。
 
-应用内部背景模糊在同一实验声明上设置
+应用内部背景模糊通过效果组的下列参数配置。仓颉 API 的等级按本节开头说明，背景模糊的
+平台可用性由生成目录单列。启用时设置
 `backdropBlurRadiusPoints: 1..16`（默认 `0` 关闭）和固定的
 `backdropBlurFallback: "unblurred"`。生成 token 保持原三段前缀，启用时追加
 `;blur=8,unblurred`；旧 token 的含义不变。首片 macOS 后端每个场景只准一个未嵌在其他
@@ -515,7 +638,7 @@ macOS 使用非 sRGB 格式 `BGRA8Unorm`，按现有 sRGB 数值分量合成，�
 正常关闭模糊为 `not_requested`。客户端应同时核对 session、accepted scene 与提交 scene/frame，
 不能把 accepted `blur=8` 当成该帧实际完成了 blur。
 
-### 表单与选择列表组合（experimental）
+### 表单与选择列表组合
 
 `cjguiComposableBoundFormField(...)` 接收已有 core 的
 `CjguiSharedFormFieldDescriptor` 与 `CjguiSharedFormFieldProjection`，并生成标签、文本/整数/布尔编辑器及
@@ -533,7 +656,9 @@ resource/field 对应关系，不能以不匹配的 projection 静默渲染。�
 已接受文本时，才会接住在 replacement projection 构造期间抵达的本地续写；删除、换资源/种类、禁用/只读或外部
 改值仍调用 `rejectUiEvent()`。这处理连续键入的宿主时序，不是陈旧事件的通用豁免。
 
-### 普通多行文本范围定位（experimental，macOS）
+### 普通多行文本范围定位（macOS）
+
+`CjguiComposableUiWindow` 类型声明为 `supported`，下述范围定位成员为 `experimental`。
 
 `CjguiComposableUiWindow.locateAcceptedMultilineRange(nodeId, resourceId, sceneVersion, value, startByte, endByte)`
 为普通可编辑多行节点定位 UTF-8 字节半开区间。应用在 owner turn 核对文档实例和正文版本，
@@ -545,7 +670,7 @@ resource/field 对应关系，不能以不匹配的 projection 静默渲染。�
 再核对目标和正文。忙碌、组合输入或过期场景会拒绝定位，选区边界必须落在完整字符簇之间。
 已有 owned text session 沿用其票据接口。参见[共享文档窗口](examples/shared_document_window_app/README.md#定位多行文本范围)。
 
-### 只读文本溢出（experimental，macOS）
+### 只读文本溢出（macOS）
 
 `CjguiComposableUiStyle(textMaxLines: 1, textOverflow: "ellipsis")` 声明单行尾部省略；
 `textMaxLines: 2` 等正数限制最大行数，`textOverflow: "ellipsis"` 仅在末行显示省略号。
@@ -562,7 +687,7 @@ macOS 的自动高度只读 TEXT 按系统实际排出的限行片段计高，�
 具名拒绝。命名样式、交互 paint 和 translation 组合保留声明。当前实际绘制消费仅 macOS；
 Linux/Windows 原生绘制尚未接入，OHOS 冻结副本也未移植，本轮不宣称其他平台支持。
 
-### 标准草稿表单的混合接入（experimental，macOS）
+### 标准草稿表单的混合接入（macOS）
 
 可直接创建包含手写区、可选运行时区、业务 owner 和独立客户端的应用：
 
@@ -622,7 +747,7 @@ python3 mixed_form_client.py DESCRIPTOR reject
 换绑不得复用原位置。文本聚焦不能代替选区安装。具体版本与原件见
 [E 当前结果](../../artifacts/e-astra-mechanisms-20261005/caret-regression/searchable-panel-current/RESULT.md)。
 
-### 可搜索选择面板（experimental，macOS）
+### 可搜索选择面板（macOS）
 
 `CjguiSearchableSelectionPanel` 组合普通输入、虚拟列表、弹层和主题。应用提供稳定 `key`、
 `title`、`detail`、`shortcut`、`keywords`、可用性与原因；框架处理查询、鼠标确认、上下键、
@@ -661,7 +786,7 @@ if (failure.size > 0) { applicationShowStatus(failure) }
 组字中的 Enter/Esc 留给系统文本服务。普通应用复用见
 [通知阈值的通道选择](examples/notification_threshold_window_app/src/main.cj)。Pharos 的文件目录和命令执行仍属于产品。
 
-### 重复组件实例与命令生命周期（experimental）
+### 重复组件实例与命令生命周期
 
 `CjguiComposableUiComponentRegistry` 是每个 controller 持有的有界（64 个 live
 实例）仓颉构建上下文。列表重排不能用数组下标当 key；实例提供 `nodeId(localKey)`、
@@ -688,10 +813,11 @@ setter、present 或命令校验失败都会丢弃候选，继续保留旧 scene
 scope 时才可取 global fallback，因此顶层 layer/另一个编辑器不能穿透到 base command。Cmd-A/C/X/V
 和 marked text 仍由原生文本服务优先；无快捷键菜单动作应走自己的 Cangjie 菜单/动作调用，不要填造
 一个快捷键。另有 `up/down/enter/escape` 四种无修饰键，声明 `usesCommand: false` 时必须指定非空
-`focusScopeId`；普通字符不能声明成无修饰快捷键。实例/命令 API 是仓颉公共实验接口；native 可短暂保存已接受的稳定 command id
-以回投 FIFO，但不解释业务、不保存 callback 或 action name。
+`focusScopeId`；普通字符不能声明成无修饰快捷键。注册表与刷新参与者的类型声明为
+`supported`，未登记的成员接口为 `experimental`。native 可短暂保存已接受的稳定
+command id 以回投 FIFO，业务语义、callback 和 action name 由仓颉端持有。
 
-### 可组合矢量图形（experimental）
+### 可组合矢量图形
 
 `src/composable_vector_graphics.cj` 提供不携带 Metal/AppKit 对象的纯值描述：
 `CjguiComposableUiVectorPoint(x, y)`、`CjguiComposableUiVectorColor(red, green, blue, alpha)`、
@@ -718,8 +844,16 @@ if (let Some(value) <- geometry) {
 相邻重复点、零长度、零面积、非有限值、容量超限和不可见画笔都会显式失败。颜色 RGBA 必须在
 `0..1`；fill/stroke 至少一个 alpha 大于零；透明 stroke 可使用宽度 0，非透明 stroke 必须宽度大于零。
 端点 `BUTT/ROUND/SQUARE` 与连接 `MITER/BEVEL/ROUND` 仅描述描边，不改变填充几何。
-这些 API 当前为 experimental，耳切、GPU 合批、布局缩放和几何命中由框架主链负责，不在消费者内创建
-第二个 canvas/runtime。
+`cjguiComposableVectorGraphic`、`CjguiComposableUiVectorGeometry.polyline`、
+`CjguiComposableUiVectorGeometry.simplePolygon` 等 16 项已登记声明为 `supported`；
+F6 包外自动窗口已记录折线、填充/描边多边形和
+缩放命中的实窗断言，正式关单签署由包外验证账本登记。可运行的
+`polyline`/`simplePolygon` 用法见
+[adaptive_layout_public_consumer 样例](examples/adaptive_layout_public_consumer/README.md)
+（导出包内为 `consumers/adaptive_layout_public_consumer/README.md`）。
+`CjguiComposableUiVectorGeometry.line` 和
+`CjguiComposableUiVectorGeometry.ellipse` 未登记，为 `experimental`。
+耳切、GPU 合批、布局缩放和几何命中由框架主链负责。
 
 两个 public-only 消费场景位于 [framework_preview_vector_consumer.cj](probe/framework_preview_vector_consumer.cj)：
 纯 UI 图表组合 line、polyline 和带填充/描边的简单多边形；共同操作窗口把已有
@@ -727,7 +861,7 @@ if (let Some(value) <- geometry) {
 再由同一 controller 的人侧 action 切回并读回状态。消费者只读取 controller/window projection 的字段，
 不读取 native/test seam。验证入口为 `native/scripts/verify_composable_vector_graphics_consumers.sh`。
 
-### 应用命令、菜单与快捷键（experimental）
+### 应用命令、菜单与快捷键
 
 窗口消费者可以用公开的 `CjguiComposableUiCommand` 把一个稳定命令声明为现有按钮的语义入口：
 
@@ -788,7 +922,10 @@ macOS 的标准 **Quit** 仍由 Application 菜单的 `terminate:` 发起，但 
 
 平台菜单更新比较的是有效投影，而不是任意 scene 版本：当前 accepted 命令集合、enabled/checked、有效 `focusScopeId` 和当前 key-window 身份都没有变化时，普通 scene 内容（例如说明文字或布局版本）的刷新不会重新创建 `NSApp.mainMenu`。切换 key window、焦点范围或命令菜单投影本身变化时才更新平台菜单；这不改变 Cangjie owner 对按钮、菜单和 `window.invokeCommand(...)` 的单一动作归属。
 
-以上 API 目前仍为 experimental。导出预览的公共消费验收为：
+`CjguiComposableUiCommand`、`CjguiComposableUiShortcut`、`CjguiContextCommandMenu`
+等已登记声明为 `supported`。`CjguiCommandToolbarPlacement` 和
+`cjguiCommandToolbarPlacement` 为 `experimental`，清单外的公共符号也默认
+`experimental`。导出预览可用下列命令验收公共消费。
 
 ```text
 source /Users/jiangxuanyang/cangjie-toolchains/cangjie-1.1.3/envsetup.sh
@@ -808,10 +945,11 @@ grapheme segmentation”的承诺。原生 TextKit 的位置与公共 UTF-8 转�
 
 可参考两个布局不同、但共享同一渲染/输入主线的正常入口：
 
-- `examples/adaptive_layout_public_consumer/`：并列的两个可组合组件以稳定业务 key
-  声明普通 scope，并可在运行时隐藏、恢复和替换同 chord 的 scoped command；
-  `zsh run.sh --build-only` 只重建/签名，`zsh run.sh` 启动窗口。它的可授权
-  `SET_MARKED` 外部写入会由同一 controller 的下一轮投影读回，不把外部连接另作内容 owner。
+- [adaptive_layout_public_consumer](examples/adaptive_layout_public_consumer/README.md)：
+  并列的两个可组合组件以稳定业务 key 声明普通 scope，并可在运行时隐藏、恢复和
+  替换同 chord 的 scoped command；`zsh run.sh --build-only` 只重建/签名，
+  `zsh run.sh` 启动窗口。它的可授权 `SET_MARKED` 外部写入会由同一 controller 的
+  下一轮投影读回，不把外部连接另作内容 owner。
 - `examples/rule_set_window_app/`：命令行、可滚动规则列表、详情草稿和文件动作；
   `zsh run.sh --build-only` 只重建/签名，`zsh run.sh` 启动窗口。
 - `examples/notification_threshold_window_app/`：卡片式通知通道/阈值/开关配置；
@@ -819,7 +957,9 @@ grapheme segmentation”的承诺。原生 TextKit 的位置与公共 UTF-8 转�
   外部可读取/编辑草稿，旧基线应用会返回 `stale_draft`，而
   `notification_threshold_consumer/` 仍可在不启动 renderer 的情况下使用同一领域。
 
-所有上述 API 仍为 experimental：不是稳定控件库，也不承诺完整 IME、富文本或
+上述入口中，列入首版候选 `supported` 清单的部分按 `additive_only` 源码兼容规则
+执行；未列入清单的入口仍为 `experimental`，没有兼容承诺。包版本仍为 `0.0.0`，
+当前是首版候选而非稳定控件库，不宣布稳定版本或 ABI，也不承诺完整 IME、富文本或
 多平台行为。一次 `layout` 只在本次递归求解内复用相同的文本、完整 style 和约束宽度
 请求，容量上限 1,024，调用结束即丢弃；它不保存第二份组件树，也没有开发者维护的脏标记。
 `layoutWithMetrics(..., reuseMeasurements: false)` 是用于测试差分的实验性无复用参考入口，
@@ -885,7 +1025,9 @@ text measurement、native staging/present 四项单调时钟诊断，`WINDOW_MEA
 `refresh_*` pending，等待一次显式 `retryPendingRefresh()`、真实外部变更、resize 或人机事件；
 不会在空闲循环无限重试。
 
-## 开发者诊断（experimental，macOS）
+## 开发者诊断（macOS）
+
+`CjguiMacosInspector` 类型声明为 `supported`，下述诊断叠加与读数入口为 `experimental`。
 
 普通应用的主题、导航、资料行、操作和反馈可先用 [桌面样式角色](STYLE_ROLES.md)，
 布局组合见 [工作区配方](LAYOUT_PRIMITIVES.md)。`boundStyle()` 整组安装基础样式与交互态；
@@ -959,7 +1101,9 @@ sidecar；`cjpm build --skip-script` 只在该 archive 已存在时用于复核�
 独立 AF_UNIX 验收见 [shared_operation_second_consumer](examples/shared_operation_second_consumer/README.md) 和
 [backup_rule_config_consumer](examples/backup_rule_config_consumer/README.md)。
 
-共同操作为 experimental：应用开发者定义资源类型、上下文、资源字段、动作描述、typed 参数、目标集合与业务结果；领域自身拥有版本和修改真相。共享 transport 只处理私有 descriptor、分片 frame、作用域和声明校验，随后调用领域的外部入口；人类入口调用同一个领域处理器。外部 `GET_CONTEXT`、`GET_CHANGES` 与动态 `INVOKE` 使用稳定 ID 和刚读到的版本；增量游标过期时必须全量重同步。不要把固定 socket、分隔符协议、单次读取或 UI 投影当作业务真相。
+共同操作的仓颉符号按清单分级。`CjguiSharedOperationWindowProjection` 与
+`CjguiSharedOperationExternalConnection` 的类型声明为 `supported`，清单外的公共符号为
+`experimental`。应用开发者定义资源类型、上下文、资源字段、动作描述、typed 参数、目标集合与业务结果；领域自身拥有版本和修改真相。共享 transport 只处理私有 descriptor、分片 frame、作用域和声明校验，随后调用领域的外部入口；人类入口调用同一个领域处理器。外部 `GET_CONTEXT`、`GET_CHANGES` 与动态 `INVOKE` 使用稳定 ID 和刚读到的版本；增量游标过期时必须全量重同步。不要把固定 socket、分隔符协议、单次读取或 UI 投影当作业务真相。
 
 ## 相关入口
 

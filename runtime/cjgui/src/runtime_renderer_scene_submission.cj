@@ -481,21 +481,6 @@ func internalRendererAcknowledgePresent(session: UInt64, ticketId: UInt64): Int3
     return status
 }
 
-// Package-only deterministic pending seam. The normal macOS sidecar returns
-// INTERNAL_ERROR; only an explicitly compiled testing sidecar can defer a
-// staged native commit and issue a real ticket.
-func internalRendererTestHoldNextComposablePresent(session: UInt64): Int32 {
-    var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
-    unsafe { status = cjgui_internal_renderer_test_hold_next_composable_present(session) }
-    return status
-}
-
-func internalRendererTestResolvePendingComposablePresent(session: UInt64): Int32 {
-    var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
-    unsafe { status = cjgui_internal_renderer_test_resolve_pending_composable_present(session) }
-    return status
-}
-
 /// A1：票据取证计数（测试/验证用）。查询失败时 available=false，不伪造事实。
 func internalRendererPresentTicketStats(session: UInt64): InternalRendererTicketStats {
     var stats = CjguiInternalRendererPresentTicketStats()

@@ -145,9 +145,9 @@ cjgui_internal_renderer_present_ticket_stats(uint64_t session,
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
+#ifdef CJGUI_INTERNAL_TESTING
 CjguiInternalRendererStatus
 cjgui_internal_renderer_test_hold_next_composable_present(uint64_t session) {
-#ifdef CJGUI_INTERNAL_TESTING
     __block CjguiInternalRendererStatus result = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
     CjguiTestHookOnMainThread(^{
         CJGuiInternalSession *ctx = CjguiLookupSession(session);
@@ -161,15 +161,10 @@ cjgui_internal_renderer_test_hold_next_composable_present(uint64_t session) {
         }
     });
     return result;
-#else
-    (void)session;
-    return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-#endif
 }
 
 CjguiInternalRendererStatus
 cjgui_internal_renderer_test_resolve_pending_composable_present(uint64_t session) {
-#ifdef CJGUI_INTERNAL_TESTING
     __block CjguiInternalRendererStatus result = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
     CjguiTestHookOnMainThread(^{
         CJGuiInternalSession *ctx = CjguiLookupSession(session);
@@ -199,11 +194,8 @@ cjgui_internal_renderer_test_resolve_pending_composable_present(uint64_t session
         result = status;
     });
     return result;
-#else
-    (void)session;
-    return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-#endif
 }
+#endif
 
 // Minimal call boundaries inside the already observed frame-present span.
 // These use the existing fixed-capacity recorder and the actual OS thread;
@@ -217,6 +209,308 @@ static void CjguiFrameCallEnd(CJGuiInternalSession *ctx, uint32_t phase, uint64_
     CjguiOwnerTraceAppend(CJGUI_OWNER_TRACE_PHASE_END, ctx.rendererSessionToken,
         CjguiOwnerTraceCurrentTurn(),
         ctx.composableSceneVersion, 0, ctx.sessionGeneration, phase, span);
+}
+
+// The existing cadence stream keeps its callback rows. This bounded companion
+// stream adds the external join and separates callback and later property reads.
+typedef struct {
+    CjguiFrameCadenceRecord cadence;
+    uint64_t commandBuffer;
+    uint32_t surfaceID;
+} CjguiPresentationSubmission;
+
+typedef struct {
+    CjguiPresentationSubmission submission;
+    const char *stage;
+    uint64_t observed;
+    uint32_t poolHeld, processPoolHolds;
+    BOOL rawAvailable, readbackAvailable;
+    double rawTime, readbackTime;
+} CjguiPresentationTraceRow;
+
+enum { CjguiPresentationTraceCapacity = 16384 };
+static pthread_mutex_t gCjguiPresentationTraceLock = PTHREAD_MUTEX_INITIALIZER;
+static CjguiPresentationTraceRow gCjguiPresentationTrace[CjguiPresentationTraceCapacity];
+static size_t gCjguiPresentationTraceCount, gCjguiPresentationTraceDropped;
+static _Atomic(uint32_t) gCjguiPresentationPoolHolds;
+
+static void CjguiFlushPresentationTrace(void) {
+    pthread_mutex_lock(&gCjguiPresentationTraceLock);
+    const size_t count = gCjguiPresentationTraceCount;
+    const size_t dropped = gCjguiPresentationTraceDropped;
+    pthread_mutex_unlock(&gCjguiPresentationTraceLock);
+    // Published rows are immutable. Exit I/O never holds up a callback or release.
+    for (size_t i = 0; i < count; ++i) {
+        CjguiPresentationTraceRow row = gCjguiPresentationTrace[i];
+        CjguiFrameCadenceRecord r = row.submission.cadence;
+        fprintf(stderr, "CJGUI_METAL_PRESENTATION stage=%s observed_ns=%llu pid=%d window=%lld "
+            "session=%llu generation=%llu scene=%llu frame=%llu drawable_request=%llu "
+            "drawable_id=%llu drawable_layer=%llu command_buffer=0x%llx iosurface=%u "
+            "callback_drawable_id=%llu callback_drawable_layer=%llu "
+            "raw_available=%u raw_presented_time=%.17g "
+            "readback_available=%u readback_presented_time=%.17g "
+            "pool_held=%u pool_capacity=%u process_pool_holds=%u "
+            "cb_terminal_known=%u cb_status=%u cb_error=%lld\n",
+            row.stage, (unsigned long long)row.observed, getpid(), (long long)(int64_t)r.windowNumber,
+            (unsigned long long)r.session, (unsigned long long)r.generation,
+            (unsigned long long)r.scene, (unsigned long long)r.frame,
+            (unsigned long long)r.drawableRequest, (unsigned long long)r.submittedDrawableID,
+            (unsigned long long)r.drawableLayer, (unsigned long long)row.submission.commandBuffer,
+            row.submission.surfaceID, (unsigned long long)r.callbackDrawableID,
+            (unsigned long long)r.callbackDrawableLayer, row.rawAvailable, row.rawTime,
+            row.readbackAvailable, row.readbackTime, row.poolHeld, r.maximumDrawables,
+            row.processPoolHolds, r.commandBufferTerminalKnown, r.commandBufferStatus,
+            (long long)r.commandBufferErrorCode);
+    }
+    fprintf(stderr, "CJGUI_METAL_PRESENTATION_END count=%zu dropped=%zu process_pool_holds=%u\n",
+        count, dropped, atomic_load(&gCjguiPresentationPoolHolds));
+}
+
+static void CjguiStorePresentationTrace(CjguiPresentationTraceRow row, const char *stage) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ atexit(CjguiFlushPresentationTrace); });
+    row.stage = stage;
+    row.observed = CjguiOwnerTraceNanoseconds();
+    row.processPoolHolds = atomic_load(&gCjguiPresentationPoolHolds);
+    pthread_mutex_lock(&gCjguiPresentationTraceLock);
+    if (gCjguiPresentationTraceCount < CjguiPresentationTraceCapacity)
+        gCjguiPresentationTrace[gCjguiPresentationTraceCount++] = row;
+    else
+        gCjguiPresentationTraceDropped++;
+    pthread_mutex_unlock(&gCjguiPresentationTraceLock);
+}
+
+static uint32_t CjguiDrawableSurfaceID(id<MTLTexture> texture) {
+    // An IOSurface is optional, including on some framebuffer-only paths.
+    // Resolve the public getter if IOSurface is loaded. Existing SDK consumers
+    // can keep their current linker flags.
+    IOSurfaceRef surface = texture.iosurface;
+    if (!surface) return 0;
+    static uint32_t (*surfaceID)(IOSurfaceRef);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        surfaceID = (uint32_t (*)(IOSurfaceRef))dlsym(RTLD_DEFAULT, "IOSurfaceGetID");
+    });
+    return surfaceID ? surfaceID(surface) : 0;
+}
+
+static void CjguiTracePresentationAcquisition(CJGuiInternalSession *ctx, CjguiDrawableAcquireSlot *slot,
+    id<CAMetalDrawable> drawable, const char *stage) {
+    if (!CjguiFrameCadenceEnabled()) return;
+    if (@available(macOS 10.15.4, *)) {
+        CjguiFrameCadenceRecord acquisition = CjguiFrameCadenceDrawableSnapshot(ctx, slot);
+        acquisition.submittedDrawableAvailable = drawable != nil;
+        acquisition.submittedDrawableID = drawable.drawableID;
+        CjguiStorePresentationTrace((CjguiPresentationTraceRow){.submission = {
+            .cadence = acquisition, .surfaceID = CjguiDrawableSurfaceID(drawable.texture),
+        }}, stage);
+    }
+}
+
+static uint64_t CjguiPresentationDrawableLayer(id<MTLDrawable> drawable) {
+    return [drawable respondsToSelector:@selector(layer)]
+        ? (uint64_t)(uintptr_t)(__bridge void *)((id<CAMetalDrawable>)drawable).layer : 0;
+}
+
+static BOOL CjguiPresentationLifetimeMatches(CjguiFrameCadenceRecord cadence, uint64_t coordinate) {
+    uint64_t generation = 0;
+    uint64_t liveCoordinate = cjgui_internal_renderer_coordinate_lifetime(cadence.session, &generation);
+    return coordinate && liveCoordinate == coordinate && generation == cadence.generation;
+}
+
+enum { CjguiPresentationSampleMs = 8, CjguiPresentationTimeoutMs = 25 };
+static char gCjguiPresentationReadbackKey;
+
+// The caller owns the ticket's monitor or its final reference.
+static void CjguiReleasePresentationDrawable(id<MTLDrawable> __strong *drawable,
+    CjguiPresentationTraceRow *row, const char *stage) {
+    if (!*drawable) return;
+    *drawable = nil;
+    row->poolHeld = 0;
+    atomic_fetch_sub(&gCjguiPresentationPoolHolds, 1);
+    CjguiStorePresentationTrace(*row, stage);
+}
+
+// A session owns one ticket. Its only strong drawable reference is acquired
+// in a matching zero callback, and exists only until the first positive
+// sample, the deadline, or cancellation. Queued blocks capture it weakly.
+@interface CjguiPresentationReadback : NSObject
+- (instancetype)initWithSubmission:(CjguiPresentationSubmission)submission
+    expected:(CjguiMacosPresentedScene)expected history:(CjguiMacosPresentedSceneHistory *)history
+    hitScene:(CjguiMacPresentedHitScene *)hitScene;
+- (BOOL)holdDrawable:(id<MTLDrawable>)drawable callback:(CjguiFrameCadenceRecord)callback;
+- (void)finish:(const char *)stage;
+@end
+
+@implementation CjguiPresentationReadback {
+    CjguiMacosPresentedScene _expected;
+    CjguiMacosPresentedSceneHistory *_history;
+    CjguiMacPresentedHitScene *_hitScene;
+    CjguiPresentationTraceRow _row;
+    id<MTLDrawable> _drawable;
+    uint64_t _deadline;
+    BOOL _finished;
+}
+
+- (instancetype)initWithSubmission:(CjguiPresentationSubmission)submission
+    expected:(CjguiMacosPresentedScene)expected history:(CjguiMacosPresentedSceneHistory *)history
+    hitScene:(CjguiMacPresentedHitScene *)hitScene {
+    if (!(self = [super init])) return nil;
+    _row.submission = submission;
+    _expected = expected;
+    _history = history;
+    _hitScene = hitScene;
+    return self;
+}
+
+- (void)finish:(const char *)stage {
+    @synchronized (self) {
+        if (_finished) return;
+        _finished = YES;
+        CjguiReleasePresentationDrawable(&_drawable, &_row, stage);
+        _history = nil;
+        _hitScene = nil;
+    }
+}
+
+- (void)dealloc {
+    CjguiReleasePresentationDrawable(&_drawable, &_row, "readback_retired");
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
+    [self finish:"readback_closed"];
+}
+
+- (void)scheduleSampleAfter:(uint64_t)delay {
+    __weak CjguiPresentationReadback *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delay),
+        dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool { [weakSelf sampleDrawable]; }
+        });
+}
+
+- (void)sampleDrawable {
+    @synchronized (self) {
+        if (!_drawable) return;
+        const uint64_t now = CjguiOwnerTraceNanoseconds();
+        if (!CjguiPresentationLifetimeMatches(_row.submission.cadence, _expected.coordinate)) {
+            [self finish:"readback_retired"];
+            return;
+        }
+        if (now >= _deadline) {
+            CjguiFrameCadenceStore(_row.submission.cadence, "presented_readback_timeout", 0, YES);
+            [self finish:"readback_timeout"];
+            return;
+        }
+        _row.readbackAvailable = YES;
+        _row.readbackTime = _drawable.presentedTime;
+        const uint64_t actualTime = CjguiFrameCadenceHostNanoseconds(_row.readbackTime);
+        if (actualTime) {
+            CjguiMacosPresentedScene actual = _expected;
+            actual.nanoseconds = actualTime;
+            // History is keyed by generation and coordinate and rejects writes
+            // after retirement. A readback keeps its own stage in cadence.
+            [_history record:actual hitScene:_hitScene];
+            CjguiFrameCadenceStore(_row.submission.cadence, "presented_readback", actualTime, YES);
+            [self finish:"readback_confirmed"];
+        } else {
+            [self scheduleSampleAfter:MIN(_deadline - now, CjguiPresentationSampleMs * NSEC_PER_MSEC)];
+        }
+    }
+}
+
+- (BOOL)holdDrawable:(id<MTLDrawable>)drawable callback:(CjguiFrameCadenceRecord)callback {
+    @synchronized (self) {
+        if (_finished || _drawable ||
+            !CjguiPresentationLifetimeMatches(callback, _expected.coordinate)) return NO;
+        _row.submission.cadence = callback;
+        _row.rawAvailable = callback.presentedRawAvailable;
+        _row.rawTime = callback.presentedTimeRaw;
+        _deadline = CjguiOwnerTraceNanoseconds() + CjguiPresentationTimeoutMs * NSEC_PER_MSEC;
+        _drawable = drawable;
+        _row.poolHeld = 1;
+        atomic_fetch_add(&gCjguiPresentationPoolHolds, 1);
+        CjguiStorePresentationTrace(_row, "readback_hold");
+        [self scheduleSampleAfter:CjguiPresentationSampleMs * NSEC_PER_MSEC];
+        return YES;
+    }
+}
+@end
+
+static void CjguiCancelPresentationReadback(CJGuiInternalSession *ctx, const char *stage) {
+    if (!ctx) return;
+    CjguiPresentationReadback *readback = objc_getAssociatedObject(ctx, &gCjguiPresentationReadbackKey);
+    if (!readback) return;
+    [readback finish:stage];
+    [NSNotificationCenter.defaultCenter removeObserver:readback];
+    objc_setAssociatedObject(ctx, &gCjguiPresentationReadbackKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static CjguiPresentationReadback *CjguiBeginPresentationReadback(CJGuiInternalSession *ctx,
+    CjguiPresentationSubmission submission, CjguiMacosPresentedScene expected,
+    CjguiMacosPresentedSceneHistory *history, CjguiMacPresentedHitScene *hitScene) {
+    CjguiCancelPresentationReadback(ctx, "readback_superseded");
+    // Refuse an extra hold for two-buffer layers or while another acquisition
+    // already has custody. Admission of the next request cancels this ticket
+    // synchronously before the worker (or the direct caller) enters the pool.
+    if (submission.cadence.maximumDrawables < 3 || ctx.view.drawableAcquireSlot.state ||
+        ctx.closeRequested || ctx.destroyed || !expected.coordinate) {
+        CjguiStorePresentationTrace((CjguiPresentationTraceRow){.submission = submission}, "readback_not_armed");
+        return nil;
+    }
+    CjguiPresentationReadback *readback = [[CjguiPresentationReadback alloc] initWithSubmission:submission
+        expected:expected history:history hitScene:hitScene];
+    if (ctx.window)
+        [NSNotificationCenter.defaultCenter addObserver:readback selector:@selector(windowWillClose:)
+            name:NSWindowWillCloseNotification object:ctx.window];
+    objc_setAssociatedObject(ctx, &gCjguiPresentationReadbackKey, readback, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return readback;
+}
+
+static void CjguiObserveDrawablePresentation(CjguiPresentationSubmission submission,
+    CjguiMacosPresentedScene expected, CjguiMacosPresentedSceneHistory *history,
+    CjguiMacPresentedHitScene *hitScene, uint64_t terminalRequest, id<MTLDrawable> submitted,
+    id<MTLDrawable> presented, CjguiPresentationReadback *readback, BOOL cadenceEnabled) {
+    CjguiFrameCadenceRecord callback = submission.cadence;
+    if (@available(macOS 10.15.4, *)) {
+        if (presented) {
+            callback.presentedRawAvailable = 1;
+            callback.presentedTimeRaw = presented.presentedTime;
+            callback.callbackDrawableAvailable = 1;
+            callback.callbackDrawableID = presented.drawableID;
+            callback.callbackDrawableLayer = CjguiPresentationDrawableLayer(presented);
+            callback.callbackLayerAvailable = callback.callbackDrawableLayer != 0;
+        }
+    }
+    const BOOL matches = presented && presented == submitted && callback.callbackLayerAvailable &&
+        callback.callbackDrawableID == callback.submittedDrawableID &&
+        callback.callbackDrawableLayer == callback.drawableLayer;
+    const uint64_t actualTime = matches ? CjguiFrameCadenceHostNanoseconds(callback.presentedTimeRaw) : 0;
+    if (cadenceEnabled) {
+        CjguiFrameCadenceStore(callback, "presented", actualTime, YES);
+        submission.cadence = callback;
+        CjguiStorePresentationTrace((CjguiPresentationTraceRow){
+            .submission = submission, .rawAvailable = callback.presentedRawAvailable,
+            .rawTime = callback.presentedTimeRaw,
+        }, matches ? "callback" : "callback_mismatch");
+    }
+    if (actualTime && history && CjguiPresentationLifetimeMatches(callback, expected.coordinate)) {
+        expected.nanoseconds = actualTime;
+        [history record:expected hitScene:hitScene];
+    }
+    // The existing first-frame gate accepts a callback terminal without a
+    // positive time. It does not certify a drop or wait for diagnostic sampling.
+    if (matches) {
+        if (cadenceEnabled && callback.presentedTimeRaw == 0.0 &&
+            ![readback holdDrawable:presented callback:callback]) {
+            CjguiStorePresentationTrace((CjguiPresentationTraceRow){
+                .submission = submission, .rawAvailable = YES, .rawTime = callback.presentedTimeRaw,
+            }, "readback_unavailable");
+        }
+        CjguiRecordPresentedDrawableTerminal(callback.session, callback.generation, terminalRequest,
+            actualTime ? 1u : 2u);
+    }
 }
 
 CjguiInternalRendererStatus
@@ -242,6 +536,9 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
     }
 
+    if (ctx.composableSceneOverlay.acceptedPaintAcquisitionMode && ctx.publishingCommandSourceItems)
+        return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+    if (ctx.closeRequested || ctx.destroyed) return CJGUI_INTERNAL_RENDERER_VIEW_INVALIDATED;
     if (ctx.selectionPaintTransferId &&
         ctx.selectionPaintPublishingScene != ctx.composableSceneVersion) {
         return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
@@ -324,6 +621,7 @@ cjgui_internal_renderer_present_clear(uint64_t session,
             // Existing direct/zero-deadline native callers and interaction-only
             // presentations keep their synchronous contract. The normal Cj
             // prepared-candidate seam explicitly requires the lease above.
+            CjguiCancelPresentationReadback(ctx, "readback_superseded");
             drawable=CjguiNextDrawable(view.metalLayer);
         }
         CjguiFrameCallEnd(ctx, 371, drawableSpan);
@@ -427,8 +725,9 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         // clipped row, alpha overlay or image whose centre does not identify
         // one deterministic output pixel; claiming otherwise produced the
         // resize-time scene_color_mismatch reported by the normal rule app.
-        BOOL shouldProbe = !view.readbackProbeCompleted && !view.readbackProbeTask;
-        BOOL planProbe = shouldProbe || !CjguiScrollKeepsImageProbe();
+        BOOL drawableReadbackEnabled = !view.metalLayer.framebufferOnly;
+        BOOL shouldProbe = drawableReadbackEnabled && !view.readbackProbeCompleted && !view.readbackProbeTask;
+        BOOL planProbe = drawableReadbackEnabled && (shouldProbe || !CjguiScrollKeepsImageProbe());
         CjguiComposableReadbackProbePoint sceneProbePoint = {0};
         CJGuiInternalComposableSceneNode *sceneProbeNode =
             (hasEffectGroups || !planProbe) ? nil : CjguiComposableSafeOpaqueProbeNode(
@@ -609,6 +908,8 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         // reused after close, so the session generation rejects a late
         // completion from the retired instance.
         const uint64_t submittedFrameIndex = view.frameIndex + 1;
+        const uint64_t submittedPresentationRequest = (leasedCandidate || readyInteractionLease)
+            ? view.lastDrawableAcquireRequest : 0;
         const uint64_t submittedEffectSceneVersion = ctx.composableSceneVersion;
         const uint64_t submittedBackgroundRequestRevision =
             ctx.hasStagedWindowBackground && ctx.stagedWindowBackgroundVersion == ctx.composableSceneVersion
@@ -616,19 +917,22 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         const uint64_t submittedBackgroundEnvironmentRevision = ctx.windowBackgroundEnvironmentRevision;
         const uint64_t submittedBackgroundSceneVersion = ctx.composableSceneVersion;
         const uint64_t submissionGeneration = ctx.sessionGeneration;
+        // The acquisition request is part of the submitted drawable identity:
+        // a callback may only certify the exact request that produced this
+        // frame, not a later lease reusing the same window/layer.
         const BOOL cadenceEnabled=CjguiFrameCadenceEnabled();
         CjguiFrameCadenceRecord cadenceMutable=cadenceEnabled
             ? CjguiFrameCadenceSnapshot(ctx,submittedFrameIndex) : (CjguiFrameCadenceRecord){0};
+        cadenceMutable.session = session;
+        cadenceMutable.generation = submissionGeneration;
         CjguiMacosPresentedSceneHistory *presentationHistory = nil;
         CjguiMacosPresentedScene expectedPresentation = {0};
         if (@available(macOS 10.15.4,*)) {
             uint64_t drawableId = drawable.drawableID;
             uint64_t layerId = (uint64_t)(uintptr_t)(__bridge void *)drawable.layer;
-            if (cadenceEnabled) {
-                cadenceMutable.submittedDrawableAvailable = drawable != nil;
-                cadenceMutable.submittedDrawableID = drawableId;
-                cadenceMutable.drawableLayer = layerId;
-            }
+            cadenceMutable.submittedDrawableAvailable = drawable != nil;
+            cadenceMutable.submittedDrawableID = drawableId;
+            cadenceMutable.drawableLayer = layerId;
             if (submittedEffectSceneVersion && drawableId && layerId &&
                 drawable.layer == view.metalLayer) {
                 uint64_t generation = 0;
@@ -643,35 +947,15 @@ cjgui_internal_renderer_present_clear(uint64_t session,
             }
         }
         const CjguiFrameCadenceRecord cadenceSubmission = cadenceMutable;
+        const CjguiPresentationSubmission presentationSubmission = {
+            .cadence = cadenceSubmission,
+            .commandBuffer = cadenceEnabled ? (uint64_t)(uintptr_t)(__bridge void *)commandBuffer : 0,
+            .surfaceID = cadenceEnabled ? CjguiDrawableSurfaceID(drawable.texture) : 0,
+        };
         CjguiMacPresentedHitScene *presentedHitScene = presentationHistory && ctx.ownedTextSessionEnabled
             ? [[CjguiMacPresentedHitScene alloc] initWithNodes:view.composableNodes
                     textBindingEpoch:ctx.ownedTextSessionBindingEpoch]
             : nil;
-        if(cadenceEnabled || presentationHistory) {
-            if(@available(macOS 10.15.4,*)) [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
-                CjguiFrameCadenceRecord callback = cadenceSubmission;
-                if (presented) {
-                    callback.callbackDrawableAvailable = 1;
-                    callback.callbackDrawableID = presented.drawableID;
-                    callback.presentedRawAvailable = 1;
-                    callback.presentedTimeRaw = presented.presentedTime;
-                    if ([presented conformsToProtocol:@protocol(CAMetalDrawable)]) {
-                        callback.callbackDrawableLayer = (uint64_t)(uintptr_t)
-                            (__bridge void *)((id<CAMetalDrawable>)presented).layer;
-                        callback.callbackLayerAvailable = callback.callbackDrawableLayer != 0;
-                    }
-                }
-                uint64_t actualTime = CjguiFrameCadenceHostNanoseconds(callback.presentedTimeRaw);
-                if (presentationHistory && actualTime && callback.callbackLayerAvailable &&
-                    callback.callbackDrawableID == expectedPresentation.drawable &&
-                    callback.callbackDrawableLayer == expectedPresentation.layer) {
-                    CjguiMacosPresentedScene actual = expectedPresentation;
-                    actual.nanoseconds = actualTime;
-                    [presentationHistory record:actual hitScene:presentedHitScene];
-                }
-                if (cadenceEnabled) CjguiFrameCadenceStore(callback, "presented", actualTime, YES);
-            }];
-        }
 #ifdef CJGUI_INTERNAL_TESTING
         const uint64_t testEncodeEndMicros = CjguiMonotonicMicros();
         [commandBuffer addScheduledHandler:^(id<MTLCommandBuffer> scheduledBuffer) {
@@ -699,6 +983,9 @@ cjgui_internal_renderer_present_clear(uint64_t session,
                 completion.commandBufferStatus=(uint32_t)completedBuffer.status;
                 completion.commandBufferErrorCode=(int64_t)completedBuffer.error.code;
                 CjguiFrameCadenceStore(completion,"command_complete",0,NO);
+                CjguiPresentationSubmission completed = presentationSubmission;
+                completed.cadence = completion;
+                CjguiStorePresentationTrace((CjguiPresentationTraceRow){.submission = completed}, "command_complete");
                 CjguiFrameCadenceStore(completion,"gpu_begin",
                     CjguiFrameCadenceHostNanoseconds(completedBuffer.GPUStartTime),YES);
                 CjguiFrameCadenceStore(completion,"gpu_end",
@@ -754,6 +1041,7 @@ cjgui_internal_renderer_present_clear(uint64_t session,
                 }
 #endif
                 if (completionStatus != MTLCommandBufferStatusCompleted) {
+                    CjguiRecordPresentedDrawableTerminal(session, submissionGeneration, submittedPresentationRequest, 2u);
                     for (CJGuiInternalComposableEffectTarget *target in failedRedrawnEffects)
                         target.invalidatedByGpuFailure = YES;
                 }
@@ -792,26 +1080,6 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         }];
 
 #ifdef CJGUI_INTERNAL_TESTING
-        uint64_t presentStarted = CjguiMonotonicMicros();
-#endif
-        // This is encoded/submitted preparation evidence only. It is emitted
-        // once for the exact installed transfer/proxy/selection after the
-        // actual scene node and installed basis have both matched; drawable
-        // presentation and external observation remain separate evidence.
-        CjguiFrameCallEnd(ctx, 373, encodeSpan);
-        if (!CjguiCandidateSelectionMaySubmitFrame(ctx)) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-        uint64_t evidenceSpan = CjguiFrameCallBegin(ctx, 374);
-        if (!ctx.selectionTransferCapsule.candidateSceneTransfer) {
-            CjguiTraceSelectionDrawEncodedIfMatching(ctx, view, submittedFrameIndex);
-            CjguiTraceAcceptedTextSurfaceEncoded(ctx, view, submittedFrameIndex);
-        }
-        CjguiFrameCallEnd(ctx, 374, evidenceSpan);
-        uint64_t presentSpan = CjguiFrameCallBegin(ctx, 375);
-        [commandBuffer presentDrawable:drawable];
-        if (cadenceEnabled) CjguiFrameCadenceStore(cadenceSubmission,"present_enqueued",0,NO);
-        CjguiFrameCallEnd(ctx, 375, presentSpan);
- #ifdef CJGUI_INTERNAL_TESTING
-        view.testComposablePresentMicros = CjguiMonotonicMicros() - presentStarted;
         if (ctx.testSubmitGateArmed) {
             ctx.testSubmitGateArmed = NO;
             ctx.testMidworkAStartMicros = CjguiMonotonicMicros();
@@ -830,6 +1098,65 @@ cjgui_internal_renderer_present_clear(uint64_t session,
             usleep(ctx.testSubmitGateHoldMicros);
             ctx.testMidworkAEndMicros = CjguiMonotonicMicros();
         }
+        uint64_t presentStarted = CjguiMonotonicMicros();
+#endif
+        // This is encoded/submitted preparation evidence only. It is emitted
+        // once for the exact installed transfer/proxy/selection after the
+        // actual scene node and installed basis have both matched; drawable
+        // presentation and external observation remain separate evidence.
+        CjguiFrameCallEnd(ctx, 373, encodeSpan);
+        // Every submission rejection is resolved before a presented handler or
+        // the present itself exists. A refused buffer can no longer leave a
+        // callback that later certifies a frame which was never submitted.
+        if (ctx.composableScenePublishInProgress) {
+            CjguiPresentInputDisposition disposition=CjguiPresentInputDispositionForProjectionOnMain(
+                ctx,ctx.selectionTransferCapsule,projectionProof);
+            if (disposition==CjguiPresentDispatchOriginalA)
+                return CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING;
+            if (disposition==CjguiPresentConflictedInput)
+                return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        }
+        if (!CjguiCandidateSelectionMaySubmitFrame(ctx)) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        uint64_t evidenceSpan = CjguiFrameCallBegin(ctx, 374);
+        if (!ctx.selectionTransferCapsule.candidateSceneTransfer) {
+            CjguiTraceSelectionDrawEncodedIfMatching(ctx, view, submittedFrameIndex);
+            CjguiTraceAcceptedTextSurfaceEncoded(ctx, view, submittedFrameIndex);
+        }
+        CjguiFrameCallEnd(ctx, 374, evidenceSpan);
+        // There is one callback for the exact committed drawable. Capture
+        // both object identities weakly to avoid drawable -> callback cycles.
+        __weak id<MTLDrawable> submittedDrawable = drawable;
+        __weak CjguiPresentationReadback *presentationReadback = nil;
+        if (cadenceEnabled && expectedPresentation.coordinate) {
+            presentationReadback = CjguiBeginPresentationReadback(ctx, presentationSubmission,
+                expectedPresentation, presentationHistory, presentedHitScene);
+        }
+        if (cadenceEnabled || presentationHistory || submittedPresentationRequest) {
+            if (@available(macOS 10.15.4, *)) [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
+                CjguiObserveDrawablePresentation(presentationSubmission, expectedPresentation,
+                    presentationHistory, presentedHitScene, submittedPresentationRequest, submittedDrawable,
+                    presented, presentationReadback, cadenceEnabled);
+            }];
+        }
+        // The final attachment (including every sample of an MSAA resolve)
+        // was cleared across its full extent. Scene and image draws use
+        // source-over alpha; the effect multiply pass preserves destination
+        // alpha and its other passes also use source-over.
+        const BOOL outputIsOpaque = clearColor.alpha == 1.0 &&
+            drawable.layer == view.metalLayer &&
+            CGSizeEqualToSize(drawableSize, view.metalLayer.drawableSize);
+        if (view.metalLayer.opaque != outputIsOpaque)
+            view.metalLayer.opaque = outputIsOpaque;
+        uint64_t presentSpan = CjguiFrameCallBegin(ctx, 375);
+        [commandBuffer presentDrawable:drawable];
+        if (cadenceEnabled) {
+            CjguiFrameCadenceStore(cadenceSubmission,"present_enqueued",0,NO);
+            CjguiStorePresentationTrace((CjguiPresentationTraceRow){.submission = presentationSubmission},
+                "present_enqueued");
+        }
+        CjguiFrameCallEnd(ctx, 375, presentSpan);
+ #ifdef CJGUI_INTERNAL_TESTING
+        view.testComposablePresentMicros = CjguiMonotonicMicros() - presentStarted;
  #endif
  #ifdef CJGUI_INTERNAL_TESTING
         uint64_t commitStarted = CjguiMonotonicMicros();
@@ -946,22 +1273,21 @@ cjgui_internal_renderer_present_clear(uint64_t session,
         BOOL diagnosticCommitTiming = ctx.diagnosticTimingEnabled;
         uint64_t diagnosticSubmitStarted = diagnosticCommitTiming ? CjguiDiagnosticMonotonicNanoseconds() : 0;
         CjguiFrameCallEnd(ctx, 376, retentionSpan);
-        if (ctx.composableScenePublishInProgress) {
-            CjguiPresentInputDisposition disposition=CjguiPresentInputDispositionForProjectionOnMain(
-                ctx,ctx.selectionTransferCapsule,projectionProof);
-            if (disposition==CjguiPresentDispatchOriginalA)
-                return CJGUI_INTERNAL_RENDERER_SCENE_INPUT_PENDING;
-            if (disposition==CjguiPresentConflictedInput)
-                return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-        }
-        if (!CjguiCandidateSelectionMaySubmitFrame(ctx)) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
         uint64_t commitSpan = CjguiFrameCallBegin(ctx, 377);
         CjguiEffectRecordFrameSubmitting(submittedEffectTargets, observeEffectResources,
             session, submissionGeneration, submittedFrameIndex);
         if (observeEffectResources)
             [view.effectResources recordObservedPasses:redrawnEffectTargets.count];
+        if (ctx.composableScenePublishInProgress) {
+            ctx.firstFramePresentationRequest = submittedPresentationRequest;
+            ctx.firstFramePresentationTerminal = 0;
+        }
         [commandBuffer commit];
-        CjguiFrameCadenceEvent(ctx,"commit",submittedFrameIndex,0);
+        if (cadenceEnabled) {
+            CjguiFrameCadenceStore(cadenceSubmission, "commit", 0, NO);
+            CjguiStorePresentationTrace((CjguiPresentationTraceRow){.submission = presentationSubmission},
+                "commit");
+        }
         CjguiFrameCallEnd(ctx, 377, commitSpan);
         if (view.encodedInstalledRangeEditGeneration)
             ctx.composableSceneOverlay.paintedInstalledRangeEditGeneration=

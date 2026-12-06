@@ -7,6 +7,37 @@ static BOOL CjguiAccessibilityIsTextInput(uint32_t kind) {
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT;
 }
 
+static NSString *const CjguiAXExpandedChanged = @"AXExpandedChanged";
+static NSString *const CjguiAXMenuOpened = @"AXMenuOpened";
+
+static NSTimeInterval CjguiAXDirectPopupSpeechInterval(void) {
+    const char *value = getenv("CJGUI_AX_POPUP_SPEECH_INTERVAL_MS");
+    if (!value || !*value) return 1.0;
+    unsigned milliseconds = 0;
+    for (; *value; value++) {
+        if (*value < '0' || *value > '9') return 1.0;
+        milliseconds = MIN(milliseconds * 10 + (unsigned)(*value - '0'), 3000u);
+    }
+    return milliseconds / 1000.0;
+}
+
+enum {
+    CjguiAXExpandable = 2u,
+    CjguiAXExpanded = 4u
+};
+
+static BOOL CjguiAccessibilityIsPopupOpener(uint32_t role) {
+    return role == CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_BUTTON || role == CJGUI_COMPOSABLE_UI_SEMANTIC_POPUP_BUTTON;
+}
+
+static BOOL CjguiAccessibilityIsPopupContainer(uint32_t role) {
+    return role == CJGUI_COMPOSABLE_UI_SEMANTIC_MENU || role == CJGUI_COMPOSABLE_UI_SEMANTIC_DIALOG;
+}
+
+BOOL CjguiAccessibilityIsPopupControl(uint32_t role) {
+    return CjguiAccessibilityIsPopupOpener(role) || role == CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_ITEM;
+}
+
 BOOL CjguiComposableNodeIsAccessibilityElement(id<CjguiMacAccessibilityNode> node) {
     if (!node) return NO;
     // Disabled controls remain discoverable so an assistive client can tell
@@ -20,7 +51,9 @@ BOOL CjguiComposableNodeIsAccessibilityElement(id<CjguiMacAccessibilityNode> nod
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TAB_TITLE ||
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TABS ||
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SCROLL_AREA ||
-        node.node.semanticRole == 4 || node.node.semanticRole == 5;
+        node.node.semanticRole == 4 || node.node.semanticRole == 5 ||
+        CjguiAccessibilityIsPopupControl(node.node.semanticRole) ||
+        CjguiAccessibilityIsPopupContainer(node.node.semanticRole);
 }
 
 BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
@@ -109,6 +142,13 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
     if (semanticRole == 5) return NSAccessibilityRowRole;
     if (semanticRole == 6) return NSAccessibilityButtonRole;
     if (semanticRole == 7) return NSAccessibilityCheckBoxRole;
+    switch (semanticRole) {
+        case CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_BUTTON: return NSAccessibilityMenuButtonRole;
+        case CJGUI_COMPOSABLE_UI_SEMANTIC_POPUP_BUTTON: return NSAccessibilityPopUpButtonRole;
+        case CJGUI_COMPOSABLE_UI_SEMANTIC_MENU: return NSAccessibilityMenuRole;
+        case CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_ITEM: return NSAccessibilityMenuItemRole;
+        case CJGUI_COMPOSABLE_UI_SEMANTIC_DIALOG: return NSAccessibilityGroupRole;
+    }
     if (kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT) return NSAccessibilityStaticTextRole;
     if (kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON ||
         kind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_VECTOR_GRAPHIC) return NSAccessibilityButtonRole;
@@ -136,6 +176,9 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
 }
 - (NSString *)accessibilityTitle {
     id<CjguiMacAccessibilityNode> node = [self currentNode];
+    if (node && node.semanticLabel.length > 0 &&
+        (CjguiAccessibilityIsPopupControl(node.node.semanticRole) ||
+         CjguiAccessibilityIsPopupContainer(node.node.semanticRole))) return node.semanticLabel;
     return node && node.label.length > 0 ? node.label : nil;
 }
 - (NSString *)accessibilityIdentifier {
@@ -177,7 +220,8 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
 - (BOOL)isAccessibilitySelected {
     id<CjguiMacAccessibilityNode> node = [self currentNode];
     if (!node) return NO;
-    if (node.node.semanticRole == 5) return (node.node.semanticState & 1u) != 0;
+    if (node.node.semanticRole == 5 || node.node.semanticRole == CJGUI_COMPOSABLE_UI_SEMANTIC_MENU_ITEM)
+        return (node.node.semanticState & 1u) != 0;
     return node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TAB_TITLE && node.node.tabSelected != 0;
 }
 // AppKit derives advertised actions and writability from protocol selectors,
@@ -227,7 +271,7 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
     // even when the owner marks it unavailable, so deriving enabled from
     // isInteractive alone advertised a visually disabled control as operable.
     if ((node.node.semanticState & 8u) != 0) return NO;
-    if (node.node.semanticRole == 5) return YES;
+    if (node.node.semanticRole == 5 || CjguiAccessibilityIsPopupContainer(node.node.semanticRole)) return YES;
     if (node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TAB_TITLE ||
         node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON ||
         node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_BOOLEAN_INPUT) return node.node.isInteractive != 0;
@@ -410,7 +454,9 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
 // only as the platform scroll surface.
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 - (NSAccessibilityRole)accessibilityRole {
-    return [self currentNode] ? NSAccessibilityScrollAreaRole : NSAccessibilityGroupRole;
+    id<CjguiMacAccessibilityNode> node = [self currentNode];
+    if (!node) return NSAccessibilityGroupRole;
+    return node.node.semanticRole == 4 ? NSAccessibilityOutlineRole : NSAccessibilityScrollAreaRole;
 }
 - (NSString *)accessibilityLabel {
     id<CjguiMacAccessibilityNode> node = [self currentNode];
@@ -607,8 +653,60 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
 
 // One accepted AppKit graph per overlay. A provider can outlive its scene
 // through an accessibility client, so retire its identity before reusing it.
+@interface CjguiMacAXPopupOpener : CJGuiInternalComposableAccessibilityAction
+@end
+
+@implementation CjguiMacAXPopupOpener
+- (BOOL)isAccessibilityExpanded {
+    id<CjguiMacAccessibilityNode> node = [self currentNode];
+    return node && (node.node.semanticState & CjguiAXExpanded) != 0;
+}
+@end
+
+@interface CjguiMacAXDialog : CJGuiInternalComposableAccessibilityAction
+@end
+
+@implementation CjguiMacAXDialog
+- (NSAccessibilitySubrole)accessibilitySubrole {
+    return [self currentNode] ? NSAccessibilityDialogSubrole : nil;
+}
+- (NSString *)accessibilityRoleDescription {
+    return [self currentNode] ? NSAccessibilityRoleDescription(NSAccessibilityGroupRole, NSAccessibilityDialogSubrole) : nil;
+}
+@end
+
+// Capture accepted facts before providers are reconciled again. Provider
+// identity distinguishes a reopened popup from a retired incarnation.
+@interface CjguiMacAXPopupFact : NSObject
+@property(nonatomic, strong) CJGuiInternalComposableAccessibilityAction *action;
+@property(nonatomic, strong) CJGuiInternalComposableAccessibilityAction *parent;
+@property(nonatomic, copy) NSString *key;
+@property(nonatomic, copy) NSString *label;
+@property(nonatomic) uint32_t role;
+- (BOOL)matchesFact:(CjguiMacAXPopupFact *)fact;
+@end
+
+@implementation CjguiMacAXPopupFact
+- (BOOL)matchesFact:(CjguiMacAXPopupFact *)fact {
+    return fact && self.action == fact.action && self.parent == fact.parent && self.role == fact.role &&
+        CjguiAccessibilitySameText(self.key, fact.key) && CjguiAccessibilitySameText(self.label, fact.label);
+}
+@end
+
 @implementation CjguiMacAccessibilityProjection {
     __weak NSView<CjguiMacAccessibilityHost> *_host;
+    __weak id _lastNotifiedFocusElement;
+    NSArray<CjguiMacAXPopupFact *> *_acceptedPopups;
+    NSArray<CjguiMacAXPopupFact *> *_notifiedPopups;
+    NSMutableOrderedSet<CJGuiInternalComposableAccessibilityAction *> *_popupValueChanges;
+    BOOL _popupNotificationPending;
+    BOOL _insidePopupActivationFocus;
+    __weak CJGuiInternalComposableAccessibilityAction *_directPopupOpener;
+    NSTimeInterval _directPopupOpenerFocusTime;
+    NSTimeInterval _directPopupDeadline;
+    CjguiMacAXPopupFact *_delayedPopup;
+    uint64_t _popupDeliveryGeneration;
+    __weak CJGuiInternalComposableAccessibilityAction *_popupAwaitingFocus;
     NSDictionary<NSString *, CJGuiInternalComposableAccessibilityAction *> *_actionsByIdentity;
 }
 - (instancetype)initWithHost:(NSView<CjguiMacAccessibilityHost> *)host {
@@ -635,7 +733,184 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
     return self.host;
 }
 
+- (void)postNotification:(NSAccessibilityNotificationName)name target:(id)target userInfo:(NSDictionary *)userInfo {
+    if (!target) return;
+    if (userInfo) NSAccessibilityPostNotificationWithUserInfo(target, name, userInfo);
+    else NSAccessibilityPostNotification(target, name);
+#ifdef CJGUI_INTERNAL_TESTING
+    [self.host recordAccessibilityNotification];
+    if (self.notificationObserver) self.notificationObserver(target, name, userInfo);
+#endif
+}
+
+- (void)postValueChangedForAction:(CJGuiInternalComposableAccessibilityAction *)action {
+    [self postNotification:NSAccessibilityValueChangedNotification target:action userInfo:nil];
+    if ([action isKindOfClass:[CJGuiInternalComposableAccessibilityScrollAreaView class]]) {
+        [(CJGuiInternalComposableAccessibilityScrollAreaView *)action notifyScrollValueChanged];
+    }
+}
+
+- (BOOL)isCurrentAction:(CJGuiInternalComposableAccessibilityAction *)action {
+    return action && [self containsProvider:action identityKey:action.identityKey];
+}
+
+- (void)publishFocus:(id)target {
+    if (!target || _lastNotifiedFocusElement == target) return;
+    _lastNotifiedFocusElement = target;
+    _directPopupOpenerFocusTime = NSProcessInfo.processInfo.systemUptime;
+    [self postNotification:NSAccessibilityFocusedUIElementChangedNotification target:target userInfo:nil];
+}
+
+- (BOOL)popupFocusMatches:(CJGuiInternalComposableAccessibilityAction *)action {
+    if (!_popupAwaitingFocus) return YES;
+    for (id ancestor = action; ancestor; ancestor = [ancestor semanticParent]) {
+        if (ancestor == _popupAwaitingFocus) {
+            _popupAwaitingFocus = nil;
+            return YES;
+        }
+    }
+    // Popup children normally descend from the named container. When a
+    // separately painted input has no graph parent, its accepted input scope
+    // is also sufficient. A base control or overlay fallback is not.
+    id<CjguiMacAccessibilityNode> popup = (id)_popupAwaitingFocus.node;
+    id<CjguiMacAccessibilityNode> candidate = (id)action.node;
+    if (candidate && popup && popup.node.inputScope != 0 &&
+        candidate.node.inputScope == popup.node.inputScope) {
+        _popupAwaitingFocus = nil;
+        return YES;
+    }
+    return NO;
+}
+
+- (void)publishPopupTransition {
+    // Read the newest accepted tree at delivery. Native focus and its
+    // NSTextInputClient already changed in-line, including for typed input.
+    _popupNotificationPending = NO;
+    _delayedPopup = nil;
+    NSArray<CjguiMacAXPopupFact *> *previous = _notifiedPopups;
+    NSArray<CjguiMacAXPopupFact *> *current = _acceptedPopups;
+    _notifiedPopups = current;
+    if (!self.host) return;
+    NSArray *valueChanges = _popupValueChanges.array;
+    [_popupValueChanges removeAllObjects];
+
+    NSMutableDictionary<NSString *, CjguiMacAXPopupFact *> *previousByIdentity = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, CjguiMacAXPopupFact *> *currentByIdentity = [NSMutableDictionary dictionary];
+    for (CjguiMacAXPopupFact *fact in previous) previousByIdentity[fact.action.identityKey] = fact;
+    for (CjguiMacAXPopupFact *fact in current) currentByIdentity[fact.action.identityKey] = fact;
+
+    NSMutableOrderedSet *changedElements = [NSMutableOrderedSet orderedSet];
+    for (CjguiMacAXPopupFact *fact in previous.reverseObjectEnumerator) {
+        CjguiMacAXPopupFact *replacement = currentByIdentity[fact.action.identityKey];
+        if ([fact matchesFact:replacement]) continue;
+        if (CjguiAccessibilityIsPopupContainer(fact.role)) {
+            if (!replacement || replacement.parent != fact.parent || replacement.action != fact.action) {
+                // The old popup may already be detached from the accepted AX tree.
+                id attachment = [self isCurrentAction:fact.parent] ? fact.parent : self.host;
+                if (fact.role == CJGUI_COMPOSABLE_UI_SEMANTIC_MENU)
+                    [self postNotification:NSAccessibilityLayoutChangedNotification target:attachment userInfo:nil];
+                else
+                    [changedElements addObject:attachment];
+            }
+        } else if ([self isCurrentAction:fact.action] && replacement.action != fact.action) {
+            [self postNotification:CjguiAXExpandedChanged target:fact.action userInfo:nil];
+        }
+    }
+
+    CjguiMacAXPopupFact *awaiting = _popupAwaitingFocus ? currentByIdentity[_popupAwaitingFocus.identityKey] : nil;
+    if (!awaiting || awaiting.action != _popupAwaitingFocus || !CjguiAccessibilityIsPopupContainer(awaiting.role))
+        _popupAwaitingFocus = nil;
+    NSString *announcement = nil;
+    for (CjguiMacAXPopupFact *fact in current) {
+        if ([fact matchesFact:previousByIdentity[fact.action.identityKey]]) continue;
+        if (CjguiAccessibilityIsPopupContainer(fact.role)) {
+            if (![self isCurrentAction:fact.action]) continue;
+            if (fact.role == CJGUI_COMPOSABLE_UI_SEMANTIC_MENU)
+                [self postNotification:CjguiAXMenuOpened target:fact.action userInfo:nil];
+            else
+                [changedElements addObject:fact.action];
+            _popupAwaitingFocus = fact.action;
+            announcement = fact.label;
+        } else {
+            [self postNotification:CjguiAXExpandedChanged target:fact.action userInfo:nil];
+        }
+    }
+    if (changedElements.count > 0) {
+        [self postNotification:NSAccessibilityLayoutChangedNotification target:self.host
+                      userInfo:@{ NSAccessibilityUIElementsKey: changedElements.array }];
+    }
+    for (CJGuiInternalComposableAccessibilityAction *action in valueChanges) {
+        if ([self isCurrentAction:action]) [self postValueChangedForAction:action];
+    }
+    id focused = [self focusedElement];
+    if (focused != self.host && [self popupFocusMatches:focused]) [self publishFocus:focused];
+
+    // The label comes from the consumer's already localized semantic text.
+    // Enable only if native structural context needs a VoiceOver fallback.
+    const char *fallback = getenv("CJGUI_AX_POPUP_ANNOUNCEMENT");
+    if (announcement.length > 0 && fallback && strcmp(fallback, "1") == 0) {
+        [self postNotification:NSAccessibilityAnnouncementRequestedNotification target:NSApp ?: (id)self.host
+                      userInfo:@{ NSAccessibilityAnnouncementKey: announcement,
+                                  NSAccessibilityPriorityKey: @(NSAccessibilityPriorityMedium) }];
+    }
+}
+
+- (void)noteDirectPopupActivationForNode:(id<CjguiMacAccessibilityNode>)node {
+    // Only the exact opener whose focus was posted can owe speech time.
+    _directPopupOpener = nil;
+    CJGuiInternalComposableAccessibilityAction *opener =
+        node.semanticRowKey.length ? [self actionForNode:node] : nil;
+    if (!opener || opener != _lastNotifiedFocusElement) return;
+    NSTimeInterval deadline = _directPopupOpenerFocusTime + CjguiAXDirectPopupSpeechInterval();
+    if (deadline <= NSProcessInfo.processInfo.systemUptime) return;
+    _directPopupOpener = opener;
+    _directPopupDeadline = deadline;
+}
+
+- (BOOL)queuePopupTransition:(NSArray<CjguiMacAXPopupFact *> *)facts {
+    BOOL changed = facts.count != _acceptedPopups.count;
+    for (NSUInteger i = 0; !changed && i < facts.count; i++) changed = ![facts[i] matchesFact:_acceptedPopups[i]];
+    if (!changed) return _popupNotificationPending;
+
+    CjguiMacAXPopupFact *directDestination = nil;
+    BOOL delayedStillCurrent = NO;
+    for (CjguiMacAXPopupFact *fact in facts) {
+        if (_delayedPopup && [fact matchesFact:_delayedPopup]) delayedStillCurrent = YES;
+        if (!_directPopupOpener || fact.parent != _directPopupOpener ||
+            !CjguiAccessibilityIsPopupContainer(fact.role)) continue;
+        BOOL alreadyAccepted = NO;
+        for (CjguiMacAXPopupFact *old in _acceptedPopups) {
+            if ([fact matchesFact:old]) { alreadyAccepted = YES; break; }
+        }
+        if (!alreadyAccepted) directDestination = fact;
+    }
+    _acceptedPopups = facts;
+
+    // Protect the remainder of the opener's focus speech interval. It
+    // starts at the posted focus notification. A close or
+    // replacement invalidates the pending delivery, so its timer cannot
+    // announce a retired popup or intercept keyboard/IME input.
+    NSTimeInterval delay = directDestination ? _directPopupDeadline - NSProcessInfo.processInfo.systemUptime : 0;
+    if (directDestination) _directPopupOpener = nil;
+    if (delay <= 0 && _popupNotificationPending && (!_delayedPopup || delayedStillCurrent)) return YES;
+
+    _delayedPopup = delay > 0 ? directDestination : nil;
+    _popupNotificationPending = YES;
+    uint64_t generation = ++_popupDeliveryGeneration;
+    __weak CjguiMacAccessibilityProjection *projection = self;
+    void (^deliver)(void) = ^{
+        CjguiMacAccessibilityProjection *live = projection;
+        if (live && live->_popupDeliveryGeneration == generation) [live publishPopupTransition];
+    };
+    if (delay > 0)
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), deliver);
+    else
+        dispatch_async(dispatch_get_main_queue(), deliver);
+    return YES;
+}
+
 - (void)reconcile {
+    NSAssert(NSThread.isMainThread, @"Accepted AX trees belong to the main thread");
     NSView<CjguiMacAccessibilityHost> *host = self.host;
     NSArray<id<CjguiMacAccessibilityNode>> *nodes = host.accessibilityAcceptedNodes;
     // One accepted projection owns one bounded AX graph. The map is per
@@ -646,6 +921,8 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
         [NSMutableDictionary dictionary];
     NSMutableArray<CJGuiInternalComposableAccessibilityAction *> *next = [NSMutableArray array];
     NSMutableArray<CJGuiInternalComposableAccessibilityAction *> *roots = [NSMutableArray array];
+    NSMutableArray *previousParents = [NSMutableArray array];
+    NSMutableDictionary<NSString *, id> *actionsBySemanticKey = [NSMutableDictionary dictionary];
     NSMutableArray<NSNumber *> *ends = [NSMutableArray array];
     NSMutableArray<id> *ancestors = [NSMutableArray array];
     NSMutableDictionary<NSString *, CJGuiInternalComposableAccessibilityAction *> *rows = [NSMutableDictionary dictionary];
@@ -672,7 +949,12 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
             if (nextByKey[key]) key = [key stringByAppendingFormat:@"#%lu", (unsigned long)index];
             CJGuiInternalComposableAccessibilityAction *action = _actionsByIdentity[key];
             Class actionClass = [CJGuiInternalComposableAccessibilityAction class];
-            if (node.node.semanticRole == 5) {
+            if (node.node.semanticRole == CJGUI_COMPOSABLE_UI_SEMANTIC_DIALOG) {
+                actionClass = CjguiMacAXDialog.class;
+            } else if (CjguiAccessibilityIsPopupOpener(node.node.semanticRole) &&
+                       (node.node.semanticState & CjguiAXExpandable)) {
+                actionClass = CjguiMacAXPopupOpener.class;
+            } else if (node.node.semanticRole == 5) {
                 actionClass = [CJGuiInternalComposableAccessibilityRowAction class];
             } else if (node.node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_SCROLL_AREA ||
                        node.node.semanticRole == 3) {
@@ -702,11 +984,14 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
                     !CjguiAccessibilitySameText(priorNode.semanticParentRowKey, node.semanticParentRowKey)) {
                     structureChanged = YES;
                 }
+                uint32_t valueStateMask = CjguiAccessibilityIsPopupOpener(current.semanticRole)
+                    ? ~(uint32_t)CjguiAXExpanded : UINT32_MAX;
                 if (!CjguiAccessibilitySameText(priorNode.value, node.value) ||
                     !CjguiAccessibilitySameText(priorNode.label, node.label) ||
                     !CjguiAccessibilitySameText(priorNode.semanticLabel, node.semanticLabel) ||
                     !CjguiAccessibilitySameText(priorNode.semanticHelp, node.semanticHelp) ||
-                    prior.semanticState != current.semanticState || prior.semanticLevel != current.semanticLevel ||
+                    ((prior.semanticState ^ current.semanticState) & valueStateMask) != 0 ||
+                    prior.semanticLevel != current.semanticLevel ||
                     prior.tabSelected != current.tabSelected || prior.isReadOnly != current.isReadOnly ||
                     prior.pointerControlMinimum != current.pointerControlMinimum ||
                     prior.pointerControlMaximum != current.pointerControlMaximum ||
@@ -757,9 +1042,12 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
                 }
                 if (outline) rows[[NSString stringWithFormat:@"%@/%@", outline.identityKey, node.semanticRowKey]] = action;
             }
-            if (action.semanticParent != parent) structureChanged = YES;
+            [previousParents addObject:action.semanticParent ?: NSNull.null];
             action.semanticParent = parent;
-            if (parent) [parent.semanticChildren addObject:action]; else [roots addObject:action];
+            if (node.node.semanticRole != 5 && node.semanticRowKey.length > 0) {
+                NSString *semanticKey = node.semanticRowKey;
+                actionsBySemanticKey[semanticKey] = actionsBySemanticKey[semanticKey] ? NSNull.null : action;
+            }
             nextByKey[key] = action;
             [next addObject:action];
         }
@@ -770,6 +1058,45 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
                 (parent ?: (id)[NSNull null])];
         }
         index++;
+    }
+    NSMutableArray<CjguiMacAXPopupFact *> *popups = [NSMutableArray array];
+    for (NSUInteger i = 0; i < next.count; i++) {
+        CJGuiInternalComposableAccessibilityAction *action = next[i];
+        id<CjguiMacAccessibilityNode> node = (id<CjguiMacAccessibilityNode>)action.node;
+        uint32_t role = node.node.semanticRole;
+        // Existing row keys carry the same semanticKey / semanticParentKey
+        // transport for popups; tree row resolution remains outline-local.
+        if (role != 5 && node.semanticParentRowKey.length > 0) {
+            id owner = actionsBySemanticKey[node.semanticParentRowKey];
+            if (owner && owner != NSNull.null) {
+                id<CjguiMacAccessibilityNode> ownerNode = (id)((CJGuiInternalComposableAccessibilityAction *)owner).node;
+                // A dialog may be opened by an ordinary action or a menu
+                // item. Descendants can explicitly attach to a popup root.
+                if (CjguiAccessibilityIsPopupContainer(role) ||
+                    CjguiAccessibilityIsPopupContainer(ownerNode.node.semanticRole)) {
+                    id ancestor = owner;
+                    while (ancestor && ancestor != action) ancestor = [ancestor semanticParent];
+                    if (!ancestor) action.semanticParent = owner;
+                }
+            }
+        }
+        CJGuiInternalComposableAccessibilityAction *parent = action.semanticParent;
+        if (previousParents[i] != (parent ?: (id)NSNull.null)) structureChanged = YES;
+        if (parent) [parent.semanticChildren addObject:action];
+        else [roots addObject:action];
+
+        const uint32_t expanded = CjguiAXExpandable | CjguiAXExpanded;
+        BOOL isExpanded = CjguiAccessibilityIsPopupOpener(role) && (node.node.semanticState & expanded) == expanded;
+        if (node.semanticRowKey.length > 0 && node.semanticLabel.length > 0 &&
+            (isExpanded || CjguiAccessibilityIsPopupContainer(role))) {
+            CjguiMacAXPopupFact *fact = [CjguiMacAXPopupFact new];
+            fact.action = action;
+            fact.parent = parent;
+            fact.key = node.semanticRowKey;
+            fact.label = node.semanticLabel;
+            fact.role = role;
+            [popups addObject:fact];
+        }
     }
     if (next.count != _actions.count) structureChanged = YES;
     if (!structureChanged) {
@@ -802,55 +1129,48 @@ BOOL CjguiAccessibilitySameText(NSString *left, NSString *right) {
         }
         [area syncAcceptedScrollFacts];
     }
-    if (structureChanged) {
-        NSAccessibilityPostNotification(host, NSAccessibilityLayoutChangedNotification);
-#ifdef CJGUI_INTERNAL_TESTING
-        [host recordAccessibilityNotification];
-#endif
+    if ([self queuePopupTransition:popups]) {
+        if (!_popupValueChanges) _popupValueChanges = [NSMutableOrderedSet orderedSet];
+        [_popupValueChanges addObjectsFromArray:valueChanges];
+        return;
     }
-    for (CJGuiInternalComposableAccessibilityAction *action in valueChanges) {
-        NSAccessibilityPostNotification(action, NSAccessibilityValueChangedNotification);
-        if ([action isKindOfClass:[CJGuiInternalComposableAccessibilityScrollAreaView class]]) {
-            [(CJGuiInternalComposableAccessibilityScrollAreaView *)action notifyScrollValueChanged];
-        }
-#ifdef CJGUI_INTERNAL_TESTING
-        [host recordAccessibilityNotification];
-#endif
-    }
+    if (structureChanged) [self postNotification:NSAccessibilityLayoutChangedNotification target:host userInfo:nil];
+    for (CJGuiInternalComposableAccessibilityAction *action in valueChanges) [self postValueChangedForAction:action];
 }
 - (CJGuiInternalComposableAccessibilityAction *)actionForNode:(id<CjguiMacAccessibilityNode>)node {
+    id<CjguiMacAccessibilityNode> live = [self.host accessibilityLiveNodeForNode:node];
+    if (!live) return nil;
     for (CJGuiInternalComposableAccessibilityAction *action in _actions) {
-        if ([self.host accessibilityLiveNodeForNode:(id<CjguiMacAccessibilityNode>)action.node] == node) return action;
+        if ((id<CjguiMacAccessibilityNode>)action.node == live) return action;
     }
     return nil;
 }
 - (void)postValueChangedForNode:(id<CjguiMacAccessibilityNode>)node {
     CJGuiInternalComposableAccessibilityAction *action = [self actionForNode:node];
-    if (action) {
-        NSAccessibilityPostNotification(action, NSAccessibilityValueChangedNotification);
-        if ([action isKindOfClass:[CJGuiInternalComposableAccessibilityScrollAreaView class]]) {
-            [(CJGuiInternalComposableAccessibilityScrollAreaView *)action notifyScrollValueChanged];
-        }
-#ifdef CJGUI_INTERNAL_TESTING
-        [self.host recordAccessibilityNotification];
-#endif
-    }
+    if (action) [self postValueChangedForAction:action];
 }
+
 - (void)postSelectionChangedForNode:(id<CjguiMacAccessibilityNode>)node {
-    CJGuiInternalComposableAccessibilityAction *action = [self actionForNode:node];
-    if (action) {
-        NSAccessibilityPostNotification(action, NSAccessibilitySelectedTextChangedNotification);
-#ifdef CJGUI_INTERNAL_TESTING
-        [self.host recordAccessibilityNotification];
-#endif
-    }
+    [self postNotification:NSAccessibilitySelectedTextChangedNotification target:[self actionForNode:node] userInfo:nil];
 }
+
 - (void)postFocusChangedForNode:(id<CjguiMacAccessibilityNode>)node {
+    if (_insidePopupActivationFocus || _popupNotificationPending) return;
     CJGuiInternalComposableAccessibilityAction *action = [self actionForNode:node];
-    if (action) NSAccessibilityPostNotification(action, NSAccessibilityFocusedUIElementChangedNotification);
-    else NSAccessibilityPostNotification(self.host, NSAccessibilityFocusedUIElementChangedNotification);
-#ifdef CJGUI_INTERNAL_TESTING
-    [self.host recordAccessibilityNotification];
-#endif
+    if (node && !action) return;
+    if (![self popupFocusMatches:action]) return;
+    id target = action ?: (id)self.host;
+    if (getenv("CJGUI_AX_FOCUS_TRACE"))
+        fprintf(stderr, "CJGUI_AX_FOCUS node=%llu action=%s\n",
+                (unsigned long long)(node ? node.node.nodeId : 0),
+                _lastNotifiedFocusElement == target ? "coalesced" : "posted");
+    [self publishFocus:target];
+}
+
+- (void)performPopupActivationFocus:(void (^)(void))focus {
+    BOOL alreadyFocusing = _insidePopupActivationFocus;
+    _insidePopupActivationFocus = YES;
+    @try { focus(); }
+    @finally { _insidePopupActivationFocus = alreadyFocusing; }
 }
 @end

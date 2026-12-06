@@ -66,6 +66,14 @@ public class CjguiSearchableSelectionPanel <: CjguiComposableUiVirtualListSource
     private var pending: ?CjguiSearchableSelectionItem = None
     private var awaitingReturn: Bool = false
     private var confirmationFailure: String = ""
+    // U2: the panel is one accepted popup destination. Its opener key comes
+    // from the field/action that invoked it, so the dialog can name its parent
+    // and preserve the exact return bookmark without a timer.
+    private var openerKeyValue: String = ""
+    private var closeReasonValue: String = ""
+    private var transitionStateValue: String = "idle"
+    private var queryChangeCountValue: Int64 = 0
+    private var lastTextInputSequenceValue: UInt64 = 0u64
     private var theme = CjguiComposableUiTheme.beaconDark()
 
     public init(scopeKey: String) {
@@ -83,6 +91,30 @@ public class CjguiSearchableSelectionPanel <: CjguiComposableUiVirtualListSource
     public func isOpen(): Bool {
         return openValue
     }
+    /// Stable opener key the dialog names in `semanticParentKey`.
+    public func openerKey(): String {
+        return openerKeyValue
+    }
+    /// The popup role this panel's accepted layer root declares.
+    public func popupRole(): Int64 {
+        return CJGUI_COMPOSABLE_UI_SEMANTIC_DIALOG
+    }
+    public func popupExpanded(): Bool {
+        return openValue
+    }
+    /// The reason the last close action carried (escape/activate), empty while
+    /// no close action has run.
+    public func closeReason(): String {
+        return closeReasonValue
+    }
+    public func transitionState(): String {
+        return transitionStateValue
+    }
+    /// Number of distinct query values applied while the panel is open. A
+    /// duplicated notification of the same value does not advance it.
+    public func queryChangeCount(): Int64 {
+        return queryChangeCountValue
+    }
     public func query(): String {
         return queryValue
     }
@@ -95,13 +127,28 @@ public class CjguiSearchableSelectionPanel <: CjguiComposableUiVirtualListSource
 
     public func open(title: String, items: ArrayList<CjguiSearchableSelectionItem>,
         restoreTarget: CjguiComposableUiNodeReference,
-        matches!: (CjguiSearchableSelectionItem, String) -> Bool = cjguiSearchableSelectionMatches, hint!: String = ""): Unit {
+        matches!: (CjguiSearchableSelectionItem, String) -> Bool = cjguiSearchableSelectionMatches, hint!: String = "",
+        openerKey!: String = ""): Unit {
         let keys = HashSet<String>()
         for (item in items) {
             if (item.key.size == 0 || !keys.add(item.key)) {
                 throw IllegalArgumentException("search_panel_duplicate_or_empty_key")
             }
         }
+        let requestedOpenerKey = if (openerKey.size > 0) {
+            openerKey
+        } else {
+            cjguiComposableUiPopupReferenceKey(restoreTarget)
+        }
+        openerKeyValue = if (requestedOpenerKey.size > 0) {
+            requestedOpenerKey
+        } else {
+            "unresolved-${prefix}"
+        }
+        closeReasonValue = ""
+        transitionStateValue = "open"
+        queryChangeCountValue = 0
+        lastTextInputSequenceValue = 0u64
         entries = ArrayList<CjguiSearchableSelectionItem>(items)
         matcher = matches
         anchor = Some(restoreTarget)
@@ -122,7 +169,19 @@ public class CjguiSearchableSelectionPanel <: CjguiComposableUiVirtualListSource
         if (!openValue || queryValue == value) {
             return
         }
+        this.applyQueryText(value)
+    }
+
+    /// Every accepted TEXT_CHANGED for the query passes through here exactly
+    /// once. An identical value is not applied twice, and an IME composition
+    /// update is an ordinary whole-value replacement until the commit.
+    private func applyQueryText(value: String): Unit {
+        // A repeated notification of the same value is not a second edit.
+        if (queryValue == value) {
+            return
+        }
         queryValue = value
+        queryChangeCountValue += 1
         filterResults();
         revisionValue += 1
     }
@@ -215,10 +274,15 @@ public class CjguiSearchableSelectionPanel <: CjguiComposableUiVirtualListSource
         pending = Some(item)
         awaitingReturn = true
         openValue = false
+        closeReasonValue = CJGUI_COMPOSABLE_UI_POPUP_CLOSE_ACTIVATE
+        transitionStateValue = "closed"
         revisionValue += 1
         return true
     }
 
+    /// Escape (and the explicit Cancel command) closes the panel. The stable
+    /// `anchor` already names the exact editor and the window's modal return
+    /// restores its recorded selection; no fixed delay is part of this path.
     public func cancel(): Unit {
         if (!openValue) {
             return
@@ -226,6 +290,8 @@ public class CjguiSearchableSelectionPanel <: CjguiComposableUiVirtualListSource
         pending = None
         awaitingReturn = true
         openValue = false
+        closeReasonValue = CJGUI_COMPOSABLE_UI_POPUP_CLOSE_ESCAPE
+        transitionStateValue = "closed"
         revisionValue += 1
     }
 
@@ -293,7 +359,14 @@ public class CjguiSearchableSelectionPanel <: CjguiComposableUiVirtualListSource
             return None
         }
         if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_TEXT_CHANGED && event.node.semanticId == prefix + "-query") {
-            setQuery(event.text)
+            // One physical input is applied once. A duplicate notification of
+            // the same sequence/value cannot produce a second first character;
+            // an IME composition update arrives as the same whole-value channel
+            // and is applied atomically until its commit.
+            let duplicateSequence = event.inputSequence != 0u64 &&
+                event.inputSequence == lastTextInputSequenceValue && event.text == queryValue
+            if (event.inputSequence != 0u64) { lastTextInputSequenceValue = event.inputSequence }
+            if (!duplicateSequence) { this.applyQueryText(event.text) }
         } else if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_SCROLL) {
             listState.scrollByViewport(event.text);
             revisionValue += 1
@@ -333,7 +406,11 @@ public class CjguiSearchableSelectionPanel <: CjguiComposableUiVirtualListSource
             CjguiComposableUiStyle(fixedWidth: 620, fixedHeight: 438, padding: 16, gap: 8,
                 background: theme.card.background, border: theme.card.border, borderWidth: 1), layerId: layer,
             layerKind: "dialog", layerIsModal: true, layerAnchorReference: anchor,
-            layerInitialFocusReference: Some(reference("query")), identity: Some(scope.local("dialog")))
+            layerInitialFocusReference: Some(reference("query")),
+            semanticRole: CJGUI_COMPOSABLE_UI_SEMANTIC_DIALOG, semanticKey: layer,
+            semanticParentKey: openerKeyValue,
+            semanticLabel: if (titleValue.isEmpty()) { "搜索" } else { titleValue },
+            semanticExpandable: true, semanticExpanded: true, identity: Some(scope.local("dialog")))
         dialog.add(
             cjguiComposableText(-1, prefix + "-title", titleValue,
                 CjguiComposableUiStyle(fixedHeight: 28, textMaxLines: 1, textOverflow: "ellipsis", fontSize: 18.0,
@@ -343,6 +420,7 @@ public class CjguiSearchableSelectionPanel <: CjguiComposableUiVirtualListSource
                 0,
                 CjguiComposableUiStyle(fixedHeight: 36, padding: 6, fontSize: 14.0, textColor: theme.input.textColor,
                     background: theme.input.background, border: theme.input.border, borderWidth: 1),
+                semanticLabel: if (titleValue.isEmpty()) { "搜索" } else { "${titleValue}，搜索框" },
                 identity: Some(scope.local("query"))))
         if (results.size == 0) {
             dialog.add(

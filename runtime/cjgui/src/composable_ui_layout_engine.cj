@@ -124,6 +124,20 @@ private class CjguiComposableUiWrapPlan {
     }
 }
 
+/// One declaration-validation receipt for a frozen static working tree.
+/// A static attempt clones exactly one working root and may re-enter the same
+/// engine across measurement yields; the receipt lets that private attempt
+/// skip the second full declaration walk. Public and dynamic entries pass no
+/// receipt and therefore validate every time. The original error string is
+/// retained, so a refused tree keeps refusing identically.
+class CjguiComposableUiLayoutDeclarationCheck {
+    let workingRoot: CjguiComposableUiNode
+    var completed: Bool = false
+    var issue: String = ""
+    var validationCount: Int64 = 0
+    init(workingRoot: CjguiComposableUiNode) { this.workingRoot = workingRoot }
+}
+
 public class CjguiComposableUiLayoutEngine {
     // Validate declarations recursively before cached layout or virtual-list
     // materialization can hide them. Text shaping admission also keeps one
@@ -258,13 +272,37 @@ public class CjguiComposableUiLayoutEngine {
         identityRegistry!: ?CjguiComposableUiIdentityRegistry = None,
         scrollLayout!: ?(Int64, Int64) = None, resourceGeneration!: UInt64 = 0u64,
         reuseTranslatedScrollContent!: Bool = true): CjguiComposableUiLayoutResult {
+        return layoutWithMetricsInternal(root, viewport, version, measurer, reuseMeasurements: reuseMeasurements,
+            reuseCache: reuseCache, commitReusePass: commitReusePass, identityRegistry: identityRegistry,
+            scrollLayout: scrollLayout, resourceGeneration: resourceGeneration,
+            reuseTranslatedScrollContent: reuseTranslatedScrollContent, declarationCheck: None)
+    }
+    /// Internal entry for one frozen static attempt. A receipt is only supplied
+    /// by the attempt that owns the exact working root; everything else passes
+    /// `None` and receives the ordinary full declaration walk.
+    static func layoutWithMetricsInternal(root: CjguiComposableUiNode, viewport: CjguiComposableUiRect, version: Int64,
+        measurer: CjguiComposableUiTextMeasurer, reuseMeasurements!: Bool = true,
+        reuseCache!: ?CjguiComposableUiLayoutReuseCache = None, commitReusePass!: Bool = true,
+        identityRegistry!: ?CjguiComposableUiIdentityRegistry = None,
+        scrollLayout!: ?(Int64, Int64) = None, resourceGeneration!: UInt64 = 0u64,
+        reuseTranslatedScrollContent!: Bool = true,
+        declarationCheck!: ?CjguiComposableUiLayoutDeclarationCheck = None): CjguiComposableUiLayoutResult {
         let nodes = ArrayList<CjguiComposableUiLayoutNode>()
         let work = CjguiComposableUiLayoutWorkCounter()
         work.scrollLayout = scrollLayout
         work.resourceGeneration = resourceGeneration
         work.reuseTranslatedScrollContent = reuseTranslatedScrollContent
         let layoutMeasurer = CjguiComposableUiLayoutMeasurer(measurer, reuseMeasurements: reuseMeasurements)
-        let declarationIssue = layoutDeclarationIssue(root)
+        let declarationIssue = if (let Some(check) <- declarationCheck && refEq(check.workingRoot, root)) {
+            if (!check.completed) {
+                check.issue = layoutDeclarationIssue(root)
+                check.validationCount += 1
+                check.completed = true
+            }
+            check.issue
+        } else {
+            layoutDeclarationIssue(root)
+        }
         if (declarationIssue.size > 0) {
             let refused = CjguiComposableUiScene(version, viewport, nodes, valid: false,
                 layoutError: declarationIssue)
@@ -359,6 +397,9 @@ public class CjguiComposableUiLayoutEngine {
         reuseCache!: ?CjguiComposableUiLayoutReuseCache = None, reuseDepth!: Int64 = 0,
         identityRegistry!: ?CjguiComposableUiIdentityRegistry = None): Unit {
         if (let Some(pacer) <- (measurer as CjguiComposableUiLayoutPacer)) { pacer.checkpointLayoutSlice() }
+        if (let Some(inputs) <- node.preparedLayoutInputs && let Some(cursor) <- inputs.staticCursor()) {
+            cursor.notePlacementAttempt()
+        }
         let subtreeStartIndex = output.size
         work.recursiveNodeLayoutCount += 1
         let nodeClip = clipConstraintBounds(parentClipConstraints).intersect(bounds)
@@ -706,7 +747,7 @@ public class CjguiComposableUiLayoutEngine {
             return
         }
         if (CjguiComposableUiLayoutAllocation.usesHorizontalFlow(node, inner.width)) {
-            layoutHorizontal(children, inner, childClipConstraints, node.style.gap, output, measurer, inputScope, work,
+            layoutHorizontal(node, children, inner, childClipConstraints, node.style.gap, output, measurer, inputScope, work,
                 reuseCache, reuseDepth, identityRegistry)
             finishSubtreeNode(output, subtreeStartIndex)
             return
@@ -801,16 +842,18 @@ public class CjguiComposableUiLayoutEngine {
         while (index < children.size && layerCount < 8) {
             let layer = children[index]
             if (layer.layerId().size > 0 && layer.layerKind().size > 0) {
-                if (layer.layerIsModal()) {
+                let modal = layer.layerIsModal()
+                if (modal || cjguiLayerHasAnchoredMenuOutsideSurface(layer)) {
                     let backdrop = CjguiComposableUiNode(
                         nextGeneratedBackdropNodeId(output),
                         cjguiBoundedLayerBackdropSemanticId(host.semanticId, layer.layerId(), layerCount),
                         CJGUI_COMPOSABLE_UI_LAYER_BACKDROP,
                         "",
                         "",
-                        "LAYER_OUTSIDE",
+                        if (modal) { "LAYER_OUTSIDE" } else { CJGUI_ANCHORED_MENU_OUTSIDE_ACTION },
                         -1,
-                        CjguiComposableUiStyle(background: CjguiComposableUiColor(0.0, 0.0, 0.0, 0.32))
+                        CjguiComposableUiStyle(background: CjguiComposableUiColor(0.0, 0.0, 0.0,
+                            if (modal) { 0.32 } else { 0.0 }))
                     )
                     layoutNode(backdrop, bounds, clipConstraints, output, measurer, layer.layerId(), work,
                         reuseCache: None, reuseDepth: reuseDepth + 1, identityRegistry: identityRegistry)
@@ -867,7 +910,7 @@ public class CjguiComposableUiLayoutEngine {
             return cjguiComposableContextMenuBounds(hostBounds, layer.layerAnchorPointX(),
                 layer.layerAnchorPointY(), width, height)
         }
-        let anchor = layoutNodeForId(output, layer.layerAnchorNodeId())
+        let anchor = cjguiResolveLayerAnchor(layer, output)
         if (anchor.nodeId < 0) {
             // An anchor replaced by an external update closes at controller
             // level on its next declaration. Until then this layer is clipped
@@ -1247,136 +1290,114 @@ public class CjguiComposableUiLayoutEngine {
         work: CjguiComposableUiLayoutWorkCounter, reuseCache: ?CjguiComposableUiLayoutReuseCache, reuseDepth: Int64,
         identityRegistry: ?CjguiComposableUiIdentityRegistry): Unit {
         work.verticalContainerSolveCount += 1
-        let widths = ArrayList<Int64>()
-        for (child in children) {
-            // Natural height must wrap at the width this child actually gets.
-            widths.add(crossAxisLength(child, inner.width, inner.width, true, measurer))
-        }
-        let heights = ArrayList<Int64>()
-        var fixedTotal: Int64 = if (children.size > 1) {
-            gap * (children.size - 1)
-        } else {
-            0
-        }
+        let plan = cjguiStaticLayoutFlowPlan(owner, inner, { =>
+            verticalFlowPlan(owner, children, inner, gap, measurer)
+        })
+        cjguiPlaceLayoutSiblings(owner, children, inner, reuseDepth, output, { i, block =>
+            layoutNodeOrReuse(children[i], plan[i], clipConstraints, block, measurer,
+                inputScope, work, reuseCache, reuseDepth + 1, identityRegistry)
+        })
+    }
+
+    private static func verticalFlowPlan(owner: CjguiComposableUiNode, children: ArrayList<CjguiComposableUiNode>,
+        inner: CjguiComposableUiRect, gap: Int64, measurer: CjguiComposableUiTextMeasurer):
+        ArrayList<CjguiComposableUiRect> {
+        let widths = cjguiStaticLayoutSizes(owner, CJGUI_STATIC_VERTICAL_WIDTHS, inner.width, children.size, { i =>
+            crossAxisLength(children[i], inner.width, inner.width, true, measurer)
+        })
+        let gaps = if (children.size > 1) { gap * (children.size - 1) } else { 0 }
         var flexibleIndex: Int64 = -1
         var definiteAllocation = children.size > 0
-        var index: Int64 = 0
-        while (index < children.size) {
+        for (index in 0..children.size) {
             let child = children[index]
             if (child.layoutHeightOverride() > 0) {
                 definiteAllocation = false
                 break
             }
-            if (child.style.fixedHeight <= 0 && child.style.growY > 0 && flexibleIndex < 0 && child.style.minHeight >= 0 && (child
-                .style
-                .maxHeight <= 0 || child.style.maxHeight >= child.style.minHeight)) {
-                flexibleIndex = index
-            } else if (child.style.fixedHeight <= 0 && child.style.growY > 0) {
-                definiteAllocation = false
-                break
-            }
-            index += 1
-        }
-        if (definiteAllocation && flexibleIndex >= 0) {
-            index = 0
-            while (index < children.size) {
-                let child = children[index]
-                if (index == flexibleIndex) {
-                    heights.add(0)
-                } else {
-                    // Inflexible siblings consume their natural heights even
-                    // when they do not declare a fixed height.
-                    let height = preferredHeight(child, widths[index], measurer)
-                    heights.add(height)
-                    fixedTotal += height
+            if (child.style.fixedHeight <= 0 && child.style.growY > 0) {
+                if (flexibleIndex >= 0 || child.style.minHeight < 0 ||
+                    (child.style.maxHeight > 0 && child.style.maxHeight < child.style.minHeight)) {
+                    definiteAllocation = false
+                    break
                 }
-                index += 1
+                flexibleIndex = index
             }
-            let flexible = children[flexibleIndex]
-            // A unique growable child consumes the remaining space; its
-            // intrinsic text height cannot displace siblings.
-            heights[flexibleIndex] = CjguiComposableUiLayoutAllocation.constrainedLength(inner.height - fixedTotal, 0, flexible.style.minHeight,
-                flexible.style.maxHeight, 0)
-        } else {
-            var total: Int64 = if (children.size > 1) {
-                gap * (children.size - 1)
-            } else {
-                0
-            }
-            var grow: Int64 = 0
-            index = 0
-            while (index < children.size) {
-                let child = children[index]
-                let height = preferredHeight(child, widths[index], measurer)
-                heights.add(height)
-                total += height
-                grow += child.style.growY
-                index += 1
-            }
-            CjguiComposableUiLayoutAllocation.distributeGrowth(heights, children, if (inner.height > total) {
-                inner.height - total
-            } else {
-                0
-            }, grow, false)
-            CjguiComposableUiLayoutAllocation.shrinkToFit(heights, children, if (total > inner.height) {
-                total - inner.height
-            } else {
-                0
-            }, false)
         }
-        var cursor = inner.y + owner.virtualVerticalOrigin()
-        let paintBase = output.size
-        let paintStarts = ArrayList<Int64>()
-        let paintZIndexes = ArrayList<Int64>()
-        index = 0
-        while (index < children.size) {
-            let child = children[index];
-            let height = heights[index]
-            let width = widths[index]
-            let x = CjguiComposableUiLayoutAllocation.alignedOrigin(inner.x, inner.width, width, child.style.alignX)
+        let flexible = if (definiteAllocation) { flexibleIndex } else { -1 }
+        let heights = cjguiStaticLayoutSizes(owner, CJGUI_STATIC_VERTICAL_HEIGHTS, inner.width, children.size, { i =>
+            if (i == flexible) { 0 } else { preferredHeight(children[i], widths[i], measurer) }
+        })
+        var total = gaps
+        for (height in heights) { total += height }
+        if (flexible >= 0) {
+            let style = children[flexible].style
+            heights[flexible] = CjguiComposableUiLayoutAllocation.constrainedLength(
+                inner.height - total, 0, style.minHeight, style.maxHeight, 0)
+        } else {
+            var grow: Int64 = 0
+            for (child in children) { grow += child.style.growY }
+            CjguiComposableUiLayoutAllocation.distributeGrowth(heights, children, maxValue(0, inner.height - total), grow, false)
+            CjguiComposableUiLayoutAllocation.shrinkToFit(heights, children, maxValue(0, total - inner.height), false)
+        }
+        var y = inner.y + owner.virtualVerticalOrigin()
+        let plan = ArrayList<CjguiComposableUiRect>()
+        for (i in 0..children.size) {
+            let child = children[i]
+            let x = CjguiComposableUiLayoutAllocation.alignedOrigin(inner.x, inner.width, widths[i], child.style.alignX)
             let rowY = if (owner.virtualContentHeight() > 0 && child.variableRowOffset() >= 0) {
                 inner.y + child.variableRowOffset()
-            } else { cursor }
-            paintStarts.add(output.size)
-            paintZIndexes.add(child.style.zIndex)
-            layoutNodeOrReuse(child, CjguiComposableUiRect(x, rowY, width, height), clipConstraints, output, measurer,
-                inputScope, work, reuseCache, reuseDepth + 1, identityRegistry)
-            cursor += height + gap
-            index += 1
+            } else { y }
+            plan.add(CjguiComposableUiRect(x, rowY, widths[i], heights[i]))
+            y += heights[i] + gap
         }
-        orderSiblingPaintBlocks(output, paintBase, paintStarts, paintZIndexes)
+        return plan
     }
 
-    private static func layoutHorizontal(children: ArrayList<CjguiComposableUiNode>, inner: CjguiComposableUiRect,
+    private static func layoutHorizontal(owner: CjguiComposableUiNode,
+        children: ArrayList<CjguiComposableUiNode>, inner: CjguiComposableUiRect,
         clipConstraints: ArrayList<CjguiComposableUiClipConstraint>, gap: Int64,
         output: ArrayList<CjguiComposableUiLayoutNode>, measurer: CjguiComposableUiTextMeasurer, inputScope: String,
         work: CjguiComposableUiLayoutWorkCounter, reuseCache: ?CjguiComposableUiLayoutReuseCache, reuseDepth: Int64,
         identityRegistry: ?CjguiComposableUiIdentityRegistry): Unit {
         work.horizontalContainerSolveCount += 1
-        let widths = resolvedHorizontalWidths(children, inner.width, gap, measurer)
-        var cursor = inner.x
-        let paintBase = output.size
-        let paintStarts = ArrayList<Int64>()
-        let paintZIndexes = ArrayList<Int64>()
-        var index: Int64 = 0
-        while (index < children.size) {
-            let child = children[index];
-            let width = widths[index]
-            // A horizontal child receives its own resolved width for natural
-            // text measurement, but stretch must consume the row's actual
-            // cross-axis height. Keeping these inputs distinct prevents an
-            // 80-point-wide child from incorrectly stretching to 80 points
-            // high in a taller row.
-            let height = crossAxisLength(child, inner.height, width, false, measurer)
-            let y = CjguiComposableUiLayoutAllocation.alignedOrigin(inner.y, inner.height, height, child.style.alignY)
-            paintStarts.add(output.size)
-            paintZIndexes.add(child.style.zIndex)
-            layoutNodeOrReuse(child, CjguiComposableUiRect(cursor, y, width, height), clipConstraints, output, measurer,
-                inputScope, work, reuseCache, reuseDepth + 1, identityRegistry)
-            cursor += width + gap
-            index += 1
+        if (let Some(cursor) <- cjguiStaticCursorFor(owner)) {
+            let plan = cursor.flowPlan(inner, { =>
+                let widths = resolvedHorizontalWidths(children, inner.width, gap, measurer)
+                let heights = cursor.solveSizes(CJGUI_STATIC_HORIZONTAL_HEIGHTS, inner.width, children.size, { i =>
+                    crossAxisLength(children[i], inner.height, widths[i], false, measurer)
+                })
+                let plan = ArrayList<CjguiComposableUiRect>()
+                var x = inner.x
+                for (i in 0..children.size) {
+                    plan.add(cjguiHorizontalChildBounds(children[i], inner, x, widths[i], heights[i]))
+                    x += widths[i] + gap
+                }
+                plan
+            })
+            cjguiPlaceLayoutSiblings(owner, children, inner, reuseDepth, output, { i, block =>
+                layoutNodeOrReuse(children[i], plan[i], clipConstraints, block, measurer,
+                    inputScope, work, reuseCache, reuseDepth + 1, identityRegistry)
+            })
+            return
         }
-        orderSiblingPaintBlocks(output, paintBase, paintStarts, paintZIndexes)
+        // An ordinary caller still measures and places each child in its
+        // original order, including layouts that materialize dynamic rows.
+        let widths = resolvedHorizontalWidths(children, inner.width, gap, measurer)
+        let base = output.size
+        let starts = ArrayList<Int64>()
+        let z = ArrayList<Int64>()
+        var x = inner.x
+        for (i in 0..children.size) {
+            let child = children[i]
+            let width = widths[i]
+            let height = crossAxisLength(child, inner.height, width, false, measurer)
+            starts.add(output.size)
+            z.add(child.style.zIndex)
+            layoutNodeOrReuse(child, cjguiHorizontalChildBounds(child, inner, x, width, height), clipConstraints,
+                output, measurer, inputScope, work, reuseCache, reuseDepth + 1, identityRegistry)
+            x += width + gap
+        }
+        orderSiblingPaintBlocks(output, base, starts, z)
     }
 
     /// Ordinary stack: every child sees the same content rect. Alignment comes
@@ -1581,7 +1602,7 @@ public class CjguiComposableUiLayoutEngine {
     /// also moves an `effectGroup` node together with its subtree count, so an
     /// effect group's array interval is never split by zIndex. Equal values
     /// keep authored order; all-zero siblings are left untouched.
-    private static func orderSiblingPaintBlocks(output: ArrayList<CjguiComposableUiLayoutNode>, base: Int64,
+    static func orderSiblingPaintBlocks(output: ArrayList<CjguiComposableUiLayoutNode>, base: Int64,
         starts: ArrayList<Int64>, zIndexes: ArrayList<Int64>): Unit {
         if (starts.size < 2) {
             return
@@ -1804,6 +1825,16 @@ public class CjguiComposableUiLayoutEngine {
     }
 
     private static func preferredWidth(node: CjguiComposableUiNode, measurer: CjguiComposableUiTextMeasurer): Int64 {
+        if (let Some(cursor) <- cjguiStaticCursorFor(node)) {
+            if (let Some(width) <- cursor.preferredWidth) { return width }
+            let width = preferredWidthUncached(node, measurer)
+            cursor.preferredWidth = Some(width)
+            return width
+        }
+        return preferredWidthUncached(node, measurer)
+    }
+
+    private static func preferredWidthUncached(node: CjguiComposableUiNode, measurer: CjguiComposableUiTextMeasurer): Int64 {
         if (node.style.fixedWidth > 0) {
             return node.style.fixedWidth
         }
@@ -1870,6 +1901,7 @@ public class CjguiComposableUiLayoutEngine {
             return preferredHeightUncached(node, availableWidth, measurer)
         }
         if (let Some(inputs) <- node.preparedLayoutInputs) {
+            if (let Some(cursor) <- inputs.staticCursor()) { cursor.noteIntrinsicAttempt(availableWidth) }
             if (let Some(height) <- inputs.cachedIntrinsicHeight(availableWidth)) { return height }
             let height = preferredHeightUncached(node, availableWidth, measurer)
             inputs.rememberIntrinsicHeight(availableWidth, height)
@@ -1993,6 +2025,24 @@ public class CjguiComposableUiLayoutEngine {
                 }
             }
             return node.style.padding * 2
+        }
+        if (let Some(cursor) <- cjguiStaticCursorFor(node)) {
+            let horizontal = CjguiComposableUiLayoutAllocation.usesHorizontalFlow(node, innerWidth)
+            let widths = if (horizontal) {
+                resolvedHorizontalWidths(children, innerWidth, node.style.gap, measurer)
+            } else {
+                cursor.solveSizes(CJGUI_STATIC_NATURAL_WIDTHS, innerWidth, children.size, { i =>
+                    crossAxisLength(children[i], innerWidth, innerWidth, true, measurer)
+                })
+            }
+            let heights = cursor.solveSizes(CJGUI_STATIC_NATURAL_HEIGHTS, innerWidth, children.size, { i =>
+                preferredHeight(children[i], widths[i], measurer)
+            })
+            var height = if (horizontal) { 0 } else { (children.size - 1) * node.style.gap }
+            for (childHeight in heights) {
+                height = if (horizontal) { maxValue(height, childHeight) } else { height + childHeight }
+            }
+            return height + node.style.padding * 2
         }
         if (CjguiComposableUiLayoutAllocation.usesHorizontalFlow(node, innerWidth)) {
             var maximum: Int64 = 0

@@ -13,6 +13,10 @@ class CjguiWindowLayoutPreparation {
     private var cache = CjguiComposableUiLayoutReuseCache()
     private var layout: ?CjguiComposableUiStaticLayoutPreparation = None
     private var latestWorkerStarts: Int64 = 0
+    // Set by the static admission walk. A tree that can materialize virtual
+    // rows must keep the full declaration walk on every re-entry because
+    // materialization replaces children on the working root.
+    private var latestStaticTreeDynamicMaterialization = false
 
     func staticLayout(): ?CjguiComposableUiStaticLayoutPreparation { return layout }
     func retainStaticLayout(value: CjguiComposableUiStaticLayoutPreparation): Unit { layout = Some(value) }
@@ -22,6 +26,7 @@ class CjguiWindowLayoutPreparation {
     func discardPass(): Unit { cache.discardPass() }
     func workerStartCount(): Int64 { return latestWorkerStarts }
     func resetWorkerStartCount(): Unit { latestWorkerStarts = 0 }
+    func staticTreeHasDynamicMaterialization(): Bool { return latestStaticTreeDynamicMaterialization }
 
     func recordPreparedSlice(elapsed: Int64, workerStarts: Int64, attempt: UInt64, pins: UInt64,
         keyBytes: UInt64, work: CjguiWindowLayoutSliceWork): Unit {
@@ -38,12 +43,13 @@ class CjguiWindowLayoutPreparation {
 
     func measureScene(root: CjguiComposableUiNode, viewport: InternalRendererViewportResult,
         version: Int64, measurer: CjguiComposableUiTextMeasurer, registry: CjguiComposableUiIdentityRegistry,
-        scrollLayout: ?(Int64, Int64)): CjguiComposableUiLayoutResult {
-        return CjguiComposableUiLayoutEngine.layoutWithMetrics(root,
+        scrollLayout: ?(Int64, Int64),
+        declarationCheck!: ?CjguiComposableUiLayoutDeclarationCheck = None): CjguiComposableUiLayoutResult {
+        return CjguiComposableUiLayoutEngine.layoutWithMetricsInternal(root,
             CjguiComposableUiRect(0, 0, Int64(viewport.width), Int64(viewport.height)), version, measurer,
             reuseCache: cache, commitReusePass: false, identityRegistry: Some(registry),
             scrollLayout: scrollLayout, resourceGeneration: viewport.resourceCompletionVersion,
-            reuseTranslatedScrollContent: reuseTranslatedScrollContent)
+            reuseTranslatedScrollContent: reuseTranslatedScrollContent, declarationCheck: declarationCheck)
     }
 
     private func noteStaticLayoutAdmissionRefusal(reason: String, node: Int64, depth: Int64, nodes: Int64,
@@ -71,6 +77,7 @@ class CjguiWindowLayoutPreparation {
                 return noteStaticLayoutAdmissionRefusal("calibration", root.nodeId, 0, 0, 0, basis, turns)
             }
         }
+        latestStaticTreeDynamicMaterialization = false
         return staticLayoutTreeAdmitted(root, 0, ArrayList<Int64>([0, 0]), instanceToken, basis, turns)
     }
 
@@ -108,6 +115,10 @@ class CjguiWindowLayoutPreparation {
         basis: CjguiWindowCandidateBasis, turns: CjguiWindowOwnerTurns): Bool {
         counts[0] += 1
         counts[1] += node.value.size + node.label.size + node.semanticId.size + node.textStyleRuns.size * 160
+        if (node.virtualListSource().isSome() || node.variableHeightListSource().isSome() ||
+            node.virtualListState().isSome()) {
+            latestStaticTreeDynamicMaterialization = true
+        }
         var reason = ""
         if (depth > 64) {
             reason = "depth"
@@ -170,6 +181,17 @@ class CjguiComposableUiStaticLayoutPreparation {
     private var nativeMeasurementMs: Int64 = 0
     private var noProgressSlices: Int64 = 0
     private var workingRoot: ?CjguiComposableUiNode = None
+    private let reuseDeclarationCheck: Bool
+    // A static attempt owns exactly one frozen working root. Its declaration
+    // receipt therefore survives every measurement re-entry, while a public
+    // or dynamic layout still receives the ordinary full validation.
+    private var declarationCheck: ?CjguiComposableUiLayoutDeclarationCheck = None
+    private var layoutSolveCount: Int64 = 0
+    private let staticProgress: CjguiStaticLayoutProgress
+    func layoutAttemptCount(): Int64 { return layoutSolveCount }
+    func placementRevisits(): Int64 { return staticProgress.placementRevisits }
+    func intrinsicRevisits(): Int64 { return staticProgress.intrinsicRevisits }
+    private var preparationNanoseconds: Int64 = -1
     private var readyRoot: ?CjguiComposableUiNode = None
     private var readyResult: ?CjguiComposableUiLayoutResult = None
     init(participant: ?CjguiComposableUiSceneRefreshParticipant, root: CjguiComposableUiNode,
@@ -182,7 +204,8 @@ class CjguiComposableUiStaticLayoutPreparation {
         selectionPaint!: ?CjguiInstalledSelectionCompletion = None,
         candidateSelection!: ?CjguiCandidateSelectionDeclaration = None,
         selectionObservation!: ?CjguiSelectionGeometryRequest = None,
-        preparationDependency!: ?Int64 = None, scrollLayout!: ?(Int64, Int64) = None) {
+        preparationDependency!: ?Int64 = None, scrollLayout!: ?(Int64, Int64) = None,
+        reuseDeclarationCheck!: Bool = false, resumeSiblings!: Bool = true) {
         this.participant = participant
         this.frozenRoot = root
         this.previousNativeSceneVersion = previousNativeSceneVersion
@@ -203,16 +226,37 @@ class CjguiComposableUiStaticLayoutPreparation {
         this.selectionObservation = selectionObservation
         this.preparationDependency = preparationDependency
         this.scrollLayout = scrollLayout
+        this.reuseDeclarationCheck = reuseDeclarationCheck
+        this.staticProgress = CjguiStaticLayoutProgress(resumeSiblings)
         this.viewports = viewports
         this.measurer = measurer
     }
     func totalLayoutNanoseconds(): Int64 { return layoutNanoseconds }
     func totalNativeCallCount(): Int64 { return nativeCallCount }
     func totalNativeMeasurementMs(): Int64 { return nativeMeasurementMs }
+    /// Number of solver re-entries after the first one. Static re-entries
+    /// resume the remaining sibling plans on the working tree.
+    func rewalkCount(): Int64 {
+        return if (layoutSolveCount > 0) { layoutSolveCount - 1 } else { 0 }
+    }
+    func workerStartCount(): Int64 { return measurer.workerStartCount() }
+    func exactWidthHitCount(): Int64 { return measurer.exactWidthHitCount() }
+    func yieldReason(): String { return measurer.yieldReason() }
+    func totalPreparationNanoseconds(): Int64 { return preparationNanoseconds }
+    func recordPreparationNanoseconds(elapsed: Int64): Unit {
+        if (elapsed < 0) { return }
+        preparationNanoseconds = if (preparationNanoseconds < 0) {
+            elapsed
+        } else {
+            preparationNanoseconds.saturatingAdd(elapsed)
+        }
+    }
 
     func diagnosticProgress(includeNoProgress: Bool): String {
         let wait = if (includeNoProgress) { "no_progress=${noProgressSlices} " } else { "" }
-        return "pins=${measurer.pinCount()} workers=${measurer.workerStartCount()} ${wait}ready=${readyResult.isSome()}"
+        return "pins=${measurer.pinCount()} workers=${measurer.workerStartCount()} " +
+            "intrinsic_revisits=${intrinsicRevisits()} placement_revisits=${placementRevisits()} " +
+            "${wait}ready=${readyResult.isSome()}"
     }
 
     func advanceLayout(owner: CjguiWindowLayoutPreparation, budget: CjguiOwnerTurnBudget,
@@ -222,19 +266,29 @@ class CjguiComposableUiStaticLayoutPreparation {
             // The private TextKit worker owns only copied candidate data.
             // Poll it before cloning so a slow paragraph never repeats
             // the whole owner traversal on every frame.
-            if (!this.measurer.pollPendingMultiline()) { return false }
+            if (!this.measurer.pollPendingMultiline()) {
+                work.recordStaticLayoutFacts(this.measurer.workerStartCount(), this.rewalkCount(),
+                    this.measurer.exactWidthHitCount(), "worker_pending")
+                return false
+            }
             let allowance = budget.remainingMicroseconds()
             // A natural 17.167ms turn combined 5.329ms build with a
             // 4.071ms hot traversal and real diagnostics/main-queue work.
             // The frozen root survives this boundary; no build or user
             // intent is repeated, and all later slices keep the same turn.
-            if (!work.admitsAdvance()) { return false }
+            if (!work.admitsAdvance()) {
+                work.recordStaticLayoutFacts(this.measurer.workerStartCount(), this.rewalkCount(),
+                    this.measurer.exactWidthHitCount(), "turn_work")
+                return false
+            }
             let pinsBefore = this.measurer.pinCount()
+            let completedBefore = this.staticProgress.completed
             let (layoutStarted, layoutSpan) = work.beginMeasurement()
             textMeasurer.beginMeasurementPass()
             var yielded = false
             var waitingForWorker = false
             var workerAtCapacity = false
+            var yieldReason = "none"
             try {
                 // No application callback, dynamic identity or shared
                 // virtual state is present in this conservatively admitted
@@ -243,20 +297,41 @@ class CjguiComposableUiStaticLayoutPreparation {
                 // frozen working tree through measurement yields rather
                 // than cloning and discarding it on every cold miss.
                 if (this.workingRoot.isNone()) {
-                    this.workingRoot = Some(this.frozenRoot.cloneForWindowCandidate(preservePreparedLayout: true))
+                    let working = this.frozenRoot.cloneForWindowCandidate(preservePreparedLayout: true)
+                    this.workingRoot = Some(working)
+                    // The receipt belongs to this exact cloned working tree.
+                    // Dynamic materialization replaces children during a
+                    // solve, so only a static tree may reuse the first walk.
+                    if (this.reuseDeclarationCheck) {
+                        this.declarationCheck = Some(CjguiComposableUiLayoutDeclarationCheck(working))
+                        this.staticProgress.attach(working)
+                        if (this.staticProgress.resume) { this.measurer.enableSiblingWorkers() }
+                    }
                 }
                 let root = this.workingRoot.getOrThrow()
+                this.layoutSolveCount += 1
                 let result = owner.measureScene(root, this.viewport, this.candidateVersion,
-                    this.measurer, identityRegistry, this.scrollLayout)
+                    this.measurer, identityRegistry, this.scrollLayout, declarationCheck: this.declarationCheck)
                 this.readyRoot = Some(root)
                 this.readyResult = Some(result)
                 viewState.stageLayoutFacts(result.viewports, result.splitTracks)
             } catch (_: CjguiLayoutMeasurementNeedBudget) {
                 yielded = true
+                yieldReason = "budget"
             } catch (pending: CjguiLayoutMeasurementNeedWorker) {
                 yielded = true
                 waitingForWorker = true
                 workerAtCapacity = pending.capacity
+                // Keep the measurer's finer distinction between a newly
+                // started worker and an already pending one; capacity keeps
+                // its explicit reason.
+                yieldReason = if (pending.capacity) {
+                    "worker_capacity"
+                } else if (this.measurer.yieldReason() != "none") {
+                    this.measurer.yieldReason()
+                } else {
+                    "worker_pending"
+                }
             } finally {
                 let elapsed = work.endMeasurement(layoutStarted, layoutSpan)
                 if (elapsed >= 0) {
@@ -265,6 +340,8 @@ class CjguiComposableUiStaticLayoutPreparation {
                 }
                 this.nativeCallCount += textMeasurer.measurementPassNativeCallCount()
                 this.nativeMeasurementMs += textMeasurer.measurementPassNativeElapsedMs()
+                work.recordStaticLayoutFacts(this.measurer.workerStartCount(), this.rewalkCount(),
+                    this.measurer.exactWidthHitCount(), if (yielded) { yieldReason } else { "ready" })
                 owner.recordPreparedSlice(this.layoutNanoseconds, this.measurer.workerStartCount(), this.attemptId,
                     UInt64(this.measurer.pinCount()), UInt64(this.measurer.retainedKeyBytes()), work)
             }
@@ -272,7 +349,8 @@ class CjguiComposableUiStaticLayoutPreparation {
                 if (!waitingForWorker) { budget.needsReadyContinuation() }
                 if (waitingForWorker && !workerAtCapacity) {
                     this.noProgressSlices = 0
-                } else if (allowance >= 12000 && this.measurer.pinCount() == pinsBefore) {
+                } else if (allowance >= 12000 && this.measurer.pinCount() == pinsBefore &&
+                    this.staticProgress.completed == completedBefore) {
                     this.noProgressSlices += 1
                 } else { this.noProgressSlices = 0 }
                 if (this.noProgressSlices >= 3) {

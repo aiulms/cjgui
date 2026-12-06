@@ -180,6 +180,12 @@ public class CjguiRuleSetTreePanel <: CjguiSharedOperationTreeSelectionProvider 
     public let projection: CjguiComposableUiTreeProjection
     public let selection: CjguiComposableUiTreeSelection
     public let listState: CjguiComposableUiVirtualListState
+    /// The tree list's ONE bound scroll viewport. It is created with the panel
+    /// and never replaced, so a wheel gesture, a keyboard reveal, an expansion
+    /// and a data refresh all address the same view state instead of a
+    /// per-build copy. Scrolling stays view state: this object owns no
+    /// business field and no revision.
+    public let viewport: CjguiComposableUiScrollViewport
     private var observedAppliedCollectionRevision: Int64
     private var viewRevisionValue: Int64
     private var lastBatchStatus: String
@@ -207,6 +213,7 @@ public class CjguiRuleSetTreePanel <: CjguiSharedOperationTreeSelectionProvider 
         this.projection = treeProjection
         this.selection = CjguiComposableUiTreeSelection(projection)
         this.listState = CjguiComposableUiVirtualListState()
+        this.viewport = CjguiComposableUiScrollViewport()
         this.observedAppliedCollectionRevision = -1
         this.viewRevisionValue = 0
         this.lastBatchStatus = ""
@@ -557,17 +564,17 @@ public class CjguiRuleSetTreePanel <: CjguiSharedOperationTreeSelectionProvider 
             }
             return result
         }
-        // Wheel/trackpad scrolling on the same list node keeps going through
-        // the existing virtual-list scroll state.
-        if (event.eventKind == 30 && event.node.nodeId == CJGUI_RULE_SET_TREE_LIST_NODE_ID) {
-            let before = listState.scrollOffset()
-            listState.scrollByViewport(event.text)
-            if (listState.scrollOffset() == before) {
-                return CjguiComposableUiDispatchResult(false)
-            }
-            collectionActive = false
-            viewRevisionValue += 1
-            return CjguiComposableUiDispatchResult(true)
+        // Wheel/trackpad scrolling on the same list node is owned by the BOUND
+        // viewport: the window applies the precise/fractional displacement to
+        // it before dispatch and hands any remainder to enclosing viewports
+        // when the list is at its top/bottom edge. Scrolling is view state, not
+        // a business edit, so this route never turns a wheel packet into a
+        // direction-only row jump, never mutates selection/business state and
+        // never advances a revision. A zero-delta gesture-end packet is a
+        // no-op here for the same reason.
+        if (event.eventKind == CJGUI_COMPOSABLE_UI_EVENT_SCROLL &&
+            event.node.nodeId == CJGUI_RULE_SET_TREE_LIST_NODE_ID) {
+            return CjguiComposableUiDispatchResult(false)
         }
         let handled = handleEvent(event)
         if (handled.didApply) {
@@ -596,7 +603,16 @@ public class CjguiRuleSetTreePanel <: CjguiSharedOperationTreeSelectionProvider 
             return CjguiComposableUiDispatchResult(false)
         }
         if (let Some(source) <- activeListSource) {
-            let _ = listState.revealKey(source, result.focus)
+            if (listState.revealKey(source, result.focus)) {
+                // Publish the reveal through the SAME bound viewport the wheel
+                // uses. Only after an accepted solve established real extents:
+                // the first layout must remain free to derive them, and the
+                // list state already carries this reveal for that pass.
+                if (viewport.viewportExtent() > 0) {
+                    viewport.stopInertialScroll()
+                    let _ = viewport.requestOffset(listState.scrollOffset())
+                }
+            }
         }
         focusRowIdentity(result.focus)
         viewRevisionValue += 1
@@ -647,6 +663,9 @@ public class CjguiRuleSetTreePanel <: CjguiSharedOperationTreeSelectionProvider 
         // Only viewport + overscan rows materialize through the existing
         // fixed-row virtual list; the row builder receives the real projected
         // row (stable key, depth, group/expanded) rather than re-deriving it.
+        // The list is bound to the panel's persistent viewport, so fixed-row
+        // virtualization, fractional wheel motion and keyboard reveals share
+        // one accepted scroll position across every rebuild.
         //
         // Row declarations carry a scoped identity built from the row's STABLE
         // KEY, so the window's identity registry allocates their layout node
@@ -684,7 +703,7 @@ public class CjguiRuleSetTreePanel <: CjguiSharedOperationTreeSelectionProvider 
             })
         this.activeListSource = Some(listSource)
         section.add(cjguiComposableVirtualList(CJGUI_RULE_SET_TREE_LIST_NODE_ID, "rule-tree-list", 700008,
-            listSource, listState, 30, 4, 6,
+            viewport, listSource, listState, 30, 4, 6,
             CjguiComposableUiStyle(fixedHeight: 240,
                 background: theme.card.background, border: theme.card.border)))
 

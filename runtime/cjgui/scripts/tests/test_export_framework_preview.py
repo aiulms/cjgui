@@ -104,6 +104,30 @@ class ExportPreviewTest(unittest.TestCase):
             self.assertEqual({Path(p).name for p in result.stdout.splitlines()},
                              {"present.cj", "future_public.cj"})
 
+    def test_scaffold_can_consume_read_only_templates(self):
+        with tempfile.TemporaryDirectory(prefix="cjgui-read-only-template-") as temporary:
+            root = Path(temporary)
+            framework = root / "sdk/framework/cjgui"
+            template = framework / "templates/macos_application/ui_only"
+            shutil.copytree(RUNTIME / "templates/macos_application/ui_only",
+                            template, ignore=IGNORED)
+            shutil.copy2(RUNTIME / "cjpm.toml", framework / "cjpm.toml")
+            for path in [template, *template.rglob("*")]:
+                path.chmod(path.stat().st_mode & ~0o222)
+            app = root / "external-consumer"
+            env = dict(os.environ)
+            env.pop("PYTHONPATH", None)
+            result = subprocess.run(
+                ["zsh", str(RUNTIME / "scripts/create_macos_application.sh"),
+                 "ui-only", str(app), "--framework", str(framework)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((template / "cjpm.toml").stat().st_mode & 0o222, 0)
+            self.assertIn("../sdk/framework/cjgui", (app / "cjpm.toml").read_text())
+            self.assertTrue((app / "src").stat().st_mode & 0o200)
+            self.assertTrue((app / "src/main.cj").stat().st_mode & 0o200)
+
     def test_export_profiles_keep_sources_and_leave_outputs_behind(self):
         with tempfile.TemporaryDirectory(prefix="cjgui-export-contract-") as temporary:
             root = Path(temporary).resolve()
@@ -114,8 +138,12 @@ class ExportPreviewTest(unittest.TestCase):
                 (repository / name).write_text("fixture " + name + "\n")
             for folder in ["scripts", "native/scripts", "src", "shared_operation_core/src", "resources", "preview"]:
                 (runtime / folder).mkdir(parents=True, exist_ok=True)
-            for name in ["export_framework_preview.sh", "create_macos_application.sh", "run_macos_application.sh", "macos_build_config.py"]:
+            for name in ["export_framework_preview.sh", "create_macos_application.sh", "run_macos_application.sh", "macos_build_config.py", "check_public_api.py"]:
                 shutil.copy2(RUNTIME / "scripts" / name, runtime / "scripts" / name)
+            (runtime / "public_api_stability.json").write_text(
+                '{"format": 1, "compatibility": "additive_only", '
+                '"abi_promise": "none", "symbols": [], "visual_groups": {}}\n')
+            (runtime / "PUBLIC_API.md").write_text("# Public API fixture\n")
             shutil.copy2(RUNTIME / "native/scripts/lib_cjgui_source_set.sh", runtime / "native/scripts/lib_cjgui_source_set.sh")
             shutil.copy2(RUNTIME / "build.cj", runtime / "build.cj")
             shutil.copy2(RUNTIME / "native/scripts/build_cjgui_internal_renderer_sidecar.sh",
@@ -188,6 +216,23 @@ class ExportPreviewTest(unittest.TestCase):
                 framework = destination / "framework/cjgui"
                 self.assertTrue((destination / "MACOS-CANDIDATE-SUBSET.md").is_file())
                 self.assertTrue((framework / "preview/MACOS_CANDIDATE_SUBSET.md").is_file())
+                for name in ["PUBLIC-API.json", "PUBLIC-API.md", "RELEASE-NOTES.md",
+                             "MACOS-PERFORMANCE-BASELINE.md"]:
+                    self.assertTrue((destination / name).is_file(), name)
+                readme = (destination / "README.md").read_text(encoding="utf-8")
+                self.assertIn("包版本为 `0.0.0`", readme)
+                self.assertIn("公共 API 清单共 632 项", readme)
+                self.assertIn("`supported` 383 项（顶层 351 项、成员 32 项）", readme)
+                self.assertIn("`experimental` 249 项", readme)
+                self.assertNotIn("所有新增API为experimental", readme)
+                performance_baseline = (destination / "MACOS-PERFORMANCE-BASELINE.md").read_text(
+                    encoding="utf-8")
+                self.assertIn("包版本为 `0.0.0`", performance_baseline)
+                self.assertEqual((destination / "PUBLIC-API.json").read_bytes(),
+                                 (runtime / "public_api_stability.json").read_bytes())
+                self.assertEqual((destination / "PUBLIC-API.md").read_bytes(),
+                                 (runtime / "PUBLIC_API.md").read_bytes())
+                self.assertTrue((framework / "scripts/check_public_api.py").is_file())
                 self.assertTrue((framework / "src/future_public.cj").is_file())
                 self.assertFalse((framework / "src/current_test.cj").exists())
                 self.assertTrue((framework / "native/cjgui_async_multiline_bridge.m").is_file())
@@ -255,9 +300,26 @@ class ExportPreviewTest(unittest.TestCase):
                 self.assertFalse(any(p.name in ["target", ".cjgui", "artifacts", "__pycache__"] for p in destination.rglob("*")))
                 manifest = json.loads((destination / "source-manifest.json").read_text())
                 self.assertGreater(manifest["delivery_closure"]["inputs"], 0)
-                locked_inputs = json.loads(closure_lock.read_text())["inputs"]
+                lock_payload = json.loads(closure_lock.read_text())
+                locked_inputs = lock_payload["inputs"]
                 self.assertIn("shared_operation_core/DOCUMENT_CLIENT.md", locked_inputs)
                 self.assertIn("shared_operation_core/cjgui_document_client.py", locked_inputs)
+                for key in ["public_api_stability.json", "PUBLIC_API.md",
+                            "preview/RELEASE-NOTES.md",
+                            "preview/MACOS_PERFORMANCE_BASELINE.md",
+                            "scripts/check_public_api.py"]:
+                    self.assertIn(key, locked_inputs)
+                for key in ["public_api_stability.json", "PUBLIC_API.md",
+                            "preview/RELEASE-NOTES.md",
+                            "preview/MACOS_PERFORMANCE_BASELINE.md"]:
+                    self.assertEqual(lock_payload["categories"][key], "public-api")
+                self.assertEqual(lock_payload["categories"]["scripts/check_public_api.py"],
+                                 "script")
+                manifest_paths = {entry["path"] for entry in manifest["files"]}
+                for path in ["PUBLIC-API.json", "PUBLIC-API.md", "RELEASE-NOTES.md",
+                             "MACOS-PERFORMANCE-BASELINE.md",
+                             "framework/cjgui/scripts/check_public_api.py"]:
+                    self.assertIn(path, manifest_paths)
                 if profile == "macos-dev":
                     caller = root / "Ordinary Caller With Spaces"
                     caller.mkdir()
@@ -334,8 +396,12 @@ class ExportPreviewTest(unittest.TestCase):
             for folder in ["scripts", "native/scripts", "src", "shared_operation_core/src", "resources", "preview"]:
                 (runtime / folder).mkdir(parents=True, exist_ok=True)
             for name in ["export_framework_preview.sh", "create_macos_application.sh", "run_macos_application.sh",
-                         "macos_build_config.py"]:
+                         "macos_build_config.py", "check_public_api.py"]:
                 shutil.copy2(RUNTIME / "scripts" / name, runtime / "scripts" / name)
+            (runtime / "public_api_stability.json").write_text(
+                '{"format": 1, "compatibility": "additive_only", '
+                '"abi_promise": "none", "symbols": [], "visual_groups": {}}\n')
+            (runtime / "PUBLIC_API.md").write_text("# Public API fixture\n")
             for name in ["lib_cjgui_source_set.sh", "build_cjgui_internal_renderer_sidecar.sh"]:
                 shutil.copy2(RUNTIME / "native/scripts" / name, runtime / "native/scripts" / name)
             shutil.copy2(RUNTIME / "native/scripts/verify_cjpm_mac_testing_link.py",
@@ -398,6 +464,17 @@ class ExportPreviewTest(unittest.TestCase):
             self.assertIn("templates/macos_application/mixed_form/src/main.cj", inputs)
             self.assertIn("src/macos_owner_fixture_test.cj", inputs)
             self.assertEqual(payload["categories"]["src/macos_owner_fixture_test.cj"], "test-fixture")
+            for key in ["public_api_stability.json", "PUBLIC_API.md",
+                        "preview/RELEASE-NOTES.md",
+                        "preview/MACOS_PERFORMANCE_BASELINE.md"]:
+                self.assertIn(key, inputs)
+                self.assertEqual(payload["categories"][key], "public-api")
+            self.assertIn("scripts/check_public_api.py", inputs)
+            self.assertEqual(payload["categories"]["scripts/check_public_api.py"], "script")
+            for path in ["PUBLIC-API.json", "PUBLIC-API.md", "RELEASE-NOTES.md",
+                         "MACOS-PERFORMANCE-BASELINE.md",
+                         "framework/cjgui/scripts/check_public_api.py"]:
+                self.assertTrue((root / "SDK A" / path).is_file(), path)
             self.assertIn("resources/composable-beacon.png", inputs)
             self.assertIn("skills/cjgui-app-dev/SKILL.md", inputs)
             self.assertIn("skills/cjgui-app-dev/references/development.md", inputs)

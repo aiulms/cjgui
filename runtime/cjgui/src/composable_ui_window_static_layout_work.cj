@@ -67,6 +67,13 @@ class CjguiWindowLayoutSliceWork {
         let _ = cjguiOwnerTraceRecord(21u32, lifetime.sessionToken, turns.ownerTraceTurnIdentity(), attempt,
             0u64, UInt64.Max, 96u32, keyBytes)
     }
+
+    /// Copy the just-finished static slice's exact-index/worker/yield facts to
+    /// the pass metrics consumed by `CJGUI_REFRESH_COST`. Observation only.
+    func recordStaticLayoutFacts(workerStarts: Int64, rewalks: Int64, exactWidthHits: Int64,
+        yieldReason: String): Unit {
+        metrics.recordStaticLayoutFacts(workerStarts, rewalks, exactWidthHits, yieldReason)
+    }
 }
 
 /// Advances the static candidate only; the caller keeps the surrounding

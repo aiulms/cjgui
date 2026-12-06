@@ -3,6 +3,12 @@ package cjgui
 import cjgui_shared_operation_core.*
 import std.collection.*
 
+/// Optional notification for a rejected installed-text paste. This callback
+/// never carries a replacement and grants no edit authority.
+public interface CjguiComposableUiTextPasteRejectionProvider {
+    func rejectTextPasteCapacity(windowIdentity: String, ownerResourceId: Int64, ownerVersion: Int64): Bool
+}
+
 // Accepted transfer declarations follow the same scene lifecycle as
 // input/command bindings. They are replaceable values, never an owner
 // cache or a retained native pasteboard/drag object.
@@ -496,6 +502,12 @@ class CjguiWindowDataTransferState {
         transferLedger: CjguiComposableUiTransferLedger): CjguiPumpDataTransferOutcome {
         let eventSessionIdentity = lifetime.windowIdentity
         let deliveryOrdinal = internalRendererDataTransferEventDeliveryOrdinal(lifetime.sessionToken)
+        let sourceKind = internalRendererDataTransferEventSourceKind(lifetime.sessionToken)
+        if (nativeEvent.eventKind == 54u32 && sourceKind == "owned_text_paste" &&
+            internalRendererDataTransferEventFormat(lifetime.sessionToken) == "cjgui.owned-text-paste-status") {
+            return this.dispatchTextPasteRejection(nativeEvent, lifetime, controller, transferLedger,
+                eventSessionIdentity, deliveryOrdinal, sourceKind)
+        }
         let nodeId = Int64(nativeEvent.nodeId)
         let binding = cjguiPumpDataTransferBinding(nativeEvent, nodeId, this, lifetime)
         if (binding.node.nodeId == nodeId) {
@@ -506,7 +518,6 @@ class CjguiWindowDataTransferState {
                  Int64(nativeEvent.recordIndex) == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_DROP)) {
                 eventId
             } else { 0u64 }
-            let sourceKind = internalRendererDataTransferEventSourceKind(lifetime.sessionToken)
             let capturedOwnerVersion = internalRendererDataTransferEventExpectedOwnerVersion(lifetime.sessionToken)
             let admission = cjguiPumpDataTransferReceipt(nativeEvent, transferLedger, binding.node,
                 binding.receiptFormat, eventKind, eventId, dropCompletion, sourceKind,
@@ -577,6 +588,37 @@ class CjguiWindowDataTransferState {
         }
         return CjguiPumpDataTransferOutcome(requiresProjection: true,
             dispatch: Some(controller.rejectUiEvent(Int64(nativeEvent.eventKind), nodeId)))
+    }
+
+    // The native producer has already checked the exact installed text
+    // responder and assigned a normal transfer event ID / delivery ordinal.
+    // A rejected text paste has no declared data receiver or payload.
+    private func dispatchTextPasteRejection(nativeEvent: InternalRendererPumpResult,
+        lifetime: CjguiWindowNativeLifetime, controller: CjguiComposableUiController,
+        ledger: CjguiComposableUiTransferLedger, windowIdentity: String, deliveryOrdinal: UInt64,
+        sourceKind: String): CjguiPumpDataTransferOutcome {
+        let token = lifetime.sessionToken
+        let eventId = nativeEvent.dataTransferEventId
+        let ownerResourceId = internalRendererDataTransferEventSourceId(token)
+        let ownerVersion = internalRendererDataTransferEventExpectedOwnerVersion(token)
+        let reason = internalRendererFormEventText(token)
+        if (!lifetime.isOpen || nativeEvent.recordIndex != 49u32 || ownerResourceId <= 0 || ownerVersion < 0 ||
+            nativeEvent.bindingEpoch == 0u64 || reason != "text_paste_resource_budget") {
+            return CjguiPumpDataTransferOutcome(continuePump: true)
+        }
+        let admission = ledger.beginTransferReceipt(windowIdentity, windowIdentity, eventId, deliveryOrdinal,
+            CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_PASTE, CjguiComposableUiLayoutNode.missing(),
+            nativeEvent.bindingEpoch, sourceKind, ownerVersion, "queued", format: "cjgui.owned-text-paste-status")
+        if (admission != "admitted") {
+            return CjguiPumpDataTransferOutcome(continuePump: true)
+        }
+        ledger.settleTransferReceipt(windowIdentity, lifetime.isOpen, windowIdentity, eventId, "rejected",
+            reason, "", None)
+        if (let Some(provider) <- (controller as CjguiComposableUiTextPasteRejectionProvider)) {
+            let displayed = provider.rejectTextPasteCapacity(windowIdentity, ownerResourceId, ownerVersion)
+            return CjguiPumpDataTransferOutcome(continuePump: true, requiresProjection: displayed)
+        }
+        return CjguiPumpDataTransferOutcome(continuePump: true)
     }
 
     func resetDispatchOutcome(): Unit {

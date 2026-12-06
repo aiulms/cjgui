@@ -1,86 +1,139 @@
+<div align="center">
+
 # CJGUI
 
-## 仓颉原生自绘 GUI，人与 AI 共同操作的桌面应用框架
+**纯仓颉核心 · GPU 原生自绘 · 人与 AI 共同操作的桌面 GUI 框架**
 
-CJGUI 用仓颉实现组件、布局、文字、场景与交互，通过系统窗口、文字服务和 GPU 后端构建桌面应用。手写界面、运行时生成界面和外部 Agent 使用同一份业务数据与操作。
+从组件树、约束布局、虚拟集合到场景事务全部由仓颉实现，直连平台 GPU 管线，**零 SDL / Qt / Flutter / Skia / GPUI / WebView 依赖**；
+将「运行时生成界面」与「人机共享同一业务状态」直接做进渲染主链。
 
-**它不仅让 AI 看懂界面，也让 AI 能在应用运行期间参与构建界面。**
+[官网 cjgui.com](https://www.cjgui.com) · [快速开始](#快速开始) · [渲染管线](#纯自绘渲染管线) · [开发文档](runtime/cjgui/README.md) · [实时进展](runtime/cjgui/ACTIVE_DIRECTION.md) · [GitHub](https://github.com/aiulms/cjgui) · `Apache-2.0`
 
-`仓颉原生` · `独立自绘` · `AI 运行时原生` · `macOS / Metal` · `Apache-2.0`
+<sub>当前阶段：开发预览（公共 API 仍为 experimental · 源码与 SDK 随仓库分发 · 尚无二进制安装包）</sub>
 
-![人与 AI 在同一界面中接续工作的概念视觉](generated-images/cjgui-poster-hero-cropped.png)
+</div>
 
-<sub>概念视觉：两个操作者接续操作同一个窗口。下方为 CJGUI 最新真实 macOS 工作区。</sub>
+---
 
-## 最新真实界面
+| 深色自绘工作区 · Metal | 浅色自绘工作区 · Metal |
+| :---: | :---: |
+| ![CJGUI 深色 macOS 工作区](docs/assets/demo/cjgui-macos-workspace-dark.png) | ![CJGUI 浅色 macOS 工作区](docs/assets/demo/cjgui-macos-workspace-light.png) |
 
-| 亮色工作区 | 暗色工作区 |
-| --- | --- |
-| ![CJGUI 亮色 macOS 工作区](docs/assets/demo/cjgui-macos-workspace-light.png) | ![CJGUI 暗色 macOS 工作区](docs/assets/demo/cjgui-macos-workspace-dark.png) |
+<p align="center"><sub>真实 macOS Metal 自绘窗口——列表、表单、工具栏、弹层与主题全部由仓颉布局与 GPU 管线直接绘制，并与系统输入法、无障碍和外部操作共享同一业务 owner。</sub></p>
 
-<sub>自绘列表、表单、工具栏、弹层与主题。字段编辑、草稿应用和外部操作进入同一个业务 owner。</sub>
+## 纯自绘渲染管线
 
-## 仓颉原生，走一条独立的 GUI 路线
+CJGUI 不做系统控件的浅层包装，也不在渲染主链中嵌入第三方跨平台引擎，而是用仓颉把整条界面管线自己握在手里：
 
-CJGUI 的核心组件、布局、场景与交互由仓颉实现，主渲染链无需 SDL、Qt、Flutter、GPUI 或 WebView。系统 API 提供窗口、文字、输入法和 GPU 能力，框架的组件表达与交互模型则保持在仓颉之中。
+```text
+  [ 手写仓颉 UI ]          [ 运行时生成 UI ]          [ 外部 Agent 与客户端 ]
+         \                        |                        /
+          +-----------------------+-----------------------+
+                                  |
+                                  v
+            同一份业务 Owner · 字段声明 · 约束与版本
+                                  |
+                                  v
+  +-------------------------------------------------------------------+
+  |  仓颉核心 (CJGUI Core)                                            |
+  |  组件树 · 约束布局 (Vertical / Horizontal / Wrap / Stack /        |
+  |  AspectRatio / Split / Tabs / ScrollArea) · 虚拟列表 / 树 / 网格  |
+  |  交互态 Copy-on-Write 场景 · 原子候选事务与资源代次               |
+  +-------------------------------------------------------------------+
+                                  |
+             一次布局，五处共用（不重复计算，不错位）
+      [ GPU 绘制 ] · [ 鼠标命中 ] · [ 键盘焦点 ] · [ 文本选区 ] · [ 系统无障碍 ]
+                                  |
+                                  v
+  +-------------------------------------------------------------------+
+  |  极窄原生桥                                                       |
+  |  · GPU 渲染与合成：macOS 直连 AppKit + Metal（他端接原生底座）    |
+  |  · 系统原生服务：CoreText / TextKit 排版 · 系统 IME 输入法        |
+  |    剪贴板与跨窗拖拽 · 系统全屏与多窗 · VoiceOver / AX 语义        |
+  +-------------------------------------------------------------------+
+```
 
-这意味着应用得到的不是一层简单窗口封装，而是一套完整的界面基础设施：组件组合、文字排版、命中与焦点、虚拟集合、场景事务、资源生命周期，以及人与 Agent 的共同操作协议。
+## 自绘引擎的核心能力
 
-## 和其他 UI 路线相比，CJGUI 特别在哪里
+### 1. 现代 GPU 视觉合成
+- **基础与图层合成**：圆角裁剪、线性渐变、阴影，以及 `effectGroup` 离屏隔离合成（支持 `normal` / `multiply`、线性 Alpha 遮罩、应用内高斯 `backdropBlur` 背景模糊，带 96 MiB 离屏目标与嵌套深度上限保护）。
+- **矢量图形与精确命中**：支持折线与填充/描边多边形绘制、非等比缩放与旋转组合变换，以及与显示位置同步的几何命中。
+- **多通道属性动画**：支持节点透明度、组透明度与可中途改目标的位置过渡动画，支持空闲自动停帧并遵守系统「减少动态效果」设置。
+
+### 2. 面向持续交互的低开销设计
+- **局部重绘免重排**：hover、press、focus 等纯交互态切换走 **copy-on-write paint scene**，零 `buildUi()`、零重新布局、零文本重新测量。
+- **大集合视口虚拟化**：长列表、树形投影与变高卡片网格只物化可见区域及少量缓冲行，稳定 key 保持滚动与选择锚点。
+- **纹理与文字瓦片复用**：排版、文字瓦片与图片资源按内容签名与场景代次复用，窗口静置时**零持续重绘**。
+
+### 3. 自绘像素，原生桌面体验
+- 不照搬“游戏主循环”思路，把桌面软件最容易掉链子的原生细节接进自绘管线：
+- 原生接入**中文系统输入法**（组字、选区、候选框精准跟随光标、撤销/重做）、**系统剪贴板与跨窗拖拽**、**系统全屏与多窗生命周期**，以及 **VoiceOver / AX 辅助功能**。
+
+### 4. AI 运行时原生：改界面不重启，也不丢现场
+- **共同信息只定义一次**：同一份 `CjguiSharedFormFieldDescriptor` 同时驱动手写表单、AI 能力发现、运行时生成控件与业务校验，无需维护多套镜像。
+- **运行中热构建与多对象隔离**：应用开放受限组件/字段/动作目录，外部调用方在运行期提交结构候选；支持多对象复合组件实例隔离，不串写、不越权。
+- **界面文档热切换与独立历史**：支持 `cjgui.ui-document` 的保存、差异预览、热载入与独立会话撤销/重做；界面重排或换肤后，原本正在填写的草稿、焦点与选区继续保留。
+
+<p align="center">
+  <img src="docs/assets/demo/cjgui-shared-document-real-demo.gif" alt="人与外部调用方在同一窗口接续操作" />
+</p>
+<p align="center"><sub>实窗演示：人与外部调用方在同一窗口接续操作同一份业务状态，改写即时落回真实控件。</sub></p>
+
+## 一眼看懂仓颉写法
+
+节选自仓库模板 [ui_only/src/main.cj](runtime/cjgui/templates/macos_application/ui_only/src/main.cj)，普通应用开发不直接触碰 Metal 或 C ABI：
+
+```cangjie
+class UiOnlyStarterController <: CjguiComposableUiController {
+    // ...
+    public func buildUi(): CjguiComposableUiNode {
+        let theme = CjguiComposableUiTheme.beaconDark()
+        let action = theme.actionStyle(primary: true)
+
+        let root = cjguiComposableLayerHost(1, "ui-only-root", theme.page)
+        let content = cjguiComposableVertical(2, "ui-only-content", CjguiComposableUiStyle(
+            padding: 16, gap: 10, growY: 1, cornerRadius: 18, clipsContent: true,
+            background: CjguiComposableUiColor(0.12, 0.18, 0.30, 0.86),
+            border: CjguiComposableUiColor(0.25, 0.38, 0.60, 0.82)
+        ))
+        content.add(cjguiComposableText(3, "ui-only-title", "我的本地工具", theme.heading))
+        content.add(cjguiComposableTextInput(6, "ui-only-note", "短注释", work.note, 0,
+            theme.fieldStyle().boundStyle(),
+            fieldId: "note", operationActionName: "EDIT_TEXT", displayValueRole: "local"))
+        content.add(cjguiComposableButton(7, "ui-only-increment", "计数 +1", "INCREMENT", 0,
+            action.boundStyle()))
+        root.add(content)
+        return root
+    }
+}
+```
+
+## 与其他桌面 GUI 路线的差异
 
 | 常见路线 | CJGUI 的不同 |
 | --- | --- |
-| **AppKit / SwiftUI 控件封装** | 保留系统窗口、文字和输入服务，按钮、列表、输入区与弹层由统一仓颉场景自绘；布局、样式和动态生成可以跨应用复用。 |
-| **Flutter / Qt** | 应用逻辑与界面核心都落在仓颉，主渲染链不携带这些第三方 GUI 引擎；macOS 直接使用 AppKit 与 Metal。 |
-| **GPUI** | 同样采用自绘与 GPU 路线；CJGUI 进一步把字段、动作、业务 owner、运行时生成和 Agent 共同操作纳入框架主模型。 |
-| **SDL / 底层图形库** | 提供完整组件、布局、文字、输入、语义和业务绑定，不止于窗口、事件与绘制接口。 |
-| **Electron / WebView** | 使用原生可执行程序与 Metal 场景；业务对象和语义直接关联，Agent 可以调用结构化动作，无需把 DOM 或截图坐标作为操作中介。 |
+| **SDL / 底层图形库** | 不止于开窗、事件与 2D 贴图；CJGUI 在仓颉内完整实现布局、虚拟集合、状态事务、中文 IME 与无障碍，macOS 直连 Metal。 |
+| **AppKit / SwiftUI 控件封装** | 保留系统窗口、文字与输入服务，按钮、列表、输入区、弹层与合成效果由统一仓颉场景自绘，可跨应用与跨端复用。 |
+| **Flutter / Qt** | 逻辑与界面引擎都留在仓颉，不携带庞大的 C++/Dart 第三方 GUI 运行时；通过极窄原生桥直连平台图形与输入服务。 |
+| **GPUI** | 同样坚持原生自绘与 GPU 加速路线；CJGUI 进一步把字段契约、业务 owner、运行时生成与人机共同操作做进框架主模型。 |
+| **Electron / WebView** | 编译为原生可执行程序并通过 GPU 管线绘制；AI 通过结构化目录和真实动作交互，不靠截图猜测或模拟点击坐标。 |
 
-**差异不只是一门实现语言，而是“自绘 GUI + AI 运行时共同操作”这一整套开发模型。**
+## 平台矩阵与当前进展
 
-## 自绘界面，也保留原生体验
+> 各平台均按独立实测证据验收，不互相代证；详细记录与未验边界见 [实时开发动态](runtime/cjgui/ACTIVE_DIRECTION.md)。
 
-macOS 后端将仓颉自绘管线接入系统能力：
-
-| 层次 | CJGUI 的实现 |
-| --- | --- |
-| 组件与布局 | 仓颉组件树、约束布局、样式、虚拟集合、焦点与事件分发 |
-| 文字与输入 | TextKit / CoreText 排版，系统输入法、选区、组合文本和候选窗定位 |
-| 窗口与系统服务 | AppKit 窗口、菜单、剪贴板、拖拽、主题、辅助功能 |
-| 绘制与合成 | Metal 场景绘制、文字与图片资源复用、效果组与窗口材质 |
-
-同一组布局结果同时用于绘制、命中、焦点和无障碍。自绘负责一致的组件表达，系统服务负责平台体验，两条路径在真实窗口里汇合。
-
-## AI 运行时原生：生成的是可以立即操作的界面
-
-AI 生成代码是一种开发方式；CJGUI 还支持在应用运行期间提交受限界面结构，让它直接成为真实控件。
-
-- **能力可发现**：组件、属性、字段、动作、参数与约束来自应用开放的目录。
-- **生成即可操作**：输入框修改真实草稿，按钮调用真实业务动作，生成区与手写区可以同时工作。
-- **修改后仍能接续**：稳定 key 帮助控件在重排后保留草稿、选区和焦点。
-- **共享业务真相**：人、生成控件和外部 Agent 使用同一字段定义、版本与业务 owner。
-
-因此，“根据当前任务生成一个面板”不需要提前写死页面，也不需要为 AI 再维护一套低配接口。AI 的修改直接发生在用户正在使用的应用里。
-
-## 为持续交互而设计
-
-- **视口虚拟化**：长列表、树和卡片网格只准备附近内容。
-- **文字与图片复用**：排版、文字纹理和图片按内容身份与版本复用。
-- **有界场景准备**：复杂场景分步准备，提交时保持布局、输入与版本一致。
-- **资源生命周期**：候选、接受、取消和关闭分别处理，绘制资源跟随真实场景代次。
-- **统一诊断**：场景几何、输入身份、呈现进度和显示审查共同服务开发调试。
-
-这些机制已经在规则编辑器、共享文档、混合表单和编辑器等真实应用消费中使用。
-
-## 从模板到应用，开发路径已经打通
-
-CJGUI 提供应用创建脚本、统一 runner、公共 SDK 和 Inspector；`cjgui-app-dev` 技能帮助开发 AI 查询同版 API、接入应用，并主动检查裁字、遮挡、对齐与整窗布局。
-
-你可以先写普通 UI，再按需要加入运行时生成与 Agent 共同操作，业务定义和 owner 始终复用。
+| 平台 | 角色与图形底座 | 当前进展 |
+| --- | --- | --- |
+| **macOS** | 参考主平台 · `AppKit + Metal` | 首版候选收口中：已完成窗口宿主拆分、源码 SDK 导出与 `source-lock`、特效/动画/矢量、系统拼音与正文写存链路；正在真实长文编辑器消费场景上持续推进高刷写作、普通交互 16/32 ms、首次切窄与 1 GiB 大稿编辑验收。 |
+| **Windows** | 同核推进 · 共享核心迁移 | 已完成独立预览包、双窗连续编辑、部分预设菜单与系统 IME 验证，持续向共享核心收口。 |
+| **Linux (X11)** | 同核推进 · 共享核心 | 已跑通窗口、组透明度隔离合成、普通负载（启动约 0.3s、静置 0 重绘）与包外建项；Wayland、物理 GPU、读屏与 IME 待验。 |
+| **HarmonyOS** | 同核推进 · 共享核心 | 正在复用仓颉共享核心推进原生接入与真机验证。 |
 
 ## 快速开始
 
-准备 macOS / Apple Silicon、仓颉 1.1.3 和 Xcode Command Line Tools。
+环境要求：`macOS (Apple Silicon)` · `仓颉 1.1.3` · `Xcode Command Line Tools` · `Python 3.11+`
+
+### 1. 运行仓库示例
 
 ```sh
 git clone https://gitcode.com/aiulms/cjgui.git
@@ -88,21 +141,29 @@ cd cjgui
 zsh runtime/cjgui/examples/rule_set_window_app/run.sh
 ```
 
-创建自己的应用：
+### 2. 创建自己的 macOS 应用
 
 ```sh
+# 可选模板：ui-only（纯手写 UI）| collaboration（人机共同操作）| mixed-form（手写 + 运行时生成混合）
 zsh runtime/cjgui/scripts/create_macos_application.sh ui-only /tmp/MyCJGUIApp
 zsh /tmp/MyCJGUIApp/run.sh
 ```
 
-`ui-only` 适合普通 UI；`collaboration` 提供共同操作入口；`mixed-form` 将手写字段与运行时生成界面放在一起。Windows 与鸿蒙也在复用同一仓颉核心，相关实践见开发文档。
+### 3. 导出独立源码 SDK
 
-## 文档
+```sh
+zsh runtime/cjgui/scripts/export_framework_preview.sh /tmp/cjgui-sdk --profile full
+```
 
-- [开发文档](runtime/cjgui/README.md)：组件、布局、输入、生成界面与渲染。
-- [macOS 应用与打包](runtime/cjgui/MACOS_APPLICATION_HOST.md)：模板、构建和应用宿主。
-- [共同操作设计](docs/core/AI_NATIVE_UI_SEMANTICS.md)：字段、上下文、动作与授权。
-- [开发动态](runtime/cjgui/ACTIVE_DIRECTION.md) · [完整文档目录](docs/README.md) · [协作规则](AGENTS.md)。
+仓库与 SDK 随附 `cjgui-app-dev` 技能，帮助开发 AI 检索同版公开 API、生成应用代码并自动核对布局与渲染诊断。
+
+## 文档与生态
+
+- 官方网站：[https://www.cjgui.com](https://www.cjgui.com)
+- [macOS 开发者快速上手](runtime/cjgui/preview/MACOS_DEVELOPER_QUICKSTART.md) · [macOS 首版候选公共子集](runtime/cjgui/preview/MACOS_CANDIDATE_SUBSET.md)
+- [Runtime 与 API 文档](runtime/cjgui/README.md) · [macOS 应用宿主与打包](runtime/cjgui/MACOS_APPLICATION_HOST.md)
+- [AI 原生共同操作契约](docs/core/AI_NATIVE_UI_SEMANTICS.md) · [项目方向](docs/core/GUI_PROJECT_DIRECTION.md)
+- [实时开发动态](runtime/cjgui/ACTIVE_DIRECTION.md) · [完整文档目录](docs/README.md) · [协作规则](AGENTS.md)
 
 ## 许可证
 

@@ -746,6 +746,8 @@ try {
     $record.native_archive = @{ path = $archive; sha256 = Get-Sha $archive; members = $members }
     if ($NativeOnly) {
         $record.status = 'native_built'
+        # Native-only success must exit 0 and must not leave a failure receipt.
+        $script:Result = 0
     } else {
         $cjc = Get-SdkTool $SdkRoot 'bin/cjc.exe'
         $cjpm = Get-SdkTool $SdkRoot 'tools/bin/cjpm.exe'

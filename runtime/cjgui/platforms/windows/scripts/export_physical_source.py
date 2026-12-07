@@ -16,6 +16,11 @@ import tempfile
 import tomllib
 import uuid
 
+# Reuse the SDK exporter's link/junction walk so both entry points refuse a
+# leaf link, a linked ancestor, `link/../real` and modeled Windows junctions
+# before any read, write, directory creation or `resolve()`.
+from export_windows_sdk import _validate_output_path
+
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[4]
@@ -447,6 +452,11 @@ def verify_snapshot(output, expected_lock):
 
 def export(output, source, replace, windows_client=None, sdk_version=SDK_VERSION, windows_renderer=None,
            framework_opt=0, windows_native_sdk=None, native_sdk_manifest_sha256=None):
+    # Both the output and the verified native SDK input go through the shared
+    # lexical link walk before anything is read, created or resolved.
+    output = _validate_output_path(output)
+    if windows_native_sdk is not None:
+        windows_native_sdk = _validate_output_path(windows_native_sdk, "--windows-native-sdk")
     files, lock = build_inputs(source, windows_client, sdk_version, windows_renderer, framework_opt,
                                windows_native_sdk, native_sdk_manifest_sha256)
     if output.exists():
@@ -515,18 +525,16 @@ def main():
             r"[0-9a-fA-F]{64}", args.expected_native_sdk_manifest_sha256):
         parser.error("--expected-native-sdk-manifest-sha256 must be 64 hexadecimal digits")
     try:
-        if args.output.is_symlink():
-            raise ValueError("output must not be a symlink")
-        output = args.output.resolve()
+        # Validate every path before `resolve()`, source reads or the
+        # repository-containment comparison can hide a link.
+        output = _validate_output_path(args.output)
         if output == REPO or REPO.is_relative_to(output):
             raise ValueError("output must not be a symlink or contain the repository")
         client = args.windows_client.resolve() if args.windows_client else None
         renderer = args.windows_renderer.resolve() if args.windows_renderer else None
         sdk = None
         if args.windows_native_sdk is not None:
-            if args.windows_native_sdk.is_symlink():
-                raise ValueError("--windows-native-sdk must not be a symlink")
-            sdk = args.windows_native_sdk.resolve()
+            sdk = _validate_output_path(args.windows_native_sdk, "--windows-native-sdk")
             if not sdk.is_dir():
                 raise ValueError("--windows-native-sdk must be a directory")
         elif args.working_tree:

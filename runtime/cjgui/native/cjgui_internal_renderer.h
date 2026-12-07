@@ -1190,6 +1190,13 @@ cjgui_internal_renderer_choose_directory(uint64_t session,
                                          uint32_t capacity,
                                          uint8_t *out_chosen);
 
+#if defined(__APPLE__) || defined(_WIN32)
+// Read the actual active owned multiline viewport in logical points. The entry
+// point requires the accepted scene and native text binding.
+uint8_t cjgui_internal_renderer_owned_multiline_viewport(uint64_t session, uint64_t scene,
+    uint64_t node, int64_t resource, uint64_t binding, double *offset, double *extent, double *content);
+#endif
+
 #if defined(__APPLE__)
 // Mac AppKit sheet. Admission and take never wait for the main queue.
 // A live request stays exclusive until taken or retired with its session.
@@ -1208,10 +1215,8 @@ typedef enum {
 } CjguiInternalFileChoiceStatus;
 
 #define CJGUI_FILE_CHOICE_PATH_CAPACITY 4096u
-// Read or move the actual active owned multiline viewport in logical points.
-// Both entry points require the accepted scene and native text binding.
-uint8_t cjgui_internal_renderer_owned_multiline_viewport(uint64_t session, uint64_t scene,
-    uint64_t node, int64_t resource, uint64_t binding, double *offset, double *extent, double *content);
+// Move the actual active owned multiline viewport in logical points. The entry
+// point requires the accepted scene and native text binding.
 uint8_t cjgui_internal_renderer_scroll_owned_multiline_viewport(uint64_t session, uint64_t scene,
     uint64_t node, int64_t resource, uint64_t binding, double offset);
 // Observe the visible UTF-16 span in the accepted input layout. A nonnegative

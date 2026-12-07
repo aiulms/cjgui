@@ -8,13 +8,17 @@ Windows create/build/run entries, the start templates and the current
 build targets and no credentials, so a consumer compiles framework and native
 from the same pinned inputs on the target machine.
 
-Selection is a commit plus the narrow shared backports already accepted by the
-Windows physical delivery. The renderer half of the native bridge is the
-accepted Wave 2 split (fifteen translation units plus one private header) read
-from the live working tree; the remaining native siblings and the public header
-still come from the pinned commit. The exporter records every file's origin and
-hash in `source-manifest.json`; the receiver-side builder verifies that manifest
-and refuses mixed inputs.
+Selection is one Git revision (the repository HEAD by default, or a full
+commit SHA for a release). The common framework, the shared-operation core and
+its Python clients, the rule-set application and the 21-file split native
+bridge are all read from that same revision. Framework sources are selected
+recursively from `runtime/cjgui/src` (production `.cj` only, subdirectories
+preserved), and `framework/framework-sources.txt` is generated from the files
+actually exported. The live native tree remains the split_v1 whitelist
+authority; when exporting from a commit, every selected live native byte must
+equal the commit's byte. The exporter records every file's origin and hash in
+`source-manifest.json`; the receiver-side builder verifies that manifest and
+refuses mixed inputs.
 """
 
 import argparse
@@ -36,16 +40,32 @@ from pathlib import Path, PurePosixPath
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[4]
 FRAMEWORK = "runtime/cjgui"
-LINUX_LIST = f"{FRAMEWORK}/platforms/linux/framework-sources.txt"
 SHARED = f"{FRAMEWORK}/shared_operation_core"
+RULE_SET = f"{FRAMEWORK}/examples/rule_set_application"
 NATIVE = f"{FRAMEWORK}/platforms/windows/native"
 SKILL = f"{FRAMEWORK}/skills/cjgui-app-dev"
 TEMPLATES = f"{FRAMEWORK}/templates/windows_application"
 DOCS = f"{FRAMEWORK}/platforms/windows/sdk"
-BASE_REVISION = "2258623f6c77b77717afd0ae678cf54b12bc87ff"
+DEFAULT_SOURCE_REVISION = "HEAD"
+
+# Same-revision public entries of the shared-operation core package: the
+# primary client, the four generated/documented clients called out by the
+# Windows delivery and the package guides. The production `.cj` sources are
+# selected recursively by `Source.package_files`.
+SHARED_PUBLIC_FILES = (
+    "client.py",
+    "cjgui_document_client.py",
+    "cjgui_generated_client.py",
+    "cjgui_generated_edit.py",
+    "cjgui_ui_document.py",
+    "example_generated_edit.py",
+    "README.md",
+    "DOCUMENT_CLIENT.md",
+    "GENERATED_EDITING.md",
+)
 
 # The accepted Wave 2 renderer split: exactly these fifteen translation units
-# plus one private header are read from the live working tree. The closure is
+# plus one private header form the split_v1 whitelist. The closure is
 # all-or-nothing: a stale monolith, a missing unit/header or any unregistered
 # renderer-prefixed file refuses the export. The private header travels in
 # `native/src/` beside the units, never in the public `native/include/`.
@@ -69,14 +89,28 @@ RENDERER_UNITS = (
 RENDERER_PRIVATE_HEADER = "cjgui_windows_renderer_internal.h"
 LEGACY_RENDERER = "cjgui_windows_renderer.c"
 RENDERER_LIVE_NAMES = frozenset((*RENDERER_UNITS, RENDERER_PRIVATE_HEADER))
-APPROVED_SHARED_SOURCE = "work/prototype-public-observation-20261114/rework/sdk-public-r17"
 DEFAULT_SDK = "1.1.5"
+# Windows Cangjie 1.1.5 (`cjc.exe` / `cjc-frontend.exe`) cannot open a single
+# `.cj` source file whose *name* exceeds 206 characters (207 fails with
+# "No such file or directory", independent of the total path length). The
+# export keeps every Cangjie name far below that limit and every other member
+# below a hard cap, leaving MAX_PATH headroom for an ordinary Windows working
+# directory.
+MAX_EXPORT_CJ_FILENAME = 140
+MAX_EXPORT_FILENAME = 180
 MANIFEST = "source-manifest.json"
 VERSION = "VERSION.json"
 MANIFEST_FIELDS = ("format", "profile", "package", "package_version", "source_commit",
                    "cangjie_sdk", "skill_version", "files")
 MANIFEST_DIGESTS = ("exported_content_sha256", "source_content_sha256")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+# `build_app.ps1` `Assert-Sdk` accepts exactly this character set in a manifest
+# path; anything else (spaces, non-ASCII, control characters) is refused by the
+# Windows receiver before it extracts or builds.
+EXPORT_PATH_CHARS = re.compile(r"[A-Za-z0-9_./-]+")
+WINDOWS_RESERVED_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+     *(f"LPT{i}" for i in range(1, 10))})
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 PACKAGE = "cjgui-windows-dev-preview"
 LINK_FLAGS = ("--gc-sections -ld3d11 -ld3dcompiler -ldxgi -ldxguid -ldwrite -limm32 "
@@ -88,73 +122,168 @@ TEMPLATE_FILE_SUFFIXES = (".template", ".cj", ".py", ".md", ".txt", ".json", ".t
 TEMPLATE_IMAGE_NAME = re.compile(r"\"([A-Za-z0-9_.-]+\.(?:png|jpe?g|gif))\"")
 TEMPLATE_RUNTIME_STATE = frozenset({"session.json"})
 
-# Files that are part of the verified common source but NOT part of the pinned
-# common-core commit this exporter froze. They come from the current working
-# tree and are only accepted when their sha256 equals the he3-locked verified
-# copy (except the two new modules authored for this stage, whose bytes are
-# fixed by this exporter and recorded per file in the manifest). This keeps the
-# package reproducible and makes "which source is this" checkable instead of
-# silently mixing trees.
-COMMON_OVERLAYS = (
-    ("framework/shared_operation_core/src/shared_operation_contract.cj",
-     f"{FRAMEWORK}/shared_operation_core/src/shared_operation_contract.cj",
-     "4ef31f6828c8758736f41717ab58514c94e357df9d9f5a31141620c281b5b05b",
-     "he3-locked multi-target contract; equal bytes verified"),
-    ("framework/shared_operation_core/src/shared_operation_transport.cj",
-     "runtime/cjgui/platforms/windows/scripts/frozen-overlays/shared_operation_transport.cj",
-     "972ac730cf1b0abfd40b9a9a6018426b36f4e01b560b8c079c4cd7629b698ff5",
-     "frozen preview17 verified transport + targeted-only action visibility fix; current main tree diverged, do not mix"),
-    ("framework/src/composable_ui_generated_workspace.cj",
-     f"{FRAMEWORK}/src/composable_ui_generated_workspace.cj",
-     "60e9883f0ac601496e9098eb7115b2b01c2e5db97b20261e6bffeb17ddd6ca76",
-     "he3-locked generated workspace catalog; equal bytes verified"),
-    ("framework/src/composable_ui_work_session.cj",
-     f"{FRAMEWORK}/src/composable_ui_work_session.cj",
-     "1875f6c64c0da0bfcf18cb11ca96ba9e29b87e8e5381bf63b16e3d16b354f1e9",
-     "he3-locked bounded work-session envelope; equal bytes verified"),
-    ("framework/src/composable_ui_view_context.cj",
-     f"{FRAMEWORK}/src/composable_ui_view_context.cj",
-     "af00a4bccf5aaacbbced81cf61d110a4b3a3383c83bcb457027f5a6438cc9eed",
-     "workspace-collaboration per-view context (new common module); 2026-11-29 retire-generation fix"),
-    ("framework/src/windows_workspace_host.cj",
-     f"{FRAMEWORK}/src/windows_workspace_host.cj",
-     "b7271daaf8ab59264187db4a264ebcda081dc5dc9f1d483f5c845e34c648e5b9",
-     "workspace-collaboration Windows multi-window host (new common module); 2026-11-29 deferred-reopen fix"),
-    ("framework/shared_operation_core/cjgui_generated_client.py",
-     f"{SHARED}/cjgui_generated_client.py",
-     "f2641413fb8ecb683eec1d86a2844eb1a40076e7ca1c6d18f6261fbdcb65e93e",
-     "he3-locked targeted generated-UI public client; equal bytes verified"),
-    ("framework/shared_operation_core/cjgui_generated_edit.py",
-     f"{SHARED}/cjgui_generated_edit.py",
-     "5d2e196e1700cc9269af61c1c2d3b343161caebbf98d154fad6e82b5fae995a4",
-     "he3-locked targeted generated-edit public client; equal bytes verified"),
-    ("framework/shared_operation_core/cjgui_ui_document.py",
-     f"{SHARED}/cjgui_ui_document.py",
-     "6d409024e2a3487209e00ce7d87ecbf33978e16249287a6782ff0207c298a4a3",
-     "he3-locked UI-document public client; equal bytes verified"),
-    ("framework/shared_operation_core/example_generated_edit.py",
-     f"{SHARED}/example_generated_edit.py",
-     "fe4f97ab7765ddb25e928b8a48c1bc21c430b7a08909710494b40c6771702a0e",
-     "he3-locked runtime-edit example; equal bytes verified"),
-    ("framework/shared_operation_core/GENERATED_EDITING.md",
-     "runtime/cjgui/platforms/windows/scripts/frozen-overlays/GENERATED_EDITING.md",
-     "a8ee0ff6ce688535f640dca33470c67cb2a0f9756a0a525aae84018a6a4ac2c9",
-     "preview27-approved generated-editing guide, frozen bytes; the main-tree guide changed afterwards and is not re-approved for this package"),
-    ("framework/shared_operation_core/DOCUMENT_CLIENT.md",
-     f"{SHARED}/DOCUMENT_CLIENT.md",
-     "8e11ecde65ac6ca4520db48b647fc96b8950e5654e2d978ad7e2215cdc6df62d",
-     "working-tree typed-document client guide"),
-)
-OVERLAY_FRAMEWORK_FILES = {
-    "composable_ui_generated_workspace.cj",
-    "composable_ui_work_session.cj",
-    "composable_ui_view_context.cj",
-    "windows_workspace_host.cj",
-}
-
-
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def export_cj_relative(origin, relative):
+    """Return the exported relative path for one production `.cj` source.
+
+    A name over `MAX_EXPORT_CJ_FILENAME` characters becomes the first 123 stem
+    characters plus `__<12 hex of the origin's sha256>.cj`, so the result is
+    exactly `MAX_EXPORT_CJ_FILENAME` characters and still ends in `.cj`. The
+    digest is taken from the repository origin, not the exported name, so two
+    sources sharing a 123-character prefix cannot collide. The subdirectory is
+    preserved; the caller keeps the original `origin` in the manifest.
+    """
+    path = PurePosixPath(relative)
+    name = path.name
+    if not name.endswith(".cj"):
+        raise ValueError(f"not a Cangjie source: {relative}")
+    if len(name) <= MAX_EXPORT_CJ_FILENAME:
+        return relative
+    digest = hashlib.sha256(origin.encode("utf-8")).hexdigest()[:12]
+    suffix = f"__{digest}.cj"
+    prefix_len = MAX_EXPORT_CJ_FILENAME - len(suffix)
+    short_name = f"{name[:-3][:prefix_len]}{suffix}"
+    if path.parent != PurePosixPath("."):
+        return (path.parent / short_name).as_posix()
+    return short_name
+
+
+def _export_collision(path, origin, previous, parent=None):
+    """Error text naming both conflicting origins and target paths."""
+    prior_path, prior_origin = previous
+    where = f"has parent {parent!r} conflicting with" if parent else "conflicts with"
+    return (f"exported paths collide ignoring case: {path!r} (origin {origin!r}) "
+            f"{where} {prior_path!r} (origin {prior_origin!r})")
+
+
+def _add_export_file(files, path, data, origin):
+    """Record one export member, naming both origins on an exact destination hit."""
+    if path in files:
+        raise ValueError(_export_collision(path, origin, (path, files[path][1])))
+    files[path] = (data, origin)
+
+
+def _windows_normalized_path(path):
+    """Apply the Win32 rule that trims trailing dots and spaces per segment."""
+    return "/".join(part.rstrip(". ") for part in path.split("/"))
+
+
+def _path_fold_keys(path):
+    """Independent dedup keys: raw and Windows-normalized, each lower/casefold.
+
+    The maps stay separate on purpose. A tuple key would require both forms to
+    agree; `sol_ς.cj` and `sol_σ.cj` agree only on `casefold()`, while
+    `sol_alias.md` and `sol_alias.md.` agree only after tail-trimming.
+    """
+    normalized = _windows_normalized_path(path)
+    return (path.lower(), path.casefold(), normalized.lower(), normalized.casefold())
+
+
+def _verify_export_path_tree(entries, *, manifest_mode=False):
+    """Refuse duplicate, aliased or Win32-invalid paths in three passes.
+
+    The Windows receiver (`build_app.ps1` `Assert-Sdk`) compares complete
+    relative paths with `[StringComparer]::OrdinalIgnoreCase`, and a normal
+    Win32 path also trims trailing dots and spaces from every segment, so two
+    entries such as `sol_ς.cj`/`sol_σ.cj` or `sol_alias.md`/`sol_alias.md.`
+    address one file. Four independent maps (raw and Windows-normalized, each
+    lower and casefold) cover original names and names shortened by
+    `export_cj_relative`.
+
+    Pass 1 compares every file with `source-manifest.json` and with every other
+    file. Pass 2 compares every strict ancestor directory with every file and
+    with every other directory, so `SolCase/a.cj`/`solcase/b.cj` collide on
+    their parents, `A/b/x.cj`/`a/b/y.cj` collide on the shallow `A`/`a`, and
+    `docs/SolNode`/`docs/solnode/nested.md` collide across the file/directory
+    boundary. Pass 3 applies the receiver's single-path character,
+    trailing-dot/space and reserved-device-name rules. `_verify_unique_export_paths`
+    and `verify_export` share this one implementation.
+    """
+    entries = list(entries)
+    for path, origin in entries:
+        if (not isinstance(path, str) or not path or "\\" in path
+                or path.startswith("/") or path.endswith("/") or "//" in path
+                or any(part in ("", ".", "..") for part in path.split("/"))):
+            if manifest_mode:
+                raise ValueError(f"output manifest carries an invalid path: {path!r}")
+            raise ValueError(
+                f"exported path is not a valid Windows path: {path!r} (origin {origin!r})")
+    # `None` marks the reserved manifest entry; real files store (path, origin).
+    file_tables = tuple({key: None} for key in _path_fold_keys(MANIFEST))
+    for path, origin in entries:
+        keys = _path_fold_keys(path)
+        for table, key in zip(file_tables, keys):
+            if key in table:
+                previous = table[key]
+                if previous is None:
+                    if manifest_mode:
+                        raise ValueError(f"output manifest lists itself: {path}")
+                    raise ValueError(
+                        f"exported path collides with {MANIFEST}: {path!r} "
+                        f"(origin {origin!r})")
+                if manifest_mode:
+                    raise ValueError(
+                        f"output manifest repeats a path ignoring case: {path!r} "
+                        f"conflicts with {previous[0]!r}")
+                raise ValueError(_export_collision(path, origin, previous))
+        for table, key in zip(file_tables, keys):
+            table[key] = (path, origin)
+    dir_tables = ({}, {}, {}, {})
+    for path, origin in entries:
+        parent = PurePosixPath(path).parent
+        while parent != PurePosixPath("."):
+            parent_path = parent.as_posix()
+            pkeys = _path_fold_keys(parent_path)
+            for table, key in zip(file_tables, pkeys):
+                if key not in table:
+                    continue
+                previous = table[key]
+                if previous is None:
+                    detail = (f"output manifest parent collides with {MANIFEST}: "
+                              f"parent {parent_path!r} of {path!r}")
+                    if not manifest_mode:
+                        detail += f" (origin {origin!r})"
+                    raise ValueError(detail)
+                if manifest_mode:
+                    raise ValueError(
+                        f"output manifest path collides ignoring case: {path!r} has "
+                        f"parent {parent_path!r} conflicting with {previous[0]!r}")
+                raise ValueError(_export_collision(path, origin, previous, parent_path))
+            for table, key in zip(dir_tables, pkeys):
+                prior = table.get(key)
+                if prior is not None and prior[0] != parent_path:
+                    prior_dir, prior_file, prior_origin = prior
+                    if manifest_mode:
+                        raise ValueError(
+                            f"output manifest directories collide ignoring case: "
+                            f"{path!r} (parent {parent_path!r}) conflicts with "
+                            f"{prior_file!r} (parent {prior_dir!r})")
+                    raise ValueError(
+                        f"exported paths collide ignoring case: {path!r} (origin "
+                        f"{origin!r}) has parent {parent_path!r} conflicting with parent "
+                        f"{prior_dir!r} of {prior_file!r} (origin {prior_origin!r})")
+            for table, key in zip(dir_tables, pkeys):
+                table.setdefault(key, (parent_path, path, origin))
+            parent = parent.parent
+    for path, origin in entries:
+        if not _valid_export_path(path):
+            if manifest_mode:
+                raise ValueError(f"output manifest carries an invalid path: {path!r}")
+            raise ValueError(
+                f"exported path is not a valid Windows path: {path!r} (origin {origin!r})")
+
+
+def _verify_unique_export_paths(files):
+    """Refuse export files that repeat ignoring case or Windows aliases.
+
+    Every collision names both origins and the target path; only after the
+    collision tables are complete is each single path checked against the
+    receiver's character, trailing-dot/space and reserved-device-name rules.
+    """
+    _verify_export_path_tree((path, origin) for path, (_, origin) in files.items())
 
 
 def git(*args):
@@ -164,13 +293,17 @@ def git(*args):
 class Source:
     def __init__(self, revision):
         self.commit = git("rev-parse", "--verify", f"{revision or 'HEAD'}^{{commit}}").decode().strip()
+        self.mode = "git_revision" if revision else "working_tree"
         self.frozen = None
         self.reads = {}
         self.live_reads = {}
         if revision:
-            # Only inputs that must come from the pinned commit are archived;
-            # SDK entries added later are read from the working tree.
-            paths = [f"{FRAMEWORK}/src", f"{FRAMEWORK}/cjpm.toml", LINUX_LIST, SHARED, NATIVE,
+            # The same-revision input set: the recursive framework sources,
+            # the shared-operation core (sources, clients and guides), the
+            # rule-set application used by asset-library, and the complete
+            # native closure. SDK entries added later (tools, templates,
+            # skill, docs) are read from the working tree.
+            paths = [f"{FRAMEWORK}/src", f"{FRAMEWORK}/cjpm.toml", SHARED, RULE_SET, NATIVE,
                      f"{FRAMEWORK}/native/cjgui_internal_renderer.h"]
             data = git("archive", "--format=tar", self.commit, "--", *paths)
             with tarfile.open(fileobj=io.BytesIO(data)) as archive:
@@ -190,15 +323,6 @@ class Source:
         self.reads[origin] = sha256(data)
         return data
 
-    def list(self, root):
-        prefix = f"{root}/"
-        if self.frozen is None:
-            base = REPO / root
-            return sorted((p.relative_to(REPO).as_posix() for p in base.rglob("*") if p.is_file()
-                           and not (set(p.relative_to(base).parts) & SKIP_DIR_NAMES)
-                           and p.suffix not in SKIP_FILE_SUFFIXES))
-        return sorted(p for p in self.frozen if p.startswith(prefix) and not p.endswith("/"))
-
     def package_files(self, root):
         prefix = f"{root}/src/"
         if self.frozen is None:
@@ -211,7 +335,7 @@ class Source:
         return files
 
     def read_live(self, origin):
-        """Read a file from the working tree (SDK entries added after the pin)."""
+        """Read a working-tree file (SDK entries and the native live check)."""
         path = REPO / origin
         if path.resolve() != path:
             raise ValueError(f"source is a symlink: {origin}")
@@ -235,50 +359,6 @@ class Source:
             for path, expected in self.reads.items():
                 if sha256((REPO / path).read_bytes()) != expected:
                     raise ValueError(f"source changed while exporting: {path}")
-
-
-class SharedSnapshot:
-    """Read-only approved common-source snapshot (Mac r17 delivery).
-
-    The snapshot's own source-manifest is the authority for every selected
-    common file. The exporter records the snapshot-relative origin, so a later
-    reader can distinguish approved common bytes from Windows platform inputs.
-    """
-
-    def __init__(self, root):
-        self.root = root
-        manifest_path = root / "source-manifest.json"
-        if not manifest_path.is_file():
-            raise ValueError(f"shared snapshot manifest is missing: {manifest_path}")
-        raw = manifest_path.read_bytes()
-        manifest = json.loads(raw)
-        self.manifest_sha256 = sha256(raw)
-        self.entries = {row["path"]: row for row in manifest["files"]}
-        self.root_rel = root.relative_to(REPO).as_posix()
-        self.reads = {}
-
-    def read(self, relative):
-        path = self.root / relative
-        if not path.is_file():
-            raise ValueError(f"shared snapshot file is missing: {relative}")
-        data = path.read_bytes()
-        row = self.entries.get(relative)
-        if row is None:
-            raise ValueError(f"shared snapshot file is not in its manifest: {relative}")
-        if row["sha256"] != sha256(data):
-            raise ValueError(f"shared snapshot file changed: {relative}")
-        self.reads[relative] = sha256(data)
-        origin = f"{self.root_rel}/{relative} (approved r17 common source)"
-        return data, origin
-
-
-def manifest_source_list(data):
-    names = data.decode().splitlines()
-    if len(names) != len(set(names)) or any(
-        not name.endswith(".cj") or name.endswith("_test.cj") or Path(name).name != name
-        for name in names):
-        raise ValueError("expected unique production source basenames in framework source list")
-    return names
 
 
 def template_resource_root(working):
@@ -385,232 +465,129 @@ def renderer_live_closure(native_dir):
     return RENDERER_UNITS, RENDERER_PRIVATE_HEADER
 
 
-def renderer_source_record():
-    """VERSION record identifying the split renderer as a live-tree overlay."""
+def renderer_source_record(mode):
+    """VERSION record identifying the split renderer and its source mode."""
     return {
-        "mode": "working_tree_overlay",
+        "mode": mode,
         "layout": "split_v1",
         "units": sorted(RENDERER_UNITS),
     }
 
 
-def _patch_bytes(value):
-    return value if isinstance(value, bytes) else value.encode()
+NATIVE_SIBLING_FILES = (
+    "cjgui_windows_wic.c",
+    "cjgui_windows_wic.h",
+    "cjgui_windows_platform_answers.c",
+    "cjgui_windows_system_services.c",
+)
 
 
-def apply_patch_sequence(data, patches, label, subject):
-    """Apply ordered patches, treating an already-present `after` as done.
+def collect_native_bridge(source, native_dir):
+    """Collect the 21-file split_v1 native closure from the same revision.
 
-    `after` is checked before `before` on purpose. Several accepted patches
-    (the WIC dimension detector and the public-header declaration) carry their
-    whole `before` context inside their `after` text. On an input that is
-    already patched - a `HEAD` archive or the working tree under
-    `--source-tree` - the old before-first order therefore matched the nested
-    `before` again and inserted the replacement a second time. An exact
-    `after` match is the idempotent state and is left untouched; more than one
-    `after`, or neither context, is ambiguous and fails instead of guessing.
-    """
-    for patch in patches:
-        before = _patch_bytes(patch["before"])
-        after = _patch_bytes(patch["after"])
-        occurrences = data.count(after)
-        if occurrences == 1:
-            continue
-        if occurrences > 1:
-            raise ValueError(f"{label} already applied more than once: {subject}")
-        if data.count(before) != 1:
-            raise ValueError(f"{label} context changed: {subject}")
-        data = data.replace(before, after)
-    return data
-
-
-def apply_native_backports(data, origin, patches):
-    """Apply the accepted native backports that belong to one origin.
-
-    A patch is matched by its own origin only; its bytes are never searched in
-    another origin. Each patch must either apply exactly once through its
-    `before` context or already be present through its `after` context. After
-    the ordered sequence the final file must carry this origin's anchor
-    result; an anchor that a later patch of the same origin legitimately
-    overwrote is accepted because that later patch consumed it.
-    """
-    own = [patch for patch in patches if patch["origin"] == origin]
-    data = apply_patch_sequence(data, own, "native backport", origin)
-    for index, patch in enumerate(own):
-        anchor = _patch_bytes(patch["after"])
-        if anchor in data:
-            continue
-        overwritten = any(anchor in _patch_bytes(later["before"]) for later in own[index + 1:])
-        if not overwritten:
-            raise ValueError(f"native backport did not change {origin}")
-    return data
-
-
-def collect_native_bridge(source, native_backports, native_dir):
-    """Collect the Windows native closure from its two accepted sources.
-
-    The split renderer (15 units + private header) is read live; the WIC unit,
-    its header and platform answers stay on the pinned commit and take the
-    remaining accepted backports; system services keeps its live overlay and
-    the public header stays pinned plus its backport.
+    The live tree remains the whitelist authority: the legacy monolith, a
+    missing unit or private header and any unregistered renderer-prefixed file
+    refuse the export. The closure itself is read from the selected revision;
+    in `git_revision` mode every selected live byte must equal the revision's
+    byte, so a dirty native tree can never be exported under a commit identity.
+    `--source-tree` reads the same working tree it validates.
     """
     files = {}
     units, private_header = renderer_live_closure(native_dir)
-    for name in (*units, private_header):
+    for name in (*units, private_header, *NATIVE_SIBLING_FILES):
         origin = f"{NATIVE}/{name}"
-        files[f"native/src/{name}"] = (source.read_live(origin), origin)
-    for name in ("cjgui_windows_wic.c", "cjgui_windows_wic.h",
-                 "cjgui_windows_platform_answers.c"):
-        origin = f"{NATIVE}/{name}"
-        files[f"native/src/{name}"] = (
-            apply_native_backports(source.read(origin), origin, native_backports), origin)
-    system_services = f"{NATIVE}/cjgui_windows_system_services.c"
-    files["native/src/cjgui_windows_system_services.c"] = (
-        source.read_live(system_services),
-        f"{system_services} (Windows platform answer overlay)")
+        data = source.read(origin)
+        live = source.read_live(origin)
+        if source.frozen is not None and data != live:
+            raise ValueError(f"live native source differs from the exported revision: {origin}")
+        files[f"native/src/{name}"] = (data, origin)
     public_header = f"{FRAMEWORK}/native/cjgui_internal_renderer.h"
-    files["native/include/cjgui_internal_renderer.h"] = (
-        apply_native_backports(source.read(public_header), public_header, native_backports),
-        public_header)
+    data = source.read(public_header)
+    live = source.read_live(public_header)
+    if source.frozen is not None and data != live:
+        raise ValueError(f"live native source differs from the exported revision: {public_header}")
+    files["native/include/cjgui_internal_renderer.h"] = (data, public_header)
     return files
 
 
-def collect(sdk_version, package_version, revision, extra_skill_source=None, shared_source=None):
+def collect(sdk_version, package_version, revision, extra_skill_source=None):
     source = Source(revision)
-    shared = SharedSnapshot(REPO / shared_source) if shared_source else None
     files = {}
 
-    def add(path, origin, data=None):
-        if data is None:
-            data = apply_native_backports(source.read(origin), origin, native_backports)
-        files[path] = (data, origin)
-        return data
+    # Common framework: every production `.cj` under `src/`, recursively,
+    # preserving the source subdirectory layout. The retired 138-name list and
+    # its supplement files are no longer read; this is exactly the set the
+    # revision's own `cjpm` build compiles. `framework-sources.txt` is derived
+    # from the files actually exported.
+    framework_sources = source.package_files(FRAMEWORK)
+    framework_names = []
+    shortened_count = 0
+    for origin in framework_sources:
+        relative = origin.removeprefix(f"{FRAMEWORK}/src/")
+        if relative == origin:
+            raise ValueError(f"unexpected framework source path: {origin}")
+        exported = export_cj_relative(origin, relative)
+        if exported != relative:
+            shortened_count += 1
+        dest = f"framework/src/{exported}"
+        _add_export_file(files, dest, source.read(origin), origin)
+        framework_names.append(exported)
+    _add_export_file(
+        files, "framework/framework-sources.txt",
+        ("\n".join(sorted(framework_names)) + "\n").encode(),
+        "generated from the exported framework production sources")
+    _add_export_file(files, "framework/cjpm.toml", framework_manifest(sdk_version), "generated")
 
-    # common core, selected by the accepted production source list, with the
-    # narrow shared backports that the Windows physical delivery already uses.
-    backports_path = HERE / "framework-backports.json"
-    backports = json.loads(backports_path.read_bytes())
-    native_backports_path = HERE / "native-backports.json"
-    native_backports = json.loads(native_backports_path.read_bytes())
-    shared_core_backports = json.loads((HERE / "shared-core-backports.json").read_bytes())
-    extra_path = HERE / "framework-sources-extra.txt"
-    extra = extra_path.read_bytes()
-    shared_extra_path = HERE / "shared-sources-r17-extra.txt"
-    shared_extra = shared_extra_path.read_bytes() if shared is not None else b""
-    base = source.read(LINUX_LIST)
-    names = sorted(set(manifest_source_list(base) + manifest_source_list(extra) +
-                       manifest_source_list(shared_extra)))
-    for name in names:
-        if shared is not None:
-            data, origin = shared.read(f"framework/cjgui/src/{name}")
-            if name == "composable_ui_window.cj":
-                header = ("    private func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,\n"
-                          "        acceptedSourceChoice: Bool): Unit {\n")
-                comment = ("        // Generated single-line field edits can arrive with an unavailable\n"
-                           "        // selection (-1). The gesture decision speaks in UInt64 native facts;\n"
-                           "        // converting a negative selection would overflow before any owner is\n"
-                           "        // consulted. Such an event has no source-gesture choice to settle.\n")
-                before = (header + comment +
-                          "        if (event.selectionStart < 0 || event.selectionEnd < 0) { return }\n").encode()
-                after = (header + comment +
-                         "        if (event.selectionStart < 0 || event.selectionEnd < 0 ||\n"
-                         "            event.resourceId < 0 || event.nodeKind < 0) { return }\n").encode()
-                data = apply_patch_sequence(
-                    data, [{"before": before, "after": after}], "r17 window guard",
-                    "framework/src/composable_ui_window.cj")
-            files[f"framework/src/{name}"] = (data, origin)
-            continue
-        if name in OVERLAY_FRAMEWORK_FILES:
-            # Not part of the pinned commit; applied from the verified overlay
-            # table below and recorded with its own origin/hash.
-            continue
-        origin = f"{FRAMEWORK}/src/{name}"
-        data = apply_patch_sequence(
-            source.read(origin), [patch for patch in backports if patch["origin"] == origin],
-            "shared backport", origin)
-        files[f"framework/src/{name}"] = (data, origin)
-    add("framework/cjpm.toml", LINUX_LIST, framework_manifest(sdk_version))
-    files["framework/framework-sources.txt"] = (
-        (base.decode().rstrip("\n") + "\n" + extra.decode().rstrip("\n") + "\n" + shared_extra.decode().rstrip("\n") + "\n").encode(), LINUX_LIST)
+    # Shared operation core package plus its same-revision public entries.
+    for origin in source.package_files(SHARED):
+        relative = origin.removeprefix(SHARED + "/")
+        exported = export_cj_relative(origin, relative)
+        dest = f"framework/shared_operation_core/{exported}"
+        _add_export_file(files, dest, source.read(origin), origin)
+    core_manifest = source.read(f"{SHARED}/cjpm.toml")
+    if tomllib.loads(core_manifest.decode())["package"]["cjc-version"] != "1.1.3":
+        raise ValueError("unexpected shared operation core manifest")
+    _add_export_file(
+        files, "framework/shared_operation_core/cjpm.toml",
+        core_manifest.replace(b'cjc-version = "1.1.3"', f'cjc-version = "{sdk_version}"'.encode()),
+        f"{SHARED}/cjpm.toml")
+    for name in SHARED_PUBLIC_FILES:
+        origin = f"{SHARED}/{name}"
+        _add_export_file(files, f"framework/shared_operation_core/{name}",
+                         source.read(origin), origin)
 
-    # shared operation core package plus the same-version public clients.
-    if shared is not None:
-        core_manifest, core_origin = shared.read("framework/cjgui/shared_operation_core/cjpm.toml")
-        if tomllib.loads(core_manifest.decode())["package"]["cjc-version"] != "1.1.3":
-            raise ValueError("unexpected shared operation core manifest")
-        files["framework/shared_operation_core/cjpm.toml"] = (
-            core_manifest.replace(b'cjc-version = "1.1.3"', f'cjc-version = "{sdk_version}"'.encode()), core_origin)
-        for row in shared.entries:
-            if not row.startswith("framework/cjgui/shared_operation_core/src/") or not row.endswith(".cj"):
-                continue
-            relative = row.removeprefix("framework/cjgui/shared_operation_core/")
-            data, origin = shared.read(row)
-            data = apply_patch_sequence(
-                data, [patch for patch in shared_core_backports if patch["file"] == relative],
-                "shared-core backport", relative)
-            files[f"framework/shared_operation_core/{relative}"] = (data, origin)
-        for name in ("client.py", "cjgui_generated_client.py", "cjgui_generated_edit.py",
-                     "cjgui_ui_document.py", "example_generated_edit.py"):
-            data, origin = shared.read(f"framework/cjgui/shared_operation_core/{name}")
-            files[f"framework/shared_operation_core/{name}"] = (data, origin)
-    else:
-        for path in source.package_files(SHARED):
-            add(f"framework/shared_operation_core/{path.removeprefix(SHARED + '/')}", path)
-        core_manifest = source.read(f"{SHARED}/cjpm.toml")
-        if tomllib.loads(core_manifest.decode())["package"]["cjc-version"] != "1.1.3":
-            raise ValueError("unexpected shared operation core manifest")
-        files["framework/shared_operation_core/cjpm.toml"] = (
-            core_manifest.replace(b'cjc-version = "1.1.3"', f'cjc-version = "{sdk_version}"'.encode()), f"{SHARED}/cjpm.toml")
-        for name in ("client.py", "cjgui_generated_client.py"):
-            add(f"framework/shared_operation_core/{name}", f"{SHARED}/{name}")
-    # The typed document client is a same-version public entry that the frozen
-    # common-core commit predates. It travels as an explicit working-tree
-    # overlay; its manifest row records that origin so the package can show
-    # which consumer entry is not part of the frozen commit.
-    document_client_origin = f"{SHARED}/cjgui_document_client.py"
-    if (REPO / document_client_origin).is_file():
-        files[f"framework/shared_operation_core/cjgui_document_client.py"] = (
-            source.read_live(document_client_origin),
-            f"{document_client_origin} (typed document client, working tree overlay)")
-    # Approved shared application package used by the migrated mature consumer.
-    if shared is not None:
-        domain_manifest, domain_origin = shared.read("framework/rule_set_application/cjpm.toml")
-        files["framework/rule_set_application/cjpm.toml"] = (
-            domain_manifest.replace(b'cjc-version = "1.1.3"', f'cjc-version = "{sdk_version}"'.encode())
-            .replace(b'../cjgui/shared_operation_core', b'../shared_operation_core'),
-            domain_origin)
-        for row in shared.entries:
-            if (not row.startswith("framework/rule_set_application/src/") or
-                    not row.endswith(".cj") or row.endswith("_test.cj")):
-                continue
-            relative = row.removeprefix("framework/rule_set_application/")
-            data, origin = shared.read(row)
-            files[f"framework/rule_set_application/{relative}"] = (data, origin)
+    # Rule-set application package used by the asset-library starter. Its
+    # in-tree relative dependency has to become the SDK sibling layout.
+    for origin in source.package_files(RULE_SET):
+        relative = origin.removeprefix(RULE_SET + "/")
+        exported = export_cj_relative(origin, relative)
+        dest = f"framework/rule_set_application/{exported}"
+        _add_export_file(files, dest, source.read(origin), origin)
+    domain_manifest = source.read(f"{RULE_SET}/cjpm.toml")
+    if tomllib.loads(domain_manifest.decode())["package"]["cjc-version"] != "1.1.3":
+        raise ValueError("unexpected rule set application manifest")
+    domain_bytes = (domain_manifest
+                    .replace(b'cjc-version = "1.1.3"', f'cjc-version = "{sdk_version}"'.encode())
+                    .replace(b'"../../shared_operation_core"', b'"../shared_operation_core"'))
+    if b'../../shared_operation_core' in domain_bytes:
+        raise ValueError("rule set application dependency path was not rewritten")
+    _add_export_file(files, "framework/rule_set_application/cjpm.toml", domain_bytes,
+                     f"{RULE_SET}/cjpm.toml")
 
-    # Verified common overlays for the workspace-collaboration stage. Each row
-    # is a file the pinned commit does not carry (or carries an older contract)
-    # and the sha256 above is checked before the bytes enter the package.
-    for sdk_path, origin, expected_sha, note in COMMON_OVERLAYS:
-        if shared is not None and not sdk_path.endswith(("GENERATED_EDITING.md", "DOCUMENT_CLIENT.md")):
-            continue
-        data = source.read_live(origin)
-        if sha256(data) != expected_sha:
-            raise ValueError(f"common overlay changed: {origin} sha256={sha256(data)}")
-        files[sdk_path] = (data, f"{origin} ({note})")
-
-    # Windows native bridge: the live split renderer plus the pinned sibling
-    # units and public header. The adjacent Pharos application support files
-    # are a different line and stay out; the closure check refuses a stale
-    # monolith, a missing split unit and any unregistered renderer fragment.
-    files.update(collect_native_bridge(source, native_backports, REPO / NATIVE))
+    # Windows native bridge: the 21-file split_v1 closure read from the same
+    # revision, with the live whitelist and (in git_revision mode) byte
+    # identity against the live tree. The adjacent Pharos application support
+    # files are a different line and stay out.
+    for dest, (data, origin) in collect_native_bridge(source, REPO / NATIVE).items():
+        _add_export_file(files, dest, data, origin)
 
     # Windows create/build/run entries plus the starter templates, the skill
-    # snapshot and the package docs are SDK entries added after the pinned
-    # common-core commit; they are exported from the current working tree and
-    # recorded with their own hashes and origin.
+    # snapshot and the package docs are SDK entries that live outside the
+    # common-source revision; they are exported from the current working tree
+    # and recorded with their own hashes and origin.
     for name in ("create_app.ps1", "build_app.ps1", "run_app.ps1"):
         origin = f"{FRAMEWORK}/platforms/windows/scripts/{name}"
-        files[f"tools/{name}"] = (source.read_live(origin), origin)
+        _add_export_file(files, f"tools/{name}", source.read_live(origin), origin)
 
     # Starter templates: the placeholder SDK path is resolved by create_app.ps1.
     for origin in source.list_live(TEMPLATES):
@@ -620,7 +597,7 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
             # starter input: a normally created project must open clean.
             continue
         if relative.endswith(TEMPLATE_FILE_SUFFIXES):
-            files[f"templates/{relative}"] = (source.read_live(origin), origin)
+            _add_export_file(files, f"templates/{relative}", source.read_live(origin), origin)
     verify_template_resource_closure(files)
 
     # Full cjgui-app-dev snapshot: scripts, references and assets travel with
@@ -628,12 +605,13 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
     skill_root = extra_skill_source or SKILL
     for origin in source.list_live(skill_root):
         relative = origin.removeprefix(skill_root + "/")
-        files[f"skill/cjgui-app-dev/{relative}"] = (source.read_live(origin), origin)
+        _add_export_file(files, f"skill/cjgui-app-dev/{relative}",
+                         source.read_live(origin), origin)
 
     # Package documentation.
     for origin in source.list_live(DOCS):
         relative = origin.removeprefix(DOCS + "/")
-        files[f"docs/{relative}"] = (source.read_live(origin), origin)
+        _add_export_file(files, f"docs/{relative}", source.read_live(origin), origin)
 
     skill_text = files["skill/cjgui-app-dev/SKILL.md"][0].decode()
     skill_version = next((line.split(":", 1)[1].strip().strip('"')
@@ -645,56 +623,60 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None, sha
         "package_version": package_version,
         "profile": "windows-x64-dev-preview",
         "source_commit": source.commit,
-        "shared_source": {
-            "root": shared.root_rel if shared is not None else "",
-            "manifest_sha256": shared.manifest_sha256 if shared is not None else "",
-        },
-        "shared_source_selected_files": sum(1 for path, (data, origin) in files.items()
-                                             if origin and "approved r17 common source" in origin),
+        "source_mode": source.mode,
         "cangjie_sdk": sdk_version,
         "framework_optimization": 0,
         "framework_build": "windows staged codegen (frontend, opt O0, llc O1), cjpm consumer link",
         "native_bridge": "windows x64 (D3D11 / WIC)",
-        "windows_renderer_source": renderer_source_record(),
+        "windows_renderer_source": renderer_source_record(source.mode),
         "skill_version": skill_version,
         "core_source": f"commit {source.commit}",
-        "native_backports_sha256": sha256(native_backports_path.read_bytes()),
-        "shared_core_backports_sha256": sha256((HERE / "shared-core-backports.json").read_bytes()),
-        "shared_core_backports": [{"file": patch["file"], "reason": patch["reason"]}
-                                  for patch in shared_core_backports],
-        "shared_public_client": "framework/shared_operation_core/client.py from the approved r17 snapshot; Windows owner/private-DACL descriptor verification retained in that client",
+        "framework_source_list": "framework/framework-sources.txt is generated from the recursive production set actually exported",
+        "framework_source_count": len(framework_names),
+        "framework_filename_max_chars": MAX_EXPORT_CJ_FILENAME,
+        "framework_shortened_source_count": shortened_count,
+        "native_source": "21-file split_v1 closure from the exported revision; live tree whitelist checked and, in git_revision mode, byte-identical to the revision",
+        "shared_operation_core_source": f"production sources, Python clients and guides from commit {source.commit}",
+        "rule_set_application_source": f"commit {source.commit}",
+        "shared_public_client": "framework/shared_operation_core/client.py from the same revision; Windows owner/private-DACL descriptor verification retained in that client",
         "shared_public_client_collection_helpers": ["collection_index_declaration", "collection_index_offscreen", "collection_index_unescape", "parse_collection_index", "read_collection_index"],
         "sdk_entry_source": "working tree at export time (tools, templates, skill, docs); recorded per file",
         "template_resources": "each starter ships the workingDirectory folder and every relative image its sources reference; the exporter refuses an incomplete template",
         "templates_runtime_state_excluded": sorted(TEMPLATE_RUNTIME_STATE),
-        "document_capability": "shared_operation_core shared_text_document*.cj + framework composable_ui_ui_document*.cj from the pinned common-source commit; typed document client overlay recorded per file",
+        "document_capability": "shared_operation_core shared_text_document*.cj + framework composable_ui_ui_document*.cj from the exported revision; typed document client from the same revision",
         "document_client_entry": "templates/document_workbench/client.py (copied by create_app.ps1 into every workbench app; validates the recorded SDK manifest pin and uses the SDK typed client)",
-        "workspace_capability": "multi-window Windows host + per-view context + targeted generated-UI provider/transport + bounded work session; common overlays recorded per file",
+        "workspace_capability": "multi-window Windows host + per-view context + targeted generated-UI provider/transport + bounded work session from the exported revision",
         "workspace_client_entries": ["framework/shared_operation_core/cjgui_generated_client.py",
                                       "framework/shared_operation_core/cjgui_generated_edit.py",
                                       "framework/shared_operation_core/cjgui_ui_document.py"],
         "window_host": "framework/src/windows_workspace_host.cj (CjguiWindowsWorkspaceHost, experimental)",
         "workspace_v2": "prototype-host template ships the Windows platform branch for declared multi-window workspaces (prototype.json windows[]): shared PrototypeWorkspaceSession/PrototypeWorkspaceMultiHost over CjguiWindowsWorkspaceHost, one single-window host per declared window, public connection started after the windows open; sample project templates/prototype_host/workspace-project; see docs/SUPPORT.md for the verified scope",
-        "common_overlay_sha256": {row[1]: row[2] for row in COMMON_OVERLAYS},
-        "shared_client_overlays": ["framework/shared_operation_core/cjgui_document_client.py",
-                                    "framework/shared_operation_core/cjgui_generated_client.py",
-                                    "framework/shared_operation_core/cjgui_generated_edit.py",
-                                    "framework/shared_operation_core/cjgui_ui_document.py"],
         "prebuilt_binaries": False,
         "support": "docs/SUPPORT.md",
     }
-    files[VERSION] = ((json.dumps(version, indent=2, ensure_ascii=False) + "\n").encode(), "generated")
-    for patch in shared_core_backports:
-        relative = patch["file"]
-        data = files[f"framework/shared_operation_core/{relative}"][0]
-        if patch["after"].encode() not in data:
-            raise ValueError(f"shared-core backport did not change {relative}")
-    # Every remaining backport origin must have been exported from the pin;
-    # its ordered anchors were checked against that origin's final bytes by
-    # apply_native_backports, never against another origin's anchors.
-    for origin in sorted({patch["origin"] for patch in native_backports}):
-        if origin not in source.reads:
-            raise ValueError(f"native backport origin was not exported: {origin}")
+    _add_export_file(files, VERSION,
+                     (json.dumps(version, indent=2, ensure_ascii=False) + "\n").encode(),
+                     "generated")
+    # The dynamic list must describe exactly the framework sources in the
+    # package: no test file, no stale name and no silently missing file.
+    exported_framework = {path.removeprefix("framework/src/") for path in files
+                          if path.startswith("framework/src/")}
+    if exported_framework != set(framework_names):
+        raise ValueError("framework source list does not match the exported framework sources")
+    if any(name.endswith("_test.cj") for name in framework_names):
+        raise ValueError("test sources must not be exported")
+    # Hard cap for the Windows toolchain and common MAX_PATH budgets: no member
+    # name may exceed 180 characters, no `.cj` name may exceed 140.
+    for path in files:
+        name = PurePosixPath(path).name
+        if len(name) > MAX_EXPORT_FILENAME:
+            raise ValueError(
+                f"exported filename exceeds {MAX_EXPORT_FILENAME} characters: {path}")
+        if name.endswith(".cj") and len(name) > MAX_EXPORT_CJ_FILENAME:
+            raise ValueError(
+                f"exported Cangjie filename exceeds {MAX_EXPORT_CJ_FILENAME} "
+                f"characters: {path}")
+    _verify_unique_export_paths(files)
     source.verify_unchanged()
     return files, version
 
@@ -736,7 +718,7 @@ def _is_macos_system_root_alias(path):
         return False
 
 
-def _validate_output_path(output):
+def _validate_output_path(output, label="output"):
     """Refuse a leaf link or a linked ancestor without resolving the path.
 
     `main()` and `write_export()` both call this before they read, stage or
@@ -748,10 +730,12 @@ def _validate_output_path(output):
     macOS root aliases are the only links that are allowed through; each one is
     stepped into its real target, so a following `..` lands on the real parent
     (`/tmp/..` is `/private`, never `/`). The validated physical path is
-    returned for the caller to use directly.
+    returned for the caller to use directly. `label` names the path in errors;
+    the physical source exporter reuses this for `--output` and
+    `--windows-native-sdk` without duplicating the walk.
     """
     if _path_is_link(output):
-        raise ValueError(f"output must not be a symbolic link: {output}")
+        raise ValueError(f"{label} must not be a symbolic link: {output}")
 
     def _step_validated(current, part, original):
         if part in ("", "."):
@@ -765,7 +749,7 @@ def _validate_output_path(output):
                     parent = parent.parent / os.readlink(parent)
                 else:
                     raise ValueError(
-                        f"output must not traverse a symbolic link or junction: "
+                        f"{label} must not traverse a symbolic link or junction: "
                         f"{parent} ({original})")
             return parent
         nxt = current / part
@@ -774,7 +758,7 @@ def _validate_output_path(output):
                 nxt = nxt.parent / os.readlink(nxt)
             else:
                 raise ValueError(
-                    f"output must not traverse a symbolic link or junction: "
+                    f"{label} must not traverse a symbolic link or junction: "
                     f"{nxt} ({original})")
         return nxt
 
@@ -819,9 +803,19 @@ def _scan_export_tree(output):
 
 
 def _valid_export_path(path):
-    if not isinstance(path, str) or not path or "\\" in path or path.startswith("/"):
+    """True for a relative POSIX path the Windows receiver can publish.
+
+    `Assert-Sdk` accepts only `[A-Za-z0-9_./-]+`; Win32 paths additionally trim
+    trailing dots and spaces from every segment and reserve the DOS device
+    names, so `sol_alias.md.` would alias `sol_alias.md` and `con.cj` would
+    address the console device on an ordinary Windows path.
+    """
+    if not isinstance(path, str) or not path or not EXPORT_PATH_CHARS.fullmatch(path):
         return False
-    return all(part not in ("", ".", "..") for part in path.split("/"))
+    parts = path.split("/")
+    return all(part not in ("", ".", "..") and not part.endswith((".", " "))
+               and part.split(".", 1)[0].upper() not in WINDOWS_RESERVED_DEVICE_NAMES
+               for part in parts)
 
 
 def verify_export(output):
@@ -872,9 +866,9 @@ def verify_export(output):
         if missing:
             raise ValueError(f"output manifest row is missing fields {missing}: {lock_path}")
         path = row["path"]
-        if not _valid_export_path(path):
+        if not isinstance(path, str) or not path:
             raise ValueError(f"output manifest carries an invalid path: {path!r}")
-        if path == MANIFEST:
+        if path.lower() == MANIFEST.lower() or path.casefold() == MANIFEST.casefold():
             raise ValueError(f"output manifest lists itself: {path}")
         if path in expected:
             raise ValueError(f"output manifest repeats a path: {path}")
@@ -885,6 +879,12 @@ def verify_export(output):
             raise ValueError(f"output manifest carries an invalid sha256 for {path}")
         if not isinstance(row["origin"], str) or not row["origin"]:
             raise ValueError(f"output manifest carries an invalid origin for {path}")
+    # The same three-stage tree check the writer precheck uses: manifest rows
+    # must not repeat ignoring case, alias a Windows path, or set a file and a
+    # parent directory against each other; only then is each row's identity
+    # digest and the on-disk tree checked below.
+    _verify_export_path_tree(
+        ((row["path"], row["origin"]) for row in rows), manifest_mode=True)
     for field, label in (("exported_content_sha256", "path"), ("source_content_sha256", "origin")):
         digest = sha256("\n".join(f'{row[label]} {row["sha256"]}' for row in rows).encode())
         if lock[field] != digest:
@@ -935,6 +935,7 @@ def verify_export(output):
 
 def write_export(files, version, output, replace):
     output = _validate_output_path(output)
+    _verify_unique_export_paths(files)
     old_rows = {}
     if output.exists():
         if not replace:
@@ -973,6 +974,9 @@ def write_export(files, version, output, replace):
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         (fresh / MANIFEST).write_bytes(lock_bytes)
+        # Verify the staged new tree before touching the old package: a disk
+        # write anomaly must leave `output` byte-identical and exit non-zero.
+        verify_export(fresh)
         if output.exists():
             # Verify once more right before promotion: an edit made while the
             # fresh tree was staged still leaves the previous export intact.
@@ -1003,18 +1007,18 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--package-version", default="20261112.preview1")
     parser.add_argument("--sdk-version", default=DEFAULT_SDK, choices=("1.1.3", "1.1.5"))
-    parser.add_argument("--source-revision", default=BASE_REVISION)
+    parser.add_argument("--source-revision", default=DEFAULT_SOURCE_REVISION,
+                        help="Git revision to export; defaults to the current HEAD. "
+                             "Pass a full commit SHA for a release export.")
     parser.add_argument("--source-tree", action="store_true",
                         help="export the working tree instead of a commit (local experiments only)")
     parser.add_argument("--replace", action="store_true")
     parser.add_argument("--skill-source", help="alternative cjgui-app-dev source root (repo-relative)")
-    parser.add_argument("--shared-source", default=APPROVED_SHARED_SOURCE, help="approved common-source snapshot root (repo-relative)")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     output = _validate_output_path(args.output)
     revision = None if args.source_tree else args.source_revision
-    files, version = collect(args.sdk_version, args.package_version, revision, args.skill_source,
-                              args.shared_source)
+    files, version = collect(args.sdk_version, args.package_version, revision, args.skill_source)
     if args.dry_run:
         print(json.dumps(version, indent=2, ensure_ascii=False))
         return 0

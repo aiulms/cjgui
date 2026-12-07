@@ -88,8 +88,12 @@ class CjguiWindowSelectionGeometryState {
     @When[os == "Windows"]
     func finishWindowsSelectionGestureDecision(textBinding: CjguiWindowTextBinding, lifetime: CjguiWindowNativeLifetime,
         instanceToken: Int64, event: InternalRendererPumpResult, acceptedSourceChoice: Bool): Unit {
-        // A generated field edit can carry selection -1; converting it to UInt64 would overflow.
-        if (event.selectionStart < 0 || event.selectionEnd < 0) { return }
+        // Generated field edits can carry selection -1, an unavailable resource or
+        // a negative Int32 node-kind encoding. Reject them before the native fact
+        // read: converting these wire values would overflow or manufacture a
+        // gesture the owner never produced.
+        if (event.resourceId < 0 || event.nodeKind >= 0x80000000u32 ||
+            event.selectionStart == UInt32.Max || event.selectionEnd == UInt32.Max) { return }
         let fact = cjguiWindowsSelectionGestureNative(lifetime.sessionToken, 1u32)
         if (!cjguiSelectionGestureFactMatches(fact, event)) { return }
         let choice = this.freezeSelectionGeometryRequest(textBinding, lifetime, instanceToken)

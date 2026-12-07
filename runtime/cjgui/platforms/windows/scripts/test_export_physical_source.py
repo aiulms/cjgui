@@ -1,14 +1,23 @@
+import contextlib
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import export_physical_source as physical  # noqa: E402
+import export_windows_sdk as sdk_exporter  # noqa: E402
+
 EXPORT = HERE / "export_physical_source.py"
 SOURCE_COMMIT = "2258623f6c77b77717afd0ae678cf54b12bc87ff"
 RENDERER_UNITS = (
@@ -104,12 +113,17 @@ def make_native_sdk(root, *, units=RENDERER_UNITS, extra=None, with_marker=True)
     return pin, {path: data for path, data in contents.items() if path.startswith("native/")}
 
 
+def run_export(output, *args, cwd=None):
+    """Run the physical exporter with bytecode writing disabled."""
+    return subprocess.run(
+        [sys.executable, "-B", str(EXPORT), "--output", str(output), *map(str, args)],
+        capture_output=True, text=True, check=False, cwd=cwd,
+    )
+
+
 class ExportPhysicalSourceTest(unittest.TestCase):
-    def export(self, output, *args):
-        return subprocess.run(
-            [sys.executable, str(EXPORT), "--output", str(output), *map(str, args)],
-            capture_output=True, text=True, check=False,
-        )
+    def export(self, output, *args, cwd=None):
+        return run_export(output, *args, cwd=cwd)
 
     def test_exports_only_locked_windows_inputs_and_reuses_identical_snapshot(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -342,6 +356,185 @@ class ExportPhysicalSourceTest(unittest.TestCase):
                                  "--expected-native-sdk-manifest-sha256", pin)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("legacy renderer monolith", result.stderr)
+            self.assertFalse(output.exists())
+
+
+class PhysicalOutputPathValidationTest(unittest.TestCase):
+    """The physical exporter reuses the SDK link walk before any source read."""
+
+    def export(self, output, *args, cwd=None):
+        return run_export(output, *args, cwd=cwd)
+
+    def run_main(self, *arguments):
+        stderr = io.StringIO()
+        argv = [str(EXPORT), *map(str, arguments)]
+        with mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(stderr):
+            code = physical.main()
+        return code, stderr.getvalue()
+
+    def test_parent_symlink_output_is_refused_before_creation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            real = root / "real"
+            real.mkdir()
+            parent = root / "parent-link"
+            try:
+                os.symlink(real, parent, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("platform cannot create symbolic links")
+            output = parent / "sdk"
+            result = self.export(output)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("symbolic link", result.stderr)
+            self.assertFalse((real / "sdk").exists())
+            self.assertEqual(sorted(path.name for path in root.iterdir()),
+                             ["parent-link", "real"])
+
+    def test_parent_symlink_with_dotdot_is_refused_before_creation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            real = root / "real"
+            real.mkdir()
+            parent = root / "parent-link"
+            try:
+                os.symlink(real, parent, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("platform cannot create symbolic links")
+            # Physically this is real/sdk, but the link prefix must be refused
+            # before `..` is collapsed by resolve().
+            output = parent / ".." / "real" / "sdk"
+            result = self.export(output)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("traverse a symbolic link or junction", result.stderr)
+            self.assertFalse((real / "sdk").exists())
+
+    def test_relative_output_is_validated_from_the_working_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            try:
+                os.symlink(root, root / "relative-parent-link", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("platform cannot create symbolic links")
+            result = self.export("relative-parent-link/sdk", cwd=root)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("traverse a symbolic link or junction", result.stderr)
+            self.assertFalse((root / "sdk").exists())
+
+    def test_modeled_windows_junction_is_refused_by_export_and_main(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            real = root / "real"
+            real.mkdir()
+            leaf = root / "sdk-junction"
+            ancestor = root / "parent-junction"
+            try:
+                os.symlink(real, leaf, target_is_directory=True)
+                os.symlink(real, ancestor, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("platform cannot create symbolic links")
+            junctions = {leaf, ancestor}
+            original_is_symlink = Path.is_symlink
+            original_stat = Path.stat
+
+            def modeled_is_symlink(path):
+                return False if path in junctions else original_is_symlink(path)
+
+            def modeled_stat(path, *, follow_symlinks=True):
+                if path in junctions and not follow_symlinks:
+                    return mock.Mock(
+                        st_file_attributes=sdk_exporter.FILE_ATTRIBUTE_REPARSE_POINT)
+                return original_stat(path, follow_symlinks=follow_symlinks)
+
+            def forbidden_build_inputs(*args, **kwargs):
+                raise AssertionError("build_inputs() ran before the path was validated")
+
+            def forbidden_source(*args, **kwargs):
+                raise AssertionError("Source() ran before the path was validated")
+
+            with mock.patch.object(Path, "is_symlink", modeled_is_symlink), \
+                    mock.patch.object(Path, "stat", modeled_stat), \
+                    mock.patch.object(physical, "build_inputs", forbidden_build_inputs), \
+                    mock.patch.object(physical, "Source", forbidden_source):
+                with self.assertRaisesRegex(ValueError, "symbolic link"):
+                    physical._validate_output_path(leaf)
+                with self.assertRaisesRegex(ValueError, "symbolic link"):
+                    physical._validate_output_path(ancestor / "sdk")
+                with self.assertRaisesRegex(ValueError, "symbolic link"):
+                    physical.export(ancestor / "sdk", None, False)
+                code, stderr = self.run_main("--output", ancestor / "sdk")
+                self.assertEqual(code, 1)
+                self.assertIn("symbolic link", stderr)
+            self.assertTrue(leaf.is_symlink())
+            self.assertTrue(ancestor.is_symlink())
+            self.assertFalse((real / "sdk").exists())
+
+    def test_macos_system_alias_followed_by_dotdot_to_user_link_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            sandbox = Path(temp)
+            system_alias = sandbox / "tmp"
+            try:
+                os.symlink("private/tmp", system_alias, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("platform cannot create symbolic links")
+            (sandbox / "private/tmp").mkdir(parents=True)
+            real = sandbox / "private/other/real"
+            real.mkdir(parents=True)
+            parent_link = sandbox / "private/other/parent-link"
+            os.symlink(real, parent_link, target_is_directory=True)
+
+            original_alias_check = sdk_exporter._is_macos_system_root_alias
+
+            def project_system_exception(path):
+                return original_alias_check(path) or (
+                    path.is_symlink() and os.readlink(path) == "private/tmp"
+                    and path.samefile(system_alias))
+
+            with mock.patch.object(sdk_exporter, "_is_macos_system_root_alias",
+                                   project_system_exception):
+                bypass = system_alias / ".." / "other" / "parent-link" / "sdk"
+                self.assertEqual(bypass.resolve(strict=False),
+                                 (real / "sdk").resolve(strict=False))
+                with self.assertRaisesRegex(ValueError,
+                                            "traverse a symbolic link or junction"):
+                    physical._validate_output_path(bypass)
+                # The same alias jump without a user link lands on the real
+                # physical target and is accepted.
+                positive = system_alias / ".." / "tmp" / "real" / "sdk"
+                self.assertEqual(
+                    physical._validate_output_path(positive).resolve(strict=False),
+                    (sandbox / "private/tmp/real/sdk").resolve(strict=False))
+            self.assertFalse((real / "sdk").exists())
+
+    def test_normal_macos_temporary_directory_still_passes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / "source"
+            validated = physical._validate_output_path(output)
+            self.assertEqual(validated.name, "source")
+            self.assertEqual(validated.resolve(strict=False),
+                             output.resolve(strict=False))
+            if sys.platform == "darwin" and root.parts[1] in ("var", "tmp"):
+                alias = Path("/") / root.parts[1]
+                self.assertEqual(os.readlink(alias), f"private/{alias.name}")
+                self.assertTrue(sdk_exporter._is_macos_system_root_alias(alias))
+
+    def test_native_sdk_symlink_is_refused_before_source_reads(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sdk = root / "sdk"
+            sdk.mkdir()
+            link = root / "sdk-link"
+            try:
+                os.symlink(sdk, link, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("platform cannot create symbolic links")
+            output = root / "out"
+            result = self.export(output, "--windows-native-sdk", link,
+                                 "--expected-native-sdk-manifest-sha256", "0" * 64)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("symbolic link", result.stderr)
             self.assertFalse(output.exists())
 
 

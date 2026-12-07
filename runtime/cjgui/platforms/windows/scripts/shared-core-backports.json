@@ -1,14 +1,1 @@
-[
-  {
-    "file": "src/shared_operation_transport.cj",
-    "reason": "targeted-only generated UI provider must advertise GET/SUBMIT_GENERATED_UI; approved preview20 fix 972ac730 brought onto r17 b46edd5c without reverting the rest of transport.",
-    "before": "        if (authorization.permitsAction(\"GET_GENERATED_UI\")) {\n            if (let Some(_) <- generatedUiProvider) {\n",
-    "after": "        if (authorization.permitsAction(\"GET_GENERATED_UI\")) {\n            if (generatedUiProvider.isSome() || targetedGeneratedUiProvider.isSome()) {\n"
-  },
-  {
-    "file": "src/shared_operation_transport.cj",
-    "reason": "same targeted-only action declaration fix for SUBMIT_GENERATED_UI.",
-    "before": "        if (authorization.permitsAction(\"SUBMIT_GENERATED_UI\")) {\n            if (let Some(_) <- generatedUiProvider) {\n",
-    "after": "        if (authorization.permitsAction(\"SUBMIT_GENERATED_UI\")) {\n            if (generatedUiProvider.isSome() || targetedGeneratedUiProvider.isSome()) {\n"
-  }
-]
+[]

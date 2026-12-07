@@ -6,14 +6,17 @@ Run: python3 -B runtime/cjgui/platforms/windows/scripts/test_export_windows_sdk.
 
 import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -23,45 +26,44 @@ import export_windows_sdk as exporter  # noqa: E402
 
 REPO = HERE.parents[4]
 TEMPLATES = REPO / "runtime/cjgui/templates/windows_application"
-NATIVE_BACKPORTS = json.loads((HERE / "native-backports.json").read_bytes())
-PINNED = exporter.BASE_REVISION
+FRAMEWORK_SRC = REPO / exporter.FRAMEWORK / "src"
+SHARED_SRC = REPO / exporter.SHARED / "src"
+RULE_SET_SRC = REPO / exporter.RULE_SET / "src"
 
 WIC_ORIGIN = f"{exporter.NATIVE}/cjgui_windows_wic.c"
 WIC_HEADER_ORIGIN = f"{exporter.NATIVE}/cjgui_windows_wic.h"
 ANSWERS_ORIGIN = f"{exporter.NATIVE}/cjgui_windows_platform_answers.c"
-PUBLIC_HEADER_ORIGIN = f"{exporter.FRAMEWORK}/native/cjgui_internal_renderer.h"
 SYSTEM_SERVICES_ORIGIN = f"{exporter.NATIVE}/cjgui_windows_system_services.c"
+PUBLIC_HEADER_ORIGIN = f"{exporter.FRAMEWORK}/native/cjgui_internal_renderer.h"
 
-# Sha256 of the pinned WIC unit and public header after the remaining accepted
-# backports; these are the audited baseline bytes the SDK must keep exporting.
-PINNED_EXPORT_SHA256 = {
-    WIC_ORIGIN: "3d2a81506376e43f63be1783b14724f92197352463266a8425de3704b66ce804",
-    PUBLIC_HEADER_ORIGIN: "c3d549b5a31191f4e62c6fad71be55c90f77cf078e778943a277031634e2c21d",
-}
-
-
-def pinned(origin):
-    return exporter.git("show", f"{PINNED}:{origin}")
+NATIVE_CLOSURE_ORIGINS = (
+    *(f"{exporter.NATIVE}/{name}" for name in exporter.RENDERER_UNITS),
+    f"{exporter.NATIVE}/{exporter.RENDERER_PRIVATE_HEADER}",
+    *(f"{exporter.NATIVE}/{name}" for name in exporter.NATIVE_SIBLING_FILES),
+    PUBLIC_HEADER_ORIGIN,
+)
 
 
-def synthetic_pinned(origin):
-    """Pinned-shaped bytes carrying every accepted before-context of origin."""
-    contexts = [patch["before"].encode() for patch in NATIVE_BACKPORTS
-                if patch["origin"] == origin]
-    return b"/* pinned head */\n" + b"\n".join(contexts) + b"\n/* pinned tail */\n"
+def live_bytes(origin):
+    return (REPO / origin).read_bytes()
+
+
+def git_head():
+    return exporter.git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
 
 
 class FakeSource:
     """Minimal Source stand-in that keeps pinned and live reads separate."""
 
-    def __init__(self, pinned_files, live_files):
+    def __init__(self, pinned_files, live_files, frozen=True):
         self.pinned_files = pinned_files
         self.live_files = live_files
+        self.frozen = object() if frozen else None
         self.reads = {}
         self.live_reads = {}
 
     def read(self, origin):
-        data = self.pinned_files[origin]
+        data = (self.pinned_files if self.frozen is not None else self.live_files)[origin]
         self.reads[origin] = hashlib.sha256(data).hexdigest()
         return data
 
@@ -69,6 +71,384 @@ class FakeSource:
         data = self.live_files[origin]
         self.live_reads[origin] = hashlib.sha256(data).hexdigest()
         return data
+
+
+class SourceSelectionTest(unittest.TestCase):
+    def test_default_revision_is_head_not_a_historical_pin(self):
+        self.assertEqual(exporter.DEFAULT_SOURCE_REVISION, "HEAD")
+        self.assertEqual(exporter.Source("HEAD").commit, git_head())
+        self.assertNotIn("2258623f", Path(exporter.__file__).read_text(encoding="utf-8"))
+
+    def test_full_sha_revision_is_supported(self):
+        head = git_head()
+        source = exporter.Source(head)
+        self.assertEqual(source.commit, head)
+        self.assertEqual(source.mode, "git_revision")
+        self.assertIsNotNone(source.frozen)
+
+    def test_source_tree_reads_the_working_tree(self):
+        source = exporter.Source(None)
+        self.assertIsNone(source.frozen)
+        self.assertEqual(source.mode, "working_tree")
+        self.assertEqual(source.commit, git_head())
+
+    def test_revision_archive_carries_same_source_packages(self):
+        revision = exporter.Source("HEAD")
+        tree = exporter.Source(None)
+        for root in (exporter.FRAMEWORK, exporter.SHARED, exporter.RULE_SET):
+            files = revision.package_files(root)
+            self.assertTrue(files, root)
+            self.assertTrue(all(path.startswith(f"{root}/src/") for path in files), root)
+            self.assertEqual(files, tree.package_files(root), root)
+        self.assertIn(f"{exporter.RULE_SET}/cjpm.toml", revision.frozen)
+        self.assertIn(f"{exporter.SHARED}/client.py", revision.frozen)
+        self.assertIn(f"{exporter.SHARED}/DOCUMENT_CLIENT.md", revision.frozen)
+        self.assertIn(b'"../../shared_operation_core"',
+                      revision.frozen[f"{exporter.RULE_SET}/cjpm.toml"])
+
+    def test_package_files_is_recursive_and_excludes_tests(self):
+        files = exporter.Source(None).package_files(exporter.FRAMEWORK)
+        expected = sorted(
+            path.relative_to(REPO).as_posix()
+            for path in FRAMEWORK_SRC.rglob("*.cj")
+            if not path.name.endswith("_test.cj"))
+        self.assertEqual(files, expected)
+        self.assertTrue(any(path.startswith(f"{exporter.FRAMEWORK}/src/demo_support/")
+                            for path in files))
+        self.assertFalse(any(path.endswith("_test.cj") for path in files))
+
+    def test_no_mixed_source_snapshot_api_remains(self):
+        script = Path(exporter.__file__).read_text(encoding="utf-8")
+        for retired in ("APPROVED_SHARED_SOURCE", "SharedSnapshot", "--shared-source",
+                        "sdk-common-r17-plus-windows-p36"):
+            self.assertNotIn(retired, script)
+
+
+class SameSourceCollectTest(unittest.TestCase):
+    """One working-tree export exercises every same-revision input."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.files, cls.version = exporter.collect("1.1.5", "w32-test", None)
+
+    def framework_exported(self):
+        return {path.removeprefix("framework/src/") for path in self.files
+                if path.startswith("framework/src/")}
+
+    def shared_exported(self):
+        return {path.removeprefix("framework/shared_operation_core/") for path in self.files
+                if path.startswith("framework/shared_operation_core/")}
+
+    def rule_set_exported(self):
+        return {path.removeprefix("framework/rule_set_application/") for path in self.files
+                if path.startswith("framework/rule_set_application/")}
+
+    def test_framework_sources_are_the_recursive_production_set(self):
+        expected = {path.relative_to(FRAMEWORK_SRC).as_posix()
+                    for path in FRAMEWORK_SRC.rglob("*.cj")
+                    if not path.name.endswith("_test.cj")}
+        exported = {exporter.export_cj_relative(f"{exporter.FRAMEWORK}/src/{rel}", rel)
+                    for rel in expected}
+        self.assertEqual(self.framework_exported(), exported)
+        self.assertGreater(len(expected), 600)
+        self.assertTrue(any(name.startswith("demo_support/") for name in expected))
+        self.assertFalse(any(name.endswith("_test.cj") for name in self.framework_exported()))
+        self.assertEqual(
+            {origin for path, (_, origin) in self.files.items()
+             if path.startswith("framework/src/")},
+            {f"{exporter.FRAMEWORK}/src/{rel}" for rel in expected})
+        for path in self.files:
+            name = PurePosixPath(path).name
+            self.assertLessEqual(len(name), exporter.MAX_EXPORT_FILENAME, path)
+            if path.endswith(".cj"):
+                self.assertLessEqual(len(name), exporter.MAX_EXPORT_CJ_FILENAME, path)
+        self.assertEqual(self.version["framework_filename_max_chars"],
+                         exporter.MAX_EXPORT_CJ_FILENAME)
+        self.assertGreaterEqual(self.version["framework_shortened_source_count"], 29)
+
+    def test_framework_sources_list_matches_exported_files(self):
+        listed = self.files["framework/framework-sources.txt"][0].decode().splitlines()
+        self.assertEqual(listed, sorted(self.framework_exported()))
+        self.assertEqual(len(listed), len(set(listed)))
+
+    def test_framework_manifest_is_sdk_125_windows_static(self):
+        manifest = tomllib.loads(self.files["framework/cjpm.toml"][0].decode())
+        self.assertEqual(manifest["package"]["cjc-version"], "1.1.5")
+        self.assertEqual(manifest["package"]["output-type"], "static")
+        self.assertEqual(manifest["dependencies"],
+                         {"cjgui_shared_operation_core": {"path": "./shared_operation_core"}})
+        self.assertEqual(manifest["ffi"]["c"]["cjgui_internal_renderer"]["path"], "./native/lib")
+        self.assertIn("cjgui_ohos_slider_capture=off",
+                      manifest["package"]["compile-option"])
+
+    def test_shared_operation_core_is_complete_from_one_source(self):
+        expected = {path.relative_to(SHARED_SRC).as_posix()
+                    for path in SHARED_SRC.rglob("*.cj")
+                    if not path.name.endswith("_test.cj")}
+        exported = {path.removeprefix("src/") for path in self.shared_exported()
+                    if path.startswith("src/")}
+        self.assertEqual(exported, expected)
+        for name in exporter.SHARED_PUBLIC_FILES:
+            path = f"framework/shared_operation_core/{name}"
+            self.assertIn(path, self.files)
+            self.assertEqual(self.files[path][0], live_bytes(f"{exporter.SHARED}/{name}"), name)
+        manifest = tomllib.loads(
+            self.files["framework/shared_operation_core/cjpm.toml"][0].decode())
+        self.assertEqual(manifest["package"]["cjc-version"], "1.1.5")
+        self.assertEqual(manifest["package"]["name"], "cjgui_shared_operation_core")
+
+    def test_shared_client_keeps_windows_private_dacl_verification(self):
+        client = self.files["framework/shared_operation_core/client.py"][0]
+        self.assertEqual(client, live_bytes(f"{exporter.SHARED}/client.py"))
+        self.assertIn(b"_require_private_windows_handle", client)
+        self.assertIn(b"DACL_SECURITY_INFORMATION", client)
+
+    def test_rule_set_application_resolves_from_the_exported_layout(self):
+        expected = {path.relative_to(RULE_SET_SRC).as_posix()
+                    for path in RULE_SET_SRC.rglob("*.cj")
+                    if not path.name.endswith("_test.cj")}
+        exported = {path.removeprefix("src/") for path in self.rule_set_exported()
+                    if path.startswith("src/")}
+        self.assertEqual(exported, expected)
+        self.assertFalse(any(name.endswith("_test.cj") for name in self.rule_set_exported()))
+        manifest = tomllib.loads(
+            self.files["framework/rule_set_application/cjpm.toml"][0].decode())
+        self.assertEqual(manifest["package"]["cjc-version"], "1.1.5")
+        self.assertEqual(manifest["dependencies"]["cjgui_shared_operation_core"],
+                         {"path": "../shared_operation_core"})
+        self.assertTrue(any(path.startswith("framework/shared_operation_core/")
+                            for path in self.files))
+
+    def test_native_closure_is_the_21_file_split_v1(self):
+        native = {path for path in self.files if path.startswith("native/")}
+        self.assertEqual(sum(1 for path in native if path.endswith(".c")), 18)
+        self.assertEqual(sum(1 for path in native if path.endswith(".h")), 3)
+        self.assertEqual(len(native), 21)
+        self.assertNotIn("native/src/cjgui_windows_renderer.c", native)
+        self.assertIn("native/src/cjgui_windows_renderer_internal.h", native)
+        self.assertIn("native/include/cjgui_internal_renderer.h", native)
+        for name in (*exporter.RENDERER_UNITS, *exporter.NATIVE_SIBLING_FILES):
+            self.assertIn(f"native/src/{name}", native)
+        self.assertNotIn("native/src/cjgui_windows_posix_compat.c", native)
+        self.assertNotIn("native/src/pharos_windows_app_support.c", native)
+
+    def test_exported_wic_keeps_the_jpeg_dimension_detector(self):
+        wic = self.files["native/src/cjgui_windows_wic.c"][0]
+        self.assertIn(b"has_jpeg_sof", wic)
+        self.assertIn(b"detect_image_dimensions", wic)
+        self.assertEqual(wic, live_bytes(WIC_ORIGIN))
+
+    def test_exported_wic_compiles_with_mingw(self):
+        compiler = shutil.which("x86_64-w64-mingw32-gcc")
+        if compiler is None:
+            self.skipTest("MinGW x64 compiler is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "cjgui_windows_wic.c").write_bytes(
+                self.files["native/src/cjgui_windows_wic.c"][0])
+            (root / "cjgui_windows_wic.h").write_bytes(
+                self.files["native/src/cjgui_windows_wic.h"][0])
+            result = subprocess.run(
+                [compiler, "-std=c11", "-O2", "-D_WIN32_WINNT=0x0A00",
+                 "-I", str(root), "-c", str(root / "cjgui_windows_wic.c"),
+                 "-o", str(root / "wic.o")],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertGreater((root / "wic.o").stat().st_size, 0)
+
+    def test_version_records_the_same_revision_identity(self):
+        self.assertEqual(self.version["source_commit"], git_head())
+        self.assertEqual(self.version["source_mode"], "working_tree")
+        self.assertEqual(self.version["cangjie_sdk"], "1.1.5")
+        self.assertEqual(self.version["framework_source_count"],
+                         len(self.framework_exported()))
+        renderer = self.version["windows_renderer_source"]
+        self.assertEqual(renderer["layout"], "split_v1")
+        self.assertEqual(renderer["units"], sorted(exporter.RENDERER_UNITS))
+        self.assertEqual(len(renderer["units"]), 15)
+        for retired in ("shared_source", "shared_source_selected_files",
+                        "native_backports_sha256", "shared_core_backports_sha256",
+                        "shared_core_backports", "common_overlay_sha256",
+                        "shared_client_overlays"):
+            self.assertNotIn(retired, self.version)
+
+    def test_no_retired_mixed_source_reference_survives(self):
+        texts = [self.files[exporter.VERSION][0].decode(),
+                 self.files["framework/framework-sources.txt"][0].decode(),
+                 self.files["framework/cjpm.toml"][0].decode(),
+                 self.files["framework/shared_operation_core/cjpm.toml"][0].decode(),
+                 self.files["framework/rule_set_application/cjpm.toml"][0].decode()]
+        for text in texts:
+            for marker in ("sdk-common-r17-plus-windows-p36", "2258623f",
+                           "APPROVED_SHARED_SOURCE", "--shared-source",
+                           "working_tree_overlay", "approved r17 common source",
+                           "common overlay"):
+                self.assertNotIn(marker, text)
+
+    def test_origin_records_stay_same_source(self):
+        for path, (_, origin) in self.files.items():
+            if path in (exporter.VERSION,) or path in (
+                    "framework/cjpm.toml", "framework/framework-sources.txt"):
+                continue
+            self.assertNotIn("approved", origin, path)
+            self.assertNotIn("overlay", origin, path)
+            self.assertNotIn("r17", origin, path)
+        self.assertEqual(self.files[exporter.VERSION][1], "generated")
+
+    def test_two_exports_are_byte_identical(self):
+        again, version = exporter.collect("1.1.5", "w32-test", None)
+        self.assertEqual(again, self.files)
+        self.assertEqual(version, self.version)
+
+    def test_write_export_matches_manifest_and_version_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "sdk"
+            result = exporter.write_export(self.files, self.version, output, False)
+            lock = exporter.verify_export(output)
+            self.assertEqual(result["files"], len(self.files))
+            for field in ("profile", "package", "package_version", "source_commit",
+                          "cangjie_sdk", "skill_version"):
+                self.assertEqual(lock[field], self.version[field], field)
+            self.assertEqual({row["path"] for row in lock["files"]}, set(self.files))
+            on_disk = {path.relative_to(output).as_posix()
+                       for path in output.rglob("*") if path.is_file()}
+            self.assertEqual(on_disk, set(self.files) | {exporter.MANIFEST})
+            self.assertEqual(json.loads((output / exporter.VERSION).read_bytes()),
+                             self.version)
+
+
+class ExportFilenameNormalizationTest(unittest.TestCase):
+    """Cangjie 1.1.5 on Windows rejects a `.cj` file name over 206 characters."""
+
+    def test_names_at_or_below_the_limit_are_unchanged(self):
+        for relative in ("windows_application_host.cj", "demo_support/beacon.cj",
+                         "a" * 137 + ".cj"):
+            origin = f"{exporter.FRAMEWORK}/src/{relative}"
+            self.assertEqual(exporter.export_cj_relative(origin, relative), relative)
+
+    def test_long_names_are_deterministically_shortened(self):
+        for length in (141, 249):
+            relative = f"demo_support/{'s' * (length - 3)}.cj"
+            origin = f"{exporter.FRAMEWORK}/src/{relative}"
+            short = exporter.export_cj_relative(origin, relative)
+            self.assertTrue(short.startswith("demo_support/"), short)
+            name = PurePosixPath(short).name
+            self.assertEqual(len(name), exporter.MAX_EXPORT_CJ_FILENAME)
+            self.assertRegex(name, r"__[0-9a-f]{12}\.cj$")
+            self.assertEqual(short, exporter.export_cj_relative(origin, relative))
+
+    def test_same_prefix_long_names_do_not_collide(self):
+        prefix = "p" * 130
+        first, second = (f"{prefix}{tail * 107}.cj" for tail in ("a", "b"))
+        self.assertEqual(len(first), 240)
+        one = exporter.export_cj_relative(f"{exporter.FRAMEWORK}/src/{first}", first)
+        two = exporter.export_cj_relative(f"{exporter.FRAMEWORK}/src/{second}", second)
+        self.assertNotEqual(one, two)
+        self.assertEqual(len(one), exporter.MAX_EXPORT_CJ_FILENAME)
+        self.assertEqual(len(two), exporter.MAX_EXPORT_CJ_FILENAME)
+
+    def test_export_keeps_the_long_origin_and_a_matching_source_list(self):
+        relative = f"demo_support/{'n' * 246}.cj"
+        origin = f"{exporter.FRAMEWORK}/src/{relative}"
+        exported = exporter.export_cj_relative(origin, relative)
+        names = [exported, "windows_application_host.cj"]
+        files = {
+            f"framework/src/{name}": (f"// {name}\n".encode(),
+                                      origin if name == exported
+                                      else f"{exporter.FRAMEWORK}/src/{name}")
+            for name in names
+        }
+        files["framework/framework-sources.txt"] = (
+            ("\n".join(sorted(names)) + "\n").encode(), "generated")
+        files[exporter.VERSION] = (version_bytes(EXPORT_VERSION), "generated")
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "sdk"
+            exporter.write_export(files, EXPORT_VERSION, output, False)
+            exporter.write_export(files, EXPORT_VERSION, output, True)
+            rows = {row["path"]: row for row in exporter.verify_export(output)["files"]}
+            self.assertEqual(rows[f"framework/src/{exported}"]["origin"], origin)
+            listed = (output / "framework/framework-sources.txt").read_text().splitlines()
+            actual = sorted(path.relative_to(output / "framework/src").as_posix()
+                            for path in (output / "framework/src").rglob("*")
+                            if path.is_file())
+            self.assertEqual(listed, actual)
+            self.assertEqual(len(listed), len(set(listed)))
+
+
+class NativeClosureCollectionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.native = Path(self.tmp.name)
+        for name in (*exporter.RENDERER_UNITS, exporter.RENDERER_PRIVATE_HEADER):
+            (self.native / name).write_bytes(f"/* live {name} */\n".encode())
+        self.live_data = {
+            f"{exporter.NATIVE}/{name}": f"/* live {name} */\n".encode()
+            for name in (*exporter.RENDERER_UNITS, exporter.RENDERER_PRIVATE_HEADER,
+                         *exporter.NATIVE_SIBLING_FILES)}
+        self.live_data[PUBLIC_HEADER_ORIGIN] = b"/* live public header */\n"
+        self.pin_data = dict(self.live_data)
+
+    def collect(self, frozen=True):
+        source = FakeSource(self.pin_data, self.live_data, frozen=frozen)
+        return source, exporter.collect_native_bridge(source, self.native)
+
+    def test_complete_native_closure_paths_and_origins(self):
+        source, files = self.collect()
+        expected = {f"native/src/{name}" for name in
+                    (*exporter.RENDERER_UNITS, exporter.RENDERER_PRIVATE_HEADER,
+                     *exporter.NATIVE_SIBLING_FILES)}
+        expected.add("native/include/cjgui_internal_renderer.h")
+        self.assertEqual(set(files), expected)
+        self.assertEqual(sum(1 for path in files
+                             if path.startswith("native/src/") and path.endswith(".c")), 18)
+        self.assertEqual(sum(1 for path in files if path.endswith(".h")), 3)
+        for name in exporter.RENDERER_UNITS:
+            origin = f"{exporter.NATIVE}/{name}"
+            self.assertEqual(files[f"native/src/{name}"], (self.pin_data[origin], origin))
+        self.assertEqual(files["native/include/cjgui_internal_renderer.h"],
+                         (self.pin_data[PUBLIC_HEADER_ORIGIN], PUBLIC_HEADER_ORIGIN))
+        self.assertEqual(set(source.reads), set(self.pin_data))
+        self.assertEqual(set(source.live_reads), set(self.live_data))
+
+    def test_test_hooks_and_support_files_are_not_exported(self):
+        _, files = self.collect()
+        for path in files:
+            lowered = path.lower()
+            for fragment in ("pharos_windows_app_support", "posix_compat", "tests/",
+                             "fixture", "hook", "manifest", ".rc"):
+                self.assertNotIn(fragment, lowered, path)
+            self.assertFalse(path.endswith((".o", ".a")), path)
+
+    def test_same_inputs_produce_stable_files(self):
+        _, first = self.collect()
+        _, second = self.collect()
+        self.assertEqual(first, second)
+
+    def test_revision_mode_refuses_a_changed_live_native_byte(self):
+        self.live_data[WIC_ORIGIN] = b"/* locally edited */\n"
+        with self.assertRaisesRegex(ValueError, "live native source differs"):
+            self.collect()
+
+    def test_revision_mode_refuses_a_changed_live_public_header(self):
+        self.live_data[PUBLIC_HEADER_ORIGIN] = b"/* locally edited header */\n"
+        with self.assertRaisesRegex(ValueError, "live native source differs"):
+            self.collect()
+
+    def test_source_tree_mode_exports_the_live_bytes(self):
+        self.pin_data[WIC_ORIGIN] = b"/* stale revision */\n"
+        _, files = self.collect(frozen=False)
+        self.assertEqual(files["native/src/cjgui_windows_wic.c"][0],
+                         self.live_data[WIC_ORIGIN])
+
+    def test_legacy_monolith_and_stray_units_still_refuse(self):
+        (self.native / exporter.LEGACY_RENDERER).write_bytes(b"/* legacy */\n")
+        with self.assertRaisesRegex(ValueError, "legacy renderer monolith"):
+            self.collect()
+        (self.native / exporter.LEGACY_RENDERER).unlink()
+        (self.native / "cjgui_windows_renderer_extra.c").write_bytes(b"/* extra */\n")
+        with self.assertRaisesRegex(ValueError, "unregistered renderer sources"):
+            self.collect()
 
 
 class RendererLiveClosureTest(unittest.TestCase):
@@ -116,175 +496,57 @@ class RendererLiveClosureTest(unittest.TestCase):
             exporter.renderer_live_closure(self.native / "absent")
 
 
-class NativeBridgeCollectionTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.native = Path(self.tmp.name)
-        self.live_data = {}
-        for name in (*exporter.RENDERER_UNITS, exporter.RENDERER_PRIVATE_HEADER):
-            data = f"/* live {name} */\n".encode()
-            (self.native / name).write_bytes(data)
-            self.live_data[f"{exporter.NATIVE}/{name}"] = data
-        self.live_data[SYSTEM_SERVICES_ORIGIN] = b"/* live system services */\n"
-        (self.native / "cjgui_windows_system_services.c").write_bytes(
-            self.live_data[SYSTEM_SERVICES_ORIGIN])
-        self.pin_data = {
-            WIC_ORIGIN: synthetic_pinned(WIC_ORIGIN),
-            WIC_HEADER_ORIGIN: b"/* pinned wic header */\n",
-            ANSWERS_ORIGIN: b"/* pinned platform answers */\n",
-            PUBLIC_HEADER_ORIGIN: synthetic_pinned(PUBLIC_HEADER_ORIGIN),
-        }
+class RetiredInputsTest(unittest.TestCase):
+    def test_backport_files_are_empty_lists(self):
+        self.assertEqual(json.loads((HERE / "native-backports.json").read_bytes()), [])
+        self.assertEqual(json.loads((HERE / "shared-core-backports.json").read_bytes()), [])
 
-    def collect(self):
-        source = FakeSource(self.pin_data, self.live_data)
-        return source, exporter.collect_native_bridge(
-            source, NATIVE_BACKPORTS, self.native)
+    def test_extra_source_lists_are_retired_empty_placeholders(self):
+        self.assertEqual((HERE / "framework-sources-extra.txt").read_bytes(), b"")
+        self.assertEqual((HERE / "shared-sources-r17-extra.txt").read_bytes(), b"")
 
-    def test_complete_native_closure_paths_and_origins(self):
-        source, files = self.collect()
-        live_names = (*exporter.RENDERER_UNITS, exporter.RENDERER_PRIVATE_HEADER,
-                      "cjgui_windows_system_services.c")
-        expected = {f"native/src/{name}" for name in live_names}
-        expected |= {"native/src/cjgui_windows_wic.c", "native/src/cjgui_windows_wic.h",
-                     "native/src/cjgui_windows_platform_answers.c",
-                     "native/include/cjgui_internal_renderer.h"}
-        self.assertEqual(set(files), expected)
-        self.assertEqual(sum(1 for path in files
-                             if path.startswith("native/src/") and path.endswith(".c")), 18)
-        self.assertEqual(sum(1 for path in files
-                             if path.startswith("native/src/") and path.endswith(".h")), 2)
-
-        for name in (*exporter.RENDERER_UNITS, exporter.RENDERER_PRIVATE_HEADER):
-            origin = f"{exporter.NATIVE}/{name}"
-            self.assertEqual(files[f"native/src/{name}"], (self.live_data[origin], origin))
-        self.assertEqual(files["native/src/cjgui_windows_system_services.c"][0],
-                         self.live_data[SYSTEM_SERVICES_ORIGIN])
-
-        # The three siblings and the public header still come from the pin;
-        # the renderer units, private header and system services are live.
-        self.assertEqual(set(source.reads),
-                         {WIC_ORIGIN, WIC_HEADER_ORIGIN, ANSWERS_ORIGIN, PUBLIC_HEADER_ORIGIN})
-        self.assertEqual(set(source.live_reads),
-                         {f"{exporter.NATIVE}/{name}" for name in live_names
-                          if name != "cjgui_windows_system_services.c"} | {SYSTEM_SERVICES_ORIGIN})
-        for path in ("native/src/cjgui_windows_wic.c", "native/src/cjgui_windows_wic.h",
-                     "native/src/cjgui_windows_platform_answers.c"):
-            self.assertEqual(files[path][1], f"{exporter.NATIVE}/{path.split('/', 2)[2]}")
-        self.assertEqual(files["native/include/cjgui_internal_renderer.h"][1],
-                         PUBLIC_HEADER_ORIGIN)
-
-    def test_local_headers_and_public_header_locations(self):
-        _, files = self.collect()
-        self.assertIn("native/src/cjgui_windows_wic.h", files)
-        self.assertIn("native/src/cjgui_windows_renderer_internal.h", files)
-        self.assertIn("native/include/cjgui_internal_renderer.h", files)
-        self.assertNotIn("native/src/cjgui_internal_renderer.h", files)
-        self.assertNotIn("native/include/cjgui_windows_renderer_internal.h", files)
-
-    def test_test_hooks_and_support_files_are_not_exported(self):
-        _, files = self.collect()
-        for path in files:
-            lowered = path.lower()
-            for fragment in ("pharos_windows_app_support", "posix_compat", "tests/",
-                             "fixture", "hook"):
-                self.assertNotIn(fragment, lowered, path)
-            self.assertFalse(path.endswith((".o", ".a")), path)
-
-    def test_remaining_patches_apply_to_their_own_origin(self):
-        _, files = self.collect()
-        wic = files["native/src/cjgui_windows_wic.c"][0]
-        header = files["native/include/cjgui_internal_renderer.h"][0]
-        for patch in NATIVE_BACKPORTS:
-            data = wic if patch["origin"] == WIC_ORIGIN else header
-            self.assertIn(patch["after"].encode(), data, patch["origin"])
-
-    def test_same_inputs_produce_stable_files(self):
-        _, first = self.collect()
-        _, second = self.collect()
-        self.assertEqual(first, second)
-
-    def test_already_patched_wic_input_is_exported_unchanged(self):
-        patched = exporter.apply_native_backports(pinned(WIC_ORIGIN), WIC_ORIGIN,
-                                                  NATIVE_BACKPORTS)
-        self.pin_data[WIC_ORIGIN] = patched
-        _, files = self.collect()
-        wic = files["native/src/cjgui_windows_wic.c"][0]
-        self.assertEqual(wic, patched)
-        self.assertEqual(len(wic), 6558)
-        self.assertEqual(wic.count(b"static uint32_t read_be16("), 1)
-        self.assertEqual(wic.count(b"static int has_jpeg_sof("), 1)
-        self.assertEqual(wic.count(b"static int detect_image_dimensions("), 1)
-
-
-class NativeBackportsTest(unittest.TestCase):
-    def test_exactly_the_three_accepted_backports_remain(self):
-        self.assertEqual(len(NATIVE_BACKPORTS), 3)
-        self.assertEqual([patch["origin"] for patch in NATIVE_BACKPORTS],
-                         [WIC_ORIGIN, WIC_ORIGIN, PUBLIC_HEADER_ORIGIN])
-        self.assertFalse(any(patch["origin"].endswith("/" + exporter.LEGACY_RENDERER)
-                             for patch in NATIVE_BACKPORTS))
-
-    def test_pinned_exports_keep_their_audited_bytes(self):
-        for origin, digest in PINNED_EXPORT_SHA256.items():
-            data = exporter.apply_native_backports(pinned(origin), origin, NATIVE_BACKPORTS)
-            self.assertEqual(hashlib.sha256(data).hexdigest(), digest, origin)
-
-    def test_after_anchors_are_not_searched_across_origins(self):
-        foreign = NATIVE_BACKPORTS[0]["after"].encode()
-        with self.assertRaisesRegex(ValueError, "native backport context changed"):
-            exporter.apply_native_backports(b"/* unrelated */\n" + foreign,
-                                            PUBLIC_HEADER_ORIGIN, NATIVE_BACKPORTS)
-
-    def test_ordered_overwrite_within_one_origin_is_accepted(self):
-        patches = [
-            {"origin": "unit.c", "before": "alpha", "after": "beta"},
-            {"origin": "unit.c", "before": "beta", "after": "gamma"},
-        ]
-        self.assertEqual(exporter.apply_native_backports(b"alpha", "unit.c", patches),
-                         b"gamma")
-
-    def test_already_patched_wic_is_not_patched_twice(self):
-        once = exporter.apply_native_backports(pinned(WIC_ORIGIN), WIC_ORIGIN,
-                                               NATIVE_BACKPORTS)
-        self.assertEqual(len(once), 6558)
-        self.assertEqual(hashlib.sha256(once).hexdigest(),
-                         PINNED_EXPORT_SHA256[WIC_ORIGIN])
-        twice = exporter.apply_native_backports(once, WIC_ORIGIN, NATIVE_BACKPORTS)
-        self.assertEqual(twice, once)
-        self.assertEqual(twice.count(b"static uint32_t read_be16("), 1)
-        self.assertEqual(twice.count(b"static int has_jpeg_sof("), 1)
-        self.assertEqual(twice.count(b"static int detect_image_dimensions("), 1)
-        self.assertEqual(twice.count(b"if (!detect_image_dimensions(png_bytes"), 1)
-
-    def test_live_after_state_wic_exports_the_audited_bytes(self):
-        # HEAD and --source-tree both read this already-patched live unit; the
-        # patch #17 `after` text contains its own `before` context.
-        live = (REPO / WIC_ORIGIN).read_bytes()
-        exported = exporter.apply_native_backports(live, WIC_ORIGIN, NATIVE_BACKPORTS)
-        self.assertEqual(exported, live)
-        self.assertEqual(len(exported), 6558)
-        self.assertEqual(hashlib.sha256(exported).hexdigest(),
-                         PINNED_EXPORT_SHA256[WIC_ORIGIN])
-
-    def test_nested_after_context_is_applied_once_or_refused(self):
-        patches = [{"origin": "unit.c", "before": "alpha", "after": "alpha beta"}]
-        self.assertEqual(exporter.apply_native_backports(b"alpha", "unit.c", patches),
-                         b"alpha beta")
-        self.assertEqual(exporter.apply_native_backports(b"alpha beta", "unit.c", patches),
-                         b"alpha beta")
-        with self.assertRaisesRegex(ValueError, "already applied more than once"):
-            exporter.apply_native_backports(b"alpha beta alpha beta", "unit.c", patches)
+    def test_framework_backports_file_is_left_for_the_physical_exporter(self):
+        # The physical diagnostic exporter still reads this historical file;
+        # the SDK exporter must not consult it.
+        self.assertTrue((HERE / "framework-backports.json").is_file())
+        script = Path(exporter.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("framework-backports.json", script)
 
 
 class RendererSourceRecordTest(unittest.TestCase):
     def test_version_record_shape(self):
-        record = exporter.renderer_source_record()
-        self.assertEqual(record["mode"], "working_tree_overlay")
+        record = exporter.renderer_source_record("git_revision")
+        self.assertEqual(record["mode"], "git_revision")
         self.assertEqual(record["layout"], "split_v1")
         self.assertEqual(record["units"], sorted(exporter.RENDERER_UNITS))
         self.assertEqual(len(record["units"]), 15)
         self.assertTrue(all(name.endswith(".c") for name in record["units"]))
+        self.assertEqual(exporter.renderer_source_record("working_tree")["mode"],
+                         "working_tree")
+
+
+class BuildAppNativeOnlyTest(unittest.TestCase):
+    def setUp(self):
+        self.text = (HERE / "build_app.ps1").read_text(encoding="utf-8")
+
+    def native_only_block(self):
+        start = self.text.index("if ($NativeOnly) {")
+        end = self.text.index("} else {", start)
+        return self.text[start:end]
+
+    def test_native_only_success_sets_result_zero(self):
+        block = self.native_only_block()
+        self.assertIn("$record.status = 'native_built'", block)
+        self.assertIn("$script:Result = 0", block)
+        self.assertLess(block.index("$record.status = 'native_built'"),
+                        block.index("$script:Result = 0"))
+
+    def test_failure_and_full_build_exit_semantics_are_unchanged(self):
+        self.assertIn("$script:Result = 1", self.text)
+        self.assertEqual(self.text.count("$script:Result = 0"), 2)
+        catch_start = self.text.index("} catch {\n    $record.status = 'failed'")
+        catch_end = self.text.index("} finally {", catch_start)
+        self.assertNotIn("$script:Result = 0", self.text[catch_start:catch_end])
 
 
 class ExportWriteStabilityTest(unittest.TestCase):
@@ -813,6 +1075,488 @@ class ReplaceIntegrityTest(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["sdk"])
 
 
+ASTRA_LONG_NAME = (
+    "runtime_renderer_visible_window_nsapplication_shared_application_cjgui_owned_singleton_"
+    "lifecycle_main_thread_headless_fail_closed_evidence_probe_first_slice.cj")
+ASTRA_LONG_ORIGIN = f"{exporter.FRAMEWORK}/src/{ASTRA_LONG_NAME}"
+ASTRA_SHORT_NAME = exporter.export_cj_relative(ASTRA_LONG_ORIGIN, ASTRA_LONG_NAME)
+ASTRA_UPPER_NAME = ASTRA_SHORT_NAME[:-3].upper() + ".cj"
+
+
+def build_minimal_export_repo(root):
+    """A tiny git repo shaped like this checkout, for real-CLI export runs."""
+    repo = root / "repo"
+    scripts = repo / exporter.FRAMEWORK / "platforms/windows/scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy2(HERE / "export_windows_sdk.py", scripts / "export_windows_sdk.py")
+    framework = repo / exporter.FRAMEWORK
+    (framework / "src").mkdir(parents=True)
+    (framework / "src/alpha.cj").write_bytes(b"// alpha\n")
+    shared = repo / exporter.SHARED
+    (shared / "src").mkdir(parents=True)
+    (shared / "src/core.cj").write_bytes(b"// core\n")
+    (shared / "cjpm.toml").write_bytes(b'[package]\ncjc-version = "1.1.3"\nname = "core"\n')
+    for name in exporter.SHARED_PUBLIC_FILES:
+        (shared / name).write_bytes(b"// public entry\n")
+    rule = repo / exporter.RULE_SET
+    (rule / "src").mkdir(parents=True)
+    (rule / "src/app.cj").write_bytes(b"// app\n")
+    (rule / "cjpm.toml").write_bytes(
+        b'[package]\ncjc-version = "1.1.3"\nname = "app"\n\n[dependencies]\n'
+        b'cjgui_shared_operation_core = { path = "../../shared_operation_core" }\n')
+    native = repo / exporter.NATIVE
+    native.mkdir(parents=True)
+    for name in (*exporter.RENDERER_UNITS, exporter.RENDERER_PRIVATE_HEADER,
+                 *exporter.NATIVE_SIBLING_FILES):
+        (native / name).write_bytes(f"/* {name} */\n".encode())
+    (repo / "runtime/cjgui/native").mkdir(parents=True)
+    (repo / "runtime/cjgui/native/cjgui_internal_renderer.h").write_bytes(b"/* header */\n")
+    skill = repo / exporter.SKILL
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_bytes(b'---\nskill-version: "test"\n---\n')
+    for name in ("create_app.ps1", "build_app.ps1", "run_app.ps1"):
+        (scripts / name).write_bytes(b"# placeholder\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=t@t",
+                    "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    return repo
+
+
+def build_case_sensitive_root(root):
+    """A directory where names equal under Unicode case folding coexist.
+
+    The default macOS volume folds U+03C2 into U+03C3, so a real
+    `--source-tree` run cannot see both origins without a case-sensitive APFS
+    image; Linux filesystems are already case-sensitive. The caller detaches
+    the image before the temporary directory is removed.
+    """
+    if sys.platform != "darwin":
+        return root
+    image = root / "case-sensitive.dmg"
+    mount = root / "case-sensitive"
+    mount.mkdir()
+    subprocess.run(["hdiutil", "create", "-size", "64m", "-fs", "Case-sensitive APFS",
+                    "-volname", "cjgui-w3-case", str(image)],
+                   check=True, capture_output=True)
+    subprocess.run(["hdiutil", "attach", str(image), "-mountpoint", str(mount),
+                    "-nobrowse", "-quiet"], check=True, capture_output=True)
+    return mount
+
+
+class CaseFoldCollisionTest(unittest.TestCase):
+    """W3.7-Astra: case-folded export paths must be refused before any write."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+
+    def run_cli(self, repo, *args):
+        script = repo / exporter.FRAMEWORK / "platforms/windows/scripts/export_windows_sdk.py"
+        return subprocess.run([sys.executable, "-B", str(script), "--source-tree", *args],
+                              capture_output=True, text=True, cwd=str(repo))
+
+    @staticmethod
+    def tree_digests(root):
+        return {path.relative_to(root).as_posix():
+                (path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest())
+                for path in root.rglob("*") if path.is_file()}
+
+    def test_astra_counterexample_refuses_first_export_and_replace(self):
+        """A shortened 159-character name plus its uppercase twin must refuse."""
+        self.assertEqual(len(ASTRA_LONG_NAME), 159)
+        self.assertTrue(ASTRA_SHORT_NAME.endswith("__8e490340179f.cj"), ASTRA_SHORT_NAME)
+        self.assertEqual(len(ASTRA_SHORT_NAME), exporter.MAX_EXPORT_CJ_FILENAME)
+        self.assertEqual(len(ASTRA_UPPER_NAME), exporter.MAX_EXPORT_CJ_FILENAME)
+        self.assertEqual(ASTRA_SHORT_NAME.lower(), ASTRA_UPPER_NAME.lower())
+        self.assertNotEqual(ASTRA_SHORT_NAME, ASTRA_UPPER_NAME)
+        upper_origin = f"{exporter.FRAMEWORK}/src/{ASTRA_UPPER_NAME}"
+
+        repo = build_minimal_export_repo(self.root)
+        output = self.root / "baseline-sdk"
+        result = self.run_cli(repo, "--output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exporter.verify_export(output)
+        before = self.tree_digests(output)
+        self.assertGreater(len(before), 10)
+
+        src = repo / exporter.FRAMEWORK / "src"
+        (src / ASTRA_LONG_NAME).write_bytes(b"// 159-character source name\n")
+        (src / ASTRA_UPPER_NAME).write_bytes(b"// uppercase shortened stem\n")
+
+        fresh = self.root / "fresh-sdk"
+        result = self.run_cli(repo, "--output", str(fresh))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(ASTRA_LONG_ORIGIN, result.stderr)
+        self.assertIn(upper_origin, result.stderr)
+        self.assertFalse(fresh.exists())
+
+        result = self.run_cli(repo, "--output", str(output), "--replace")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(ASTRA_LONG_ORIGIN, result.stderr)
+        self.assertIn(upper_origin, result.stderr)
+        self.assertEqual(self.tree_digests(output), before)
+        exporter.verify_export(output)
+
+    def test_exact_same_destination_reports_both_origins_and_keeps_old_package(self):
+        """The 159-character name plus the verbatim shortened name share one dest."""
+        self.assertEqual(len(ASTRA_LONG_NAME), 159)
+        self.assertEqual(len(ASTRA_SHORT_NAME), exporter.MAX_EXPORT_CJ_FILENAME)
+        self.assertEqual(ASTRA_SHORT_NAME, exporter.export_cj_relative(
+            ASTRA_LONG_ORIGIN, ASTRA_LONG_NAME))
+        short_origin = f"{exporter.FRAMEWORK}/src/{ASTRA_SHORT_NAME}"
+
+        repo = build_minimal_export_repo(self.root)
+        output = self.root / "baseline-sdk"
+        result = self.run_cli(repo, "--output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exporter.verify_export(output)
+        before = self.tree_digests(output)
+
+        src = repo / exporter.FRAMEWORK / "src"
+        (src / ASTRA_LONG_NAME).write_bytes(b"// long source\n")
+        (src / ASTRA_SHORT_NAME).write_bytes(b"// shortened source\n")
+
+        fresh = self.root / "fresh-sdk"
+        result = self.run_cli(repo, "--output", str(fresh))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(ASTRA_LONG_ORIGIN, result.stderr)
+        self.assertIn(short_origin, result.stderr)
+        self.assertFalse(fresh.exists())
+
+        result = self.run_cli(repo, "--output", str(output), "--replace")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(ASTRA_LONG_ORIGIN, result.stderr)
+        self.assertIn(short_origin, result.stderr)
+        self.assertEqual(self.tree_digests(output), before)
+        exporter.verify_export(output)
+
+    def test_unicode_casefold_pair_is_refused_before_any_write(self):
+        """U+03C2 and U+03C3 agree on casefold() but not on lower()."""
+        self.assertNotEqual("sol_ς".lower(), "sol_σ".lower())
+        self.assertEqual("sol_ς".casefold(), "sol_σ".casefold())
+        root = build_case_sensitive_root(self.root)
+        if root != self.root:
+            self.addCleanup(subprocess.run, ["hdiutil", "detach", str(root), "-quiet"],
+                            capture_output=True)
+        repo = build_minimal_export_repo(root)
+        output = self.root / "baseline-sdk"
+        result = self.run_cli(repo, "--output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exporter.verify_export(output)
+        before = self.tree_digests(output)
+
+        src = repo / exporter.FRAMEWORK / "src"
+        final_sigma = src / "sol_ς.cj"
+        sigma = src / "sol_σ.cj"
+        final_sigma.write_bytes(b"// final sigma\n")
+        sigma.write_bytes(b"// sigma\n")
+        self.assertTrue(final_sigma.is_file() and sigma.is_file())
+        self.assertEqual(len(list(src.glob("sol_*.cj"))), 2)
+        final_origin = f"{exporter.FRAMEWORK}/src/sol_ς.cj"
+        origin = f"{exporter.FRAMEWORK}/src/sol_σ.cj"
+
+        fresh = self.root / "fresh-sdk"
+        result = self.run_cli(repo, "--output", str(fresh))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(final_origin, result.stderr)
+        self.assertIn(origin, result.stderr)
+        self.assertFalse(fresh.exists())
+        self.assertEqual(self.tree_digests(output), before)
+
+        result = self.run_cli(repo, "--output", str(output), "--replace")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(final_origin, result.stderr)
+        self.assertIn(origin, result.stderr)
+        self.assertEqual(self.tree_digests(output), before)
+        exporter.verify_export(output)
+
+    def test_windows_tail_dot_alias_is_refused_before_any_write(self):
+        """`sol_alias.md.` is the same normal Windows path as `sol_alias.md`."""
+        repo = build_minimal_export_repo(self.root)
+        output = self.root / "baseline-sdk"
+        result = self.run_cli(repo, "--output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exporter.verify_export(output)
+        before = self.tree_digests(output)
+
+        docs = repo / exporter.DOCS
+        docs.mkdir(parents=True)
+        alias = docs / "sol_alias.md"
+        tail = docs / "sol_alias.md."
+        alias.write_bytes(b"original\n")
+        tail.write_bytes(b"alias\n")
+        self.assertTrue(tail.is_file())
+        origin = f"{exporter.DOCS}/sol_alias.md"
+        tail_origin = f"{exporter.DOCS}/sol_alias.md."
+
+        fresh = self.root / "fresh-sdk"
+        result = self.run_cli(repo, "--output", str(fresh))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(origin, result.stderr)
+        self.assertIn(tail_origin, result.stderr)
+        self.assertFalse(fresh.exists())
+        self.assertEqual(self.tree_digests(output), before)
+
+        result = self.run_cli(repo, "--output", str(output), "--replace")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(origin, result.stderr)
+        self.assertIn(tail_origin, result.stderr)
+        self.assertEqual(self.tree_digests(output), before)
+        exporter.verify_export(output)
+
+        alias.unlink()
+        tail.write_bytes(b"alias only\n")
+        lone = self.root / "lone-sdk"
+        result = self.run_cli(repo, "--output", str(lone))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(tail_origin, result.stderr)
+        self.assertIn("not a valid Windows path", result.stderr)
+        self.assertFalse(lone.exists())
+        self.assertEqual(self.tree_digests(output), before)
+
+
+class CaseFoldPathRefusalTest(unittest.TestCase):
+    """Short-name and parent-directory case conflicts are refused before writes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.output = self.root / "sdk"
+        exporter.write_export(export_files(split=False), EXPORT_VERSION, self.output, False)
+        self.before = tree_state(self.output)
+
+    def colliding_files(self, first, second):
+        return {first: (b"// first\n", f"origin/{first}"),
+                second: (b"// second\n", f"origin/{second}"),
+                exporter.VERSION: (version_bytes(EXPORT_VERSION), "generated")}
+
+    def test_short_name_and_parent_directory_case_conflicts_are_refused(self):
+        pairs = (("src/Alpha.cj", "src/alpha.cj"),
+                 ("src/Demo_Sub/item.cj", "src/demo_sub/ITEM.cj"),
+                 ("src/demo_support", "src/Demo_Support/a.cj"))
+        for first, second in pairs:
+            with self.subTest(pair=(first, second)):
+                with self.assertRaisesRegex(ValueError, "collide ignoring case") as raised:
+                    exporter.write_export(self.colliding_files(first, second),
+                                          EXPORT_VERSION, self.output, True)
+                message = str(raised.exception)
+                self.assertIn(f"origin/{first}", message)
+                self.assertIn(f"origin/{second}", message)
+                self.assertEqual(tree_state(self.output), self.before)
+
+    def test_manifest_name_collision_is_refused_before_write(self):
+        files = {"SOURCE-MANIFEST.JSON": (b"{}\n", "origin/manifest"),
+                 exporter.VERSION: (version_bytes(EXPORT_VERSION), "generated")}
+        with self.assertRaisesRegex(ValueError, "collides with source-manifest.json"):
+            exporter.write_export(files, EXPORT_VERSION, self.output, True)
+        self.assertEqual(tree_state(self.output), self.before)
+
+    def test_same_name_in_different_subdirectories_is_allowed(self):
+        files = {
+            "sub_a/shared_name.cj": (b"// a\n", "origin/sub_a/shared_name.cj"),
+            "sub_b/shared_name.cj": (b"// b\n", "origin/sub_b/shared_name.cj"),
+            exporter.VERSION: (version_bytes(EXPORT_VERSION), "generated"),
+        }
+        output = self.root / "positive"
+        exporter.write_export(files, EXPORT_VERSION, output, False)
+        rows = {row["path"]: row for row in exporter.verify_export(output)["files"]}
+        for path, (data, origin) in files.items():
+            self.assertEqual((output / path).read_bytes(), data, path)
+            self.assertEqual(rows[path]["origin"], origin, path)
+
+    def test_verify_export_refuses_case_folded_duplicate_rows(self):
+        lock = json.loads((self.output / exporter.MANIFEST).read_bytes())
+        row = next(row for row in lock["files"]
+                   if row["path"] == "native/src/cjgui_windows_wic.c")
+        lock["files"].append(dict(row, path=row["path"].upper()))
+        redigest(lock)
+        (self.output / exporter.MANIFEST).write_bytes(
+            (json.dumps(lock, indent=2, ensure_ascii=False) + "\n").encode())
+        with self.assertRaisesRegex(ValueError, "repeats a path ignoring case"):
+            exporter.verify_export(self.output)
+
+    def test_verify_export_refuses_unicode_and_tail_alias_duplicate_rows(self):
+        """Manifest rows must obey the same independent fold and alias maps."""
+        original = (self.output / exporter.MANIFEST).read_bytes()
+        lock = json.loads(original)
+        sample = dict(lock["files"][0])
+        for first, second in (("docs/sol_ς.cj", "docs/sol_σ.cj"),
+                              ("docs/sol_alias.md", "docs/sol_alias.md.")):
+            with self.subTest(pair=(first, second)):
+                altered = dict(lock, files=lock["files"] + [dict(sample, path=first),
+                                                            dict(sample, path=second)])
+                redigest(altered)
+                (self.output / exporter.MANIFEST).write_bytes(
+                    (json.dumps(altered, indent=2, ensure_ascii=False) + "\n").encode())
+                with self.assertRaisesRegex(ValueError, "repeats a path ignoring case"):
+                    exporter.verify_export(self.output)
+        (self.output / exporter.MANIFEST).write_bytes(original)
+
+
+_ALIGNMENT_GATE = None
+
+
+def load_alignment_gate():
+    """Load `test_wave3_core_alignment.py` once; it is a script, not a package."""
+    global _ALIGNMENT_GATE
+    if _ALIGNMENT_GATE is None:
+        spec = importlib.util.spec_from_file_location(
+            "wave3_core_alignment_for_sdk_tests", HERE / "test_wave3_core_alignment.py")
+        _ALIGNMENT_GATE = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_ALIGNMENT_GATE)
+    return _ALIGNMENT_GATE
+
+
+def sdk_filename_gate_failures(sdk):
+    """Return the Wave 3 gate's FAIL rows for one SDK, without printing them."""
+    gate_module = load_alignment_gate()
+    gate = gate_module.Gate()
+    with contextlib.redirect_stdout(io.StringIO()):
+        gate_module.check_sdk_filenames(sdk, gate)
+    return gate.failed
+
+
+class PathTreeCaseSensitiveTest(unittest.TestCase):
+    """W3.7-Tail-Fix-3: parent-directory spellings belong to the path tree."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+
+    def case_sensitive_root(self):
+        root = build_case_sensitive_root(self.root)
+        if root != self.root:
+            self.addCleanup(subprocess.run, ["hdiutil", "detach", str(root), "-quiet"],
+                            capture_output=True)
+        return root
+
+    def run_cli(self, repo, *args):
+        script = repo / exporter.FRAMEWORK / "platforms/windows/scripts/export_windows_sdk.py"
+        return subprocess.run([sys.executable, "-B", str(script), "--source-tree", *args],
+                              capture_output=True, text=True, cwd=str(repo))
+
+    @staticmethod
+    def tree_digests(root):
+        return {path.relative_to(root).as_posix():
+                (path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest())
+                for path in root.rglob("*") if path.is_file()}
+
+    def test_cli_refuses_parent_only_case_conflict_before_any_write(self):
+        """`SolCase/a.cj` and `solcase/b.cj` share no leaf but collide as parents."""
+        repo = build_minimal_export_repo(self.case_sensitive_root())
+        output = self.root / "baseline-sdk"
+        result = self.run_cli(repo, "--output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exporter.verify_export(output)
+        before = self.tree_digests(output)
+
+        src = repo / exporter.FRAMEWORK / "src"
+        (src / "SolCase").mkdir()
+        (src / "solcase").mkdir()
+        (src / "SolCase/a.cj").write_bytes(b"// upper-case parent\n")
+        (src / "solcase/b.cj").write_bytes(b"// lower-case parent\n")
+        upper_origin = f"{exporter.FRAMEWORK}/src/SolCase/a.cj"
+        lower_origin = f"{exporter.FRAMEWORK}/src/solcase/b.cj"
+
+        fresh = self.root / "fresh-sdk"
+        result = self.run_cli(repo, "--output", str(fresh))
+        self.assertNotEqual(result.returncode, 0)
+        for text in (upper_origin, lower_origin, "SolCase", "solcase"):
+            self.assertIn(text, result.stderr)
+        self.assertFalse(fresh.exists())
+        self.assertEqual(self.tree_digests(output), before)
+
+        result = self.run_cli(repo, "--output", str(output), "--replace")
+        self.assertNotEqual(result.returncode, 0)
+        for text in (upper_origin, lower_origin, "SolCase", "solcase"):
+            self.assertIn(text, result.stderr)
+        self.assertEqual(self.tree_digests(output), before)
+        exporter.verify_export(output)
+
+    def test_same_leaf_in_distinct_directories_passes_cli_verify_and_gate(self):
+        repo = build_minimal_export_repo(self.root)
+        src = repo / exporter.FRAMEWORK / "src"
+        (src / "sub_a").mkdir()
+        (src / "sub_b").mkdir()
+        (src / "sub_a/shared_name.cj").write_bytes(b"// a\n")
+        (src / "sub_b/shared_name.cj").write_bytes(b"// b\n")
+        (src / "sub_a/f1.cj").write_bytes(b"// f1\n")
+        (src / "sub_a/f2.cj").write_bytes(b"// f2\n")
+        output = self.root / "sdk"
+        result = self.run_cli(repo, "--output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = {row["path"] for row in exporter.verify_export(output)["files"]}
+        for path in ("framework/src/sub_a/shared_name.cj",
+                     "framework/src/sub_b/shared_name.cj",
+                     "framework/src/sub_a/f1.cj", "framework/src/sub_a/f2.cj"):
+            self.assertIn(path, rows)
+        self.assertEqual(sdk_filename_gate_failures(output), [])
+
+
+class PathTreeCrossConflictTest(unittest.TestCase):
+    """Manifests with file/parent/manifest conflicts are refused by both gates."""
+
+    SCENARIOS = (
+        ("case-conflicting parents", (
+            ("framework/src/SolCase/a.cj", "origin/SolCase/a.cj", b"// upper\n"),
+            ("framework/src/solcase/b.cj", "origin/solcase/b.cj", b"// lower\n"))),
+        ("file versus parent directory", (
+            ("docs/SolNode", "origin/SolNode", b"node\n"),
+            ("docs/solnode/nested.md", "origin/solnode/nested.md", b"nested\n"))),
+        ("manifest as a parent directory", (
+            ("SOURCE-MANIFEST.JSON/extra.md", "origin/extra.md", b"extra\n"),)),
+    )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        sensitive = build_case_sensitive_root(self.root)
+        if sensitive != self.root:
+            self.addCleanup(subprocess.run, ["hdiutil", "detach", str(sensitive), "-quiet"],
+                            capture_output=True)
+        self.sensitive = sensitive
+        repo = build_minimal_export_repo(sensitive)
+        self.baseline = self.root / "baseline-sdk"
+        script = repo / exporter.FRAMEWORK / "platforms/windows/scripts/export_windows_sdk.py"
+        result = subprocess.run(
+            [sys.executable, "-B", str(script), "--source-tree", "--output", str(self.baseline)],
+            capture_output=True, text=True, cwd=str(repo))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        exporter.verify_export(self.baseline)
+
+    @staticmethod
+    def add_rows(output, entries):
+        """Persist conflicting files on the case-sensitive tree and re-digest."""
+        lock = json.loads((output / exporter.MANIFEST).read_bytes())
+        for path, origin, data in entries:
+            target = output / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            lock["files"].append({"path": path, "bytes": len(data),
+                                  "sha256": hashlib.sha256(data).hexdigest(),
+                                  "origin": origin})
+        redigest(lock)
+        (output / exporter.MANIFEST).write_bytes(
+            (json.dumps(lock, indent=2, ensure_ascii=False) + "\n").encode())
+
+    def test_verify_export_and_alignment_gate_both_refuse(self):
+        for index, (name, entries) in enumerate(self.SCENARIOS):
+            with self.subTest(scenario=name):
+                output = self.sensitive / f"scenario-{index}"
+                shutil.copytree(self.baseline, output)
+                self.add_rows(output, entries)
+                with self.assertRaisesRegex(ValueError, "collid"):
+                    exporter.verify_export(output)
+                failures = sdk_filename_gate_failures(output)
+                self.assertTrue(
+                    any("three-stage Windows path-tree" in label for label, _ in failures),
+                    failures)
+
+
 def template_files(name, entries):
     """Same shape as the exporter's `files`: path -> (bytes, origin)."""
     return {f"templates/{name}/{path}": ((data if isinstance(data, bytes) else data.encode()), "test")
@@ -875,6 +1619,11 @@ class TemplateResourceClosureTest(unittest.TestCase):
             if path.is_file() and not set(path.relative_to(TEMPLATES).parts) & exporter.SKIP_DIR_NAMES:
                 files[f"templates/{path.relative_to(TEMPLATES).as_posix()}"] = (path.read_bytes(), path)
         exporter.verify_template_resource_closure(files)
+
+    def test_all_six_windows_starters_ship(self):
+        names = {path.name for path in TEMPLATES.iterdir() if path.is_dir()}
+        self.assertEqual(names, {"asset_library", "document_workbench", "mixed_form",
+                                 "prototype_host", "ui_only", "workspace_workbench"})
 
     def test_workspace_beacon_is_the_framework_beacon(self):
         shipped = (TEMPLATES / "workspace_workbench/resources/workspace-beacon.png").read_bytes()

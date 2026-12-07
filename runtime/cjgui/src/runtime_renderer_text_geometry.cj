@@ -9,11 +9,15 @@ func internalRendererComposableViewport(session: UInt64): InternalRendererViewpo
         viewport.resourceCompletionVersion)
 }
 
-@When[os == "macOS"]
+@When[os == "macOS" || os == "Windows"]
 foreign {
     func cjgui_internal_renderer_owned_multiline_viewport(session: UInt64, scene: UInt64,
         node: UInt64, resource: Int64, binding: UInt64, offset: CPointer<Float64>,
         extent: CPointer<Float64>, content: CPointer<Float64>): UInt8
+}
+
+@When[os == "macOS"]
+foreign {
     func cjgui_internal_renderer_scroll_owned_multiline_viewport(session: UInt64, scene: UInt64,
         node: UInt64, resource: Int64, binding: UInt64, offset: Float64): UInt8
     func cjgui_internal_renderer_owned_multiline_source_viewport(session: UInt64, scene: UInt64,
@@ -29,7 +33,7 @@ foreign {
         selectionRevision: UInt64): Int32
 }
 
-@When[os == "macOS"]
+@When[os == "macOS" || os == "Windows"]
 func internalRendererOwnedMultilineViewport(session: UInt64, scene: UInt64, node: UInt64,
     resource: Int64, binding: UInt64): ?(Float64, Float64, Float64) {
     var offset = 0.0
@@ -40,7 +44,7 @@ func internalRendererOwnedMultilineViewport(session: UInt64, scene: UInt64, node
     return if (available == 1u8) { Some((offset, extent, content)) } else { None }
 }
 
-@When[os != "macOS"]
+@When[os != "macOS" && os != "Windows"]
 func internalRendererOwnedMultilineViewport(_session: UInt64, _scene: UInt64, _node: UInt64,
     _resource: Int64, _binding: UInt64): ?(Float64, Float64, Float64) { None }
 

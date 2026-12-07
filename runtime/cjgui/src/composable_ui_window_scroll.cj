@@ -194,7 +194,7 @@ public class CjguiOwnedMultilineViewport {
     public let sceneVersion: Int64
     public let bindingEpoch: UInt64
     let windowIdentity: String
-    let contentVersion: Int64
+    public let contentVersion: Int64
     public let offset: Float64
     public let extent: Float64
     public let contentExtent: Float64

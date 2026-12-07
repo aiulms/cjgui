@@ -1,6 +1,68 @@
-# CJGUI mixed-form on Windows x64
+# CJGUI Windows x64 source exporters
 
-The exporter freezes the November 9 main-tree commit
+Two independent source freezers live in this directory.
+
+## SDK exporter
+
+`export_windows_sdk.py` builds the controlled-source development-preview SDK.
+It exports one Git revision: the repository `HEAD` by default, or a full commit
+SHA passed to `--source-revision` for a release. `--source-tree` exports the
+current working tree for local experiments only (the release export uses a
+fixed commit).
+
+- The common framework is selected recursively from `runtime/cjgui/src`: every
+  production `.cj` (all `*_test.cj` excluded), with subdirectories such as
+  `demo_support/` preserved. `framework/framework-sources.txt` is generated
+  from the files actually exported. The historical 138-name Linux list is no
+  longer read by this exporter, and both Windows extra-list files
+  (`framework-sources-extra.txt`, `shared-sources-r17-extra.txt`) are retired
+  empty placeholders.
+- Windows Cangjie 1.1.5 (`cjc.exe` / `cjc-frontend.exe`) requires a single
+  `.cj` file name of at most 206 characters; 207 fails with `No such file or
+  directory` regardless of the total path length. The exporter therefore emits
+  every `.cj` name at most 140 characters: a longer name becomes
+  `<first 123 stem characters>__<12 hex sha256>.cj` (subdirectories such as
+  `demo_support/` preserved), deterministically derived from the repository
+  origin. `source-manifest.json` keeps the original repository path in
+  `origin`; `VERSION.json` records `framework_filename_max_chars` and
+  `framework_shortened_source_count`.
+- Export paths (original, shortened, parent directories) are unique ignoring
+  case: `lower()` and Unicode `casefold()` are compared independently, and each
+  segment is also compared after Windows-style trailing `.`/space trimming, so
+  `sol_ς.cj`/`sol_σ.cj` and `sol_alias.md`/`sol_alias.md.` are refused with both
+  origins named. Every path must match `[A-Za-z0-9_./-]+`, end no segment in
+  `.`/space and use no DOS reserved device name, matching the receiver's
+  `Assert-Sdk` and Win32 path semantics; `--replace` verifies the staged tree
+  with `verify_export` before switching. The write precheck, `verify_export` and
+  the Wave 3 alignment gate share one three-stage path-tree verifier, which also
+  refuses parent directories that differ only by case (`SolCase/` vs `solcase/`)
+  and file/parent/`source-manifest.json` cross-conflicts (`docs/SolNode` vs
+  `docs/solnode/nested.md`).
+- The shared-operation core (production sources, the same-revision Python
+  clients `client.py`, `cjgui_document_client.py`, `cjgui_generated_client.py`,
+  `cjgui_generated_edit.py`, `cjgui_ui_document.py`, `example_generated_edit.py`
+  and its guides), `examples/rule_set_application` and the complete 21-file
+  `split_v1` native closure are read from that same revision. The rule-set
+  manifest is rewritten to the SDK sibling layout (`../shared_operation_core`)
+  and every manifest is aligned to the selected Cangjie SDK version.
+- `APPROVED_SHARED_SOURCE` and the `--shared-source` mixed-source route,
+  `COMMON_OVERLAYS`, the inline r17 window guard, and the
+  `framework-backports.json` / `native-backports.json` /
+  `shared-core-backports.json` application logic are retired from this
+  exporter. The two JSON backport files are empty lists; the exporter does not
+  read them.
+- The live native tree remains the `split_v1` whitelist authority: the legacy
+  monolith, a missing renderer unit/private header and any unregistered
+  `cjgui_windows_renderer_*` file refuse the export. When exporting from a
+  commit, every selected live native byte must equal the commit's byte, so a
+  dirty native tree cannot be exported under a commit identity.
+
+The physical diagnostic exporter keeps its own historical inputs; it is not a
+consumer of the SDK exporter's revision policy.
+
+## Physical diagnostic exporter
+
+`export_physical_source.py` freezes the November 9 main-tree commit
 `2258623f6c77b77717afd0ae678cf54b12bc87ff`. The source package uses the
 [Linux platform source list](../../linux/framework-sources.txt), the
 [physical additional dependency list](physical-framework-sources-extra.txt)
@@ -136,7 +198,10 @@ python -X utf8 -B "$source\app\client.py" "$descriptor" inspect
 The precise shared-core changes are in [framework-backports.json](framework-backports.json).
 They remove a duplicate Windows-only declaration and route Home and End in
 single-line fields to the existing document boundary intents. Both changes
-are applied in the main tree.
+are applied in the main tree and the file is retained only because this
+historical physical exporter still reads it; the SDK exporter no longer
+applies it or either of the other two backport JSON files, which are now empty
+lists.
 The manifest records original and derived file hashes, the backport hash, selected
 SDK, explicit Python/native overlays, and commit. Frozen exports are consumption
 boundaries; they do not replace the main tree or E/H changes.

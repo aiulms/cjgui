@@ -36,7 +36,9 @@
 // 线程约定：所有函数都只允许在渲染会话所属的那一个线程上调用。
 
 #include "cjgui_linux_text.h"
+#include "cjgui_linux_text_atlas.h"
 #include "cjgui_linux_font_resource.h"
+#include "cjgui_linux_text_utf8.h"
 
 #include <pthread.h>
 
@@ -68,11 +70,8 @@ static int lt_no_reuse(void) {
 
 #define LT_FACE_CAP 96        // 一个实例最多打开的 FT_Face 数
 #define LT_CHAIN_CAP 64       // 每个族集最多参与回退的 fontconfig 候选项
-#define LT_GLYPH_CAP 4096     // 图集字形槽上限
-#define LT_HASH_CAP 8192      // 字形缓存哈希表（2 的幂）
 #define LT_CP_CACHE_CAP 512   // 单字符回退结果缓存（2 的幂）
 #define LT_FALLBACK_CAP 512   // 待取回退记录环形队列
-#define LT_FONT_PAD 1         // 字形槽之间的留白
 
 static int lt_font_trace(void) {
     static int enabled = -1;
@@ -83,11 +82,7 @@ static int lt_font_trace(void) {
     return enabled;
 }
 
-#define LT_SLOT_UNSET (-2)    // 缓存项：还没尝试光栅化
-#define LT_SLOT_FAILED (-1)   // 缓存项：尝试过但失败（或无槽位）
-
 #define LT_ATLAS_SIDE CJGUI_LINUX_TEXT_ATLAS_SIDE
-#define LT_ATLAS_ORIGIN CJGUI_LINUX_TEXT_ATLAS_ORIGIN
 
 #define LT_NO_FONT_MARKER "<no-font>"   // 回退链里没有任何字体覆盖这个 cluster
 #define LT_NOTDEF_MARKER "<notdef>"     // 整形结果落到了 .notdef（不静默画豆腐块）
@@ -128,18 +123,7 @@ typedef struct LtFamilySet {
     int resource_face_index;
 } LtFamilySet;
 
-typedef struct LtGlyphEntry {
-    uint32_t face;
-    uint32_t gid;
-    int32_t size26_6;
-    int32_t slot;        // >=0 槽位下标；LT_SLOT_UNSET / LT_SLOT_FAILED
-    uint8_t used;
-} LtGlyphEntry;
-
-typedef struct LtSlot {
-    int16_t x, y, w, h;  // 图集像素矩形
-    int16_t bx, by;      // FreeType bitmap_left / bitmap_top（像素）
-} LtSlot;
+typedef CjguiLinuxTextAtlasSlot LtSlot;
 
 typedef struct LtCpEntry {
     uint32_t cp;
@@ -211,10 +195,6 @@ struct CjguiLinuxText {
     LtFamilySet resource_families[8];
     uint32_t resource_family_count;
 
-    LtGlyphEntry hash[LT_HASH_CAP];
-    LtSlot slots[LT_GLYPH_CAP];
-    uint32_t slot_count;
-
     LtCpEntry cp_cache[LT_CP_CACHE_CAP];
     // Styled fallback lookups are keyed by (family set, code point); the plain
     // cache is keyed by code point alone and must not leak across styles.
@@ -227,9 +207,7 @@ struct CjguiLinuxText {
 
     hb_buffer_t *buf;
 
-    uint8_t atlas[LT_ATLAS_SIDE * LT_ATLAS_SIDE * 4];
-    int shelf_x, shelf_y, shelf_h;
-    int dirty_x0, dirty_y0, dirty_x1, dirty_y1;  // [x0,x1) x [y0,y1)；空时 x0>=x1
+    CjguiLinuxTextAtlas atlas;
 
     CjguiLinuxTextFallback pend[LT_FALLBACK_CAP];
     uint32_t pend_head, pend_count;
@@ -391,103 +369,6 @@ static int32_t lt_pixel_size(double fontSize) {
     return (int32_t)floor(v + 0.5);
 }
 
-static uint32_t lt_utf8_next(const uint8_t *s, size_t len, size_t *io) {
-    size_t i = *io;
-    uint8_t b = s[i];
-    uint32_t cp = 0xFFFD;
-    size_t adv = 1;
-    if (b < 0x80) {
-        cp = b;
-    } else if ((b & 0xE0) == 0xC0) {
-        if (i + 1 < len && (s[i + 1] & 0xC0) == 0x80) {
-            cp = ((uint32_t)(b & 0x1Fu) << 6) | (uint32_t)(s[i + 1] & 0x3Fu);
-            adv = 2;
-            if (cp < 0x80) cp = 0xFFFD;
-        }
-    } else if ((b & 0xF0) == 0xE0) {
-        if (i + 2 < len && (s[i + 1] & 0xC0) == 0x80 && (s[i + 2] & 0xC0) == 0x80) {
-            cp = ((uint32_t)(b & 0x0Fu) << 12) | ((uint32_t)(s[i + 1] & 0x3Fu) << 6) |
-                 (uint32_t)(s[i + 2] & 0x3Fu);
-            adv = 3;
-            if (cp < 0x800) cp = 0xFFFD;
-        }
-    } else if ((b & 0xF8) == 0xF0) {
-        if (i + 3 < len && (s[i + 1] & 0xC0) == 0x80 && (s[i + 2] & 0xC0) == 0x80 &&
-            (s[i + 3] & 0xC0) == 0x80) {
-            cp = ((uint32_t)(b & 0x07u) << 18) | ((uint32_t)(s[i + 1] & 0x3Fu) << 12) |
-                 ((uint32_t)(s[i + 2] & 0x3Fu) << 6) | (uint32_t)(s[i + 3] & 0x3Fu);
-            adv = 4;
-            if (cp < 0x10000 || cp > 0x10FFFF) cp = 0xFFFD;
-        }
-    }
-    *io = i + adv;
-    return cp;
-}
-
-static int lt_cp_is_space(uint32_t cp) {
-    if (cp == 0x20 || cp == 0x09 || cp == 0xA0) return 1;
-    if (cp >= 0x2000 && cp <= 0x200A) return 1;
-    if (cp == 0x202F || cp == 0x205F || cp == 0x3000) return 1;
-    return 0;
-}
-
-// CJK / 假名 / 谚文 / 全角 / emoji：可以逐字断行。
-static int lt_cp_is_breakable(uint32_t cp) {
-    if (cp >= 0x1100 && cp <= 0x11FF) return 1;
-    if (cp >= 0x2E80 && cp <= 0x303F) return 1;
-    if (cp >= 0x3040 && cp <= 0x33FF) return 1;
-    if (cp >= 0x3400 && cp <= 0x4DBF) return 1;
-    if (cp >= 0x4E00 && cp <= 0x9FFF) return 1;
-    if (cp >= 0xA960 && cp <= 0xA97F) return 1;
-    if (cp >= 0xAC00 && cp <= 0xD7AF) return 1;
-    if (cp >= 0xF900 && cp <= 0xFAFF) return 1;
-    if (cp >= 0xFE30 && cp <= 0xFE4F) return 1;
-    if (cp >= 0xFF00 && cp <= 0xFF60) return 1;
-    if (cp >= 0xFFE0 && cp <= 0xFFE6) return 1;
-    if (cp >= 0x1F300 && cp <= 0x1FAFF) return 1;
-    if (cp >= 0x20000 && cp <= 0x3134F) return 1;
-    return 0;
-}
-
-// 组合记号：换族时不要把它和基字拆到两个 run 里。
-static int lt_cp_is_combining(uint32_t cp) {
-    if (cp >= 0x0300 && cp <= 0x036F) return 1;
-    if (cp >= 0x1AB0 && cp <= 0x1AFF) return 1;
-    if (cp >= 0x1DC0 && cp <= 0x1DFF) return 1;
-    if (cp >= 0x20D0 && cp <= 0x20FF) return 1;
-    if (cp >= 0xFE00 && cp <= 0xFE0F) return 1;  // 变体选择符
-    if (cp >= 0xFE20 && cp <= 0xFE2F) return 1;
-    return 0;
-}
-
-// ---------------------------------------------------------------- 图集脏区
-
-static int lt_dirty_is_empty(const CjguiLinuxText *t) {
-    return t->dirty_x1 <= t->dirty_x0 || t->dirty_y1 <= t->dirty_y0;
-}
-
-static void lt_dirty_clear(CjguiLinuxText *t) {
-    t->dirty_x0 = 0;
-    t->dirty_y0 = 0;
-    t->dirty_x1 = 0;
-    t->dirty_y1 = 0;
-}
-
-static void lt_dirty_add(CjguiLinuxText *t, int x, int y, int w, int h) {
-    if (w <= 0 || h <= 0) return;
-    if (lt_dirty_is_empty(t)) {
-        t->dirty_x0 = x;
-        t->dirty_y0 = y;
-        t->dirty_x1 = x + w;
-        t->dirty_y1 = y + h;
-        return;
-    }
-    if (x < t->dirty_x0) t->dirty_x0 = x;
-    if (y < t->dirty_y0) t->dirty_y0 = y;
-    if (x + w > t->dirty_x1) t->dirty_x1 = x + w;
-    if (y + h > t->dirty_y1) t->dirty_y1 = y + h;
-}
-
 // ---------------------------------------------------------------- 回退日志
 
 static void lt_push_fallback(CjguiLinuxText *t, uint32_t off, const char *requested,
@@ -608,6 +489,14 @@ static void lt_face_set_size(CjguiLinuxText *t, int face_id, int32_t size26_6) {
         (void)FT_Set_Pixel_Sizes(f->ft, 0, (FT_UInt)px);
     }
     hb_font_set_scale(f->hb, size26_6, size26_6);
+    // hb-ft caches per-glyph advances from the FT face and hb_font_set_scale does
+    // not invalidate that cache. Without this refresh, a face reshaped at a new
+    // pixel size keeps the previous size's advances for glyphs already shaped
+    // (measured on OpenEuler 24.03 + HarfBuzz 8.3.0: CJK face shaped at 22px,
+    // then 15px -> x_advance stayed 1408/64 while the bitmap was 15px). The
+    // generic hb_font_changed() does not clear the hb-ft cache; only the hb-ft
+    // entry point does.
+    hb_ft_hb_font_changed(f->hb);
     f->size26_6 = size26_6;
 
     if (f->ft->size) {
@@ -960,131 +849,27 @@ static int lt_find_fallback_face(CjguiLinuxText *t, LtFamilySet *set, uint32_t c
 
 // ---------------------------------------------------------------- 字形缓存 / 图集
 
-static uint32_t lt_glyph_hash(uint32_t face, uint32_t gid, int32_t size26_6) {
-    uint32_t h = 2166136261u;
-    h = (h ^ face) * 16777619u;
-    h = (h ^ gid) * 16777619u;
-    h = (h ^ (uint32_t)size26_6) * 16777619u;
-    return h;
-}
-
-// insert=0 时只查不建。表满返回 NULL。
-static LtGlyphEntry *lt_cache_lookup(CjguiLinuxText *t, uint32_t face, uint32_t gid, int32_t size26_6,
-                                     int insert) {
-    uint32_t h = lt_glyph_hash(face, gid, size26_6) & (uint32_t)(LT_HASH_CAP - 1);
-    for (uint32_t probe = 0; probe < (uint32_t)LT_HASH_CAP; probe++) {
-        LtGlyphEntry *e = &t->hash[(h + probe) & (uint32_t)(LT_HASH_CAP - 1)];
-        if (!e->used) {
-            if (!insert) return NULL;
-            e->used = 1;
-            e->face = face;
-            e->gid = gid;
-            e->size26_6 = size26_6;
-            e->slot = LT_SLOT_UNSET;
-            return e;
-        }
-        if (e->face == face && e->gid == gid && e->size26_6 == size26_6) return e;
-    }
-    return NULL;
-}
-
-// 货架式分配：左上 2x2 保留给白色纹素，槽位从 (2,2) 起，槽间留 LT_FONT_PAD。
-static int lt_atlas_alloc(CjguiLinuxText *t, int w, int h, int *out_x, int *out_y) {
-    if (w <= 0 || h <= 0) return 0;
-    if (LT_ATLAS_ORIGIN + w + LT_FONT_PAD > LT_ATLAS_SIDE) return 0;
-    if (LT_ATLAS_ORIGIN + h > LT_ATLAS_SIDE) return 0;
-    if (t->shelf_x + w + LT_FONT_PAD > LT_ATLAS_SIDE) {
-        t->shelf_y += t->shelf_h + LT_FONT_PAD;
-        t->shelf_x = LT_ATLAS_ORIGIN;
-        t->shelf_h = 0;
-    }
-    if (t->shelf_y + h > LT_ATLAS_SIDE) return 0;  // 页满；调用方按 ATLAS_FULL 如实上报
-    *out_x = t->shelf_x;
-    *out_y = t->shelf_y;
-    t->shelf_x += w + LT_FONT_PAD;
-    if (h > t->shelf_h) t->shelf_h = h;
-    return 1;
-}
-
-// 光栅化到 8bit 灰度，再转成预乘白：R=G=B=A=coverage（着色由顶点色相乘完成）。
-// 返回 1 成功；0 = 图集/槽位已满；-1 = 字形加载失败。
-static int lt_rasterize(CjguiLinuxText *t, LtFace *f, uint32_t gid, LtSlot *out) {
-    if (FT_Load_Glyph(f->ft, gid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_NORMAL) != 0) return -1;
-    FT_GlyphSlot g = f->ft->glyph;
-    if (!g) return -1;
-    if (g->format != FT_GLYPH_FORMAT_BITMAP) {
-        if (FT_Render_Glyph(g, FT_RENDER_MODE_NORMAL) != 0) return -1;
-    }
-
-    int w = (int)g->bitmap.width;
-    int h = (int)g->bitmap.rows;
-    out->bx = (int16_t)g->bitmap_left;
-    out->by = (int16_t)g->bitmap_top;
-    if (w <= 0 || h <= 0) {  // 空格等无墨迹字形：不占槽位
-        out->x = 0;
-        out->y = 0;
-        out->w = 0;
-        out->h = 0;
-        return 1;
-    }
-    if (t->slot_count >= LT_GLYPH_CAP) return 0;
-
-    int x = 0, y = 0;
-    if (!lt_atlas_alloc(t, w, h, &x, &y)) return 0;
-
-    for (int row = 0; row < h; row++) {
-        const uint8_t *src = (const uint8_t *)g->bitmap.buffer + (ptrdiff_t)row * g->bitmap.pitch;
-        uint8_t *dst = t->atlas + ((size_t)(y + row) * LT_ATLAS_SIDE + (size_t)x) * 4u;
-        for (int col = 0; col < w; col++) {
-            uint8_t a = src[col];
-            dst[0] = a;
-            dst[1] = a;
-            dst[2] = a;
-            dst[3] = a;
-            dst += 4;
-        }
-    }
-    out->x = (int16_t)x;
-    out->y = (int16_t)y;
-    out->w = (int16_t)w;
-    out->h = (int16_t)h;
-    lt_dirty_add(t, x, y, w, h);
-    return 1;
+static void lt_atlas_prepare_face(void *context, uint32_t face_id, int32_t size26_6) {
+    lt_face_set_size((CjguiLinuxText *)context, (int)face_id, size26_6);
 }
 
 // 取字形槽位（需要时先光栅化）。1 = 可用，0 = 图集满，-1 = 字形加载失败。
 static int lt_slot_get(CjguiLinuxText *t, uint32_t face_id, uint32_t gid, int32_t size26_6,
                        LtSlot *out) {
-    LtGlyphEntry *e = lt_cache_lookup(t, face_id, gid, size26_6, 1);
-    if (!e) return 0;
-    if (e->slot != LT_SLOT_UNSET) {
-        t->glyph_cache_hits += 1u;
-        if (e->slot < 0) return -1;
-        *out = t->slots[e->slot];
-        return 1;
-    }
-
-    lt_face_set_size(t, (int)face_id, size26_6);
-    LtSlot s;
-    memset(&s, 0, sizeof(s));
-    t->glyph_rasters += 1u;
-    int rc = lt_rasterize(t, &t->faces[face_id], gid, &s);
-    if (rc <= 0) {
-        e->slot = LT_SLOT_FAILED;
-        return rc;
-    }
-    e->slot = (int32_t)t->slot_count;
-    t->slots[t->slot_count] = s;
-    t->slot_count++;
-    *out = s;
-    return 1;
+    int cache_hit = 0, rasterized = 0;
+    int rc = cjgui_linux_text_atlas_state_get_slot(&t->atlas, face_id, gid, size26_6,
+        t->faces[face_id].ft, lt_atlas_prepare_face, t, out, &cache_hit, &rasterized);
+    if (cache_hit) t->glyph_cache_hits += 1u;
+    if (rasterized) t->glyph_rasters += 1u;
+    return rc;
 }
 
 // 只测量时的轻量判定：不渲染、不写图集。与 lt_slot_get 对"有没有墨迹"的判断一致
 // （缓存命中直接用槽位尺寸）。
 static int lt_glyph_has_ink(CjguiLinuxText *t, uint32_t face_id, uint32_t gid, int32_t size26_6) {
-    LtGlyphEntry *e = lt_cache_lookup(t, face_id, gid, size26_6, 0);
-    if (e && e->slot >= 0) return t->slots[e->slot].w > 0 && t->slots[e->slot].h > 0;
+    LtSlot slot;
+    if (cjgui_linux_text_atlas_state_cached_slot(&t->atlas, face_id, gid, size26_6, &slot))
+        return slot.w > 0 && slot.h > 0;
     lt_face_set_size(t, (int)face_id, size26_6);
     if (FT_Load_Glyph(t->faces[face_id].ft, gid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_NORMAL) != 0) {
         return 0;
@@ -1214,7 +999,7 @@ static int lt_decode_cps(CjguiLinuxText *t, const char *utf8, size_t len) {
     while (i < len) {
         if (!lt_reserve_cps(t, t->cp_count + 1)) return 0;
         uint32_t off = (uint32_t)i;
-        uint32_t cp = lt_utf8_next((const uint8_t *)utf8, len, &i);
+        uint32_t cp = cjgui_linux_text_utf8_next((const uint8_t *)utf8, len, &i);
         t->cps[t->cp_count] = cp;
         t->cp_offs[t->cp_count] = off;
         t->cp_face[t->cp_count] = -1;
@@ -1239,7 +1024,7 @@ static int lt_build(CjguiLinuxText *t, LtFamilySet *set, int primary, const char
             cur = primary;
             continue;
         }
-        if (lt_face_covers(t, cur, cp) || lt_cp_is_combining(cp)) {
+        if (lt_face_covers(t, cur, cp) || cjgui_linux_text_utf8_is_combining(cp)) {
             t->cp_face[k] = cur;
             continue;
         }
@@ -1280,10 +1065,10 @@ static int lt_build(CjguiLinuxText *t, LtFamilySet *set, int primary, const char
 
     for (uint32_t c = 0; c < t->cluster_count; c++) {
         LtCluster *cc = &t->clusters[c];
-        cc->is_space = lt_cp_is_space(cc->cp) ? 1u : 0u;
+        cc->is_space = cjgui_linux_text_utf8_is_space(cc->cp) ? 1u : 0u;
         cc->break_before = ((c > 0) && !cc->hard_break &&
-                            (lt_cp_is_breakable(cc->cp) || cc->is_space ||
-                             lt_cp_is_space(t->clusters[c - 1].cp)))
+                            (cjgui_linux_text_utf8_is_breakable(cc->cp) || cc->is_space ||
+                             cjgui_linux_text_utf8_is_space(t->clusters[c - 1].cp)))
                                ? 1u
                                : 0u;
     }
@@ -1724,7 +1509,7 @@ static int lt_build_styled(CjguiLinuxText *t, const char *utf8, size_t len,
         }
         // Primary first: a fallback chosen for the previous code point must not
         // keep Latin covered by the CJK face for the rest of the run.
-        if (lt_face_covers(t, st->primary, cp) || lt_cp_is_combining(cp)) {
+        if (lt_face_covers(t, st->primary, cp) || cjgui_linux_text_utf8_is_combining(cp)) {
             t->cp_face[k] = st->primary;
             cur_face = st->primary;
             continue;
@@ -1776,10 +1561,10 @@ static int lt_build_styled(CjguiLinuxText *t, const char *utf8, size_t len,
 
     for (uint32_t c = 0u; c < t->cluster_count; c++) {
         LtCluster *cc = &t->clusters[c];
-        cc->is_space = lt_cp_is_space(cc->cp) ? 1u : 0u;
+        cc->is_space = cjgui_linux_text_utf8_is_space(cc->cp) ? 1u : 0u;
         cc->break_before = ((c > 0u) && !cc->hard_break &&
-                            (lt_cp_is_breakable(cc->cp) || cc->is_space ||
-                             lt_cp_is_space(t->clusters[c - 1].cp)))
+                            (cjgui_linux_text_utf8_is_breakable(cc->cp) || cc->is_space ||
+                             cjgui_linux_text_utf8_is_space(t->clusters[c - 1].cp)))
                                ? 1u
                                : 0u;
     }
@@ -1950,20 +1735,7 @@ CjguiLinuxText *cjgui_linux_text_create(int *outStatus) {
         t->families[fi].weight = fi & 3;
         t->families[fi].state = 0;
     }
-    t->shelf_x = LT_ATLAS_ORIGIN;
-    t->shelf_y = LT_ATLAS_ORIGIN;
-    t->shelf_h = 0;
-    // 左上 2x2：实心几何用的白色纹素（RGBA 全 255），也是第一块脏区。
-    for (int y = 0; y < LT_ATLAS_ORIGIN; y++) {
-        for (int x = 0; x < LT_ATLAS_ORIGIN; x++) {
-            uint8_t *p = t->atlas + ((size_t)y * LT_ATLAS_SIDE + (size_t)x) * 4u;
-            p[0] = 255;
-            p[1] = 255;
-            p[2] = 255;
-            p[3] = 255;
-        }
-    }
-    lt_dirty_add(t, 0, 0, LT_ATLAS_ORIGIN, LT_ATLAS_ORIGIN);
+    cjgui_linux_text_atlas_state_init(&t->atlas);
     return t;
 }
 
@@ -2008,7 +1780,7 @@ void cjgui_linux_text_destroy(CjguiLinuxText *text) {
 }
 
 const uint8_t *cjgui_linux_text_atlas_pixels(CjguiLinuxText *text) {
-    return text ? text->atlas : NULL;
+    return text ? cjgui_linux_text_atlas_state_pixels(&text->atlas) : NULL;
 }
 
 int cjgui_linux_text_atlas_side(CjguiLinuxText *text) {
@@ -2018,13 +1790,7 @@ int cjgui_linux_text_atlas_side(CjguiLinuxText *text) {
 
 int cjgui_linux_text_take_atlas_dirty(CjguiLinuxText *text, int *x, int *y, int *width,
                                       int *height) {
-    if (!text || lt_dirty_is_empty(text)) return 0;
-    if (x) *x = text->dirty_x0;
-    if (y) *y = text->dirty_y0;
-    if (width) *width = text->dirty_x1 - text->dirty_x0;
-    if (height) *height = text->dirty_y1 - text->dirty_y0;
-    lt_dirty_clear(text);
-    return 1;
+    return text ? cjgui_linux_text_atlas_state_take_dirty(&text->atlas, x, y, width, height) : 0;
 }
 
 double cjgui_linux_text_line_height(CjguiLinuxText *text, double fontSize, uint32_t fontWeight,
@@ -2511,12 +2277,7 @@ void cjgui_linux_text_stats(CjguiLinuxText *text, uint32_t *outGlyphCount, uint3
         if (outAtlasBytes) *outAtlasBytes = 0;
         return;
     }
-    uint32_t bytes = 0;
-    for (uint32_t i = 0; i < text->slot_count; i++) {
-        bytes += (uint32_t)text->slots[i].w * (uint32_t)text->slots[i].h * 4u;
-    }
-    if (outGlyphCount) *outGlyphCount = text->slot_count;
-    if (outAtlasBytes) *outAtlasBytes = bytes;
+    cjgui_linux_text_atlas_state_stats(&text->atlas, outGlyphCount, outAtlasBytes);
 }
 
 // ---------------------------------------------------------------- 光标 / 行几何

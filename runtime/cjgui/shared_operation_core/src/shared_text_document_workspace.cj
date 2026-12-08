@@ -121,6 +121,10 @@ public class CjguiTextDocumentWorkspace <: CjguiSharedOperationDomain & CjguiSha
     private let streamIdentity: String
     private var historyFloorVersion: Int64
     private var contextVersionValue: Int64
+    // Advances when a consumer reports a successful save. The document content
+    // version does not change on save, but every window's file state does; a
+    // separate counter keeps those two facts independent.
+    private var fileStateRevisionValue: Int64
     private var selectedDocumentIdValue: Int64
     private var selectionStartValue: Int64
     private var selectionEndValue: Int64
@@ -143,6 +147,7 @@ public class CjguiTextDocumentWorkspace <: CjguiSharedOperationDomain & CjguiSha
         this.streamIdentity = "text-document-${Random().nextUInt64()}"
         this.historyFloorVersion = 0
         this.contextVersionValue = 0
+        this.fileStateRevisionValue = 0
         this.selectedDocumentIdValue = -1
         this.selectionStartValue = 0
         this.selectionEndValue = 0
@@ -521,6 +526,29 @@ public class CjguiTextDocumentWorkspace <: CjguiSharedOperationDomain & CjguiSha
             let _ = filePathsByDocumentId.add(documentId, save.path)
             appendContextChangeUnlocked(documentId, "file_binding_attached")
             return CjguiSharedOperationActionResult(true, false, before, contextVersionValue, save.reason)
+        }
+    }
+
+    /// Monotonic revision for "the file state a window shows" (dirty/clean,
+    /// path, binding). It deliberately excludes document content and selection.
+    public func fileStateRevision(): Int64 {
+        return synchronized(lock) { fileStateRevisionValue }
+    }
+
+    /// A consumer saved one document through the binding it obtained from this
+    /// workspace. The content version does not change, so every window needs a
+    /// different signal to refresh the file-state text.
+    public func recordDocumentSavedFromHuman(documentId: Int64): CjguiSharedOperationActionResult {
+        return synchronized(lock) {
+            if (openEntryForIdUnlocked(documentId).isNone()) {
+                return missingDocumentResultUnlocked(documentId)
+            }
+            if (fileStateRevisionValue == Int64.Max) {
+                return rejectedUnlocked(false, "workspace_version_exhausted")
+            }
+            let before = fileStateRevisionValue
+            fileStateRevisionValue += 1
+            return CjguiSharedOperationActionResult(true, false, before, fileStateRevisionValue, "saved")
         }
     }
 

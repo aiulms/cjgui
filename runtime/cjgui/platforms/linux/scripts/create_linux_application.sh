@@ -4,12 +4,19 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: create_linux_application.sh ui-only|mixed-form|edit-preview|prototype-host DESTINATION [--framework FRAMEWORK_ROOT] [--template TEMPLATE_DIR]
+usage: create_linux_application.sh ui-only|mixed-form|edit-preview|document-workbench|rule-set|visual-card|prototype-host DESTINATION [--framework FRAMEWORK_ROOT] [--template TEMPLATE_DIR]
   DESTINATION must not exist. FRAMEWORK_ROOT defaults to this framework.
   ui-only stays the lightweight default; mixed-form uses the shared print
   preset and UI-document workspace; edit-preview adds the
   two-window editor/preview consumer sharing one owner, font registry and
   generated region (host group, not a second platform stack).
+  document-workbench is a single-window UTF-8 document workbench whose body,
+  version, undo history and file binding belong to the shared
+  CjguiTextDocumentWorkspace; it ships a same-version public client.
+  rule-set is a single-window rule-set editor whose records, drafts,
+  undo/redo and atomic save belong to the shared CjguiRuleSetEditingDomain.
+  visual-card is the F6 visual status card (effects, animation, vector badge)
+  over the public composable API, with the same phase/ack harness.
   prototype-host opens an external v2 prototype workspace with the same
   shared controller, regions, and business owners.
 EOF
@@ -32,9 +39,9 @@ while [[ "$#" -gt 0 ]]; do
 done
 
 case "$KIND" in
-  ui-only|mixed-form|edit-preview|prototype-host) ;;
+  ui-only|mixed-form|edit-preview|document-workbench|rule-set|visual-card|prototype-host) ;;
   *)
-    printf 'cjgui linux create: unknown kind: %s (expected ui-only, mixed-form, edit-preview or prototype-host)\n' "$KIND" >&2
+    printf 'cjgui linux create: unknown kind: %s (expected ui-only, mixed-form, edit-preview, document-workbench, rule-set, visual-card or prototype-host)\n' "$KIND" >&2
     exit 2
     ;;
 esac
@@ -50,6 +57,9 @@ case "$KIND" in
   ui-only) DEFAULT_TEMPLATE="$FRAMEWORK_ROOT/templates/application/ui_only" ;;
   mixed-form) DEFAULT_TEMPLATE="$FRAMEWORK_ROOT/templates/macos_application/mixed_form" ;;
   edit-preview) DEFAULT_TEMPLATE="$FRAMEWORK_ROOT/templates/application/edit_preview" ;;
+  document-workbench) DEFAULT_TEMPLATE="$FRAMEWORK_ROOT/templates/application/document_workbench" ;;
+  rule-set) DEFAULT_TEMPLATE="$FRAMEWORK_ROOT/templates/application/rule_set" ;;
+  visual-card) DEFAULT_TEMPLATE="$FRAMEWORK_ROOT/templates/application/visual_card" ;;
   prototype-host) DEFAULT_TEMPLATE="$FRAMEWORK_ROOT/examples/prototype_host_app" ;;
 esac
 TEMPLATE_DIR="${TEMPLATE_DIR:-$DEFAULT_TEMPLATE}"
@@ -84,9 +94,21 @@ if [[ "$KIND" == "mixed-form" && ! -f "$TEMPLATE_DIR/client.py" ]]; then
   printf 'cjgui linux create: mixed-form client is unavailable: %s/client.py\n' "$TEMPLATE_DIR" >&2
   exit 2
 fi
+if [[ "$KIND" == "document-workbench" ]]; then
+  [[ -f "$TEMPLATE_DIR/client.py" && -f "$TEMPLATE_DIR/workbench.example.cfg" ]] || {
+    printf 'cjgui linux create: document-workbench client/example config is unavailable: %s\n' "$TEMPLATE_DIR" >&2
+    exit 2
+  }
+fi
 if [[ "$KIND" == "edit-preview" ]]; then
   [[ -f "$TEMPLATE_DIR/src/preview_window.cj" && -d "$TEMPLATE_DIR/resources" ]] || {
     printf 'cjgui linux create: edit-preview preview sources/resources are unavailable: %s\n' "$TEMPLATE_DIR" >&2
+    exit 2
+  }
+fi
+if [[ "$KIND" == "rule-set" ]]; then
+  [[ -f "$TEMPLATE_DIR/src/main.cj" && -f "$TEMPLATE_DIR/src/rule_set_editing.cj" ]] || {
+    printf 'cjgui linux create: rule-set sources are unavailable: %s\n' "$TEMPLATE_DIR" >&2
     exit 2
   }
 fi
@@ -105,11 +127,12 @@ TEMPLATE_DIR="$(cd "$TEMPLATE_DIR" && pwd)"
 RELATIVE="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[2], sys.argv[1]))' "$DESTINATION" "$FRAMEWORK_ROOT")"
 python3 - "$TEMPLATE_DIR" "$DESTINATION" "$FRAMEWORK_ROOT" "$KIND" "$RUN_TEMPLATE" "$GUIDE_TEMPLATE" <<'PY'
 from pathlib import Path
-import json, os, shutil, sys
+import hashlib, json, os, shutil, sys
 
 template, destination, framework = map(Path, sys.argv[1:4])
 kind = sys.argv[4]
 relative = os.path.relpath(framework, destination)
+quoted_relative = json.dumps(relative, ensure_ascii=False)[1:-1]
 destination.mkdir()  # Atomic refusal also covers a concurrent creator.
 ignore = shutil.ignore_patterns("._*", ".DS_Store")
 try:
@@ -122,7 +145,7 @@ try:
         source_ignore = shutil.ignore_patterns("._*", ".DS_Store", "*_test.cj", "*.cj.orig", "*.cj.rej")
     shutil.copytree(template / "src", destination / "src", ignore=source_ignore)
     manifest = (template / "linux/cjpm.toml").read_text().replace(
-        "__CJGUI_FRAMEWORK_RELATIVE_PATH__", json.dumps(relative, ensure_ascii=False)[1:-1])
+        "__CJGUI_FRAMEWORK_RELATIVE_PATH__", quoted_relative)
     (destination / "cjpm.toml").write_text(manifest)
     shutil.copy2(sys.argv[5], destination / "run.sh")
     shutil.copy2(sys.argv[6], destination / "README.md")
@@ -140,6 +163,21 @@ try:
                 shutil.copy2(framework / "resources" / name, destination / name)
     elif kind == "edit-preview":
         shutil.copytree(template / "resources", destination / "resources", ignore=ignore)
+    elif kind == "document-workbench":
+        client = destination / "client.py"
+        shutil.copy2(template / "client.py", client)
+        # An exported SDK keeps source-manifest.json two levels above the
+        # framework package; a plain checkout has none, so the client pin is
+        # left empty and the same-version check is skipped there.
+        sdk_manifest = framework.parent.parent / "source-manifest.json"
+        pin = hashlib.sha256(sdk_manifest.read_bytes()).hexdigest() if sdk_manifest.is_file() else ""
+        client.write_text(client.read_text().replace("__CJGUI_FRAMEWORK_RELATIVE_PATH__", quoted_relative)
+                          .replace("__CJGUI_SDK_MANIFEST_SHA256__", pin))
+        shutil.copy2(template / "workbench.example.cfg", destination / "workbench.example.cfg")
+    elif kind == "rule-set":
+        pass
+    elif kind == "visual-card":
+        pass
     elif kind == "prototype-host":
         project_templates = destination / "prototype-templates"
         shutil.copytree(template / "templates", project_templates, ignore=ignore)

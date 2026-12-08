@@ -150,6 +150,8 @@ int32_t cjgui_macos_window_minimized(int64_t windowNumber);
 #define AUX_MAX_MENU_ITEMS 128u
 #define AUX_MAX_TRANSFER_ITEMS 128u
 #define AUX_MAX_PAYLOAD_BYTES (512u * 1024u)
+// macOS 对本地图片批声明单独放行到 16 MiB（kCjguiLocalImageBatchMaximumBytes）。
+#define AUX_MAX_IMAGE_BATCH_BYTES (16u * 1024u * 1024u)
 #define AUX_MAX_RETAINED_BINARY_BYTES (2u * 1024u * 1024u)
 #define AUX_MAX_STRING_BYTES 128u
 
@@ -867,11 +869,24 @@ cjgui_internal_renderer_set_composable_data_transfer_item(
     if (getenv("CJGUI_LINUX_AUX_TRACE")) fprintf(stderr, "CJGUI_LINUX_AUX set_composable_data_transfer_item\n");
     CjguiLinuxAuxSlot *state = aux_acquire(session);
     if (!state) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
+    // 本地图片批与 macOS 同边界：仅 TARGET、有 owner 版本、上限 16 MiB；
+    // 其余条目维持 512 KiB。localPngFileAllowed 只随 image/png TARGET 出现。
+    const int imageBatch = format != NULL &&
+        strcmp(format, "application/vnd.cjgui.local-image-batch") == 0;
     if (!item || !state->transferStaging || itemIndex >= state->transferStagedCount ||
         item->projectionVersion == 0u || item->projectionVersion != state->transferStagedVersion ||
         (item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_SOURCE &&
          item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET) ||
-        item->maximumPayloadBytes == 0u || item->maximumPayloadBytes > AUX_MAX_PAYLOAD_BYTES ||
+        item->maximumPayloadBytes == 0u ||
+        (imageBatch ?
+            (item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET ||
+             item->expectedOwnerVersion < 0 ||
+             item->maximumPayloadBytes > AUX_MAX_IMAGE_BATCH_BYTES) :
+            item->maximumPayloadBytes > AUX_MAX_PAYLOAD_BYTES) ||
+        item->localPngFileAllowed > 1u ||
+        (item->localPngFileAllowed != 0u &&
+            (item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET ||
+             strcmp(format, "image/png") != 0 || item->expectedOwnerVersion < 0)) ||
         !aux_transfer_format_is_valid(format) || !payload || !sourceKind || !sourceIdentity) {
         return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
     }

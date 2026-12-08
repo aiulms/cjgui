@@ -196,10 +196,10 @@ interface CjguiComposableUiLayoutPacer {
     func checkpointLayoutSlice(): Unit
 }
 
-@When[os == "macOS"]
+@When[os == "macOS" || os == "Linux"]
 func cjguiMeasuresLimitedReadonlyText(): Bool { return true }
 
-@When[os != "macOS"]
+@When[os != "macOS" && os != "Linux"]
 func cjguiMeasuresLimitedReadonlyText(): Bool { return false }
 
 class CjguiComposableUiLayoutMeasurer <: CjguiComposableUiTextMeasurer & CjguiComposableUiStyledTextMeasurer & CjguiComposableUiMultilineNaturalHeightMeasurer & CjguiComposableUiLayoutMeasurementEnvironment & CjguiComposableUiLayoutPacer {

@@ -1,5 +1,6 @@
 """The Linux creator transports paths as data and copies no build products."""
 from pathlib import Path
+import hashlib
 import json
 import os
 import shutil
@@ -110,6 +111,117 @@ class CreateLinuxApplicationTest(unittest.TestCase):
         self.assertEqual(
             subprocess.run(["bash", str(self.script), "mixed-form", str(destination),
                             "--framework", str(self.framework)], capture_output=True).returncode, 2)
+
+    def test_creates_document_workbench_with_public_client(self):
+        # Reproduce the exported SDK layout (<sdk>/framework/cjgui) so the
+        # creator can record the manifest pin two levels above the framework.
+        sdk = self.root / "sdk layout"
+        framework = sdk / "framework/cjgui"
+        framework.mkdir(parents=True)
+        (framework / "cjpm.toml").write_text('[package]\nname="cjgui"\nversion="0.0.0"\n'
+                                             'output-type="static"\nsrc-dir="src"\n')
+        (framework / "src").mkdir()
+        (framework / "src/core.cj").write_text("package cjgui\n")
+        runner = framework / "platforms/linux/scripts/run_linux_application.sh"
+        runner.parent.mkdir(parents=True)
+        shutil.copy2(self.runtime / "platforms/linux/scripts/run_linux_application.sh", runner)
+        runner.chmod(0o755)
+        template = framework / "templates/application/document_workbench"
+        shutil.copytree(self.runtime / "templates/application/document_workbench", template)
+        sdk_manifest = sdk / "source-manifest.json"
+        sdk_manifest.write_text('{"format": 2, "profile": "linux-dev"}\n')
+        pin = hashlib.sha256(sdk_manifest.read_bytes()).hexdigest()
+
+        destination = self.root / "Doc Workbench"
+        result = subprocess.run(["bash", str(self.script), "document-workbench",
+                                 str(destination), "--framework", str(framework)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = tomllib.loads((destination / "cjpm.toml").read_text())
+        self.assertEqual(manifest["package"]["name"], "cjgui_linux_document_workbench")
+        self.assertEqual((destination / manifest["dependencies"]["cjgui"]["path"]).resolve(),
+                         framework.resolve())
+        self.assertIn("cjgui_shared_operation_core", manifest["dependencies"])
+        source = (destination / "src/main.cj").read_text()
+        self.assertEqual(source, (template / "src/main.cj").read_text())
+        self.assertIn("CjguiTextDocumentWorkspace", source)
+        self.assertIn("cjguiComposableMultilineTextInput", source)
+        self.assertTrue(os.access(destination / "run.sh", os.X_OK))
+        client_text = (destination / "client.py").read_text()
+        self.assertNotIn("__CJGUI_", client_text)
+        self.assertIn(pin, client_text)
+        compile(client_text, str(destination / "client.py"), "exec")
+        declared = json.loads('"' + client_text.split('FRAMEWORK_RELATIVE = "', 1)[1].split('"\n', 1)[0] + '"')
+        self.assertEqual((destination / declared).resolve(), framework.resolve())
+        self.assertTrue((destination / "workbench.example.cfg").is_file())
+        self.assertFalse((destination / ".cjgui").exists())
+        self.assertFalse((destination / "target").exists())
+        self.assertEqual(
+            subprocess.run(["bash", str(self.script), "document-workbench", str(destination),
+                            "--framework", str(framework)], capture_output=True).returncode, 2)
+
+    def test_creates_visual_card_consumer(self):
+        # The F6 visual status card is platform-neutral apart from the host
+        # wrapper; the Linux starter keeps the same asserts and phase/ack flow.
+        sdk = self.root / "sdk layout visual"
+        framework = sdk / "framework/cjgui"
+        framework.mkdir(parents=True)
+        (framework / "cjpm.toml").write_text('[package]\nname="cjgui"\nversion="0.0.0"\n'
+                                             'output-type="static"\nsrc-dir="src"\n')
+        (framework / "src").mkdir()
+        (framework / "src/core.cj").write_text("package cjgui\n")
+        runner = framework / "platforms/linux/scripts/run_linux_application.sh"
+        runner.parent.mkdir(parents=True)
+        shutil.copy2(self.runtime / "platforms/linux/scripts/run_linux_application.sh", runner)
+        runner.chmod(0o755)
+        template = framework / "templates/application/visual_card"
+        shutil.copytree(self.runtime / "templates/application/visual_card", template)
+
+        destination = self.root / "Visual Card"
+        result = subprocess.run(["bash", str(self.script), "visual-card",
+                                 str(destination), "--framework", str(framework)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = tomllib.loads((destination / "cjpm.toml").read_text())
+        self.assertEqual(manifest["package"]["name"], "cjgui_linux_visual_card")
+        source = (destination / "src/main.cj").read_text()
+        self.assertIn("CjguiLinuxApplicationHost", source)
+        self.assertIn("F6_VISUAL_RESULT", source)
+        self.assertTrue((destination / "README.md").exists())
+
+    def test_creates_rule_set_editor(self):
+        # The rule-set starter ships the shared CjguiRuleSetEditingDomain source
+        # so the Linux consumer keeps the same records/drafts/undo/save truth.
+        sdk = self.root / "sdk layout rule"
+        framework = sdk / "framework/cjgui"
+        framework.mkdir(parents=True)
+        (framework / "cjpm.toml").write_text('[package]\nname="cjgui"\nversion="0.0.0"\n'
+                                             'output-type="static"\nsrc-dir="src"\n')
+        (framework / "src").mkdir()
+        (framework / "src/core.cj").write_text("package cjgui\n")
+        runner = framework / "platforms/linux/scripts/run_linux_application.sh"
+        runner.parent.mkdir(parents=True)
+        shutil.copy2(self.runtime / "platforms/linux/scripts/run_linux_application.sh", runner)
+        runner.chmod(0o755)
+        template = framework / "templates/application/rule_set"
+        shutil.copytree(self.runtime / "templates/application/rule_set", template)
+
+        destination = self.root / "Rule Set"
+        result = subprocess.run(["bash", str(self.script), "rule-set",
+                                 str(destination), "--framework", str(framework)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = tomllib.loads((destination / "cjpm.toml").read_text())
+        self.assertEqual(manifest["package"]["name"], "cjgui_linux_rule_set")
+        self.assertEqual((destination / manifest["dependencies"]["cjgui"]["path"]).resolve(),
+                         framework.resolve())
+        self.assertIn("cjgui_shared_operation_core", manifest["dependencies"])
+        source = (destination / "src/main.cj").read_text()
+        self.assertIn("CjguiRuleSetEditingDomain", source)
+        self.assertIn("saveAsFromHuman", source)
+        self.assertIn("createRecordFromHuman", source)
+        self.assertIn("CjguiRuleSetEditingDomain", (destination / "src/rule_set_editing.cj").read_text())
+        self.assertTrue((destination / "README.md").exists())
 
     def test_rejects_other_kinds_and_missing_runner(self):
         destination = self.root / "other kind"

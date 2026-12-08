@@ -25,6 +25,7 @@
 
 #include "cjgui_internal_renderer.h"
 #include "cjgui_linux_text.h"
+#include "cjgui_linux_styled_runs.h"
 
 #define CJGUI_ASYNC_MEASURE_STARTED 0
 #define CJGUI_ASYNC_MEASURE_DEFERRED_CAPACITY 1
@@ -43,12 +44,19 @@ typedef enum CjguiLinuxAsyncKind {
     CJGUI_LINUX_ASYNC_TEXT_METRICS = 2
 } CjguiLinuxAsyncKind;
 
+typedef struct CjguiLinuxAsyncStyle {
+    uint32_t maximumLines;
+    uint32_t overflow;
+    CjguiLinuxParsedRuns parsed;
+} CjguiLinuxAsyncStyle;
+
 typedef struct CjguiLinuxAsyncJob {
     int occupied;
     uint64_t handle;
     uint32_t state;
     CjguiLinuxAsyncKind kind;
     char *text;
+    CjguiLinuxAsyncStyle *style;
     size_t textLength;
     double fontSize;
     uint32_t fontWeight;
@@ -86,9 +94,13 @@ static void *cjgui_linux_async_worker(void *argument) {
         CjguiLinuxAsyncJob *job = &g_jobs[jobIndex];
         // 在锁外计算：先把作业标记为 PENDING 并复制出参数。
         job->state = CJGUI_ASYNC_MEASURE_PENDING;
+        // The worker owns these inputs until shaping finishes, even if its handle is released.
         char *jobText = job->text;
+        CjguiLinuxAsyncStyle *style = job->style;
+        uint64_t handle = job->handle;
+        job->text = NULL;
+        job->style = NULL;
         size_t length = job->textLength;
-        CjguiLinuxAsyncKind kind = job->kind;
         double fontSize = job->fontSize;
         uint32_t fontWeight = job->fontWeight;
         uint32_t fontFamily = job->fontFamily;
@@ -98,17 +110,31 @@ static void *cjgui_linux_async_worker(void *argument) {
         uint32_t quadCount = 0u;
         double measuredWidth = 0.0, measuredHeight = 0.0, ascent = 0.0;
         int status = CJGUI_LINUX_TEXT_INVALID;
-        if (text) {
+        double lineHeight = 0.0;
+        if (text && style) {
+            uint32_t spans = 0;
+            status = cjgui_linux_text_styled_layout(text, jobText, length, fontSize, fontWeight,
+                fontFamily, (double)width, style->maximumLines, style->overflow != 0,
+                style->parsed.runs, style->parsed.count, 0.0, 0.0, 0, NULL, 0, NULL, 0,
+                &quadCount, &spans, &measuredWidth, &measuredHeight, &ascent, &lineHeight);
+        } else if (text) {
             status = cjgui_linux_text_layout(text, jobText, length, fontSize, fontWeight, fontFamily,
                                              (double)width, 0.0, 0.0, 0, NULL, 0u, &quadCount, &measuredWidth,
                                              &measuredHeight, &ascent);
         }
         int ok = (status == CJGUI_LINUX_TEXT_OK || status == CJGUI_LINUX_TEXT_BUDGET_EXCEEDED);
+        // The product also measures empty labels and unconstrained text. Match
+        // synchronous layout's font line height, independently of block height.
+        if (ok && !style) lineHeight = cjgui_linux_text_line_height(text, fontSize, fontWeight, fontFamily);
+        free(jobText);
+        free(style);
+        if (lineHeight <= 0.0) lineHeight = fontSize * 1.2;
+
 
         pthread_mutex_lock(&g_jobMutex);
-        if (g_jobs[jobIndex].occupied && g_jobs[jobIndex].handle == job->handle) {
+        if (job->occupied && job->handle == handle) {
             if (g_jobs[jobIndex].state == CJGUI_ASYNC_MEASURE_CANCELLED) {
-                // 已被取消：保留取消终态，不再覆盖。
+                memset(job, 0, sizeof(*job));
             } else if (ok) {
                 g_jobs[jobIndex].state = CJGUI_ASYNC_MEASURE_READY;
                 g_jobs[jobIndex].height = (uint32_t)(measuredHeight + 0.5);
@@ -116,7 +142,7 @@ static void *cjgui_linux_async_worker(void *argument) {
                 g_jobs[jobIndex].metrics.width = (uint32_t)(measuredWidth + 0.5);
                 g_jobs[jobIndex].metrics.height = (uint32_t)(measuredHeight + 0.5);
                 g_jobs[jobIndex].metrics.baseline = (uint32_t)(ascent + 0.5);
-                g_jobs[jobIndex].metrics.lineHeight = g_jobs[jobIndex].metrics.height;
+                g_jobs[jobIndex].metrics.lineHeight = (uint32_t)(lineHeight + 0.5);
                 g_jobs[jobIndex].failure = 0;
             } else {
                 g_jobs[jobIndex].state = CJGUI_ASYNC_MEASURE_FAILED;
@@ -126,7 +152,6 @@ static void *cjgui_linux_async_worker(void *argument) {
                 }
             }
         }
-        (void)kind;
         pthread_mutex_unlock(&g_jobMutex);
     }
     // worker 自己的 text 实例随线程结束释放；进程退出路径不强制走这里。
@@ -136,10 +161,10 @@ static void *cjgui_linux_async_worker(void *argument) {
 
 static int32_t cjgui_linux_async_begin(const char *text, uint64_t byteLength, double fontSize,
                                        uint32_t fontWeight, uint32_t fontFamily, uint32_t width,
-                                       CjguiLinuxAsyncKind kind, uint64_t *outHandle) {
+                                       CjguiLinuxAsyncKind kind, CjguiLinuxAsyncStyle *style, uint64_t *outHandle) {
     if (outHandle) *outHandle = 0u;
-    if (!text || !outHandle || fontSize <= 0.0 || width == 0u) return CJGUI_ASYNC_MEASURE_INVALID_ARGUMENT;
-    if (byteLength == 0u || byteLength > CJGUI_ASYNC_MEASURE_MAX_JOB_BYTES) {
+    if (!text || !outHandle || fontSize <= 0.0 || (kind == CJGUI_LINUX_ASYNC_MULTILINE_HEIGHT && width == 0u)) return CJGUI_ASYNC_MEASURE_INVALID_ARGUMENT;
+    if (byteLength > CJGUI_ASYNC_MEASURE_MAX_JOB_BYTES) {
         return CJGUI_ASYNC_MEASURE_INVALID_ARGUMENT;
     }
     char *copy = (char *)malloc((size_t)byteLength + 1u);
@@ -161,6 +186,7 @@ static int32_t cjgui_linux_async_begin(const char *text, uint64_t byteLength, do
     job->occupied = 1;
     job->handle = g_nextHandle++;
     job->kind = kind;
+    job->style = style;
     job->text = copy;
     job->textLength = (size_t)byteLength;
     job->fontSize = fontSize;
@@ -201,7 +227,7 @@ int32_t cjgui_async_composable_multiline_begin(const char *text, uint64_t byteLe
                                                uint32_t fontWeight, uint32_t fontFamily, uint32_t contentWidth,
                                                uint64_t *outHandle) {
     return cjgui_linux_async_begin(text, byteLength, fontSize, fontWeight, fontFamily, contentWidth,
-                                   CJGUI_LINUX_ASYNC_MULTILINE_HEIGHT, outHandle);
+                                   CJGUI_LINUX_ASYNC_MULTILINE_HEIGHT, NULL, outHandle);
 }
 
 int32_t CjguiAsyncMultilineMeasurePoll(uint64_t handle, uint32_t *outHeight, int32_t *outFailure) {
@@ -222,23 +248,50 @@ int32_t CjguiAsyncMultilineMeasureRelease(uint64_t handle, int32_t disposition) 
     CjguiLinuxAsyncJob *job = cjgui_linux_async_find(handle);
     if (!job) { pthread_mutex_unlock(&g_jobMutex); return CJGUI_ASYNC_MEASURE_STALE_HANDLE; }
     if (disposition == CJGUI_ASYNC_MEASURE_RELEASE_ABANDONED) {
-        if (job->state == CJGUI_ASYNC_MEASURE_STARTED || job->state == CJGUI_ASYNC_MEASURE_PENDING) {
+        if (job->state == CJGUI_ASYNC_MEASURE_PENDING) {
             job->state = CJGUI_ASYNC_MEASURE_CANCELLED;
             pthread_mutex_unlock(&g_jobMutex);
             return CJGUI_ASYNC_MEASURE_RELEASE_ABANDONED;
         }
     }
+    int32_t released = disposition == CJGUI_ASYNC_MEASURE_RELEASE_ABANDONED &&
+        job->state == CJGUI_ASYNC_MEASURE_STARTED ? CJGUI_ASYNC_MEASURE_RELEASE_ABANDONED
+                                                 : CJGUI_ASYNC_MEASURE_RELEASE_CONSUMED;
+    free(job->style);
     free(job->text);
     memset(job, 0, sizeof(*job));
     pthread_mutex_unlock(&g_jobMutex);
-    return CJGUI_ASYNC_MEASURE_RELEASE_CONSUMED;
+    return released;
 }
 
 int32_t cjgui_async_composable_text_metrics_begin(const char *text, uint64_t byteLength, double fontSize,
                                                   uint32_t fontWeight, uint32_t fontFamily,
                                                   uint32_t maximumWidth, uint64_t *outHandle) {
     return cjgui_linux_async_begin(text, byteLength, fontSize, fontWeight, fontFamily, maximumWidth,
-                                   CJGUI_LINUX_ASYNC_TEXT_METRICS, outHandle);
+                                   CJGUI_LINUX_ASYNC_TEXT_METRICS, NULL, outHandle);
+}
+
+int32_t cjgui_async_composable_styled_text_begin(const char *text, uint64_t length, double size,
+    uint32_t weight, uint32_t family, uint32_t width, double spacing, double lineHeight,
+    uint32_t maximumLines, uint32_t overflow, const char *runs, uint64_t *outHandle) {
+    // Synchronous Linux styled layout uses the same font-derived metrics.
+    (void)spacing;
+    (void)lineHeight;
+    if (outHandle) *outHandle = 0;
+    if (!outHandle || !text || !runs || length > CJGUI_ASYNC_MEASURE_MAX_JOB_BYTES ||
+        strnlen(runs, 65537) > 65536) return CJGUI_ASYNC_MEASURE_INVALID_ARGUMENT;
+    CjguiLinuxAsyncStyle *style = malloc(sizeof(*style));
+    if (!style) return CJGUI_ASYNC_MEASURE_DEFERRED_CAPACITY;
+    if (!cjgui_linux_parse_runs(runs, text, (size_t)length, &style->parsed)) {
+        free(style);
+        return CJGUI_ASYNC_MEASURE_INVALID_ARGUMENT;
+    }
+    style->maximumLines = maximumLines;
+    style->overflow = overflow;
+    int32_t status = cjgui_linux_async_begin(text, length, size, weight, family, width,
+                                              CJGUI_LINUX_ASYNC_TEXT_METRICS, style, outHandle);
+    if (status != CJGUI_ASYNC_MEASURE_STARTED) free(style);
+    return status;
 }
 
 int32_t CjguiAsyncTextMetricsPoll(uint64_t handle, CjguiInternalRendererTextMeasurement *outMetrics,

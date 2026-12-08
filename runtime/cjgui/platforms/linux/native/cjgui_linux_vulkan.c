@@ -38,6 +38,9 @@
 #define VK_USE_PLATFORM_XLIB_KHR 1
 
 #include "cjgui_linux_vulkan.h"
+#include "cjgui_linux_vulkan_device.h"
+#include "cjgui_linux_vulkan_pipeline.h"
+#include "cjgui_linux_vulkan_upload.h"
 
 #include <vulkan/vulkan.h>
 #include <X11/Xlib.h>
@@ -55,7 +58,6 @@
 // ---------------------------------------------------------------------------
 
 #define CJGUI_VK_IN_FLIGHT 2u        // 在途帧数（契约要求固定 2）
-#define CJGUI_VK_UPLOAD_SLOTS 3u     // 图集/图片上传 staging 环长
 #define CJGUI_VK_IMAGE_SLOTS CJGUI_LINUX_GPU_IMAGE_SLOTS
 #define CJGUI_VK_IMAGE_DESCRIPTOR_SETS 64u
 #define CJGUI_VK_VERTEX_MIN_BYTES (256u * 1024u)
@@ -63,128 +65,6 @@
 
 // 图集里保留给"实心几何白色纹素"的左上角方块（与 cjgui_linux_text.h 一致）。
 #define CJGUI_VK_WHITE_TEXEL_SIDE 2
-
-// ---------------------------------------------------------------------------
-// 内嵌 SPIR-V（由 ui.vert / ui.frag 用 glslangValidator -V 现场编译后内嵌，
-// 运行时不读文件）
-// ---------------------------------------------------------------------------
-
-// ui.vert.spv  (2064 bytes, 516 words)
-static const uint32_t kVertexShaderSpirv[] = {
-    0x07230203u, 0x00010000u, 0x0008000bu, 0x00000049u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
-    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
-    0x000b000fu, 0x00000000u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x0000001cu, 0x0000003au, 0x00000042u,
-    0x00000043u, 0x00000045u, 0x00000047u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u, 0x00000004u,
-    0x6e69616du, 0x00000000u, 0x00030005u, 0x00000009u, 0x0063646eu, 0x00050005u, 0x0000000cu, 0x75676a43u,
-    0x73755069u, 0x00000068u, 0x00060006u, 0x0000000cu, 0x00000000u, 0x77656976u, 0x74726f70u, 0x00000000u,
-    0x00060006u, 0x0000000cu, 0x00000001u, 0x74786574u, 0x64657275u, 0x00000000u, 0x00050006u, 0x0000000cu,
-    0x00000002u, 0x6461705fu, 0x00000000u, 0x00030005u, 0x0000000eu, 0x00006370u, 0x00050005u, 0x0000001cu,
-    0x6f506e69u, 0x69746973u, 0x00006e6fu, 0x00060005u, 0x00000038u, 0x505f6c67u, 0x65567265u, 0x78657472u,
-    0x00000000u, 0x00060006u, 0x00000038u, 0x00000000u, 0x505f6c67u, 0x7469736fu, 0x006e6f69u, 0x00070006u,
-    0x00000038u, 0x00000001u, 0x505f6c67u, 0x746e696fu, 0x657a6953u, 0x00000000u, 0x00070006u, 0x00000038u,
-    0x00000002u, 0x435f6c67u, 0x4470696cu, 0x61747369u, 0x0065636eu, 0x00070006u, 0x00000038u, 0x00000003u,
-    0x435f6c67u, 0x446c6c75u, 0x61747369u, 0x0065636eu, 0x00030005u, 0x0000003au, 0x00000000u, 0x00030005u,
-    0x00000042u, 0x00765576u, 0x00040005u, 0x00000043u, 0x76556e69u, 0x00000000u, 0x00040005u, 0x00000045u,
-    0x6c6f4376u, 0x0000726fu, 0x00040005u, 0x00000047u, 0x6f436e69u, 0x00726f6cu, 0x00030047u, 0x0000000cu,
-    0x00000002u, 0x00050048u, 0x0000000cu, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x0000000cu,
-    0x00000001u, 0x00000023u, 0x00000008u, 0x00050048u, 0x0000000cu, 0x00000002u, 0x00000023u, 0x0000000cu,
-    0x00040047u, 0x0000001cu, 0x0000001eu, 0x00000000u, 0x00030047u, 0x00000038u, 0x00000002u, 0x00050048u,
-    0x00000038u, 0x00000000u, 0x0000000bu, 0x00000000u, 0x00050048u, 0x00000038u, 0x00000001u, 0x0000000bu,
-    0x00000001u, 0x00050048u, 0x00000038u, 0x00000002u, 0x0000000bu, 0x00000003u, 0x00050048u, 0x00000038u,
-    0x00000003u, 0x0000000bu, 0x00000004u, 0x00040047u, 0x00000042u, 0x0000001eu, 0x00000000u, 0x00040047u,
-    0x00000043u, 0x0000001eu, 0x00000001u, 0x00040047u, 0x00000045u, 0x0000001eu, 0x00000001u, 0x00040047u,
-    0x00000047u, 0x0000001eu, 0x00000002u, 0x00020013u, 0x00000002u, 0x00030021u, 0x00000003u, 0x00000002u,
-    0x00030016u, 0x00000006u, 0x00000020u, 0x00040017u, 0x00000007u, 0x00000006u, 0x00000002u, 0x00040020u,
-    0x00000008u, 0x00000007u, 0x00000007u, 0x0004002bu, 0x00000006u, 0x0000000au, 0x00000000u, 0x0005002cu,
-    0x00000007u, 0x0000000bu, 0x0000000au, 0x0000000au, 0x0005001eu, 0x0000000cu, 0x00000007u, 0x00000006u,
-    0x00000006u, 0x00040020u, 0x0000000du, 0x00000009u, 0x0000000cu, 0x0004003bu, 0x0000000du, 0x0000000eu,
-    0x00000009u, 0x00040015u, 0x0000000fu, 0x00000020u, 0x00000001u, 0x0004002bu, 0x0000000fu, 0x00000010u,
-    0x00000000u, 0x00040015u, 0x00000011u, 0x00000020u, 0x00000000u, 0x0004002bu, 0x00000011u, 0x00000012u,
-    0x00000000u, 0x00040020u, 0x00000013u, 0x00000009u, 0x00000006u, 0x00020014u, 0x00000016u, 0x0004002bu,
-    0x00000006u, 0x0000001au, 0x40000000u, 0x00040020u, 0x0000001bu, 0x00000001u, 0x00000007u, 0x0004003bu,
-    0x0000001bu, 0x0000001cu, 0x00000001u, 0x00040020u, 0x0000001du, 0x00000001u, 0x00000006u, 0x0004002bu,
-    0x00000006u, 0x00000024u, 0x3f800000u, 0x00040020u, 0x00000026u, 0x00000007u, 0x00000006u, 0x0004002bu,
-    0x00000011u, 0x00000028u, 0x00000001u, 0x00040017u, 0x00000036u, 0x00000006u, 0x00000004u, 0x0004001cu,
-    0x00000037u, 0x00000006u, 0x00000028u, 0x0006001eu, 0x00000038u, 0x00000036u, 0x00000006u, 0x00000037u,
-    0x00000037u, 0x00040020u, 0x00000039u, 0x00000003u, 0x00000038u, 0x0004003bu, 0x00000039u, 0x0000003au,
-    0x00000003u, 0x00040020u, 0x0000003fu, 0x00000003u, 0x00000036u, 0x00040020u, 0x00000041u, 0x00000003u,
-    0x00000007u, 0x0004003bu, 0x00000041u, 0x00000042u, 0x00000003u, 0x0004003bu, 0x0000001bu, 0x00000043u,
-    0x00000001u, 0x0004003bu, 0x0000003fu, 0x00000045u, 0x00000003u, 0x00040020u, 0x00000046u, 0x00000001u,
-    0x00000036u, 0x0004003bu, 0x00000046u, 0x00000047u, 0x00000001u, 0x00050036u, 0x00000002u, 0x00000004u,
-    0x00000000u, 0x00000003u, 0x000200f8u, 0x00000005u, 0x0004003bu, 0x00000008u, 0x00000009u, 0x00000007u,
-    0x0003003eu, 0x00000009u, 0x0000000bu, 0x00060041u, 0x00000013u, 0x00000014u, 0x0000000eu, 0x00000010u,
-    0x00000012u, 0x0004003du, 0x00000006u, 0x00000015u, 0x00000014u, 0x000500bau, 0x00000016u, 0x00000017u,
-    0x00000015u, 0x0000000au, 0x000300f7u, 0x00000019u, 0x00000000u, 0x000400fau, 0x00000017u, 0x00000018u,
-    0x00000019u, 0x000200f8u, 0x00000018u, 0x00050041u, 0x0000001du, 0x0000001eu, 0x0000001cu, 0x00000012u,
-    0x0004003du, 0x00000006u, 0x0000001fu, 0x0000001eu, 0x00050085u, 0x00000006u, 0x00000020u, 0x0000001au,
-    0x0000001fu, 0x00060041u, 0x00000013u, 0x00000021u, 0x0000000eu, 0x00000010u, 0x00000012u, 0x0004003du,
-    0x00000006u, 0x00000022u, 0x00000021u, 0x00050088u, 0x00000006u, 0x00000023u, 0x00000020u, 0x00000022u,
-    0x00050083u, 0x00000006u, 0x00000025u, 0x00000023u, 0x00000024u, 0x00050041u, 0x00000026u, 0x00000027u,
-    0x00000009u, 0x00000012u, 0x0003003eu, 0x00000027u, 0x00000025u, 0x000200f9u, 0x00000019u, 0x000200f8u,
-    0x00000019u, 0x00060041u, 0x00000013u, 0x00000029u, 0x0000000eu, 0x00000010u, 0x00000028u, 0x0004003du,
-    0x00000006u, 0x0000002au, 0x00000029u, 0x000500bau, 0x00000016u, 0x0000002bu, 0x0000002au, 0x0000000au,
-    0x000300f7u, 0x0000002du, 0x00000000u, 0x000400fau, 0x0000002bu, 0x0000002cu, 0x0000002du, 0x000200f8u,
-    0x0000002cu, 0x00050041u, 0x0000001du, 0x0000002eu, 0x0000001cu, 0x00000028u, 0x0004003du, 0x00000006u,
-    0x0000002fu, 0x0000002eu, 0x00050085u, 0x00000006u, 0x00000030u, 0x0000001au, 0x0000002fu, 0x00060041u,
-    0x00000013u, 0x00000031u, 0x0000000eu, 0x00000010u, 0x00000028u, 0x0004003du, 0x00000006u, 0x00000032u,
-    0x00000031u, 0x00050088u, 0x00000006u, 0x00000033u, 0x00000030u, 0x00000032u, 0x00050083u, 0x00000006u,
-    0x00000034u, 0x00000033u, 0x00000024u, 0x00050041u, 0x00000026u, 0x00000035u, 0x00000009u, 0x00000028u,
-    0x0003003eu, 0x00000035u, 0x00000034u, 0x000200f9u, 0x0000002du, 0x000200f8u, 0x0000002du, 0x0004003du,
-    0x00000007u, 0x0000003bu, 0x00000009u, 0x00050051u, 0x00000006u, 0x0000003cu, 0x0000003bu, 0x00000000u,
-    0x00050051u, 0x00000006u, 0x0000003du, 0x0000003bu, 0x00000001u, 0x00070050u, 0x00000036u, 0x0000003eu,
-    0x0000003cu, 0x0000003du, 0x0000000au, 0x00000024u, 0x00050041u, 0x0000003fu, 0x00000040u, 0x0000003au,
-    0x00000010u, 0x0003003eu, 0x00000040u, 0x0000003eu, 0x0004003du, 0x00000007u, 0x00000044u, 0x00000043u,
-    0x0003003eu, 0x00000042u, 0x00000044u, 0x0004003du, 0x00000036u, 0x00000048u, 0x00000047u, 0x0003003eu,
-    0x00000045u, 0x00000048u, 0x000100fdu, 0x00010038u,
-};
-
-// ui.frag.spv  (1260 bytes, 315 words)
-static const uint32_t kFragmentShaderSpirv[] = {
-    0x07230203u, 0x00010000u, 0x0008000bu, 0x0000002du, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
-    0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
-    0x0008000fu, 0x00000004u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x0000001fu, 0x00000027u, 0x0000002au,
-    0x00030010u, 0x00000004u, 0x00000007u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u, 0x00000004u,
-    0x6e69616du, 0x00000000u, 0x00040005u, 0x00000009u, 0x65786574u, 0x0000006cu, 0x00050005u, 0x0000000bu,
-    0x75676a43u, 0x73755069u, 0x00000068u, 0x00060006u, 0x0000000bu, 0x00000000u, 0x77656976u, 0x74726f70u,
-    0x00000000u, 0x00060006u, 0x0000000bu, 0x00000001u, 0x74786574u, 0x64657275u, 0x00000000u, 0x00050006u,
-    0x0000000bu, 0x00000002u, 0x6461705fu, 0x00000000u, 0x00030005u, 0x0000000du, 0x00006370u, 0x00060005u,
-    0x0000001cu, 0x616c7461u, 0x78655473u, 0x65727574u, 0x00000000u, 0x00030005u, 0x0000001fu, 0x00765576u,
-    0x00050005u, 0x00000027u, 0x4374756fu, 0x726f6c6fu, 0x00000000u, 0x00040005u, 0x0000002au, 0x6c6f4376u,
-    0x0000726fu, 0x00030047u, 0x0000000bu, 0x00000002u, 0x00050048u, 0x0000000bu, 0x00000000u, 0x00000023u,
-    0x00000000u, 0x00050048u, 0x0000000bu, 0x00000001u, 0x00000023u, 0x00000008u, 0x00050048u, 0x0000000bu,
-    0x00000002u, 0x00000023u, 0x0000000cu, 0x00040047u, 0x0000001cu, 0x00000021u, 0x00000000u, 0x00040047u,
-    0x0000001cu, 0x00000022u, 0x00000000u, 0x00040047u, 0x0000001fu, 0x0000001eu, 0x00000000u, 0x00040047u,
-    0x00000027u, 0x0000001eu, 0x00000000u, 0x00040047u, 0x0000002au, 0x0000001eu, 0x00000001u, 0x00020013u,
-    0x00000002u, 0x00030021u, 0x00000003u, 0x00000002u, 0x00030016u, 0x00000006u, 0x00000020u, 0x00040017u,
-    0x00000007u, 0x00000006u, 0x00000004u, 0x00040020u, 0x00000008u, 0x00000007u, 0x00000007u, 0x00040017u,
-    0x0000000au, 0x00000006u, 0x00000002u, 0x0005001eu, 0x0000000bu, 0x0000000au, 0x00000006u, 0x00000006u,
-    0x00040020u, 0x0000000cu, 0x00000009u, 0x0000000bu, 0x0004003bu, 0x0000000cu, 0x0000000du, 0x00000009u,
-    0x00040015u, 0x0000000eu, 0x00000020u, 0x00000001u, 0x0004002bu, 0x0000000eu, 0x0000000fu, 0x00000001u,
-    0x00040020u, 0x00000010u, 0x00000009u, 0x00000006u, 0x0004002bu, 0x00000006u, 0x00000013u, 0x3f000000u,
-    0x00020014u, 0x00000014u, 0x00090019u, 0x00000019u, 0x00000006u, 0x00000001u, 0x00000000u, 0x00000000u,
-    0x00000000u, 0x00000001u, 0x00000000u, 0x0003001bu, 0x0000001au, 0x00000019u, 0x00040020u, 0x0000001bu,
-    0x00000000u, 0x0000001au, 0x0004003bu, 0x0000001bu, 0x0000001cu, 0x00000000u, 0x00040020u, 0x0000001eu,
-    0x00000001u, 0x0000000au, 0x0004003bu, 0x0000001eu, 0x0000001fu, 0x00000001u, 0x0004002bu, 0x00000006u,
-    0x00000023u, 0x3f800000u, 0x0007002cu, 0x00000007u, 0x00000024u, 0x00000023u, 0x00000023u, 0x00000023u,
-    0x00000023u, 0x00040020u, 0x00000026u, 0x00000003u, 0x00000007u, 0x0004003bu, 0x00000026u, 0x00000027u,
-    0x00000003u, 0x00040020u, 0x00000029u, 0x00000001u, 0x00000007u, 0x0004003bu, 0x00000029u, 0x0000002au,
-    0x00000001u, 0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u, 0x00000003u, 0x000200f8u, 0x00000005u,
-    0x0004003bu, 0x00000008u, 0x00000009u, 0x00000007u, 0x0004003bu, 0x00000008u, 0x00000016u, 0x00000007u,
-    0x00050041u, 0x00000010u, 0x00000011u, 0x0000000du, 0x0000000fu, 0x0004003du, 0x00000006u, 0x00000012u,
-    0x00000011u, 0x000500bau, 0x00000014u, 0x00000015u, 0x00000012u, 0x00000013u, 0x000300f7u, 0x00000018u,
-    0x00000000u, 0x000400fau, 0x00000015u, 0x00000017u, 0x00000022u, 0x000200f8u, 0x00000017u, 0x0004003du,
-    0x0000001au, 0x0000001du, 0x0000001cu, 0x0004003du, 0x0000000au, 0x00000020u, 0x0000001fu, 0x00050057u,
-    0x00000007u, 0x00000021u, 0x0000001du, 0x00000020u, 0x0003003eu, 0x00000016u, 0x00000021u, 0x000200f9u,
-    0x00000018u, 0x000200f8u, 0x00000022u, 0x0003003eu, 0x00000016u, 0x00000024u, 0x000200f9u, 0x00000018u,
-    0x000200f8u, 0x00000018u, 0x0004003du, 0x00000007u, 0x00000025u, 0x00000016u, 0x0003003eu, 0x00000009u,
-    0x00000025u, 0x0004003du, 0x00000007u, 0x00000028u, 0x00000009u, 0x0004003du, 0x00000007u, 0x0000002bu,
-    0x0000002au, 0x00050085u, 0x00000007u, 0x0000002cu, 0x00000028u, 0x0000002bu, 0x0003003eu, 0x00000027u,
-    0x0000002cu, 0x000100fdu, 0x00010038u,
-};
-
-// ---------------------------------------------------------------------------
-// 类型
-// ---------------------------------------------------------------------------
 
 typedef struct CjguiVkPushConstants {
     float viewportWidth;   // 绘制区像素宽
@@ -247,22 +127,6 @@ typedef struct CjguiVkFrame {
     uint32_t layerCapacity;
     uint32_t layerCount;
 } CjguiVkFrame;
-
-// 上传 staging slot：持久映射 + 自己的 fence。fence 会随 slot 复用，
-// submittedSerial/completedSerial 是该 fence 当前那次提交的全局序号；
-// 只有 completedSerial 覆盖某个上传序号，才证明那次上传已完成。
-typedef struct CjguiVkUpload {
-    VkCommandBuffer cmd;
-    VkFence fence;
-    VkBuffer staging;
-    VkDeviceMemory stagingMemory;
-    void *mapped;
-    VkDeviceSize bytes;
-    int coherent;
-    int fencePending;
-    uint64_t submittedSerial;
-    uint64_t completedSerial;
-} CjguiVkUpload;
 
 // 一个已上传的图片纹理代。staging 在它自己的上传提交完成后即可单独释放；
 // image/view/descriptor 要等最后一次实际绘制提交完成。旧代进入 retire 链后
@@ -353,9 +217,7 @@ struct CjguiLinuxGpu {
 
     VkCommandPool commandPool;
     CjguiVkFrame frames[CJGUI_VK_IN_FLIGHT];
-    CjguiVkUpload uploads[CJGUI_VK_UPLOAD_SLOTS];
-    uint32_t uploadNext;
-    uint64_t uploadSerial;        // 全局上传提交序号；fence 复用时仍单调递增
+    CjguiVkUploadRing uploadRing;  // 图集与图片共享上传序号及 slot 生命周期
 
     VkCommandBuffer drainCmd;
     VkFence drainFence;
@@ -453,7 +315,7 @@ static const char *cjgui_vk_present_mode_name(VkPresentModeKHR m)
     }
 }
 
-static int cjgui_vk_fail(const char *what, VkResult r, int status)
+int cjgui_vk_fail(const char *what, VkResult r, int status)
 {
     fprintf(stderr, "cjgui_linux_vulkan: %s failed: %s (%d)\n", what, cjgui_vk_result_name(r), (int)r);
     return status;
@@ -498,7 +360,7 @@ static int cjgui_vk_find_memory_type(CjguiLinuxGpu *gpu, uint32_t typeBits,
     return -1;
 }
 
-static void cjgui_vk_flush_range(CjguiLinuxGpu *gpu, VkDeviceMemory memory, VkDeviceSize offset,
+void cjgui_vk_flush_range(VkDevice device, VkDeviceMemory memory, VkDeviceSize offset,
                                  VkDeviceSize size, int coherent)
 {
     if (coherent) return;
@@ -508,7 +370,7 @@ static void cjgui_vk_flush_range(CjguiLinuxGpu *gpu, VkDeviceMemory memory, VkDe
     range.memory = memory;
     range.offset = offset;
     range.size = size;
-    VkResult r = vkFlushMappedMemoryRanges(gpu->device, 1, &range);
+    VkResult r = vkFlushMappedMemoryRanges(device, 1, &range);
     if (r != VK_SUCCESS) {
         cjgui_vk_fail("vkFlushMappedMemoryRanges", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
     }
@@ -703,50 +565,6 @@ static VkCompositeAlphaFlagBitsKHR cjgui_vk_pick_composite_alpha(VkCompositeAlph
     return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 }
 
-// 单颜色 attachment 的 render pass 工厂：场景 pass 与组离屏 pass 只差
-// initial/final layout 与 loadOp。管线在相同 format / 采样数下对所有变体兼容。
-static int cjgui_vk_create_color_render_pass(CjguiLinuxGpu *gpu, VkFormat format,
-                                             VkImageLayout initialLayout,
-                                             VkAttachmentLoadOp loadOp,
-                                             VkImageLayout finalLayout,
-                                             VkRenderPass *out) {
-    if (gpu == NULL || gpu->device == VK_NULL_HANDLE || out == NULL || format == VK_FORMAT_UNDEFINED) {
-        return CJGUI_LINUX_GPU_INVALID;
-    }
-    VkAttachmentDescription attachment;
-    memset(&attachment, 0, sizeof attachment);
-    attachment.format = format;
-    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-    attachment.loadOp = loadOp;
-    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachment.initialLayout = initialLayout;
-    attachment.finalLayout = finalLayout;
-
-    VkAttachmentReference colorRef;
-    memset(&colorRef, 0, sizeof colorRef);
-    colorRef.attachment = 0;
-    colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-
-    VkSubpassDescription subpass;
-    memset(&subpass, 0, sizeof subpass);
-    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &colorRef;
-
-    VkRenderPassCreateInfo rpci;
-    memset(&rpci, 0, sizeof rpci);
-    rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    rpci.attachmentCount = 1;
-    rpci.pAttachments = &attachment;
-    rpci.subpassCount = 1;
-    rpci.pSubpasses = &subpass;
-    VkResult r = vkCreateRenderPass(gpu->device, &rpci, NULL, out);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreateRenderPass", r, CJGUI_LINUX_GPU_PIPELINE_FAILED);
-    return CJGUI_LINUX_GPU_OK;
-}
-
 // 定义在文件后部的组透明度资源清理（交换链 format 变化与销毁时需要）。
 static void cjgui_vk_group_targets_dispose(CjguiLinuxGpu *gpu);
 static void cjgui_vk_group_pipeline_dispose(CjguiLinuxGpu *gpu);
@@ -868,11 +686,11 @@ static int cjgui_vk_swapchain_build(CjguiLinuxGpu *gpu, VkSwapchainKHR oldHandle
         gpu->renderPass = VK_NULL_HANDLE;
     }
     if (gpu->renderPass == VK_NULL_HANDLE) {
-        int passStatus = cjgui_vk_create_color_render_pass(gpu, format.format,
+        int passStatus = cjgui_vk_create_color_render_pass(gpu->device, format.format,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_CLEAR,
             VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, &gpu->renderPass);
         if (passStatus != CJGUI_LINUX_GPU_OK) return passStatus;
-        passStatus = cjgui_vk_create_color_render_pass(gpu, format.format,
+        passStatus = cjgui_vk_create_color_render_pass(gpu->device, format.format,
             VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ATTACHMENT_LOAD_OP_LOAD,
             VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, &gpu->renderPassLoad);
         if (passStatus != CJGUI_LINUX_GPU_OK) {
@@ -880,7 +698,7 @@ static int cjgui_vk_swapchain_build(CjguiLinuxGpu *gpu, VkSwapchainKHR oldHandle
             gpu->renderPass = VK_NULL_HANDLE;
             return passStatus;
         }
-        passStatus = cjgui_vk_create_color_render_pass(gpu, format.format,
+        passStatus = cjgui_vk_create_color_render_pass(gpu->device, format.format,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_CLEAR,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, &gpu->groupRenderPassClear);
         if (passStatus != CJGUI_LINUX_GPU_OK) {
@@ -890,7 +708,7 @@ static int cjgui_vk_swapchain_build(CjguiLinuxGpu *gpu, VkSwapchainKHR oldHandle
             gpu->renderPass = VK_NULL_HANDLE;
             return passStatus;
         }
-        passStatus = cjgui_vk_create_color_render_pass(gpu, format.format,
+        passStatus = cjgui_vk_create_color_render_pass(gpu->device, format.format,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ATTACHMENT_LOAD_OP_LOAD,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, &gpu->groupRenderPassLoad);
         if (passStatus != CJGUI_LINUX_GPU_OK) {
@@ -1118,199 +936,12 @@ static int cjgui_vk_rebuild_swapchain(CjguiLinuxGpu *gpu, uint32_t wantWidth, ui
 // 管线资源
 // ---------------------------------------------------------------------------
 
-static int cjgui_vk_create_descriptor_layout(CjguiLinuxGpu *gpu)
-{
-    VkDescriptorSetLayoutBinding binding;
-    memset(&binding, 0, sizeof binding);
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    binding.pImmutableSamplers = NULL;
-
-    VkDescriptorSetLayoutCreateInfo ci;
-    memset(&ci, 0, sizeof ci);
-    ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    ci.bindingCount = 1;
-    ci.pBindings = &binding;
-    VkResult r = vkCreateDescriptorSetLayout(gpu->device, &ci, NULL, &gpu->descriptorSetLayout);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreateDescriptorSetLayout", r, CJGUI_LINUX_GPU_PIPELINE_FAILED);
-
-    VkPushConstantRange pushRange;
-    memset(&pushRange, 0, sizeof pushRange);
-    pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    pushRange.offset = 0;
-    pushRange.size = CJGUI_VK_PUSH_BYTES;
-
-    VkPipelineLayoutCreateInfo plci;
-    memset(&plci, 0, sizeof plci);
-    plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    plci.setLayoutCount = 1;
-    plci.pSetLayouts = &gpu->descriptorSetLayout;
-    plci.pushConstantRangeCount = 1;
-    plci.pPushConstantRanges = &pushRange;
-    r = vkCreatePipelineLayout(gpu->device, &plci, NULL, &gpu->pipelineLayout);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreatePipelineLayout", r, CJGUI_LINUX_GPU_PIPELINE_FAILED);
-    return CJGUI_LINUX_GPU_OK;
-}
-
-// 与渲染 pass 绑定的图形管线工厂。premultiplied=1 时用"预乘源 over"
-// （ONE / ONE_MINUS_SRC_ALPHA）：组离屏内容在透明底上混合后本身就是预乘色，
-// 合成时再乘组不透明度，避免二次混合。
-static int cjgui_vk_build_graphics_pipeline(CjguiLinuxGpu *gpu, VkRenderPass renderPass,
-                                            int premultiplied, VkPipeline *out)
-{
-    if (renderPass == VK_NULL_HANDLE || gpu->pipelineLayout == VK_NULL_HANDLE || out == NULL) {
-        return CJGUI_LINUX_GPU_PIPELINE_FAILED;
-    }
-
-    VkShaderModule vertModule = VK_NULL_HANDLE;
-    VkShaderModule fragModule = VK_NULL_HANDLE;
-    VkShaderModuleCreateInfo smci;
-    memset(&smci, 0, sizeof smci);
-    smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    smci.codeSize = sizeof(kVertexShaderSpirv);
-    smci.pCode = kVertexShaderSpirv;
-    VkResult r = vkCreateShaderModule(gpu->device, &smci, NULL, &vertModule);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreateShaderModule(vertex)", r, CJGUI_LINUX_GPU_PIPELINE_FAILED);
-    smci.codeSize = sizeof(kFragmentShaderSpirv);
-    smci.pCode = kFragmentShaderSpirv;
-    r = vkCreateShaderModule(gpu->device, &smci, NULL, &fragModule);
-    if (r != VK_SUCCESS) {
-        vkDestroyShaderModule(gpu->device, vertModule, NULL);
-        return cjgui_vk_fail("vkCreateShaderModule(fragment)", r, CJGUI_LINUX_GPU_PIPELINE_FAILED);
-    }
-
-    VkPipelineShaderStageCreateInfo stages[2];
-    memset(stages, 0, sizeof stages);
-    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vertModule;
-    stages[0].pName = "main";
-    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = fragModule;
-    stages[1].pName = "main";
-
-    VkVertexInputBindingDescription binding;
-    memset(&binding, 0, sizeof binding);
-    binding.binding = 0;
-    binding.stride = (uint32_t)sizeof(CjguiLinuxGpuVertex);
-    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-
-    VkVertexInputAttributeDescription attrs[3];
-    memset(attrs, 0, sizeof attrs);
-    attrs[0].location = 0;
-    attrs[0].binding = 0;
-    attrs[0].format = VK_FORMAT_R32G32_SFLOAT;
-    attrs[0].offset = (uint32_t)offsetof(CjguiLinuxGpuVertex, x);
-    attrs[1].location = 1;
-    attrs[1].binding = 0;
-    attrs[1].format = VK_FORMAT_R32G32_SFLOAT;
-    attrs[1].offset = (uint32_t)offsetof(CjguiLinuxGpuVertex, u);
-    attrs[2].location = 2;
-    attrs[2].binding = 0;
-    attrs[2].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-    attrs[2].offset = (uint32_t)offsetof(CjguiLinuxGpuVertex, r);
-
-    VkPipelineVertexInputStateCreateInfo vertexInput;
-    memset(&vertexInput, 0, sizeof vertexInput);
-    vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vertexInput.vertexBindingDescriptionCount = 1;
-    vertexInput.pVertexBindingDescriptions = &binding;
-    vertexInput.vertexAttributeDescriptionCount = 3;
-    vertexInput.pVertexAttributeDescriptions = attrs;
-
-    VkPipelineInputAssemblyStateCreateInfo inputAssembly;
-    memset(&inputAssembly, 0, sizeof inputAssembly);
-    inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    inputAssembly.primitiveRestartEnable = VK_FALSE;
-
-    // viewport/scissor 走 dynamic state：交换链尺寸变化不需要新管线。
-    VkPipelineViewportStateCreateInfo viewportState;
-    memset(&viewportState, 0, sizeof viewportState);
-    viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-    viewportState.viewportCount = 1;
-    viewportState.scissorCount = 1;
-
-    VkPipelineRasterizationStateCreateInfo raster;
-    memset(&raster, 0, sizeof raster);
-    raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    raster.depthClampEnable = VK_FALSE;
-    raster.rasterizerDiscardEnable = VK_FALSE;
-    raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.cullMode = VK_CULL_MODE_NONE;
-    raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    raster.depthBiasEnable = VK_FALSE;
-    raster.lineWidth = 1.0f;
-
-    VkPipelineMultisampleStateCreateInfo multisample;
-    memset(&multisample, 0, sizeof multisample);
-    multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    multisample.sampleShadingEnable = VK_FALSE;
-
-    // 标准 source-over：文字图集是"白色 + alpha 覆盖率"，必须混合。
-    // 预乘变体用于组离屏内容合成：源已是 premultiplied，只把 alpha 再乘不透明度。
-    VkPipelineColorBlendAttachmentState blendAttachment;
-    memset(&blendAttachment, 0, sizeof blendAttachment);
-    blendAttachment.blendEnable = VK_TRUE;
-    blendAttachment.srcColorBlendFactor = premultiplied ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
-    blendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    blendAttachment.colorBlendOp = VK_BLEND_OP_ADD;
-    blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-    blendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
-    blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                     VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-
-    VkPipelineColorBlendStateCreateInfo blend;
-    memset(&blend, 0, sizeof blend);
-    blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    blend.logicOpEnable = VK_FALSE;
-    blend.attachmentCount = 1;
-    blend.pAttachments = &blendAttachment;
-
-    VkDynamicState dynamicStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
-    VkPipelineDynamicStateCreateInfo dynamic;
-    memset(&dynamic, 0, sizeof dynamic);
-    dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynamic.dynamicStateCount = 2;
-    dynamic.pDynamicStates = dynamicStates;
-
-    VkGraphicsPipelineCreateInfo gpci;
-    memset(&gpci, 0, sizeof gpci);
-    gpci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    gpci.stageCount = 2;
-    gpci.pStages = stages;
-    gpci.pVertexInputState = &vertexInput;
-    gpci.pInputAssemblyState = &inputAssembly;
-    gpci.pViewportState = &viewportState;
-    gpci.pRasterizationState = &raster;
-    gpci.pMultisampleState = &multisample;
-    gpci.pDepthStencilState = NULL;
-    gpci.pColorBlendState = &blend;
-    gpci.pDynamicState = &dynamic;
-    gpci.layout = gpu->pipelineLayout;
-    gpci.renderPass = renderPass;
-    gpci.subpass = 0;
-
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    r = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1, &gpci, NULL, &pipeline);
-    vkDestroyShaderModule(gpu->device, vertModule, NULL);
-    vkDestroyShaderModule(gpu->device, fragModule, NULL);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreateGraphicsPipelines", r, CJGUI_LINUX_GPU_PIPELINE_FAILED);
-    *out = pipeline;
-    return CJGUI_LINUX_GPU_OK;
-}
-
 static int cjgui_vk_create_pipeline(CjguiLinuxGpu *gpu)
 {
     if (gpu->renderPass == VK_NULL_HANDLE || gpu->pipelineLayout == VK_NULL_HANDLE) {
         return CJGUI_LINUX_GPU_PIPELINE_FAILED;
     }
-    int status = cjgui_vk_build_graphics_pipeline(gpu, gpu->renderPass, 0, &gpu->pipeline);
+    int status = cjgui_vk_build_graphics_pipeline(gpu->device, gpu->pipelineLayout, gpu->renderPass, 0, &gpu->pipeline);
     if (status == CJGUI_LINUX_GPU_OK) gpu->pipelineFormatValid = 1;
     return status;
 }
@@ -1392,16 +1023,12 @@ static int cjgui_vk_create_atlas(CjguiLinuxGpu *gpu)
 }
 
 // 上传一段 RGBA 到图集。内部给 upload slot 用，也可被 upload 2x2 白纹素调用。
-static int cjgui_vk_atlas_upload(CjguiLinuxGpu *gpu, int x, int y, int width, int height,
-                                 const uint8_t *rgba);
 
 // 回收上传与最后使用都有具体提交证明的图片纹理代。维护点只轮询真实 fence，
 // 不等待设备，也不依赖额外绘制帧。
 static void cjgui_vk_reclaim_images(CjguiLinuxGpu *gpu);
 static void cjgui_vk_image_texture_destroy(CjguiLinuxGpu *gpu, CjguiVkImageTexture *texture);
 static int cjgui_vk_image_trace_enabled(void);
-static CjguiVkUpload *cjgui_vk_claim_upload_slot(CjguiLinuxGpu *gpu);
-static void cjgui_vk_upload_note_completed(CjguiVkUpload *u);
 static void cjgui_vk_release_texture_staging(CjguiLinuxGpu *gpu,
                                              CjguiVkImageTexture *texture);
 void cjgui_linux_gpu_pump_image_resources(CjguiLinuxGpu *gpu);
@@ -1432,237 +1059,6 @@ static int cjgui_vk_ensure_vertex_capacity(CjguiLinuxGpu *gpu, CjguiVkFrame *f, 
 // ---------------------------------------------------------------------------
 // create / destroy
 // ---------------------------------------------------------------------------
-
-static int cjgui_vk_create_instance(CjguiLinuxGpu *gpu, int useXcb)
-{
-    uint32_t extCount = 0;
-    VkResult r = vkEnumerateInstanceExtensionProperties(NULL, &extCount, NULL);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkEnumerateInstanceExtensionProperties(count)", r, CJGUI_LINUX_GPU_INSTANCE_FAILED);
-    VkExtensionProperties *exts = NULL;
-    if (extCount > 0u) {
-        exts = (VkExtensionProperties *)malloc(sizeof(VkExtensionProperties) * extCount);
-        if (exts == NULL) {
-            fprintf(stderr, "cjgui_linux_vulkan: out of memory reading instance extensions\n");
-            return CJGUI_LINUX_GPU_INSTANCE_FAILED;
-        }
-        r = vkEnumerateInstanceExtensionProperties(NULL, &extCount, exts);
-        if (r != VK_SUCCESS) {
-            free(exts);
-            return cjgui_vk_fail("vkEnumerateInstanceExtensionProperties(list)", r, CJGUI_LINUX_GPU_INSTANCE_FAILED);
-        }
-    }
-
-    int haveSurface = 0;
-    int haveXcb = 0;
-    int haveXlib = 0;
-    for (uint32_t i = 0; i < extCount; ++i) {
-        if (strcmp(exts[i].extensionName, VK_KHR_SURFACE_EXTENSION_NAME) == 0) haveSurface = 1;
-        if (strcmp(exts[i].extensionName, VK_KHR_XCB_SURFACE_EXTENSION_NAME) == 0) haveXcb = 1;
-        if (strcmp(exts[i].extensionName, VK_KHR_XLIB_SURFACE_EXTENSION_NAME) == 0) haveXlib = 1;
-    }
-    free(exts);
-
-    if (!haveSurface) {
-        fprintf(stderr, "cjgui_linux_vulkan: VK_KHR_surface is not available\n");
-        return CJGUI_LINUX_GPU_INSTANCE_FAILED;
-    }
-    if (useXcb && !haveXcb) {
-        fprintf(stderr, "cjgui_linux_vulkan: VK_KHR_xcb_surface is not available (window connection given)\n");
-        return CJGUI_LINUX_GPU_INSTANCE_FAILED;
-    }
-    if (!useXcb && !haveXlib) {
-        fprintf(stderr, "cjgui_linux_vulkan: VK_KHR_xlib_surface is not available\n");
-        return CJGUI_LINUX_GPU_INSTANCE_FAILED;
-    }
-
-    const char *extensions[2];
-    extensions[0] = VK_KHR_SURFACE_EXTENSION_NAME;
-    extensions[1] = useXcb ? VK_KHR_XCB_SURFACE_EXTENSION_NAME : VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
-
-    VkApplicationInfo app;
-    memset(&app, 0, sizeof app);
-    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    app.pApplicationName = "cjgui-linux";
-    app.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
-    app.pEngineName = "cjgui";
-    app.engineVersion = VK_MAKE_VERSION(0, 1, 0);
-    // 1.0 即可：VK_KHR_swapchain 作为设备扩展显式启用，兼容面最大。
-    app.apiVersion = VK_API_VERSION_1_0;
-
-    VkInstanceCreateInfo ci;
-    memset(&ci, 0, sizeof ci);
-    ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    ci.pApplicationInfo = &app;
-    ci.enabledExtensionCount = 2;
-    ci.ppEnabledExtensionNames = extensions;
-    ci.enabledLayerCount = 0;
-    ci.ppEnabledLayerNames = NULL;
-
-    r = vkCreateInstance(&ci, NULL, &gpu->instance);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreateInstance", r, CJGUI_LINUX_GPU_INSTANCE_FAILED);
-    gpu->surfaceKind = useXcb ? "xcb" : "xlib";
-    return CJGUI_LINUX_GPU_OK;
-}
-
-static int cjgui_vk_create_surface(CjguiLinuxGpu *gpu, void *display, unsigned long windowId, void *connection)
-{
-    if (strcmp(gpu->surfaceKind, "xcb") == 0) {
-        PFN_vkCreateXcbSurfaceKHR create = (PFN_vkCreateXcbSurfaceKHR)vkGetInstanceProcAddr(gpu->instance, "vkCreateXcbSurfaceKHR");
-        if (create == NULL) {
-            fprintf(stderr, "cjgui_linux_vulkan: vkGetInstanceProcAddr(vkCreateXcbSurfaceKHR) failed\n");
-            return CJGUI_LINUX_GPU_SURFACE_FAILED;
-        }
-        VkXcbSurfaceCreateInfoKHR ci;
-        memset(&ci, 0, sizeof ci);
-        ci.sType = VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR;
-        ci.connection = (xcb_connection_t *)connection;
-        ci.window = (xcb_window_t)windowId;
-        VkResult r = create(gpu->instance, &ci, NULL, &gpu->surface);
-        if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreateXcbSurfaceKHR", r, CJGUI_LINUX_GPU_SURFACE_FAILED);
-        return CJGUI_LINUX_GPU_OK;
-    }
-
-    PFN_vkCreateXlibSurfaceKHR create = (PFN_vkCreateXlibSurfaceKHR)vkGetInstanceProcAddr(gpu->instance, "vkCreateXlibSurfaceKHR");
-    if (create == NULL) {
-        fprintf(stderr, "cjgui_linux_vulkan: vkGetInstanceProcAddr(vkCreateXlibSurfaceKHR) failed\n");
-        return CJGUI_LINUX_GPU_SURFACE_FAILED;
-    }
-    VkXlibSurfaceCreateInfoKHR ci;
-    memset(&ci, 0, sizeof ci);
-    ci.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
-    ci.dpy = (Display *)display;
-    ci.window = (Window)windowId;
-    VkResult r = create(gpu->instance, &ci, NULL, &gpu->surface);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreateXlibSurfaceKHR", r, CJGUI_LINUX_GPU_SURFACE_FAILED);
-    return CJGUI_LINUX_GPU_OK;
-}
-
-static int cjgui_vk_device_score(VkPhysicalDeviceType type)
-{
-    switch (type) {
-        case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return 1000;
-        case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 800;
-        case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return 600;
-        case VK_PHYSICAL_DEVICE_TYPE_OTHER: return 400;
-        case VK_PHYSICAL_DEVICE_TYPE_CPU: return 200;
-        default: return 100;
-    }
-}
-
-static int cjgui_vk_pick_physical_device(CjguiLinuxGpu *gpu)
-{
-    uint32_t count = 0;
-    VkResult r = vkEnumeratePhysicalDevices(gpu->instance, &count, NULL);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkEnumeratePhysicalDevices(count)", r, CJGUI_LINUX_GPU_NO_DEVICE);
-    if (count == 0u) {
-        fprintf(stderr, "cjgui_linux_vulkan: no Vulkan physical device\n");
-        return CJGUI_LINUX_GPU_NO_DEVICE;
-    }
-    VkPhysicalDevice *devices = (VkPhysicalDevice *)malloc(sizeof(VkPhysicalDevice) * count);
-    if (devices == NULL) {
-        fprintf(stderr, "cjgui_linux_vulkan: out of memory enumerating devices\n");
-        return CJGUI_LINUX_GPU_NO_DEVICE;
-    }
-    r = vkEnumeratePhysicalDevices(gpu->instance, &count, devices);
-    if (r != VK_SUCCESS) {
-        free(devices);
-        return cjgui_vk_fail("vkEnumeratePhysicalDevices(list)", r, CJGUI_LINUX_GPU_NO_DEVICE);
-    }
-
-    VkPhysicalDevice best = VK_NULL_HANDLE;
-    int bestScore = -1;
-    uint32_t bestQueue = 0;
-
-    for (uint32_t i = 0; i < count; ++i) {
-        uint32_t extCount = 0;
-        if (vkEnumerateDeviceExtensionProperties(devices[i], NULL, &extCount, NULL) != VK_SUCCESS || extCount == 0u) continue;
-        VkExtensionProperties *exts = (VkExtensionProperties *)malloc(sizeof(VkExtensionProperties) * extCount);
-        if (exts == NULL) continue;
-        int hasSwapchain = 0;
-        if (vkEnumerateDeviceExtensionProperties(devices[i], NULL, &extCount, exts) == VK_SUCCESS) {
-            for (uint32_t k = 0; k < extCount; ++k) {
-                if (strcmp(exts[k].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
-                    hasSwapchain = 1;
-                    break;
-                }
-            }
-        }
-        free(exts);
-        if (!hasSwapchain) continue;
-
-        uint32_t queueCount = 0;
-        vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &queueCount, NULL);
-        if (queueCount == 0u) continue;
-        if (queueCount > 64u) queueCount = 64u;
-        VkQueueFamilyProperties families[64];
-        vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &queueCount, families);
-
-        int queueIndex = -1;
-        for (uint32_t q = 0; q < queueCount; ++q) {
-            if ((families[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0u) continue;
-            if (families[q].queueCount == 0u) continue;
-            VkBool32 supported = VK_FALSE;
-            VkResult sr = vkGetPhysicalDeviceSurfaceSupportKHR(devices[i], q, gpu->surface, &supported);
-            if (sr == VK_SUCCESS && supported == VK_TRUE) {
-                queueIndex = (int)q;
-                break;
-            }
-        }
-        if (queueIndex < 0) continue;
-
-        // 交换链可用性：format 与 present mode 至少各有一个。
-        uint32_t formatCount = 0;
-        VkResult fr = vkGetPhysicalDeviceSurfaceFormatsKHR(devices[i], gpu->surface, &formatCount, NULL);
-        if (fr != VK_SUCCESS || formatCount == 0u) continue;
-        uint32_t modeCount = 0;
-        VkResult mr = vkGetPhysicalDeviceSurfacePresentModesKHR(devices[i], gpu->surface, &modeCount, NULL);
-        if (mr != VK_SUCCESS || modeCount == 0u) continue;
-
-        VkPhysicalDeviceProperties props;
-        vkGetPhysicalDeviceProperties(devices[i], &props);
-        int score = cjgui_vk_device_score(props.deviceType);
-        if (score > bestScore) {
-            bestScore = score;
-            best = devices[i];
-            bestQueue = (uint32_t)queueIndex;
-        }
-    }
-    free(devices);
-
-    if (best == VK_NULL_HANDLE) {
-        fprintf(stderr, "cjgui_linux_vulkan: no device supports a presentable swapchain on this surface\n");
-        return CJGUI_LINUX_GPU_NO_DEVICE;
-    }
-    gpu->physicalDevice = best;
-    gpu->queueFamily = bestQueue;
-    return CJGUI_LINUX_GPU_OK;
-}
-
-static int cjgui_vk_create_device(CjguiLinuxGpu *gpu)
-{
-    float priority = 1.0f;
-    VkDeviceQueueCreateInfo qci;
-    memset(&qci, 0, sizeof qci);
-    qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-    qci.queueFamilyIndex = gpu->queueFamily;
-    qci.queueCount = 1;
-    qci.pQueuePriorities = &priority;
-
-    const char *deviceExtensions[1] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
-    VkDeviceCreateInfo ci;
-    memset(&ci, 0, sizeof ci);
-    ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    ci.queueCreateInfoCount = 1;
-    ci.pQueueCreateInfos = &qci;
-    ci.enabledExtensionCount = 1;
-    ci.ppEnabledExtensionNames = deviceExtensions;
-    ci.pEnabledFeatures = NULL;
-
-    VkResult r = vkCreateDevice(gpu->physicalDevice, &ci, NULL, &gpu->device);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkCreateDevice", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
-    vkGetDeviceQueue(gpu->device, gpu->queueFamily, 0, &gpu->queue);
-    return CJGUI_LINUX_GPU_OK;
-}
 
 static int cjgui_vk_create_frame_resources(CjguiLinuxGpu *gpu)
 {
@@ -1701,7 +1097,7 @@ static int cjgui_vk_create_frame_resources(CjguiLinuxGpu *gpu)
     }
 
     for (uint32_t i = 0; i < CJGUI_VK_UPLOAD_SLOTS; ++i) {
-        CjguiVkUpload *u = &gpu->uploads[i];
+        CjguiVkUpload *u = &gpu->uploadRing.slots[i];
         if (cjgui_vk_alloc_command_buffer(gpu, &u->cmd) != CJGUI_LINUX_GPU_OK) return CJGUI_LINUX_GPU_DEVICE_FAILED;
         VkFenceCreateInfo efci;
         memset(&efci, 0, sizeof efci);
@@ -1836,7 +1232,7 @@ static void cjgui_vk_teardown(CjguiLinuxGpu *gpu)
             f->draws = NULL;
         }
         for (uint32_t i = 0; i < CJGUI_VK_UPLOAD_SLOTS; ++i) {
-            CjguiVkUpload *u = &gpu->uploads[i];
+            CjguiVkUpload *u = &gpu->uploadRing.slots[i];
             cjgui_vk_destroy_mapped_buffer(gpu, &u->staging, &u->stagingMemory, &u->mapped);
             if (u->fence != VK_NULL_HANDLE) vkDestroyFence(gpu->device, u->fence, NULL);
         }
@@ -1913,12 +1309,12 @@ CjguiLinuxGpu *cjgui_linux_gpu_create(CjguiLinuxWindow *window, int *outStatus)
     int useXcb = connection != NULL;
     (void)screen;
 
-    int status = cjgui_vk_create_instance(gpu, useXcb);
+    int status = cjgui_vk_create_instance(useXcb, &gpu->instance, &gpu->surfaceKind);
     if (status != CJGUI_LINUX_GPU_OK && useXcb) {
         cjgui_vk_note("surface", "xcb connection present but VK_KHR_xcb_surface unavailable; falling back to xlib");
         cjgui_vk_teardown(gpu);
         memset(&gpu->swapchain, 0, sizeof gpu->swapchain);
-        status = cjgui_vk_create_instance(gpu, 0);
+        status = cjgui_vk_create_instance(0, &gpu->instance, &gpu->surfaceKind);
     }
     if (status != CJGUI_LINUX_GPU_OK) {
         cjgui_vk_teardown(gpu);
@@ -1927,7 +1323,7 @@ CjguiLinuxGpu *cjgui_linux_gpu_create(CjguiLinuxWindow *window, int *outStatus)
         return NULL;
     }
 
-    status = cjgui_vk_create_surface(gpu, display, windowId, connection);
+    status = cjgui_vk_create_surface(gpu->instance, gpu->surfaceKind, display, windowId, connection, &gpu->surface);
     if (status != CJGUI_LINUX_GPU_OK) {
         cjgui_vk_teardown(gpu);
         free(gpu);
@@ -1935,14 +1331,14 @@ CjguiLinuxGpu *cjgui_linux_gpu_create(CjguiLinuxWindow *window, int *outStatus)
         return NULL;
     }
 
-    status = cjgui_vk_pick_physical_device(gpu);
+    status = cjgui_vk_pick_physical_device(gpu->instance, gpu->surface, &gpu->physicalDevice, &gpu->queueFamily);
     if (status != CJGUI_LINUX_GPU_OK) {
         cjgui_vk_teardown(gpu);
         free(gpu);
         if (outStatus != NULL) *outStatus = status;
         return NULL;
     }
-    status = cjgui_vk_create_device(gpu);
+    status = cjgui_vk_create_device(gpu->physicalDevice, gpu->queueFamily, &gpu->device, &gpu->queue);
     if (status != CJGUI_LINUX_GPU_OK) {
         cjgui_vk_teardown(gpu);
         free(gpu);
@@ -1968,7 +1364,7 @@ CjguiLinuxGpu *cjgui_linux_gpu_create(CjguiLinuxWindow *window, int *outStatus)
     if (status != CJGUI_LINUX_GPU_OK) goto fail;
     status = cjgui_vk_create_atlas(gpu);
     if (status != CJGUI_LINUX_GPU_OK) goto fail;
-    status = cjgui_vk_create_descriptor_layout(gpu);
+    status = cjgui_vk_create_descriptor_layout(gpu->device, &gpu->descriptorSetLayout, &gpu->pipelineLayout);
     if (status != CJGUI_LINUX_GPU_OK) goto fail;
     status = cjgui_vk_create_descriptor_sets(gpu);
     if (status != CJGUI_LINUX_GPU_OK) goto fail;
@@ -1992,13 +1388,13 @@ CjguiLinuxGpu *cjgui_linux_gpu_create(CjguiLinuxWindow *window, int *outStatus)
             status = CJGUI_LINUX_GPU_DEVICE_FAILED;
             goto fail;
         }
-        status = cjgui_vk_atlas_upload(gpu, 0, 0, (int)side, (int)side, blank);
+        status = cjgui_vk_atlas_upload(gpu->device, gpu->queue, gpu->atlasImage, &gpu->atlasLayout, &gpu->uploadRing, 0, 0, (int)side, (int)side, blank);
         free(blank);
         if (status != CJGUI_LINUX_GPU_OK) goto fail;
 
         uint8_t white[CJGUI_VK_WHITE_TEXEL_SIDE * CJGUI_VK_WHITE_TEXEL_SIDE * 4];
         for (size_t i = 0; i < sizeof white; ++i) white[i] = 0xFFu;
-        status = cjgui_vk_atlas_upload(gpu, 0, 0, CJGUI_VK_WHITE_TEXEL_SIDE, CJGUI_VK_WHITE_TEXEL_SIDE, white);
+        status = cjgui_vk_atlas_upload(gpu->device, gpu->queue, gpu->atlasImage, &gpu->atlasLayout, &gpu->uploadRing, 0, 0, CJGUI_VK_WHITE_TEXEL_SIDE, CJGUI_VK_WHITE_TEXEL_SIDE, white);
         if (status != CJGUI_LINUX_GPU_OK) goto fail;
     }
 
@@ -2297,7 +1693,7 @@ static int cjgui_vk_group_ensure_composite_pipeline(CjguiLinuxGpu *gpu)
 {
     if (gpu->compositePipeline != VK_NULL_HANDLE) return CJGUI_LINUX_GPU_OK;
     if (gpu->groupRenderPassClear == VK_NULL_HANDLE) return CJGUI_LINUX_GPU_PIPELINE_FAILED;
-    return cjgui_vk_build_graphics_pipeline(gpu, gpu->groupRenderPassClear, 1, &gpu->compositePipeline);
+    return cjgui_vk_build_graphics_pipeline(gpu->device, gpu->pipelineLayout, gpu->groupRenderPassClear, 1, &gpu->compositePipeline);
 }
 
 static int cjgui_vk_group_ensure_descriptor_pool(CjguiLinuxGpu *gpu)
@@ -2839,7 +2235,7 @@ int cjgui_linux_gpu_end_frame(CjguiLinuxGpu *gpu)
             return st;
         }
         memcpy(f->vertexMapped, f->cpuVerts, (size_t)need);
-        cjgui_vk_flush_range(gpu, f->vertexMemory, 0, need, f->vertexCoherent);
+        cjgui_vk_flush_range(gpu->device, f->vertexMemory, 0, need, f->vertexCoherent);
     }
 
     int st = cjgui_vk_record_frame(gpu, f);
@@ -2912,116 +2308,12 @@ int cjgui_linux_gpu_end_frame(CjguiLinuxGpu *gpu)
 // 图集上传
 // ---------------------------------------------------------------------------
 
-static int cjgui_vk_atlas_upload(CjguiLinuxGpu *gpu, int x, int y, int width, int height,
-                                 const uint8_t *rgba)
-{
-    if (gpu == NULL || rgba == NULL) return CJGUI_LINUX_GPU_INVALID;
-    if (width <= 0 || height <= 0) return CJGUI_LINUX_GPU_OK;
-
-    uint32_t side = CJGUI_LINUX_ATLAS_SIDE;
-    if (x < 0 || y < 0 || (uint32_t)x >= side || (uint32_t)y >= side) {
-        fprintf(stderr, "cjgui_linux_vulkan: atlas upload origin (%d,%d) outside %ux%u\n", x, y, side, side);
-        return CJGUI_LINUX_GPU_INVALID;
-    }
-    if ((uint32_t)x + (uint32_t)width > side) width = (int)(side - (uint32_t)x);
-    if ((uint32_t)y + (uint32_t)height > side) height = (int)(side - (uint32_t)y);
-    if (width <= 0 || height <= 0) return CJGUI_LINUX_GPU_OK;
-
-    // 选一个 staging slot：优先已回收的，全在途时只等最老的那个（不 vkQueueWaitIdle）。
-    CjguiVkUpload *u = cjgui_vk_claim_upload_slot(gpu);
-    if (u == NULL) return cjgui_vk_fail("upload slot", VK_ERROR_UNKNOWN, CJGUI_LINUX_GPU_DEVICE_FAILED);
-
-    // 持久映射内存：整块写进 staging，再由 GPU 拷进图集。
-    uint8_t *dst = (uint8_t *)u->mapped;
-    size_t rowBytes = (size_t)width * 4u;
-    for (int row = 0; row < height; ++row) {
-        memcpy(dst + (size_t)row * rowBytes, rgba + (size_t)row * rowBytes, rowBytes);
-    }
-    cjgui_vk_flush_range(gpu, u->stagingMemory, 0, (VkDeviceSize)rowBytes * (VkDeviceSize)height, u->coherent);
-
-    VkResult r = vkResetCommandBuffer(u->cmd, 0);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkResetCommandBuffer(upload)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
-    VkCommandBufferBeginInfo bi;
-    memset(&bi, 0, sizeof bi);
-    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    r = vkBeginCommandBuffer(u->cmd, &bi);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkBeginCommandBuffer(upload)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
-
-    // 先转 TRANSFER_DST：srcStage 覆盖此前已提交到本队列的全部工作（含上一帧的
-    // 片元采样与颜色写入），队列提交顺序保证 barrier 能看到它们。
-    VkImageMemoryBarrier barrier;
-    memset(&barrier, 0, sizeof barrier);
-    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    // 首次上传时图集仍是 UNDEFINED（创建时的 initialLayout），必须从 UNDEFINED 起转，
-    // 且此时 srcAccessMask 必须为 0（没有需要可见的既有写入）。
-    barrier.srcAccessMask = gpu->atlasLayout == VK_IMAGE_LAYOUT_UNDEFINED
-                                ? 0
-                                : (VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT);
-    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.oldLayout = gpu->atlasLayout;
-    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = gpu->atlasImage;
-    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    barrier.subresourceRange.baseMipLevel = 0;
-    barrier.subresourceRange.levelCount = 1;
-    barrier.subresourceRange.baseArrayLayer = 0;
-    barrier.subresourceRange.layerCount = 1;
-    vkCmdPipelineBarrier(u->cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL,
-                         0, NULL, 1, &barrier);
-
-    VkBufferImageCopy region;
-    memset(&region, 0, sizeof region);
-    region.bufferOffset = 0;
-    region.bufferRowLength = 0;
-    region.bufferImageHeight = 0;
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.mipLevel = 0;
-    region.imageSubresource.baseArrayLayer = 0;
-    region.imageSubresource.layerCount = 1;
-    region.imageOffset.x = x;
-    region.imageOffset.y = y;
-    region.imageOffset.z = 0;
-    region.imageExtent.width = (uint32_t)width;
-    region.imageExtent.height = (uint32_t)height;
-    region.imageExtent.depth = 1;
-    vkCmdCopyBufferToImage(u->cmd, u->staging, gpu->atlasImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vkCmdPipelineBarrier(u->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL,
-                         0, NULL, 1, &barrier);
-
-    r = vkEndCommandBuffer(u->cmd);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkEndCommandBuffer(upload)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
-
-    VkSubmitInfo si;
-    memset(&si, 0, sizeof si);
-    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &u->cmd;
-
-    r = vkResetFences(gpu->device, 1, &u->fence);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkResetFences(upload)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
-    r = vkQueueSubmit(gpu->queue, 1, &si, u->fence);
-    if (r != VK_SUCCESS) return cjgui_vk_fail("vkQueueSubmit(upload)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
-    // 该命令缓冲已在同一队列上排在后续提交之前，布局跟踪随之更新。
-    gpu->atlasLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    u->submittedSerial = ++gpu->uploadSerial;
-    u->fencePending = 1;
-    return CJGUI_LINUX_GPU_OK;
-}
-
 int cjgui_linux_gpu_upload_atlas(CjguiLinuxGpu *gpu, int x, int y, int width, int height,
                                  const uint8_t *rgba)
 {
     if (gpu == NULL) return CJGUI_LINUX_GPU_INVALID;
     if (gpu->device == VK_NULL_HANDLE || gpu->atlasImage == VK_NULL_HANDLE) return CJGUI_LINUX_GPU_INVALID;
-    return cjgui_vk_atlas_upload(gpu, x, y, width, height, rgba);
+    return cjgui_vk_atlas_upload(gpu->device, gpu->queue, gpu->atlasImage, &gpu->atlasLayout, &gpu->uploadRing, x, y, width, height, rgba);
 }
 
 // ---------------------------------------------------------------------------
@@ -3118,7 +2410,7 @@ void cjgui_linux_gpu_pump_image_resources(CjguiLinuxGpu *gpu)
     }
 
     for (uint32_t i = 0u; i < CJGUI_VK_UPLOAD_SLOTS; i += 1u) {
-        CjguiVkUpload *u = &gpu->uploads[i];
+        CjguiVkUpload *u = &gpu->uploadRing.slots[i];
         if (!u->fencePending) continue;
         VkResult r = vkGetFenceStatus(gpu->device, u->fence);
         if (r == VK_SUCCESS) {
@@ -3138,43 +2430,6 @@ void cjgui_linux_gpu_pump_image_resources(CjguiLinuxGpu *gpu)
     cjgui_vk_reclaim_images(gpu);
 }
 
-static void cjgui_vk_upload_note_completed(CjguiVkUpload *u)
-{
-    if (u->submittedSerial > u->completedSerial) u->completedSerial = u->submittedSerial;
-    u->fencePending = 0;
-}
-
-static CjguiVkUpload *cjgui_vk_claim_upload_slot(CjguiLinuxGpu *gpu)
-{
-    // 优先已回收的；全在途时只等最老的一个（与图集上传同一策略，不等待设备）。
-    CjguiVkUpload *chosen = NULL;
-    for (uint32_t i = 0; i < CJGUI_VK_UPLOAD_SLOTS; ++i) {
-        CjguiVkUpload *cand = &gpu->uploads[gpu->uploadNext];
-        gpu->uploadNext = (gpu->uploadNext + 1u) % CJGUI_VK_UPLOAD_SLOTS;
-        if (!cand->fencePending) {
-            chosen = cand;
-            break;
-        }
-        VkResult sr = vkGetFenceStatus(gpu->device, cand->fence);
-        if (sr == VK_SUCCESS) {
-            cjgui_vk_upload_note_completed(cand);
-            chosen = cand;
-            break;
-        }
-        if (sr != VK_NOT_READY) return NULL;
-        chosen = cand;
-    }
-    if (chosen == NULL) chosen = &gpu->uploads[0];
-    if (chosen->fencePending) {
-        VkResult wr = vkWaitForFences(gpu->device, 1, &chosen->fence, VK_TRUE, UINT64_MAX);
-        if (wr != VK_SUCCESS) return NULL;
-        VkResult rr = vkResetFences(gpu->device, 1, &chosen->fence);
-        if (rr != VK_SUCCESS) return NULL;
-        cjgui_vk_upload_note_completed(chosen);
-    }
-    return chosen;
-}
-
 // 某纹理的上传提交是否已由对应 slot 的真实 fence 证明完成。slot 会复用，
 // 所以比较的是该次上传的全局序号，而不是“fence 现在是否 signaled”。
 static int cjgui_vk_texture_upload_complete(const CjguiLinuxGpu *gpu,
@@ -3182,7 +2437,7 @@ static int cjgui_vk_texture_upload_complete(const CjguiLinuxGpu *gpu,
 {
     if (gpu == NULL || texture == NULL || texture->uploadSerial == 0u) return 0;
     if (texture->uploadSlot >= CJGUI_VK_UPLOAD_SLOTS) return 0;
-    return gpu->uploads[texture->uploadSlot].completedSerial >= texture->uploadSerial;
+    return gpu->uploadRing.slots[texture->uploadSlot].completedSerial >= texture->uploadSerial;
 }
 
 static void cjgui_vk_release_texture_staging(CjguiLinuxGpu *gpu, CjguiVkImageTexture *texture)
@@ -3199,7 +2454,7 @@ static void cjgui_vk_release_texture_staging(CjguiLinuxGpu *gpu, CjguiVkImageTex
                 "completed_serial=%llu\n",
                 texture->width, texture->height, (unsigned long long)bytes,
                 (unsigned long long)texture->uploadSerial,
-                (unsigned long long)gpu->uploads[texture->uploadSlot].completedSerial);
+                (unsigned long long)gpu->uploadRing.slots[texture->uploadSlot].completedSerial);
     }
     cjgui_vk_destroy_mapped_buffer(gpu, &texture->staging, &texture->stagingMemory,
                                    &texture->stagingMapped);
@@ -3217,9 +2472,9 @@ static int cjgui_vk_image_submit(CjguiLinuxGpu *gpu, CjguiVkImageTexture *textur
     texture->stagingBytes = bytes;
     gpu->imageStagingBytes += (uint64_t)bytes;
     memcpy(texture->stagingMapped, rgba, (size_t)bytes);
-    cjgui_vk_flush_range(gpu, texture->stagingMemory, 0, bytes, coherent);
+    cjgui_vk_flush_range(gpu->device, texture->stagingMemory, 0, bytes, coherent);
 
-    CjguiVkUpload *u = cjgui_vk_claim_upload_slot(gpu);
+    CjguiVkUpload *u = cjgui_vk_claim_upload_slot(gpu->device, &gpu->uploadRing);
     if (u == NULL) return cjgui_vk_fail("upload slot", VK_ERROR_UNKNOWN, CJGUI_LINUX_GPU_DEVICE_FAILED);
 
     VkResult r = vkResetCommandBuffer(u->cmd, 0);
@@ -3278,9 +2533,9 @@ static int cjgui_vk_image_submit(CjguiLinuxGpu *gpu, CjguiVkImageTexture *textur
     if (r != VK_SUCCESS) return cjgui_vk_fail("vkQueueSubmit(image)", r, CJGUI_LINUX_GPU_DEVICE_FAILED);
     // 把这次上传绑定到具体提交序号：slot/fence 之后会复用，只有该序号被
     // completedSerial 覆盖，才能释放本代 staging 或销毁其 image。
-    u->submittedSerial = ++gpu->uploadSerial;
+    u->submittedSerial = ++gpu->uploadRing.serial;
     u->fencePending = 1;
-    texture->uploadSlot = (uint32_t)(u - gpu->uploads);
+    texture->uploadSlot = (uint32_t)(u - gpu->uploadRing.slots);
     texture->uploadSerial = u->submittedSerial;
     return CJGUI_LINUX_GPU_OK;
 }

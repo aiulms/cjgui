@@ -8,7 +8,7 @@ foreign {
         fontSize: Float64, weight: UInt32, family: UInt32, width: UInt32, spacing: Float64,
         height: Float64, maximumLines: UInt32, overflow: UInt32, runs: CString,
         output: CPointer<CjguiInternalRendererTextMeasurement>): Int32
-    @When[os == "macOS"]
+    @When[os == "macOS" || os == "Linux"]
     func cjgui_async_composable_styled_text_begin(text: CString, byteLength: UInt64,
         fontSize: Float64, weight: UInt32, family: UInt32, width: UInt32, spacing: Float64,
         height: Float64, maximumLines: UInt32, overflow: UInt32, runs: CString, output: CPointer<UInt64>): Int32
@@ -65,7 +65,7 @@ func cjguiMeasureStyledTypography(session: UInt64, text: CString, runs: CString,
     return (CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED, 0u32, 0u32, 0u32, 0u32)
 }
 
-@When[os == "macOS"]
+@When[os == "macOS" || os == "Linux"]
 func cjguiBeginAsyncStyledTypography(text: CString, byteLength: UInt64, runs: CString,
     style: CjguiComposableUiStyle, width: UInt32): (Int32, UInt64) {
     var output = 0u64
@@ -75,7 +75,7 @@ func cjguiBeginAsyncStyledTypography(text: CString, byteLength: UInt64, runs: CS
         if (style.textOverflow == "ellipsis") { 1u32 } else { 0u32 }, runs, inout output) }
     return (status, output)
 }
-@When[os != "macOS"]
+@When[os != "macOS" && os != "Linux"]
 func cjguiBeginAsyncStyledTypography(text: CString, byteLength: UInt64, runs: CString,
     style: CjguiComposableUiStyle, width: UInt32): (Int32, UInt64) {
     return (CJGUI_ASYNC_MEASURE_INVALID_ARGUMENT, 0u64)

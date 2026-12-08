@@ -262,6 +262,13 @@ void cjgui_linux_window_set_drop_format_provider(CjguiLinuxWindow *window,
 
 int cjgui_linux_window_drop_ready(const CjguiLinuxWindow *window, uint64_t eventId);
 void cjgui_linux_window_finish_drop(CjguiLinuxWindow *window, uint64_t eventId, int success);
+// Drag-out: freeze a text payload at press inside the selection. The protocol
+// starts only after real motion; a plain click releases without a drag.
+void cjgui_linux_window_arm_text_drag(CjguiLinuxWindow *window, const char *text, size_t length,
+                                      int x, int y);
+void cjgui_linux_window_cancel_text_drag(CjguiLinuxWindow *window);
+int cjgui_linux_window_text_drag_armed(const CjguiLinuxWindow *window);
+int cjgui_linux_window_text_drag_active(const CjguiLinuxWindow *window);
 
 // 异步读取状态。Ctrl+V 只发起请求并继续泵键鼠/关闭事件；结果由 take 取走。
 typedef enum CjguiLinuxClipboardReadStatus {

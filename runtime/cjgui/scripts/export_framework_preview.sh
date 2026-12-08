@@ -219,9 +219,16 @@ if linux_profile:
                  'run_linux_application.sh', 'resolve_source_closure.py', 'legacy_macos_renderer_sources.txt']:
         source = runtime / 'platforms/linux/scripts' / name
         add(source, framework / source.relative_to(runtime))
-    for name in ['ui_only', 'edit_preview']:
+    for name in ['ui_only', 'edit_preview', 'document_workbench', 'rule_set', 'visual_card']:
         source = runtime / 'templates/application' / name
         tree(source, framework / source.relative_to(runtime), require_application_sources=True)
+    # The first-version public contract travels at the package root for every
+    # exported profile; the scanner ships beside the build scripts so an
+    # extracted SDK can re-run the same signature and usage checks.
+    add(runtime / 'public_api_stability.json', 'PUBLIC-API.json')
+    add(runtime / 'PUBLIC_API.md', 'PUBLIC-API.md')
+    add(runtime / 'preview/RELEASE-NOTES.md', 'RELEASE-NOTES.md')
+    add(runtime / 'scripts/check_public_api.py', framework / 'scripts/check_public_api.py')
     # The normal edit-preview starter uses the existing notification business package.
     domain = runtime / 'examples/notification_threshold_application'
     for source in [domain / 'cjpm.toml', *sorted((domain / 'src').glob('*.cj'))]:

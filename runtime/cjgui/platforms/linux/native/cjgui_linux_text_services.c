@@ -1251,12 +1251,21 @@ CjguiInternalRendererStatus cjgui_internal_renderer_text_position_v1(
     size_t byte = 0u;
     uint64_t proved = 0u;
 
-    if (op == CJGUI_LINUX_TS_OP_RESOLVE) {
+    if (layoutLease != 0u && layoutLease != ctx.lease) {
+        return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+    }
+    if (op != CJGUI_LINUX_TS_OP_HIT) {
         status = cjgui_linux_ts_validate_point(&ctx, displayByte, &byte);
-        if (status != CJGUI_INTERNAL_RENDERER_OK) return (int32_t)status;
+        if (status != CJGUI_INTERNAL_RENDERER_OK) return status;
         status = cjgui_linux_ts_caret_resolve(&ctx, byte, renderSide, &caret);
-        if (status != CJGUI_INTERNAL_RENDERER_OK) return (int32_t)status;
-    } else if (op == CJGUI_LINUX_TS_OP_HIT) {
+        if (status != CJGUI_INTERNAL_RENDERER_OK) return status;
+        // Movement consumes a ticket for the starting stop and returns the
+        // destination's identity. Validate the ticket before moving the caret.
+        if (stopId != 0u && stopId != cjgui_linux_ts_stop_id(&ctx, &caret, byte)) {
+            return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        }
+    }
+    if (op == CJGUI_LINUX_TS_OP_HIT) {
         // 命中测试：把窗口点换算到文字块局部，落在块下方 ⇒ 文本尾（与 macOS 一致）。
         double localX = x - ctx.originX;
         double localY = y - ctx.originY;
@@ -1302,10 +1311,6 @@ CjguiInternalRendererStatus cjgui_internal_renderer_text_position_v1(
             if (status != CJGUI_INTERNAL_RENDERER_OK) return (int32_t)status;
         }
     } else if (op == CJGUI_LINUX_TS_OP_HORIZONTAL) {
-        status = cjgui_linux_ts_validate_point(&ctx, displayByte, &byte);
-        if (status != CJGUI_INTERNAL_RENDERER_OK) return (int32_t)status;
-        status = cjgui_linux_ts_caret_resolve(&ctx, byte, renderSide, &caret);
-        if (status != CJGUI_INTERNAL_RENDERER_OK) return (int32_t)status;
         size_t neighborByte = byte;
         uint32_t neighborLine = caret.lineIndex;
         int edge = 0;
@@ -1323,11 +1328,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_text_position_v1(
                                                   &caret);
             if (status != CJGUI_INTERNAL_RENDERER_OK) return (int32_t)status;
         }
-    } else {   // CJGUI_LINUX_TS_OP_VERTICAL
-        status = cjgui_linux_ts_validate_point(&ctx, displayByte, &byte);
-        if (status != CJGUI_INTERNAL_RENDERER_OK) return (int32_t)status;
-        status = cjgui_linux_ts_caret_resolve(&ctx, byte, renderSide, &caret);
-        if (status != CJGUI_INTERNAL_RENDERER_OK) return (int32_t)status;
+    } else if (op == CJGUI_LINUX_TS_OP_VERTICAL) {
         uint32_t targetLine = 0u;
         int haveTarget = 0;
         if (direction == 0u) {
@@ -1367,13 +1368,9 @@ CjguiInternalRendererStatus cjgui_internal_renderer_text_position_v1(
         }
     }
 
-    // 票据校验：调用方携带的租约/停靠点身份必须仍指向当前 accepted 排版。
-    if (layoutLease != 0u && layoutLease != ctx.lease) {
-        return (int32_t)CJGUI_INTERNAL_RENDERER_SCENE_STALE;
-    }
     uint64_t currentStopId = cjgui_linux_ts_stop_id(&ctx, &caret, byte);
-    if (stopId != 0u && stopId != currentStopId) {
-        return (int32_t)CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+    if (op == CJGUI_LINUX_TS_OP_HIT && stopId != 0u && stopId != currentStopId) {
+        return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
     }
     cjgui_linux_ts_fill_stop(&ctx, &caret, byte, currentStopId, (uint32_t)proved, meta, rect);
     return CJGUI_LINUX_TS_STATUS_OK;

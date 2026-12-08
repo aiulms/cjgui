@@ -3,7 +3,7 @@
 更新：2026-11-14。范围：`scripts/run_linux_application.sh`（Linux 本机入口）、
 `scripts/linux_application.py`（实现）、`scripts/build_sidecar.sh`（native 归档）、
 `scripts/linux_guest.sh`（可选 SSH 运输）、`scripts/create_linux_application.sh`
-（ui-only / mixed-form / edit-preview 建项）与 `scripts/resolve_source_closure.py`（显式诊断）。
+（ui-only / mixed-form / edit-preview / document-workbench / rule-set / visual-card 建项）与 `scripts/resolve_source_closure.py`（显式诊断）。
 
 本入口面向任意普通应用目录：显式接收应用、框架与工具链，每应用独立准备和编译，
 运行本轮实际构建的二进制。它不保存作者机器地址、来宾目录或预编译样例；SSH 只是可选运输。
@@ -65,7 +65,7 @@ scripts/run_linux_application.sh diagnose --app … --framework … --toolchain 
   manifest、`run.sh` 与复现说明）。解压后不依赖原工作区、源码或构建缓存；系统库仍由
   目标机提供，不打包工具链或整个 SDK。
 
-## 普通应用建项（ui-only / mixed-form / edit-preview）
+## 普通应用建项（ui-only / mixed-form / edit-preview / document-workbench / rule-set / visual-card）
 
 ```bash
 scripts/create_linux_application.sh ui-only /abs/path/to/new-application \
@@ -74,8 +74,22 @@ scripts/create_linux_application.sh mixed-form /abs/path/to/new-application \
   --framework /abs/path/to/runtime/cjgui
 scripts/create_linux_application.sh edit-preview /abs/path/to/new-application \
   --framework /abs/path/to/runtime/cjgui
+scripts/create_linux_application.sh document-workbench /abs/path/to/new-application \
+  --framework /abs/path/to/runtime/cjgui
 ```
 
+- `visual-card` 为 F6 视觉状态卡：渐变/圆角/阴影、tween/spring 与 reduce-motion、折线/多边形矢量徽章，
+  自带 `F6_ASSERT` 相位断言；`--phase-dir` 用 ack 文件让外部截图/点击逐相位驱动。
+- `rule-set` 为单窗规则集编辑器：规则列表、草稿表单、新建/应用/撤销/重做、原子保存与从磁盘重开，
+  全部经由共享 `CjguiRuleSetEditingDomain`（与 macOS 规则集应用同一业务域）。启动参数
+  `--rules <绝对路径>` 指定规则文件。
+- `document-workbench` 为单窗 UTF-8 文档工作台：正文、文档版本、撤销历史与文件绑定都由
+  随包的共同核心 `CjguiTextDocumentWorkspace` 持有，窗口只是投影；带同版公开客户端
+  （`client.py`）与 `workbench.example.cfg`。只打开 `workbench.cfg`
+  （`KEY|PATH` 一行一份）或 `CJGUI_DOCUMENT_WORKBENCH` 指到的授权文件，单篇上限 8 MiB。
+  打开/保存/阅读模式/撤销重做/关闭决策都在同一 business owner 上，公开客户端
+  读的是同一份正文与版本。2026-12-07 在 mini 真机实窗跑通中文输入、撤销重做、
+  保存退出与从磁盘重开（详见 `evidence/first-version-sync-20261207/README.md`）。
 - `edit-preview` 为显式 opt-in：生成一个编辑主窗和一个共享同一通知 owner、字体注册表与
   生成区域的预览窗，经 `CjguiLinuxApplicationHostGroup` 泵送，不引入第二套平台栈或业务
   状态机。模板在 `templates/application/edit_preview/`，复制 `src/`（含
@@ -98,6 +112,8 @@ scripts/create_linux_application.sh edit-preview /abs/path/to/new-application \
   `cjguiCreatePlatformApplicationHost` 共用，平台差异留在宿主和构建适配。
 - ui-only 建项复制 `src/`、Linux `cjpm.toml`、`run.sh`、README 和两张 starter 图片。
   mixed-form 直接复制打印预设业务、控制器和 Linux 宿主入口，带同一模板的客户端示例和图片。
+  document-workbench 复制 `src/`、`cjpm.toml`、`run.sh`、README、`client.py` 与
+  `workbench.example.cfg`；`client.py` 写入框架相对路径，并从导出的 SDK 记录 manifest 校验 pin。
   目标已存在时拒绝，不复制 target、`.cjgui` 等构建产物。
 - mixed-form 的 `client.py` 由建项入口写入框架相对路径，使用随 SDK 提供的
   `GeneratedUiSession` 和 `SharedOperationClient`。双区域以显式目标发现和修改。
@@ -190,6 +206,19 @@ output/
 - 每次构建先撤销旧的成功收据，再开始准备；失败、缺二进制或源码在构建期间变化都不会
   留下可运行的旧授权。
 - `clean` 只退役本应用 `target/`，保留快照、native 归档、二进制和收据。
+
+## 原生回归测试
+
+在 Linux 源码树运行以下命令。测试先用普通 sidecar 入口构建归档，再链接测试程序。全套中的
+GPU 生命周期测试需要可用的 X11 显示和 Vulkan 设备。
+
+```bash
+bash platforms/linux/tests/run_native_tests.sh /abs/path/to/private-output
+bash platforms/linux/tests/run_native_tests.sh /abs/path/to/private-output linux_scene_paint_harness_test
+```
+
+测试日志留在输出目录。应用 runner 和 `linux-dev` SDK 共用 Linux 原生 `.c/.h` 文件枚举，
+新编译单元及其私有头随正常归档和 SDK 导出进入消费方。
 
 ## 身份与退出码
 

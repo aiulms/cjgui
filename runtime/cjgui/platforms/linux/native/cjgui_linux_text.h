@@ -180,6 +180,12 @@ typedef struct CjguiLinuxStyledSpan {
     double height;
 } CjguiLinuxStyledSpan;
 
+// Inspect the prepared lines immediately after a successful layout on this
+// instance. Byte ranges and output coordinates are local to that layout.
+__attribute__((visibility("hidden")))
+uint32_t cjgui_linux_text_prepared_selection_spans(const CjguiLinuxText *text,
+    uint32_t start, uint32_t end, CjguiLinuxStyledSpan *out, uint32_t capacity);
+
 #define CJGUI_LINUX_TEXT_STYLE_RUN_CAP 4096u
 
 int cjgui_linux_text_styled_layout(CjguiLinuxText *text, const char *utf8, size_t len,

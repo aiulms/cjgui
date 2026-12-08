@@ -62,6 +62,8 @@ typedef struct CjguiLinuxAtspiWindow {
     int32_t screen_x, screen_y, width, height;
     const CjguiLinuxAtspiNode *nodes;
     uint32_t node_count;
+    // AT-SPI STATE_ACTIVE for this window (toolkit activation fact).
+    uint32_t active;
 } CjguiLinuxAtspiWindow;
 
 typedef enum CjguiLinuxAtspiCommandKind {
@@ -98,6 +100,11 @@ int cjgui_linux_atspi_publish(CjguiLinuxAtspi *provider, const CjguiLinuxAtspiWi
 void cjgui_linux_atspi_retire(CjguiLinuxAtspi *provider, uint64_t window_token);
 // Performs bounded nonblocking I/O/dispatch. modal != 0 rejects mutations.
 void cjgui_linux_atspi_pump(CjguiLinuxAtspi *provider, int modal);
+// Emit the AT-SPI Window activate/deactivate event for a published window.
+// Screen readers follow window activation; X11 focus in/out is the platform
+// fact, and the toolkit owns this notification.
+void cjgui_linux_atspi_notify_window_active(CjguiLinuxAtspi *provider, uint64_t window_token, int active);
+
 // After each pump, return up to two current FDs and the next relative timeout
 // in milliseconds; -1 means none. Polling/clock scheduling stays with owner.
 size_t cjgui_linux_atspi_poll_info(CjguiLinuxAtspi *provider, CjguiLinuxAtspiPollFd *fds, size_t capacity,

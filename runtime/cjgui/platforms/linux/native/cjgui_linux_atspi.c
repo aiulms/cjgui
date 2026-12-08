@@ -41,6 +41,8 @@ typedef struct AtWindow {
     int32_t sx, sy, width, height;
     AtNode *nodes;
     uint32_t count;
+    // The toolkit's window-level activation fact (AT-SPI STATE_ACTIVE).
+    uint32_t active;
 } AtWindow;
 enum Phase { DOWN, SESSION_HELLO, ADDRESS, A11Y_HELLO, A11Y_MATCH, EMBED, READY };
 struct CjguiLinuxAtspi {
@@ -215,6 +217,7 @@ int cjgui_linux_atspi_publish(CjguiLinuxAtspi *p, const CjguiLinuxAtspiWindow *i
     w.sy = in->screen_y;
     w.width = in->width;
     w.height = in->height;
+    w.active = in->active;
     w.title = strdup(in->title);
     w.nodes = calloc(in->node_count ? in->node_count : 1, sizeof(*w.nodes));
     if (!w.title || !w.nodes) {
@@ -534,6 +537,7 @@ static uint32_t state_bits(AtObject o, unsigned word) {
     uint64_t bits = 0;
     uint32_t flags =
         o.n ? o.n->view.flags : (CJGUI_ATSPI_ENABLED | CJGUI_ATSPI_VISIBLE | CJGUI_ATSPI_SHOWING);
+    int window_active = !o.n && o.w && o.w->active;
 #define ST(flag, num)                                                                                      \
     if (flags & (flag))                                                                                    \
     bits |= (UINT64_C(1) << (num))
@@ -548,6 +552,9 @@ static uint32_t state_bits(AtObject o, unsigned word) {
     ST(CJGUI_ATSPI_VISIBLE, 30);
     ST(CJGUI_ATSPI_CHECKABLE, 41);
 #undef ST
+    // A screen reader picks the active frame from this bit; without it the
+    // window is never considered current and focus announcements are dropped.
+    if (window_active) bits |= (UINT64_C(1) << 1);
     return (uint32_t)(bits >> (word * 32));
 }
 static int append_states(DBusMessageIter *it, AtObject o) {
@@ -656,6 +663,47 @@ static void send_event(CjguiLinuxAtspi *p, const char *path, const char *signal,
     }
     dbus_message_unref(m);
 }
+// AT-SPI window activation. A screen reader attaches its active frame on this
+// signal; without it the client stays invisible to Orca even when the tree and
+// focus events are correct. The payload mirrors the Object events above:
+// detail string, two int32, an empty variant and an empty property map.
+void cjgui_linux_atspi_notify_window_active(CjguiLinuxAtspi *p, uint64_t window_token, int active) {
+    if (!p || !window_token || !event_ready(p)) {
+        return;
+    }
+    AtWindow *w = window_by_token(p, window_token);
+    if (!w || !w->path[0]) {
+        return;
+    }
+    const uint32_t next = active ? 1u : 0u;
+    if (w->active != next) {
+        w->active = next;
+        send_event(p, w->path, "StateChanged", "active", active ? 1 : 0, 0);
+    }
+    DBusMessage *m = dbus_message_new_signal(w->path, "org.a11y.atspi.Event.Window",
+                                             active ? "activate" : "deactivate");
+    if (!m) {
+        return;
+    }
+    DBusMessageIter root, var, dict;
+    dbus_message_iter_init_append(m, &root);
+    const char *detail = "";
+    int32_t a = 0, b = 0;
+    uint32_t zero = 0;
+    int ok = dbus_message_iter_append_basic(&root, DBUS_TYPE_STRING, &detail) &&
+             dbus_message_iter_append_basic(&root, DBUS_TYPE_INT32, &a) &&
+             dbus_message_iter_append_basic(&root, DBUS_TYPE_INT32, &b) &&
+             dbus_message_iter_open_container(&root, DBUS_TYPE_VARIANT, "u", &var) &&
+             dbus_message_iter_append_basic(&var, DBUS_TYPE_UINT32, &zero) &&
+             dbus_message_iter_close_container(&root, &var) &&
+             dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sv}", &dict) &&
+             dbus_message_iter_close_container(&root, &dict);
+    if (ok) {
+        dbus_connection_send(p->a11y, m, NULL);
+    }
+    dbus_message_unref(m);
+}
+
 static void child_event(CjguiLinuxAtspi *p, const char *parent, const char *child, const char *operation,
                         int index) {
     if (!event_ready(p)) {

@@ -135,7 +135,14 @@ main(args: Array<String>): Int64 {
         if (collaboration || uiDocument.size > 0 || workSession.size > 0) {
             controller.requestCollaboration()
         }
-        println("CJGUI_MIXED_FORM_READY collaboration=off")
+        // The connection starts on the loop's first turn; this line only reports
+        // what was requested. The real state is printed as DESCRIPTOR_PATH when
+        // the endpoint exists, so it must not claim collaboration is off.
+        println(if (collaboration || uiDocument.size > 0 || workSession.size > 0) {
+            "CJGUI_MIXED_FORM_READY collaboration=requested"
+        } else {
+            "CJGUI_MIXED_FORM_READY collaboration=off"
+        })
         getStdOut().flush()
         while (host.isOpen()) {
             if (connection.isNone() && controller.takeCollaborationRequest()) {

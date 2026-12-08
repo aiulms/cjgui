@@ -619,6 +619,26 @@ foreign {
         outSelectionEnd: CPointer<UInt32>
     ): Int32
 
+    // Linux only (platforms/linux/native/cjgui_linux_selection_receipt.c): read back
+    // the selection an owned proxy actually holds, with its native installation identity.
+    @When[os == "Linux"]
+    func cjgui_internal_renderer_read_installed_selection(
+        session: UInt64,
+        nodeId: UInt64,
+        resourceId: Int64,
+        nodeKind: UInt32,
+        bindingEpoch: UInt64,
+        sceneVersion: UInt64,
+        expectedValue: CString,
+        expectedStart: UInt32,
+        expectedEnd: UInt32,
+        requireFocus: UInt8,
+        outInstallSequence: CPointer<UInt64>,
+        outProxyGeneration: CPointer<UInt64>,
+        outSelectionStart: CPointer<UInt32>,
+        outSelectionEnd: CPointer<UInt32>
+    ): Int32
+
     func cjgui_internal_renderer_reanchor_composition(
         session: UInt64,
         nodeId: UInt64,
@@ -808,6 +828,8 @@ foreign {
     func cjgui_internal_renderer_set_shared_form_status(session: UInt64, statusText: CString): Int32
 
     func cjgui_internal_renderer_form_event_text(session: UInt64): CString
+    @When[os == "Linux"]
+    func cjgui_internal_renderer_visual_text_drag_cross_fragment(session: UInt64): Int32
 
     func cjgui_internal_renderer_data_transfer_event_format(session: UInt64): CString
 
@@ -828,6 +850,9 @@ foreign {
     @When[os == "Linux"]
     func cjgui_internal_renderer_linux_publish_text_copy(session: UInt64, eventId: UInt64,
         text: CString, length: UInt32): Int32
+
+    @When[os == "Linux"]
+    func cjgui_internal_renderer_linux_hold_keyboard(session: UInt64, hold: UInt8): Int32
     func cjgui_internal_renderer_data_transfer_event_binary_size(session: UInt64, eventId: UInt64): UInt32
     func cjgui_internal_renderer_copy_data_transfer_event_binary(
         session: UInt64, eventId: UInt64, outBytes: CPointer<UInt8>, capacity: UInt32

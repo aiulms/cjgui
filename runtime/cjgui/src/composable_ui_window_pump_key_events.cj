@@ -159,8 +159,8 @@ func cjguiPumpKeyCaretIntentOwned(node: CjguiComposableUiLayoutNode, nodeId: Int
     return node.nodeId == nodeId && node.nodeKind == CJGUI_COMPOSABLE_UI_TEXT &&
         node.style.pointerInteractive &&
         (text == "deleteBackward" || text == "deleteForward" || text == "left" || text == "right" ||
-        text == "up" || text == "down" || text == "nextCell" || text == "select_all" ||
-        text == "undo" || text == "redo")
+        text == "up" || text == "down" || text == "home" || text == "end" || text == "nextCell" ||
+        text == "select_all" || text == "undo" || text == "redo")
 }
 
 /// The presentation consumers the framework forwards navigation to: a scroll

@@ -1409,6 +1409,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             contextMenu.dispatchRestoredCommand(selectionRestoration, selectionReceipts.currentInstallation(), ownerHandoff)) {
             return result(isWindowOpen, true)
         }
+        // Keys held since a keyboard owner write wait for the scene of that write.
+        let _ = eventSchedule.releaseKeyboardHold(controller.uiSceneVersion() == projectionRevisions.acceptedUiVersion)
+        internalRendererHoldKeyboard(sessionToken, eventSchedule.keyboardHoldActive)
         let drained = inputDrain.consume(timeoutMs, this)
         if (let Some(result) <- drained.terminal) { return result }
         var didApply = drained.didApply
@@ -1780,6 +1783,14 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
             focusPublication), false)
     }
 
+    /// Bind a pointer menu to the unchanged source selection present at publication.
+    /// The consumer must resolve the hit inside that selection before calling this
+    /// from the matching request handler. Use the returned node for focus return
+    /// when building the layer. The pointer still supplies its screen position.
+    public func preserveContextMenuTextSelection(requestId: Int64): ?Int64 {
+        return contextMenu.preserveContextMenuTextSelection(requestId)
+    }
+
     /// Declare against this accepted request, selection and target. WindowCommand rechecks the live window binding.
     /// RequestLocal uses the command declared for this menu request.
     public func declareContextMenuCommand(requestId: Int64, command: CjguiComposableUiCommand,
@@ -1873,7 +1884,9 @@ public class CjguiComposableUiWindow <: CjguiSharedOperationWindowProjectionProv
 
     func testContextOwnerHandoff(): CjguiWindowOwnerHandoff { return ownerHandoff }
 
-    private func reconcileContextMenuAfterAcceptedScene(): Unit { contextMenu.reconcile(selectionRestoration) }
+    private func reconcileContextMenuAfterAcceptedScene(): Unit {
+        contextMenu.reconcile(selectionRestoration, installedCompletion: { => selectionReceipts.currentInstallation() })
+    }
 
     // Animation and platform appearance
 

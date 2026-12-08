@@ -486,7 +486,7 @@ class CjguiWindowDataTransferState {
                             expectedOwnerVersion: if (capturedOwnerVersion >= 0) {
                                 capturedOwnerVersion
                             } else { currentOwnerVersion },
-                            nativeEventId: eventId)), CJGUI_INTERNAL_RENDERER_OK)
+                            nativeEventId: eventId, dropTextOffset16: dropTextOffset16)), CJGUI_INTERNAL_RENDERER_OK)
                 }
             }
         }
@@ -540,8 +540,11 @@ class CjguiWindowDataTransferState {
                         UInt32(CJGUI_LOCAL_IMAGE_BATCH_MAX_BYTES)
                     } else { 512u32 * 1024u32 })
             } else { None }
-            let dropOffset = if (binding.nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT &&
-                eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_DROP &&
+            // 拖入落点：原生在拖放点命中正文并给出 UTF-16 插入偏移，图片批次与文本
+            // 共用这一个字段；UInt32.Max 表示没有落点（退回光标/选区）。
+            let dropOffset = if (eventKind == CJGUI_COMPOSABLE_UI_EVENT_DATA_TRANSFER_DROP &&
+                (binding.nativeFormat == CJGUI_LOCAL_IMAGE_BATCH_FORMAT ||
+                 binding.nativeFormat == "text/plain") &&
                 nativeEvent.selectionStart != UInt32.Max) { Int64(nativeEvent.selectionStart) } else { -1 }
             let (dispatch, finishStatus) = try {
                 this.dispatch(lifetime, controller, binding.node, eventKind,

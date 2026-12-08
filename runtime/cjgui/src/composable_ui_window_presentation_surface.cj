@@ -111,7 +111,15 @@ class CjguiWindowPresentationSurface {
         }
         let _ = composition.cancelNative(nativeLifetime)
         composition.retirePresentation()
+        let released = textBinding.presentation
         textBinding.clearPresentation()
+        // The released presentation can still be the window's focused node.
+        // Without a parked owner responder this scene's empty-source restore is
+        // the keyboard's landing point.
+        if (!internalRendererOwnerHandoffSupported() && projectedFocus.nodeId == released.nodeId &&
+            projectedFocus.resourceId == released.resourceId && projectedFocus.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
+            textBinding.notePresentationReleasedWithFocus(released.nodeId, released.resourceId, scenes.input.version)
+        }
         focusRegistration.clearPendingSourceHandoff()
         textBinding.advanceNativeEpoch()
         textBinding.declareNative(nativeLifetime, nativeOutcome)

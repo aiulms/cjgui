@@ -40,6 +40,10 @@ class CjguiWindowSelectionRestoreLifecycle {
     private let counters: CjguiWindowTextSessionCounters
     private let focusRegistration: CjguiWindowFocusRegistration
     private let completionPublication: CjguiSelectionCompletionPublication
+    // The text editor a layer last opened onto, and the newest request id
+    // when it opened: requests signed up to there predate that editor.
+    private var openedLayerEditorNode: Int64 = -1
+    private var openedLayerRequestWatermark: Int64 = -1
 
     init(state: CjguiWindowSelectionRestoreState, trace: CjguiWindowSelectionRestoreTrace,
         lifetime: CjguiWindowNativeLifetime, turns: CjguiWindowOwnerTurns,
@@ -928,6 +932,18 @@ class CjguiWindowSelectionRestoreLifecycle {
                 }
                 if (!this.initialWindowIsEligible()) { this.traceGate("foreground_window"); return }
             }
+            // The text editor a layer opened onto after this request was signed
+            // keeps the keyboard: installing would move the focus off it. The
+            // request waits until the focus leaves that editor.
+            if (this.openedLayerHoldsKeyboard(request)) {
+                this.traceGate("opened_layer_focus")
+                if (getVariable("CJGUI_RESTORE_REQUEST_TRACE").isSome()) {
+                    getStdOut().writeln("CJGUI_SEL_RESTORE_WAIT id=${request.id} reason=opened_layer_focus " +
+                        "scene=${scenes.input.version} target=${request.nodeId} focus=${projectedFocus.nodeId}")
+                    getStdOut().flush()
+                }
+                return
+            }
             let node = scenes.input.nodeForId(request.nodeId)
             if (node.nodeId != request.nodeId || node.resourceId != request.resourceId ||
                 node.nodeKind != request.nodeKind || node.value != request.value) {
@@ -986,6 +1002,39 @@ class CjguiWindowSelectionRestoreLifecycle {
         }
     }
 
+    /// A layer that just opened started on the text editor `nodeId`. Restore
+    /// requests signed up to this moment wait while that editor holds the
+    /// focus (see pump).
+    func noteOpenedLayerFocus(nodeId: Int64): Unit {
+        if (nodeId >= 0 && cjguiEditableTextFocusKind(scenes.input.nodeForId(nodeId).nodeKind)) {
+            openedLayerEditorNode = nodeId
+            openedLayerRequestWatermark = state.latestRequestId()
+        }
+    }
+
+    private func openedLayerHoldsKeyboard(request: CjguiPendingSelectionRestore): Bool {
+        return openedLayerEditorNode >= 0 && request.id <= openedLayerRequestWatermark &&
+            projectedFocus.nodeId == openedLayerEditorNode && request.nodeId != openedLayerEditorNode
+    }
+
+    /// This accepted scene released the presentation that the window focus
+    /// still names. Platforms with a parked owner responder keep that focus
+    /// natively and never reach here.
+    private func focusWasReleasedWithPresentation(): Bool {
+        return !internalRendererOwnerHandoffSupported() && projectedFocus.nodeKind == CJGUI_COMPOSABLE_UI_TEXT &&
+            textBinding.presentationReleasedWithFocus(projectedFocus.nodeId, projectedFocus.resourceId,
+                scenes.input.version)
+    }
+
+    /// A request signed before the release carries the retired binding. It is
+    /// voided here exactly as the pump voids it, so the automatic request for
+    /// this scene can be signed on the new binding.
+    private func voidRequestOfRetiredBinding(): Unit {
+        if (let Some(request) <- state.pending()) {
+            if (request.bindingEpoch != textBinding.nativeEpoch) { this.finish(request.id, "identity_superseded") }
+        }
+    }
+
     /// Finalize the owner-side decision after an accepted declaration. The
     /// caller installs synchronously only at a boundary that can run the pump.
     func admitOwnedRestoreAfterAcceptedScene(refreshState: CjguiWindowRefreshState,
@@ -1002,9 +1051,12 @@ class CjguiWindowSelectionRestoreLifecycle {
         // fragment disappeared. The frozen actual responder proves eligibility;
         // only the same installed B receipt will publish the new logical focus.
         let parkedEmptySource = mirror.sourceByteLength == 0 && caretInput.hasParkedOwnerTextFocus(ownerHandoff)
+        // The same handoff without a parked owner responder: this scene released
+        // the presentation the window still names as its focus.
+        let releasedEmptySource = mirror.sourceByteLength == 0 && this.focusWasReleasedWithPresentation()
         if (transfer.installInProgress() || session.hasComposition() || session.awaitingCalibration() ||
             !session.needsNativeSelectionRestore() || session.boundNode() != textBinding.surface.nodeId ||
-            (!focusedSource && !parkedEmptySource)) {
+            (!focusedSource && !parkedEmptySource && !releasedEmptySource)) {
             return false
         }
         let node = scenes.input.nodeForId(textBinding.surface.nodeId)
@@ -1018,6 +1070,7 @@ class CjguiWindowSelectionRestoreLifecycle {
             if (!refreshState.requested) { projectionRefresh.request() }
             return false
         }
+        if (releasedEmptySource) { this.voidRequestOfRetiredBinding() }
         // Do not replace an in-flight mapped request or re-sign a failed
         // request each turn: its identity and attempt budget must survive.
         if (state.pending().isNone()) {
@@ -1127,8 +1180,22 @@ class CjguiWindowSelectionRestoreLifecycle {
         let readingLayout = reading.consume(declaredVersion, instanceToken, scenes.input,
             (projectedFocus.nodeId, projectedFocus.resourceId, projectedFocus.nodeKind), textBinding.session,
             textBinding.nativeEpoch, layerFocus, requests)
-        navigation.restoreFocusAfterProjectionChange(previous, offsets, readingLayout, caretInput, ownerHandoff,
-            projectionRefresh, refresh, focusTrace, turns)
+        // A scene that released the focused presentation of an empty source
+        // leaves the keyboard with that source. No fallback control receives
+        // the focus: the restore below installs the [0,0) caret on it.
+        if (!this.emptySourceReleasedWithFocus()) {
+            navigation.restoreFocusAfterProjectionChange(previous, offsets, readingLayout, caretInput, ownerHandoff,
+                projectionRefresh, refresh, focusTrace, turns)
+        }
+    }
+
+    private func emptySourceReleasedWithFocus(): Bool {
+        if (!this.focusWasReleasedWithPresentation()) { return false }
+        if (let Some(session) <- textBinding.session) {
+            textBinding.refreshOwnedTextMirrorFromAcceptedScene(scenes, session)
+            return session.mirrorSnapshot().sourceByteLength == 0
+        }
+        return false
     }
 
 }

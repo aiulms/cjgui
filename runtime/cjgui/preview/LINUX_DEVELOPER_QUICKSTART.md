@@ -26,6 +26,23 @@ creator="$PWD/framework/cjgui/platforms/linux/scripts/create_linux_application.s
 SDK 带同版 Python 客户端和显式双目标协议，见 [生成编辑](framework/cjgui/shared_operation_core/GENERATED_EDITING.md)
 与 [文档客户端](framework/cjgui/shared_operation_core/DOCUMENT_CLIENT.md)。
 
+单窗文档工作台把一份显式授权的 UTF-8 文件交给共同文档 owner（正文、版本、撤销历史
+与文件绑定都在 `CjguiTextDocumentWorkspace`，窗口只是投影），并带同版公开客户端。
+
+```bash
+"$creator" document-workbench "$PWD/Document Workbench"
+# 规则集编辑器（共享 CjguiRuleSetEditingDomain）
+"$creator" rule-set "$PWD/Rule Set"
+# F6 视觉状态卡（渐变/动画/矢量徽章 + 相位断言）
+"$creator" visual-card "$PWD/Visual Card"
+echo "A|$PWD/样稿.txt" > "Document Workbench/workbench.cfg"
+(cd "Document Workbench" && ./run.sh build && ./run.sh run)
+```
+
+应用打开时打印 descriptor；在应用目录用 `python3 client.py read --resource 7201 --all`
+可读同一份正文和版本，`replace` 按 UTF-8 字节范围作局部替换。授权文件、阅读模式、
+保存退出与关闭决策的说明随应用复制。
+
 原型宿主可用同一可执行文件运行外部声明的 v2 多窗口项目。复制模板后在自己的项目
 目录编辑数据和界面文件，或从运行中的公开区域目标修改界面。
 

@@ -234,12 +234,114 @@ class CjguiSelectionCompletionPublication {
         let completion = this.current(selected, session.freezeSelectionTicket(),
             textBinding.nativeEpoch, nativeLifetime.sessionToken)
         if (let Some(value) <- completion) {
-            if (cjguiAcceptedSelectionTransferId(value.targetNodeId, value.targetResourceId, transfer, textBinding.nativeEpoch) != value.transferId) {
+            if (!this.acceptanceStillCurrent(value, textBinding, nativeLifetime, transfer)) {
                 this.clear()
                 return None
             }
         }
         return completion
+    }
+
+    /// Whether the accepted identity behind one installation is still the accepted one.
+    /// The transfer platforms read their active proof. Linux has no transfer: it asks the
+    /// native proxy again whether it still holds exactly this selection under the same
+    /// binding, so a released proxy, a moved caret or a withdrawn declaration expires it.
+    /// Scene and keyboard focus are not asked again: the product's next scene advances the
+    /// proxy's scene version and a window losing activation clears focus, neither of which
+    /// moves the selection.
+    @When[os == "Linux"]
+    private func acceptanceStillCurrent(value: CjguiInstalledSelectionCompletion,
+        textBinding: CjguiWindowTextBinding, nativeLifetime: CjguiWindowNativeLifetime,
+        transfer: CjguiWindowSelectionTransfer): Bool {
+        let readback = internalRendererReadInstalledSelection(nativeLifetime.sessionToken, value.targetNodeId,
+            value.targetResourceId, value.targetNodeKind, value.targetBindingEpoch, 0, value.targetBody,
+            value.targetSelectionStart16, value.targetSelectionEnd16, false)
+        return readback.status == CJGUI_INTERNAL_RENDERER_OK && readback.installSequence == value.transferId &&
+            readback.proxyGeneration == value.targetProxyGeneration
+    }
+
+    @When[os != "Linux"]
+    private func acceptanceStillCurrent(value: CjguiInstalledSelectionCompletion,
+        textBinding: CjguiWindowTextBinding, _: CjguiWindowNativeLifetime,
+        transfer: CjguiWindowSelectionTransfer): Bool {
+        return cjguiAcceptedSelectionTransferId(value.targetNodeId, value.targetResourceId, transfer,
+            textBinding.nativeEpoch) == value.transferId
+    }
+
+    /// Opaque accepted identity of the installation on (nodeId, resourceId), or 0 when none is
+    /// held. Linux answers from the readback receipt; the transfer platforms from their proof.
+    @When[os == "Linux"]
+    func acceptedTransferId(nodeId: Int64, resourceId: Int64, textBinding: CjguiWindowTextBinding,
+        nativeLifetime: CjguiWindowNativeLifetime, transfer: CjguiWindowSelectionTransfer): UInt64 {
+        if (let Some(value) <- this.installedSelectionCompletion(textBinding, nativeLifetime, transfer)) {
+            if (value.targetNodeId == nodeId && value.targetResourceId == resourceId) { return value.transferId }
+        }
+        return 0u64
+    }
+
+    @When[os != "Linux"]
+    func acceptedTransferId(nodeId: Int64, resourceId: Int64, textBinding: CjguiWindowTextBinding,
+        _: CjguiWindowNativeLifetime, transfer: CjguiWindowSelectionTransfer): UInt64 {
+        return cjguiAcceptedSelectionTransferId(nodeId, resourceId, transfer, textBinding.nativeEpoch)
+    }
+
+    /// Linux: adopt one ordinary installation that the native proxy was read back holding.
+    /// The target facts come from that readback, never from the requested range alone. The
+    /// source facts are the owner choice this same installation committed. The native
+    /// installation sequence is the accepted identity until the next installation.
+    @When[os == "Linux"]
+    func adoptReadbackInstallation(requestId: Int64, session: CjguiTextSession, node: CjguiComposableUiLayoutNode,
+        anchor16: Int64, focus16: Int64, binding: UInt64, scene: Int64, sessionToken: UInt64,
+        surface: CjguiOwnedTextSurface, windowInstanceToken: UInt64): ?CjguiInstalledSelectionCompletion {
+        let readback = internalRendererReadInstalledSelection(sessionToken, node.nodeId, node.resourceId, node.nodeKind,
+            binding, scene, node.value, anchor16, focus16, true)
+        if (readback.status != CJGUI_INTERNAL_RENDERER_OK) { return None }
+        let selected = match (session.sourceSelectionSnapshot()) {
+            case Some(value) => value
+            case None => return None
+        }
+        let semantic = session.freezeSelectionTicket()
+        let low = if (selected.anchorByte <= selected.focusByte) { selected.anchorByte } else { selected.focusByte }
+        let high = if (selected.anchorByte <= selected.focusByte) { selected.focusByte } else { selected.anchorByte }
+        var candidate = CjguiInternalSelectionTransferCandidate()
+        candidate.transferId = readback.installSequence
+        // Linux has one native session per window: its token is the renderer session identity.
+        candidate.sourceRendererSessionGeneration = sessionToken
+        candidate.sourceWindowInstanceToken = windowInstanceToken
+        candidate.sourceBindingEpoch = binding
+        candidate.sourceContextEpoch = UInt64(semantic.contextEpoch)
+        candidate.sourceMirrorRevision = UInt64(semantic.mirrorRevision)
+        candidate.sourceOwnerVersion = selected.version
+        candidate.sourceStartByte = UInt64(low)
+        candidate.sourceEndByte = UInt64(high)
+        candidate.sourceNodeId = UInt64(surface.nodeId)
+        candidate.sourceResourceId = surface.resourceId
+        candidate.sourceNodeKind = UInt32(surface.nodeKind)
+        candidate.targetNodeId = UInt64(node.nodeId)
+        candidate.targetResourceId = node.resourceId
+        candidate.targetNodeKind = UInt32(node.nodeKind)
+        candidate.targetSceneVersion = UInt64(scene)
+        candidate.targetProjectionVersion = UInt64(scene)
+        candidate.targetAnchor16 = UInt32(readback.selectionStart16)
+        candidate.targetFocus16 = UInt32(readback.selectionEnd16)
+        var receipt = CjguiInternalSelectionTransferReceipt()
+        receipt.transferId = readback.installSequence
+        receipt.sceneVersion = UInt64(scene)
+        receipt.bindingEpoch = binding
+        receipt.nodeId = UInt64(node.nodeId)
+        receipt.projectionVersion = UInt64(scene)
+        receipt.resourceId = node.resourceId
+        receipt.nodeKind = UInt32(node.nodeKind)
+        receipt.selectionStart16 = UInt32(readback.selectionStart16)
+        receipt.selectionEnd16 = UInt32(readback.selectionEnd16)
+        receipt.selectionRevision = readback.installSequence
+        receipt.proxyGeneration = readback.proxyGeneration
+        receipt.firstResponder = 1u8
+        let completed = CjguiInstalledSelectionCompletion(requestId, sessionToken, selected, semantic, candidate,
+            receipt, session.mirrorSnapshot().text, node.value)
+        if (!this.record(completed, selected, semantic, binding, sessionToken)) { return None }
+        this.rememberNativeSourceLease(completed, surface)
+        return Some(completed)
     }
 
     // Adopt only a native receipt for the exact owner choice. The binding and
@@ -319,8 +421,60 @@ class CjguiWindowSelectionReceipts {
     }
 
     func acceptedTransferId(nodeId: Int64, resourceId: Int64): UInt64 {
-        return cjguiAcceptedSelectionTransferId(nodeId, resourceId, textSelectionTransfer,
-            textBinding.nativeEpoch)
+        return selectionCompletionPublication.acceptedTransferId(nodeId, resourceId, textBinding, nativeLifetime,
+            textSelectionTransfer)
+    }
+
+    /// Linux: adopt one ordinary installation from the native readback, after the session has
+    /// confirmed it and before the owner publishes. None on the transfer platforms and whenever
+    /// the proxy does not hold exactly the installed range under the current binding.
+    @When[os == "Linux"]
+    func recordReadbackInstallation(request: CjguiPendingSelectionRestore, session: CjguiTextSession,
+        node: CjguiComposableUiLayoutNode, installScene: Int64, windowInstanceToken: Int64): ?CjguiInstalledSelectionCompletion {
+        let low = if (request.anchor16 <= request.focus16) { request.anchor16 } else { request.focus16 }
+        let high = if (request.anchor16 <= request.focus16) { request.focus16 } else { request.anchor16 }
+        let completed = selectionCompletionPublication.adoptReadbackInstallation(request.id, session, node, low, high,
+            textBinding.nativeEpoch, installScene, nativeLifetime.sessionToken, textBinding.surface,
+            UInt64(windowInstanceToken))
+        if (let Some(value) <- completed) {
+            candidateObserver.recordSelectionInstallation(value, value.sourceSelection)
+            candidateObserver.traceSelectionInstallation(value, value.sourceSelection)
+            if (getVariable("CJGUI_RESTORE_REQUEST_TRACE").isSome()) {
+                getStdOut().writeln("CJGUI_INSTALLED_SELECTION_READBACK id=${request.id} node=${node.nodeId} " +
+                    "kind=${node.nodeKind} sel16=${low}:${high} source=${value.sourceStartByte}:${value.sourceEndByte} " +
+                    "install=${value.transferId} proxy=${value.targetProxyGeneration} binding=${textBinding.nativeEpoch} " +
+                    "scene=${installScene} version=${value.sourceSelection.version} revision=${value.sourceSelection.revision}")
+                getStdOut().flush()
+            }
+        } else if (getVariable("CJGUI_RESTORE_REQUEST_TRACE").isSome()) {
+            getStdOut().writeln("CJGUI_INSTALLED_SELECTION_READBACK id=${request.id} node=${node.nodeId} " +
+                "kind=${node.nodeKind} sel16=${low}:${high} adopted=false")
+            getStdOut().flush()
+        }
+        return completed
+    }
+
+    @When[os != "Linux"]
+    func recordReadbackInstallation(request: CjguiPendingSelectionRestore, session: CjguiTextSession,
+        node: CjguiComposableUiLayoutNode, installScene: Int64, windowInstanceToken: Int64): ?CjguiInstalledSelectionCompletion {
+        let _ = request
+        let _ = session
+        let _ = node
+        let _ = installScene
+        let _ = windowInstanceToken
+        return None
+    }
+
+    /// Publish one ordinary installation. Where a readback receipt exists, the commands bound to
+    /// the previous text binding are restaged first, as the transfer publication does, and the
+    /// owner's completion callback runs after the product's own publication.
+    func publishOrdinaryInstallation(readback: ?CjguiInstalledSelectionCompletion, publish: () -> Unit): Unit {
+        if (let Some(value) <- readback) {
+            let _ = commandState.republishInstalledSelectionCommands(value, selectionCompletionPublication,
+                textSelectionTransfer, projectionRefresh)
+        }
+        publish()
+        this.notifyInstalledSelectionCompletion(readback)
     }
 
     func currentSourceLease(): ?CjguiInstalledSelectionCompletion {

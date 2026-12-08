@@ -3408,11 +3408,12 @@ public class CjguiSharedOperationExternalConnection {
             if (!isSafeIdentifier(scope.actionName)) {
                 return false
             }
-            // 只读端点：`GET_CONTEXT` 与 `GET_UI_STRUCTURE` 都不是业务动作，它们读的是
-            // 窗口/领域已提交的事实，不产生 owner 写入；因此允许出现在作用域里而不要求
-            // 同名业务动作存在。其余作用域仍必须是真实动作（否则整份授权判不安全）。
+            // 只读端点：`GET_CONTEXT`、`GET_UI_STRUCTURE` 与 `READ_RANGE` 都不是业务动作，
+            // 它们读的是窗口/领域已提交的事实，不产生 owner 写入；因此允许出现在作用域里而
+            // 不要求同名业务动作存在。范围读取本身还受 enableRangeReads 与作用域资源清单约束。
+            // 其余作用域仍必须是真实动作（否则整份授权判不安全）。
             if (scope.actionName != "GET_CONTEXT" && scope.actionName != "GET_UI_STRUCTURE" &&
-                !containsAction(actions, scope.actionName)) {
+                scope.actionName != "READ_RANGE" && !containsAction(actions, scope.actionName)) {
                 return false
             }
         }

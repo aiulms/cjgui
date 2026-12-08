@@ -93,6 +93,7 @@ class CjguiWindowSelectionInstallation {
         let install = { =>
             if (request.bindingEpoch != textBinding.nativeEpoch ||
                 !session.selectionTicketMatches(request.semantic)) { return false }
+            if (!this.declarePresentationBeforeInstall(request)) { return false }
             let installStarted = ownerTurns.ownerPhaseStarted()
             let result = cjguiSelectionRestoreNativeInstall(nativeLifetime.sessionToken, request, installScene, sourceInstall,
                 ownerTurns.budget, ordinaryPaintNative)
@@ -146,7 +147,14 @@ class CjguiWindowSelectionInstallation {
         selectionReceipts.recordOrdinaryRestorePaint(instanceToken, request, session, ordinaryPaintNative.value, ownerSelection)
         let result = (Int64(CJGUI_INTERNAL_RENDERER_OK), request.anchor16, request.focus16)
         focusPublication.recordRestoredSelection(node, result[1], result[2])
+        if (request.nodeKind == CJGUI_COMPOSABLE_UI_TEXT) {
+            textBinding.recordInstalledPresentationChoice(request.nodeId, request.resourceId, request.nodeKind,
+                request.value, request.anchor16, request.focus16, session)
+        }
         textPositions.invalidatePlainAffinity()
+        // Linux reads the native proxy back and adopts what it actually holds, before the
+        // owner publishes. The transfer platforms keep their own publication and get None.
+        let readback = selectionReceipts.recordReadbackInstallation(request, session, node, installScene, instanceToken)
         if (!request.commitSourceSelection) {
             if (let Some(selected) <- ownerSelection) {
                 selectionRestore.ordinaryInstallation = Some(CjguiContextMenuReturnReceipt(request.id,
@@ -154,13 +162,35 @@ class CjguiWindowSelectionInstallation {
                     selected, request.nodeId, request.resourceId, request.nodeKind, request.value))
             }
         }
-        request.publish()
+        selectionReceipts.publishOrdinaryInstallation(readback, { => request.publish() })
         ownerTurns.traceOwnerPhase("selection_publish", publishStarted)
         textSelectionTransfer.endInstall()
         selectionReceipts.restageAcceptedPreviewSelectionDecoration()
         getStdOut().writeln("CJGUI_SEL_RESTORE_DONE id=${request.id} attempts=${selectionRestore.attemptCount()} sel=${result[1]}:${result[2]}")
         getStdOut().flush()
         selectionRestoration.finish(request.id, "installed")
+    }
+
+    /// Linux installs the proxy's class from the declaration current when it runs, and the
+    /// ordinary path only declared the presentation target after the install. The first
+    /// installation on a new target was therefore an ordinary proxy that only the next restore
+    /// reclassified, and it could never be read back as an installed selection. Declare first.
+    /// A target that changes the presentation takes the next epoch, the one stagePresentationTarget
+    /// then advances to; the same target keeps the current one.
+    @When[os == "Linux"]
+    private func declarePresentationBeforeInstall(request: CjguiPendingSelectionRestore): Bool {
+        if (request.nodeKind != CJGUI_COMPOSABLE_UI_TEXT) { return true }
+        let sameTarget = textBinding.presentation.nodeId == request.nodeId &&
+            textBinding.presentation.resourceId == request.resourceId
+        return internalRendererSetComposableOwnedTextSession(nativeLifetime.sessionToken, UInt64(request.nodeId),
+            request.resourceId, UInt32(request.nodeKind),
+            textBinding.nativeEpoch + (if (sameTarget) { 0u64 } else { 1u64 }), true) == CJGUI_INTERNAL_RENDERER_OK
+    }
+
+    @When[os != "Linux"]
+    private func declarePresentationBeforeInstall(request: CjguiPendingSelectionRestore): Bool {
+        let _ = request
+        return true
     }
 
     private func stageSelectionSurface(nodeId: Int64, resourceId: Int64, kind: Int64): Bool {

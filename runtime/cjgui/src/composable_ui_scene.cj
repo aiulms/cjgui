@@ -203,6 +203,22 @@ public class CjguiComposableUiScene {
         }
         return node
     }
+    /// Resolve a selection change made on the platform text proxy of a presentation TEXT
+    /// node. The node must have declared itself pointer-interactive, be enabled and not be
+    /// read-only, which is the same admission the Linux proxy applies before it takes the
+    /// gesture. Identity and version checks stay identical to `resolveSelection`.
+    public func resolvePresentationTextSelection(nodeId: Int64, resourceId: Int64, nodeKind: Int64,
+        projectionVersion: Int64): CjguiComposableUiLayoutNode {
+        if (!validValue || projectionVersion != version) {
+            return CjguiComposableUiLayoutNode.missing()
+        }
+        let node = nodeForId(nodeId)
+        if (node.nodeKind != CJGUI_COMPOSABLE_UI_TEXT || !node.isEnabled || node.isReadOnly ||
+            !node.style.pointerInteractive || node.resourceId != resourceId || node.nodeKind != nodeKind) {
+            return CjguiComposableUiLayoutNode.missing()
+        }
+        return node
+    }
     public func hitTest(x: Int64, y: Int64): CjguiComposableUiLayoutNode {
         return hitTestVisual(Float64(x), Float64(y))
     }

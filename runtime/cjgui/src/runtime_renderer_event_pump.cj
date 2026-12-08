@@ -244,6 +244,27 @@ func internalRendererOwnerPumpClaimRefreshDemand(session: UInt64, demanded: Bool
     return 0u32
 }
 
+// Linux reads and translates each X key when it is pumped, so a key read right
+// after a keyboard event wrote the owner would be judged by the older accepted
+// scene. Such an event ends its drain, and the native session keeps later keys
+// untranslated until the window reports the declared scene accepted again.
+// Kinds: 34 window command, 35 plain key, 51 range edit, 57 owned paste.
+@When[os == "Linux"]
+func cjguiKeyboardWorkEndsDrain(kind: UInt32): Bool {
+    return kind == 34u32 || kind == 35u32 || kind == 51u32 || kind == 57u32
+}
+
+@When[os != "Linux"]
+func cjguiKeyboardWorkEndsDrain(_: UInt32): Bool { false }
+
+@When[os == "Linux"]
+func internalRendererHoldKeyboard(session: UInt64, hold: Bool): Unit {
+    let _ = unsafe { cjgui_internal_renderer_linux_hold_keyboard(session, if (hold) { 1u8 } else { 0u8 }) }
+}
+
+@When[os != "Linux"]
+func internalRendererHoldKeyboard(_: UInt64, _: Bool): Unit { () }
+
 @When[os == "macOS"]
 func cjguiInputLinkTraceAvailable(): Bool { return true }
 

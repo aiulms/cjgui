@@ -10,6 +10,16 @@ func cjguiContextMenuSceneHasLayer(scene: CjguiComposableUiScene, layerId: Strin
     return false
 }
 
+// Linux 的文本代理在指针右键请求发出期间就地安装命中（焦点与选区落进代理），共同层的
+// 绑定纪元因此恰好前进一。只有这样的平台可以把“前进一”读作请求自身的安装。macOS 在
+// 这一步不安装（命中在发布时由 installed-range 回执采纳），同样的签名是一次重绑定，
+// 待处理的请求必须照旧失效；Windows 不报代理选区，同样保持原规则。
+@When[os == "Linux"]
+func internalRendererContextMenuRequestInstallsPointerHit(): Bool { true }
+
+@When[os != "Linux"]
+func internalRendererContextMenuRequestInstallsPointerHit(): Bool { false }
+
 /// One accepted menu invocation resolved to the live target the window must
 /// dispatch. Package-visible glue value; it holds no authority of its own.
 struct CjguiContextMenuResolvedCommand {
@@ -131,6 +141,8 @@ class CjguiWindowContextMenu {
     private var contextMenuRequestOriginValue: String = ""
     private var contextMenuRequestSession: ?CjguiTextSession = None
     private var contextMenuRequestContextEpoch: Int64 = -1
+    private var contextMenuSourceAtPointer: ?CjguiTextSelectionTicket = None
+    private var preservedTextReturn: ?(CjguiComposableUiLayoutNode, Int64, Int64) = None
     private var collectingTextHit: Int64 = -1
     private var adoptedTextHit: ?CjguiContextTextHitTicket = None
     private var contextMenuOutsideSuppressNodeId: Int64 = -1
@@ -146,7 +158,8 @@ class CjguiWindowContextMenu {
     // registration. Native only ever sees normalized key input; Cangjie owns
     // target, focus policy and lifecycle.
 
-    func reconcile(restoration: CjguiWindowSelectionRestoreLifecycle): Unit {
+    func reconcile(restoration: CjguiWindowSelectionRestoreLifecycle,
+        installedCompletion!: () -> ?CjguiInstalledSelectionCompletion = {=> None}): Unit {
         if (activeContextMenuRequest.isNone()) { return }
         let nativeInputScene = scenes.input
         let handler = controller as CjguiComposableUiContextMenuRequestHandler
@@ -154,6 +167,22 @@ class CjguiWindowContextMenu {
         let consumer = match (handler) {
             case Some(value) => value
             case None => this.withdrawGuard(request, nativeLifetime.sessionToken); retireRequest(); return
+        }
+        // Late hit adoption: on a retained submission the install can finish
+        // after this request was published, so the publication-time adoption
+        // saw no completion. When that exact install is now visible with the
+        // request's next binding epoch, adopt it before deciding staleness.
+        if (this.adoptedTicketFor(request).isNone()) {
+            if (let Some(installed) <- installedCompletion()) {
+                if (installed.windowSession == nativeLifetime.sessionToken &&
+                    installed.targetNodeId == request.nodeId &&
+                    installed.targetResourceId == request.resourceId &&
+                    installed.targetNodeKind == request.nodeKind &&
+                    installed.targetBody == request.value &&
+                    installed.targetBindingEpoch == request.bindingEpoch + 1u64) {
+                    let _ = this.adoptOffCaretTextTicket(request, parked: Some(installed))
+                }
+            }
         }
         if (!this.contextMenuRequestMatches(request)) {
             this.withdrawGuard(request, nativeLifetime.sessionToken)
@@ -200,11 +229,19 @@ class CjguiWindowContextMenu {
             // installed the hit selection, including its native proxy range.
             let effectiveTicket = this.effectiveSelectionTicket(request)
             let effectiveProxy = this.effectiveProxySelection16(request)
-            if (effectiveTicket.isSome() && effectiveProxy[0] >= 0 &&
-                effectiveProxy[1] >= effectiveProxy[0] &&
-                this.contextMenuRequestMatches(request)) {
-                restoreId = restoration.requestProxy(request.nodeId, request.resourceId, request.nodeKind,
-                    request.value, effectiveProxy[0], effectiveProxy[1], preserveInitialIntent: false)
+            if (effectiveTicket.isSome() && this.contextMenuRequestMatches(request)) {
+                if (let Some((original, start, end)) <- preservedTextReturn) {
+                    let current = scenes.input.nodeForId(original.nodeId)
+                    if (current.nodeId == original.nodeId && current.resourceId == original.resourceId &&
+                        current.nodeKind == original.nodeKind && current.identityKey == original.identityKey &&
+                        current.value == original.value && current.isEnabled) {
+                        restoreId = restoration.requestProxy(original.nodeId, original.resourceId,
+                            original.nodeKind, original.value, start, end, preserveInitialIntent: false)
+                    }
+                } else if (effectiveProxy[0] >= 0 && effectiveProxy[1] >= effectiveProxy[0]) {
+                    restoreId = restoration.requestProxy(request.nodeId, request.resourceId, request.nodeKind,
+                        request.value, effectiveProxy[0], effectiveProxy[1], preserveInitialIntent: false)
+                }
             }
             if (let Some(command) <- restoredCommand) {
                 if (command.request.requestId == request.requestId) {
@@ -289,6 +326,8 @@ class CjguiWindowContextMenu {
         contextMenuRequestOriginValue = ""
         contextMenuRequestSession = None
         contextMenuRequestContextEpoch = -1
+        contextMenuSourceAtPointer = None
+        preservedTextReturn = None
     }
 
     /// Freeze the origin and owner session with the request. Adoption compares
@@ -314,6 +353,8 @@ class CjguiWindowContextMenu {
         contextMenuCommands.clear()
         contextMenuAcceptedSceneVersion = -1
         adoptedTextHit = None
+        contextMenuSourceAtPointer = None
+        preservedTextReturn = None
     }
 
     func setDismissReason(reason: String): Unit { contextMenuDismissReason = reason }
@@ -529,6 +570,8 @@ class CjguiWindowContextMenu {
                     proxyStart = range[0]
                     proxyEnd = range[1]
                 }
+            } else if (origin == "pointer" && target.nodeKind == CJGUI_COMPOSABLE_UI_TEXT && session.isBound()) {
+                contextMenuSourceAtPointer = Some(session.freezeSelectionTicket())
             }
         }
         let nativeSelection = internalRendererReadComposableSelection(nativeLifetime.sessionToken, target.nodeId,
@@ -1007,8 +1050,24 @@ class CjguiWindowContextMenu {
 
     func contextMenuRequestMatches(request: CjguiComposableUiContextMenuRequest): Bool {
         let textHit = this.adoptedTicketFor(request)
+        let adoptedBinding = textHit.map({ value => value.bindingEpoch })
         if (!this.requestMatches(request, scenes.input, textBinding.nativeEpoch, textBinding.session,
-            adoptedBinding: textHit.map({ value => value.bindingEpoch }))) {
+            adoptedBinding: adoptedBinding)) {
+            // The request's own pointer hit can install while the request is
+            // being declared; that install advances the binding by exactly one
+            // epoch before any completion is published. A ticketless pointer
+            // request whose target identity and value still match the accepted
+            // scene stays valid across that single, request-caused advance.
+            // Only the platform whose text proxy makes that install may read one
+            // binding advance as the request's own; elsewhere it is a rebind.
+            if (internalRendererContextMenuRequestInstallsPointerHit() &&
+                textHit.isNone() && request.selectionTicket.isNone() &&
+                this.contextMenuRequestOriginValue == "pointer" &&
+                textBinding.nativeEpoch == request.bindingEpoch + 1u64 &&
+                this.requestMatches(request, scenes.input, textBinding.nativeEpoch, textBinding.session,
+                    adoptedBinding: Some(textBinding.nativeEpoch))) {
+                return true
+            }
             return false
         }
         // An adopted hit ticket is request-owned state, not a field of the
@@ -1071,31 +1130,60 @@ class CjguiWindowContextMenu {
         let _ = this.adoptOffCaretTextTicket(request, parked: Some(installed))
     }
 
+    func preserveContextMenuTextSelection(requestId: Int64): ?Int64 {
+        // The consumer must resolve the pointer hit to the current source selection
+        // during this request's callback. Later declarations cannot adopt it.
+        if (collectingTextHit != requestId) { return None }
+        let request = match (this.currentRequest()) { case Some(value) => value; case None => return None }
+        if (request.requestId != requestId || this.adoptedTicketFor(request).isSome()) { return None }
+        if (request.selectionTicket.isSome()) {
+            return if (request.selectionAnchor16 != request.selectionFocus16 &&
+                this.contextMenuRequestMatches(request)) { Some(request.nodeId) } else { None }
+        }
+        let source = match (contextMenuSourceAtPointer) { case Some(value) => value; case None => return None }
+        let presentation = textBinding.presentation
+        let original = scenes.input.nodeForId(presentation.nodeId)
+        if (original.nodeId < 0 || original.resourceId != presentation.resourceId ||
+            original.nodeKind != CJGUI_COMPOSABLE_UI_TEXT || !original.canReceiveFocus() ||
+            !original.isEnabled) { return None }
+        let range = internalRendererReadComposableSelection(nativeLifetime.sessionToken, original.nodeId,
+            original.resourceId, original.nodeKind, scenes.input.version, original.value)
+        if (range[0] != CJGUI_INTERNAL_RENDERER_OK ||
+            !this.adoptOffCaretTextTicket(request, expectedSelection: Some(source))) { return None }
+        preservedTextReturn = Some((original, range[1], range[2]))
+        return Some(original.nodeId)
+    }
+
     private func adoptOffCaretTextTicket(request: CjguiComposableUiContextMenuRequest,
-        parked!: ?CjguiInstalledSelectionCompletion = None): Bool {
+        parked!: ?CjguiInstalledSelectionCompletion = None, expectedBinding!: ?UInt64 = None,
+        expectedSelection!: ?CjguiTextSelectionTicket = None): Bool {
         if (request.selectionTicket.isSome()) { return true }
         if (this.adoptedTicketFor(request).isSome()) { return true }
         let node = scenes.input.nodeForId(request.nodeId)
-        let nativeSelection = internalRendererReadComposableSelection(nativeLifetime.sessionToken,
-            request.nodeId, request.resourceId, request.nodeKind, scenes.input.version, request.value)
         var proxyStart: Int64 = -1
         var proxyEnd: Int64 = -1
-        if (nativeSelection[0] == CJGUI_INTERNAL_RENDERER_OK) {
-            proxyStart = nativeSelection[1]
-            proxyEnd = nativeSelection[2]
+        // The preserved selection's proxy stays on its existing presentation.
+        // Only an installed hit on this node can supply dismissal-restore geometry.
+        if (expectedSelection.isNone()) {
+            let nativeSelection = internalRendererReadComposableSelection(nativeLifetime.sessionToken,
+                request.nodeId, request.resourceId, request.nodeKind, scenes.input.version, request.value)
+            if (nativeSelection[0] == CJGUI_INTERNAL_RENDERER_OK) {
+                proxyStart = nativeSelection[1]
+                proxyEnd = nativeSelection[2]
+            }
         }
-        let expectedBinding = match (parked) {
+        let bindingForTicket = match (parked) {
             case Some(value) =>
                 proxyStart = value.targetSelectionStart16
                 proxyEnd = value.targetSelectionEnd16
                 value.targetBindingEpoch
-            case None => request.bindingEpoch
+            case None => expectedBinding ?? request.bindingEpoch
         }
         let adoption = cjguiAdoptContextTextHitTicket(this.contextMenuRequestOriginValue, request.requestId,
-            request.projectionVersion, scenes.input.version, expectedBinding,
+            request.projectionVersion, scenes.input.version, bindingForTicket,
             this.contextMenuRequestContextEpoch, request.nodeId, request.resourceId, request.nodeKind,
             request.identityKey, request.value, node, this.contextMenuRequestSession, textBinding.session,
-            textBinding.nativeEpoch, proxyStart, proxyEnd)
+            textBinding.nativeEpoch, proxyStart, proxyEnd, expectedSelection: expectedSelection)
         let ticket = match (adoption.ticket) {
             case Some(value) => value
             case None =>
@@ -1154,17 +1242,39 @@ class CjguiWindowContextMenu {
         // mapped the captured off-caret point and installed the hit selection.
         // Adopt the now-current ticket before validating the request, then
         // revalidate the adopted ticket below.
-        if (returnRowId >= 0 && request.selectionTicket.isNone() && !this.adoptOffCaretTextTicket(request)) {
+        if (request.selectionTicket.isNone() && this.adoptedTicketFor(request).isNone() &&
+            this.contextMenuRequestOriginValue == "pointer" &&
+            (returnRowId >= 0 || (internalRendererContextMenuRequestInstallsPointerHit() &&
+                textBinding.nativeEpoch == request.bindingEpoch + 1u64))) {
+            // The pointer request's own hit installed under the next binding
+            // epoch (Linux only); adopt that installed selection as the
+            // request's ticket so a read-only TEXT target can own the declared row.
+            let expected: ?UInt64 = if (returnRowId >= 0) { None } else { Some(textBinding.nativeEpoch) }
+            if (!this.adoptOffCaretTextTicket(request, expectedBinding: expected)) {
+                getStdOut().writeln("CJGUI_CTX_DECL request_id=${requestId} stage=adopt_failed origin=${this.contextMenuRequestOriginValue} epoch=${textBinding.nativeEpoch}/${request.bindingEpoch}")
+                getStdOut().flush()
+                return false
+            }
+        }
+        if (!contextMenuRequestMatches(request)) {
+            getStdOut().writeln("CJGUI_CTX_DECL request_id=${requestId} stage=request_mismatch origin=${this.contextMenuRequestOriginValue} epoch=${textBinding.nativeEpoch}/${request.bindingEpoch} scene=${scenes.input.version}/${request.projectionVersion}")
+            getStdOut().flush()
             return false
         }
-        if (!contextMenuRequestMatches(request)) { return false }
         if (returnRowId >= 0 && (!internalRendererAtomicModalReturnSupported() ||
             this.effectiveSelectionTicket(request).isNone() ||
             (request.nodeKind != CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT &&
                 request.nodeKind != CJGUI_COMPOSABLE_UI_TEXT))) {
+            getStdOut().writeln("CJGUI_CTX_DECL request_id=${requestId} stage=return_unsupported atomic=${internalRendererAtomicModalReturnSupported()} ticket=${this.effectiveSelectionTicket(request).isSome()} kind=${request.nodeKind}")
+            getStdOut().flush()
             return false
         }
-        return this.declareBoundCommand(request, command, source, scenes.input, commandState,
+        let declared = this.declareBoundCommand(request, command, source, scenes.input, commandState,
             identityRegistry, returnRowId: returnRowId)
+        if (!declared) {
+            getStdOut().writeln("CJGUI_CTX_DECL request_id=${requestId} stage=bound_refused command=${command.id} source=${cjguiContextMenuCommandSourceCode(source)} scene=${scenes.input.version}")
+            getStdOut().flush()
+        }
+        return declared
     }
 }

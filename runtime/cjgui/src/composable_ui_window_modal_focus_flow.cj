@@ -238,6 +238,8 @@ class CjguiWindowModalFocus {
         cjguiCollectFocusLayers(root, visibleLayers)
         let layersChanged = !layerFocus.matchesAcceptedLayers(visibleLayers)
         var didSetFocus = focusAlreadyChosen
+        // The text editor a layer that opens in this acceptance starts on.
+        var openedEditorFocus: Int64 = -1
         var attemptedReturn = false
         if (let Some(intent) <- modalReturn) {
             attemptedReturn = true
@@ -248,6 +250,7 @@ class CjguiWindowModalFocus {
             case CjguiWindowModalFocusChange.Enter(initialNodeId) =>
                 if (!didSetFocus && initialNodeId >= 0) {
                     didSetFocus = focusNavigation.focusLayerInitialNode(initialNodeId, projectionRefresh)
+                    if (didSetFocus) { openedEditorFocus = initialNodeId }
                 }
             case CjguiWindowModalFocusChange.Leave(restoreNodeId) =>
                 if (restoreNodeId >= 0) {
@@ -270,8 +273,13 @@ class CjguiWindowModalFocus {
         }
         if (!didSetFocus) {
             let nodeId = layerFocus.focusAfterLayerOpen(visibleLayers, scenes.rendered, pageFocus.lastTextBookmark())
-            if (nodeId >= 0) { didSetFocus = focusNavigation.focusLayerInitialNode(nodeId, projectionRefresh) }
+            if (nodeId >= 0) {
+                didSetFocus = focusNavigation.focusLayerInitialNode(nodeId, projectionRefresh)
+                if (didSetFocus) { openedEditorFocus = nodeId }
+            }
         }
+        // Requests signed before this layer opened wait behind its editor.
+        selectionRestoration.noteOpenedLayerFocus(openedEditorFocus)
         if (layerFocus.modalLayerId() == "") {
             modalReturns.clearSelectionCoordinates()
             if (didSetFocus) { modalReturns.rememberTextBookmark(None) }

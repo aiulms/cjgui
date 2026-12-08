@@ -3641,6 +3641,7 @@ cjgui_internal_renderer_set_shared_form_status(uint64_t session, const char *sta
 // form update for this session. It is consumed immediately inside the
 // internal Cangjie bridge and is never part of a public API.
 const char *cjgui_internal_renderer_form_event_text(uint64_t session);
+int32_t cjgui_internal_renderer_visual_text_drag_cross_fragment(uint64_t session);
 
 // Borrowed until the next event pump for this session. It contains the
 // declared format for a copy/paste/drop event and is empty for other events.

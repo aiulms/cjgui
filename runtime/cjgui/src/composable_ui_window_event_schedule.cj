@@ -1,5 +1,12 @@
 package cjgui
 
+import std.env.*
+import std.time.*
+
+// Upper bound of one keyboard hold. It is a release valve for an owner whose
+// declared and accepted scenes never meet again, not part of the normal path.
+let CJGUI_KEYBOARD_HOLD_LIMIT_MS: Int64 = 4000
+
 /// Tracks work that survives an input drain and decides when an idle window needs its next turn.
 class CjguiWindowEventSchedule {
     private let nativeLifetime: CjguiWindowNativeLifetime
@@ -18,6 +25,9 @@ class CjguiWindowEventSchedule {
     private var eventPending = false
     private var draining = false
     private var waitTail = false
+    private var keyboardHoldArmed = false
+    private var keyboardHoldArmedAt = MonoTime.now()
+    private var keyboardHoldExpiredCount: Int64 = 0
 
     init(nativeLifetime: CjguiWindowNativeLifetime, ownerTurns: CjguiWindowOwnerTurns,
         animationDriver: CjguiComposableUiAnimationDriver, scrollState: CjguiWindowScrollState,
@@ -43,6 +53,31 @@ class CjguiWindowEventSchedule {
     prop hasEvents: Bool { get() { return eventPending } }
     prop isDraining: Bool { get() { return draining } }
     prop inSharedWaitTail: Bool { get() { return waitTail } }
+    prop keyboardHoldActive: Bool { get() { return keyboardHoldArmed } }
+    prop keyboardHoldExpiries: Int64 { get() { return keyboardHoldExpiredCount } }
+
+    /// A keyboard event wrote the owner and ended its drain. Keys that arrive
+    /// before the scene showing that write is accepted belong to that scene.
+    func noteKeyboardOwnerWork(): Unit {
+        keyboardHoldArmed = true
+        keyboardHoldArmedAt = MonoTime.now()
+    }
+
+    /// Ends the hold once the declared scene is the accepted scene. An owner
+    /// that never brings them back together must not keep its keyboard: the
+    /// bound only releases the hold, and the expiry stays observable.
+    func releaseKeyboardHold(sceneCurrent: Bool): Bool {
+        if (!keyboardHoldArmed) { return false }
+        let expired = (MonoTime.now() - keyboardHoldArmedAt).toMilliseconds() >= CJGUI_KEYBOARD_HOLD_LIMIT_MS
+        if (!sceneCurrent && !expired) { return false }
+        keyboardHoldArmed = false
+        if (expired && !sceneCurrent) {
+            keyboardHoldExpiredCount += 1
+            println("CJGUI_KEYBOARD_HOLD_EXPIRED count=${keyboardHoldExpiredCount} scene=${scenes.input.version}")
+            getStdOut().flush()
+        }
+        return true
+    }
 
     /// Only the native FIFO owner can claim demand from this turn. Retain a wheel continuation
     /// at the same failed claim so the caller can settle it against the request it consumed.
@@ -156,6 +191,7 @@ class CjguiWindowEventSchedule {
     func resetDeferredWork(): Unit {
         paintPending = false
         eventPending = false
+        keyboardHoldArmed = false
     }
 
     @When[os != "macOS"]
@@ -184,6 +220,8 @@ class CjguiWindowEventSchedule {
             // A coalesced interaction paint keeps its own bounded fallback
             // turn even when no animation channel and no native ticket exists.
             eventPending || paintPending ||
+            // Held keys wait for an accepted scene, which only an owner turn produces.
+            keyboardHoldArmed ||
             nativeLifetime.hasCloseIntent || nativeLifetime.discardReason.size > 0 || focusRequests.hasPendingSemanticFocus()) {
             return min(requestedMs, 16u32)
         }

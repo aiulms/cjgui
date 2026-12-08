@@ -12,6 +12,17 @@
 
 #include "../native/cjgui_linux_session.c"
 
+/* These generated sessions have no drawable. Exercise the same text preparation
+ * and publish steps as the real present path after WSI success. */
+static int publish_test_scene(CjguiLinuxSession *session) {
+    if (!session->candidate.valid) return 0;
+    CjguiLinuxSceneTextPaint text = {.proxy = session->proxy, .composition = &session->compositionPaint};
+    if (!cjgui_linux_scene_prepare_text_paint(&text, &session->candidate, 0)) return 0;
+    cjgui_linux_commit_candidate(session, &text);
+    free(text.replacement);
+    return 1;
+}
+
 static int failures = 0;
 
 static void check(int condition, const char *name) {
@@ -326,7 +337,7 @@ int main(void) {
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT, "locked", 1u, 0u);
     harness_focus_node(&f->candidate.slots[3], 9u, 105,
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT, "label", 0u, 0u);
-    check(cjgui_linux_commit_candidate(f) == 1, "focus_commit_applies");
+    check(publish_test_scene(f) == 1, "focus_commit_applies");
     check(f->proxy.active && f->proxy.nodeId == 6u && strcmp(f->proxy.value, "L") == 0 &&
           f->proxy.selectionStart16 == 1u && f->proxy.selectionEnd16 == 1u,
           "focus_commit_syncs_accepted_value");
@@ -343,7 +354,7 @@ int main(void) {
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT, "locked", 1u, 0u);
     harness_focus_node(&f->candidate.slots[3], 9u, 105,
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT, "label", 0u, 0u);
-    check(cjgui_linux_commit_candidate(f) == 1, "preserve_commit_applies");
+    check(publish_test_scene(f) == 1, "preserve_commit_applies");
     check(f->proxy.active && strcmp(f->proxy.value, "L") == 0,
           "focus_commit_preserves_local_text_hint");
 
@@ -357,7 +368,7 @@ int main(void) {
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT, "locked", 1u, 0u);
     harness_focus_node(&f->candidate.slots[2], 9u, 105,
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT, "label", 0u, 0u);
-    check(cjgui_linux_commit_candidate(f) == 1, "retire_commit_applies");
+    check(publish_test_scene(f) == 1, "retire_commit_applies");
     check(!f->proxy.active, "focus_commit_retires_missing_node");
 
     // Ordinary modal-return restore: without an owned declaration restore must
@@ -384,7 +395,7 @@ int main(void) {
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT, "locked", 1u, 0u);
     harness_focus_node(&f->candidate.slots[2], 9u, 105,
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT, "label", 0u, 0u);
-    check(cjgui_linux_commit_candidate(f) == 1, "ordinary_commit_applies");
+    check(publish_test_scene(f) == 1, "ordinary_commit_applies");
     check(f->proxy.ordinary && strcmp(f->proxy.value, "modal-accepted") == 0,
           "ordinary_restore_syncs_accepted_body");
 
@@ -401,7 +412,7 @@ int main(void) {
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT, "locked", 1u, 0u);
     harness_focus_node(&f->candidate.slots[2], 9u, 105,
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT, "label", 0u, 0u);
-    check(cjgui_linux_commit_candidate(f) == 1, "refocus_preserve_commit_applies");
+    check(publish_test_scene(f) == 1, "refocus_preserve_commit_applies");
     check(cjgui_internal_renderer_focus_composable_node(f->token, 7u) == CJGUI_INTERNAL_RENDERER_OK &&
           f->proxy.ordinary && strcmp(f->proxy.value, "modal-accepted") == 0 &&
           f->proxy.selectionStart16 == 2u && f->proxy.selectionEnd16 == 4u,
@@ -451,7 +462,7 @@ int main(void) {
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT, "locked", 1u, 0u);
     harness_focus_node(&f->candidate.slots[2], 9u, 105,
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT, "label", 0u, 0u);
-    check(cjgui_linux_commit_candidate(f) == 1, "disabled_commit_applies");
+    check(publish_test_scene(f) == 1, "disabled_commit_applies");
     check(f->proxy.ordinary && strcmp(f->proxy.value, "disabled-sync") == 0,
           "disabled_commit_syncs_ordinary_body");
     check(cjgui_linux_scene_reserve(&f->candidate, 2u) == 1, "declaration_retire_candidate_reserve");
@@ -462,7 +473,7 @@ int main(void) {
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT_INPUT, "locked", 1u, 0u);
     harness_focus_node(&f->candidate.slots[1], 9u, 105,
                        CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT, "label", 0u, 0u);
-    check(cjgui_linux_commit_candidate(f) == 1, "declaration_retire_commit_applies");
+    check(publish_test_scene(f) == 1, "declaration_retire_commit_applies");
     check(!f->proxy.active, "declaration_retire_releases_proxy");
 
     free_session(f);

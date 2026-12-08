@@ -1,6 +1,8 @@
 // Stateful event-routing owners called from the window's FIFO pump.
 package cjgui
 
+import std.env.*
+
 struct CjguiSelectionInputOutcome {
     let didApply: Bool
     let shouldClose: Bool
@@ -32,6 +34,7 @@ class CjguiWindowSelectionInput {
     private let textPositions: CjguiWindowTextPositions
     private let instanceToken: Int64
     private var staleOwnedSelectionEvents: Int64 = 0
+    private var stalePresentationSelectionEvents: Int64 = 0
 
     init(textBinding: CjguiWindowTextBinding, nativeLifetime: CjguiWindowNativeLifetime,
         scenes: CjguiWindowScenePublication, turns: CjguiWindowOwnerTurns,
@@ -59,8 +62,9 @@ class CjguiWindowSelectionInput {
         this.instanceToken = instanceToken
     }
 
-    func resetForOpen(): Unit { staleOwnedSelectionEvents = 0 }
+    func resetForOpen(): Unit { staleOwnedSelectionEvents = 0; stalePresentationSelectionEvents = 0 }
     func staleCount(): Int64 { return staleOwnedSelectionEvents }
+    func stalePresentationCount(): Int64 { return stalePresentationSelectionEvents }
 
     @When[os == "Windows"]
     func finishWindowsSelectionGestureDecision(event: InternalRendererPumpResult,
@@ -79,12 +83,7 @@ class CjguiWindowSelectionInput {
         var didApply = false
         var acceptedOriginalSourceChoice = false
         let nodeId = Int64(event.nodeId)
-        let resolved = if (event.nodeId == 0u64) {
-            CjguiComposableUiLayoutNode.missing()
-        } else {
-            scenes.input.resolveSelection(nodeId, event.resourceId, Int64(event.nodeKind),
-                Int64(event.projectionVersion))
-        }
+        let resolved = this.resolveSelectionEvent(event, nodeId)
         if (resolved.nodeId == nodeId) {
             var acceptSelection = true
             if (resolved.nodeId == textBinding.surface.nodeId &&
@@ -130,7 +129,12 @@ class CjguiWindowSelectionInput {
                     acceptedSourceSelection: true, selectionStart16: Int64(event.selectionStart),
                     selectionEnd16: Int64(event.selectionEnd), traceOrigin: "native_selection")
                 let selectionBindingEpoch = textBinding.nativeEpoch
-                let selection = controller.applyUiEvent(CjguiComposableUiEvent(resolved, 33, "",
+                let selectionText = if (internalRendererVisualTextDragCrossFragment(nativeLifetime.sessionToken)) {
+                    "native_visual_cross"
+                } else {
+                    ""
+                }
+                let selection = controller.applyUiEvent(CjguiComposableUiEvent(resolved, 33, selectionText,
                     Int64(event.selectionStart), Int64(event.selectionEnd), Int64(event.projectionVersion)))
                 didApply = didApply || selection.didApply
                 if (selection.shouldClose) {
@@ -149,6 +153,45 @@ class CjguiWindowSelectionInput {
             }
         }
         return CjguiSelectionInputOutcome(didApply, false, acceptedOriginalSourceChoice)
+    }
+
+    /// The accepted node a selection event is about: an input field by its own identity, or a
+    /// pointer-interactive presentation TEXT node through the proxy readback below.
+    private func resolveSelectionEvent(event: InternalRendererPumpResult,
+        nodeId: Int64): CjguiComposableUiLayoutNode {
+        if (event.nodeId == 0u64) { return CjguiComposableUiLayoutNode.missing() }
+        let input = scenes.input.resolveSelection(nodeId, event.resourceId, Int64(event.nodeKind),
+            Int64(event.projectionVersion))
+        if (input.nodeId != nodeId && internalRendererReportsProxySelectionChanges()) {
+            return this.resolveProxySelectionChange(event, nodeId)
+        }
+        return input
+    }
+
+    /// A selection change made on the native text proxy of a pointer-interactive presentation
+    /// TEXT node. It is the person's choice only while the proxy still holds exactly that
+    /// selection on that accepted node: an event queued before a framework installation no
+    /// longer matches the proxy and is dropped here, so an installation never reads as a choice.
+    private func resolveProxySelectionChange(event: InternalRendererPumpResult,
+        nodeId: Int64): CjguiComposableUiLayoutNode {
+        let target = scenes.input.resolvePresentationTextSelection(nodeId, event.resourceId,
+            Int64(event.nodeKind), Int64(event.projectionVersion))
+        if (target.nodeId != nodeId || textBinding.session.isNone()) {
+            return CjguiComposableUiLayoutNode.missing()
+        }
+        let current = internalRendererReadComposableSelection(nativeLifetime.sessionToken, target.nodeId,
+            target.resourceId, target.nodeKind, scenes.input.version, target.value)
+        if (current[0] != CJGUI_INTERNAL_RENDERER_OK || current[1] != Int64(event.selectionStart) ||
+            current[2] != Int64(event.selectionEnd)) {
+            stalePresentationSelectionEvents += 1
+            if (getVariable("CJGUI_RESTORE_REQUEST_TRACE").isSome()) {
+                getStdOut().writeln("CJGUI_PRESENTATION_SELECTION_STALE node=${nodeId} " +
+                    "event=${event.selectionStart}:${event.selectionEnd} current=${current[1]}:${current[2]} " +
+                    "status=${current[0]} count=${stalePresentationSelectionEvents}")
+            }
+            return CjguiComposableUiLayoutNode.missing()
+        }
+        return target
     }
 
     @When[os == "macOS"]

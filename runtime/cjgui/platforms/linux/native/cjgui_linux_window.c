@@ -1302,6 +1302,11 @@ static void cjgui_linux_handle_event(CjguiLinuxWindow *window, XEvent *xevent,
                 cjgui_linux_pixels_to_logical((uint32_t)pixel_height, window->scale_int);
             int changed = (logical_width != window->logical_width ||
                            logical_height != window->logical_height);
+            // ConfigureNotify can be drained before the session receives
+            // RESIZE. Retire the pending drag before motion can start XDND.
+            if (changed && window->drag_armed) {
+                cjgui_linux_window_cancel_text_drag(window);
+            }
             window->logical_width = logical_width;
             window->logical_height = logical_height;
             // The local caret may not move when the X11 window moves. IBus

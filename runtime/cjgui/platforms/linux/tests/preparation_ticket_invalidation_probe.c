@@ -33,6 +33,7 @@ static CjguiInternalRendererComposableNode probe_node(uint64_t nodeId, uint32_t 
 static CjguiInternalRendererStatus probe_prepare(CjguiLinuxSession *session, uint64_t ticket,
                                                  uint32_t index, uint64_t nodeId, const char *value) {
     CjguiInternalRendererComposableNode node = probe_node(nodeId, CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT);
+    node.projectionVersion = session->candidate.projectionVersion;
     return cjgui_internal_renderer_prepare_composable_node(session->token, ticket, index, &node, NULL,
                                                            "", value, "", "", "", "", "", "");
 }
@@ -43,10 +44,17 @@ static const char *slot_value(const CjguiLinuxScene *scene, uint32_t index) {
 }
 
 int main(void) {
-    CjguiLinuxSession *session = &g_sessions[0];
-    memset(session, 0, sizeof(*session));
-    session->alive = 1;
-    session->token = 9901u;
+    CjguiInternalRendererConfig config = {320, 180, .1, .1, .1, 1};
+    CjguiInternalRendererStatus status;
+    const uint64_t token = cjgui_internal_renderer_create(&config, &status);
+    CjguiLinuxSession *session = cjgui_linux_lookup(token);
+    check(status == CJGUI_INTERNAL_RENDERER_OK && session, "open_window");
+    if (!session) return 2;
+    for (int retry = 0; retry < 100 && !cjgui_linux_window_is_mapped(session->window); ++retry) {
+        CjguiLinuxWindowEvent events[12];
+        uint32_t count = 0;
+        cjgui_linux_window_pump(session->window, events, 12, 20, &count);
+    }
 
     // Accepted v1: a complete private-preparation cycle.
     check(cjgui_internal_renderer_begin_composable_preparation(session->token, 101u, 0u, 1u, 2u) ==
@@ -65,6 +73,9 @@ int main(void) {
     check(cjgui_internal_renderer_promote_composable_preparation(session->token, 101u) ==
               CJGUI_INTERNAL_RENDERER_OK,
           "v1_promote");
+    check(!session->accepted.valid, "v1_promotion_still_private");
+    check(cjgui_internal_renderer_present_composable_scene(token, NULL) == CJGUI_INTERNAL_RENDERER_OK,
+          "v1_present");
     check(session->accepted.valid && session->accepted.projectionVersion == 1u &&
               session->accepted.nodeCount == 2u &&
               strcmp(slot_value(&session->accepted, 0u), "v1-body-a") == 0 &&
@@ -125,6 +136,13 @@ int main(void) {
     check(cjgui_internal_renderer_promote_composable_preparation(session->token, 202u) ==
               CJGUI_INTERNAL_RENDERER_OK,
           "p2_promote");
+    check(session->accepted.projectionVersion == 1u &&
+              strcmp(slot_value(&session->accepted, 0u), "v1-body-a") == 0,
+          "p2_promote_keeps_accepted_scene");
+    check(probe_prepare(session, 201u, 1u, 501u, "v2-late-write") == CJGUI_INTERNAL_RENDERER_SCENE_STALE,
+          "p1_prepare_refused_during_p2_draw_admission");
+    check(cjgui_internal_renderer_present_composable_scene(token, NULL) == CJGUI_INTERNAL_RENDERER_OK,
+          "p2_present");
     check(session->accepted.valid && session->accepted.projectionVersion == 3u &&
               strcmp(slot_value(&session->accepted, 0u), "v3-final") == 0 &&
               strcmp(slot_value(&session->accepted, 1u), "v1-body-b") == 0,
@@ -134,8 +152,7 @@ int main(void) {
               CJGUI_INTERNAL_RENDERER_SCENE_STALE,
           "p1_promote_refused_after_p2_present");
 
-    cjgui_linux_scene_reset(&session->accepted);
-    cjgui_linux_scene_reset(&session->candidate);
+    check(cjgui_internal_renderer_destroy(token) == CJGUI_INTERNAL_RENDERER_OK, "close_window");
     printf("HARNESS RESULT %s failures=%d\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

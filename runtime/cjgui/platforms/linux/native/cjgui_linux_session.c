@@ -43,6 +43,7 @@
 #include "cjgui_linux_atspi.h"
 #include "cjgui_linux_file_read.h"
 #include "cjgui_linux_owner_wake.h"
+#include "cjgui_linux_selection_receipt.h"
 #include "cjgui_linux_scene_geometry.h"
 #include "cjgui_linux_scene_paint.h"
 #include "cjgui_linux_styled_runs.h"
@@ -50,6 +51,8 @@
 
 #define CJGUI_LINUX_MAX_SESSIONS 2u
 #define CJGUI_LINUX_STRING_CAPACITY 2048u
+// 键盘投影保持期间每个会话最多截留的原始按键数；超过后不再截留，按原路径立即翻译。
+#define CJGUI_LINUX_HELD_KEYS_CAPACITY 16u
 
 static CjguiLinuxAtspi *g_atspi = NULL;
 static void cjgui_linux_atspi_owner_pump(int modal);
@@ -152,6 +155,15 @@ typedef struct CjguiLinuxSession {
     uint32_t requestedHeight;
     double clear[4];
     uint64_t frameIndex;
+    // 坐标空间纪元：标识客户区当前的坐标系。窗口第一次上屏或服务端第一次确认几何
+    // （ConfigureNotify，先到者）起为 1，之后只随客户区尺寸真的变化推进，与
+    // resizeVersion 在同一处；同一客户区里的连续指针事件、心跳和空闲都不推进。
+    // 缩放在建窗时定下，运行期不变。
+    uint64_t coordinateEpoch;
+    // 最近一次交付给 owner 的坐标来源（会话代+纪元）。泵入口清 0，只在该泵
+    // 交出一条带坐标事件后写入；因此 idle 与等待中读回零，关闭/失效按名拒绝。
+    uint64_t consumedPointerSessionGeneration;
+    uint64_t consumedPointerCoordinateEpoch;
     // 视口几何推进代：只随真实尺寸变化推进。frameIndex 是提交帧号，不能
     // 当 resize 版本使用，否则共同层每帧都会误判"窗口已缩放"并重建整棵树。
     uint64_t resizeVersion;
@@ -177,6 +189,10 @@ typedef struct CjguiLinuxSession {
     int64_t ownedTextSessionResourceId;
     uint32_t ownedTextSessionNodeKind;
     uint64_t ownedTextSessionBindingEpoch;
+    // 已安装选区的原生身份。每次代理重建、每次 restore_composable_selection 写入
+    // 选区各加一；共同层用它们区分两次安装，不把安装请求的回显当作回执。
+    uint64_t proxyGeneration;
+    uint64_t selectionInstallSequence;
     int rangeEditDeltaEnabled;
 
     // 最近一次产生的事件所需的值载荷（在这些 getter 的契约里"借用到下一次
@@ -222,6 +238,13 @@ typedef struct CjguiLinuxSession {
     uint32_t pointerTextNodeKind;
     uint64_t pointerTextBindingEpoch;
     int pointerTextAborted;
+    // 本次原生文本手势里拖选是否真的改动过选区（呈现类 TEXT 抬起时据此区分点击与拖选）。
+    int pointerTextDragged;
+    // 呈现正文跨片段后，代理跟随当前命中片段；源锚点由产品按同版 SourceMap 保留。
+    int pointerTextCrossFragment;
+    uint32_t pointerCrossStart16;
+    uint32_t pointerCrossEnd16;
+    uint64_t pointerCrossNodeId;
     uint64_t pointerNodeId;
     int64_t pointerResourceId;
     uint32_t pointerNodeKind;
@@ -238,14 +261,8 @@ typedef struct CjguiLinuxSession {
     uint32_t pointerCaptureCancelled;
 
     // 窗口背景（stage + 快照读回）。
-    int backgroundStaged;
-    uint32_t backgroundMode;
-    uint32_t backgroundColorScheme;
-    uint64_t backgroundVersion;
-    double backgroundRed;
-    double backgroundGreen;
-    double backgroundBlue;
-    double backgroundAlpha;
+    CjguiLinuxSceneBackground acceptedBackground;
+    CjguiLinuxSceneBackground stagedBackground;
 
     // 输入光标条（declare_input_caret）。
     CjguiLinuxCaretPaint caretPaint;
@@ -287,6 +304,14 @@ typedef struct CjguiLinuxSession {
     int sourceGatePending;
     uint64_t sourceGateEpoch;
     uint64_t sourceGateRequest;
+
+    // 键盘投影保持：共同层在键盘事件写完 owner 后、新场景被接受前置位。期间到达的
+    // 按键原始事件按到达顺序留在这里不翻译，指针等事件照常翻译；解除后它们先于
+    // 之后读到的事件翻译。X 队列里不再留有被保持的键，所以空闲等待照常阻塞。
+    int keyboardHold;
+    CjguiLinuxWindowEvent heldKeys[CJGUI_LINUX_HELD_KEYS_CAPACITY];
+    uint32_t heldKeyHead;
+    uint32_t heldKeyCount;
 
     // 输入类文本的原生拖选锚点（UTF-16）。owned 输入与普通输入同一条路径；
     // 预览类 TEXT 节点仍由共同层收 BEGIN/MOVE/END。
@@ -338,10 +363,14 @@ typedef struct CjguiLinuxSession {
         CjguiInternalRendererEvent event;
         char text[CJGUI_LINUX_PENDING_TEXT];
         int hasText;
+        int visualCross;
         // 命中几何与事件在同一次捕获里产生，并随这条事件一起出队；
         // pumped_pointer_geometry 只交出刚被消费的那一条（同 Windows pointerGeometries）。
         CjguiInternalRendererPointerEventGeometry geometry;
         int hasGeometry;
+        // 这条事件入队时所在的坐标空间纪元，交付时原样交给 owner。
+        // 入队与出队之间发生过 resize 的，这里保留的仍是旧坐标系。
+        uint64_t coordinateEpoch;
         // range 意图的三段正文只属于产生它的那条事件，不再共用会话单槽，
         // 否则快速连续输入时后一笔会覆盖前一笔而事件仍指向旧载荷。
         CjguiLinuxRangeIntentView rangeIntent;
@@ -364,6 +393,7 @@ typedef struct CjguiLinuxSession {
     } pending[CJGUI_LINUX_PENDING_EVENTS];
     uint32_t pendingCount;
     uint32_t pendingHead;
+    int lastPumpedVisualCross;
     uint64_t pendingOverflowCount;
     uint64_t rangeIntentProduced;
 } CjguiLinuxSession;
@@ -476,10 +506,7 @@ uint64_t cjgui_internal_renderer_create(const CjguiInternalRendererConfig *confi
     session->clear[1] = config->clearColorGreen;
     session->clear[2] = config->clearColorBlue;
     session->clear[3] = config->clearColorAlpha;
-    session->backgroundRed = config->clearColorRed;
-    session->backgroundGreen = config->clearColorGreen;
-    session->backgroundBlue = config->clearColorBlue;
-    session->backgroundAlpha = config->clearColorAlpha;
+    memcpy(session->acceptedBackground.rgba, session->clear, sizeof(session->clear));
     session->windowKey = 1;
     session->windowMain = 1;
     session->windowAppActive = 1;
@@ -642,22 +669,46 @@ uint32_t cjgui_internal_renderer_occupied_session_count(void) {
     return count;
 }
 
+// 与 macOS 同一契约：会话存在且客户区已有真实几何时，coordinate_lifetime
+// 给出当前坐标空间纪元并写回会话代；几何到来之前、失效会话和关闭后为零。
+// 它不随指针事件推进，所以跨事件捕获在同一个客户区里始终对得上。
 uint64_t cjgui_internal_renderer_coordinate_lifetime(uint64_t sessionToken, uint64_t *outSessionGeneration) {
+    if (outSessionGeneration) *outSessionGeneration = 0u;
     CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
-    if (outSessionGeneration) *outSessionGeneration = session ? session->token : 0u;
-    return session ? session->token : 0u;
+    if (!session) return 0u;
+    const uint64_t epoch = session->coordinateEpoch;
+    if (epoch == 0u) return 0u;
+    if (outSessionGeneration) *outSessionGeneration = session->token;
+    return epoch;
 }
 
-// 与 macOS 同一 FFI 契约：成功返回 1（非 OK 枚举）。坐标纪元与
-// coordinate_lifetime 同源：Linux 没有按指针流推进的坐标纪元，
-// 用会话 token 作稳定纪元，否则视觉正文的按下捕获总会以 consumed_origin 拒绝。
+// 交付侧带坐标指针事件时写入（gen 必须等于活会话代，epoch 非零）；
+// 清零传入 (0,0)。读侧只在两者都匹配当前会话时返回 1。
+static void cjgui_linux_publish_consumed_pointer_coordinates(CjguiLinuxSession *session,
+                                                             uint64_t sessionGeneration,
+                                                             uint64_t coordinateEpoch) {
+    if (!session) return;
+    if (sessionGeneration == 0u || sessionGeneration != session->token || coordinateEpoch == 0u) {
+        session->consumedPointerSessionGeneration = 0u;
+        session->consumedPointerCoordinateEpoch = 0u;
+        return;
+    }
+    session->consumedPointerSessionGeneration = sessionGeneration;
+    session->consumedPointerCoordinateEpoch = coordinateEpoch;
+}
+
 int cjgui_internal_renderer_owner_consumed_pointer_coordinate_lifetime(uint64_t sessionToken,
                                                                       uint64_t *outSessionGeneration,
                                                                       uint64_t *outCoordinateEpoch) {
+    if (outSessionGeneration) *outSessionGeneration = 0u;
+    if (outCoordinateEpoch) *outCoordinateEpoch = 0u;
     CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
     if (!session) return 0;
-    if (outSessionGeneration) *outSessionGeneration = session->token;
-    if (outCoordinateEpoch) *outCoordinateEpoch = session->token;
+    const uint64_t generation = session->consumedPointerSessionGeneration;
+    const uint64_t epoch = session->consumedPointerCoordinateEpoch;
+    if (generation == 0u || generation != session->token || epoch == 0u) return 0;
+    if (outSessionGeneration) *outSessionGeneration = generation;
+    if (outCoordinateEpoch) *outCoordinateEpoch = epoch;
     return 1;
 }
 
@@ -721,17 +772,15 @@ CjguiInternalRendererStatus cjgui_internal_renderer_stage_window_background(uint
     if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) fprintf(stderr, "CJGUI_LINUX_ABI stage_window_background\n");
     CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
     if (!session) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    session->backgroundStaged = 1;
-    session->backgroundVersion = projectionVersion;
-    session->backgroundMode = mode;
-    session->backgroundColorScheme = colorScheme;
+    session->stagedBackground = session->acceptedBackground;
+    session->stagedBackground.valid = 1;
+    session->stagedBackground.version = projectionVersion;
+    session->stagedBackground.mode = mode;
+    session->stagedBackground.colorScheme = colorScheme;
     // 背景色由模式决定：system/standard 用 clear color 基线；这是本平台自己的
     // 主题基线，不冒充 macOS 的实际窗口材质。
     if (mode == CJGUI_INTERNAL_WINDOW_BACKGROUND_OPAQUE) {
-        session->backgroundRed = session->clear[0];
-        session->backgroundGreen = session->clear[1];
-        session->backgroundBlue = session->clear[2];
-        session->backgroundAlpha = session->clear[3];
+        memcpy(session->stagedBackground.rgba, session->clear, sizeof(session->clear));
     }
     return CJGUI_INTERNAL_RENDERER_OK;
 }
@@ -746,18 +795,18 @@ CjguiInternalRendererStatus cjgui_internal_renderer_window_background_snapshot(
     // 因为窗口背景是渲染器自己画的，不是宿主系统在窗口后面装的。
     outSnapshot->acceptedSceneVersion = session->accepted.projectionVersion;
     outSnapshot->frameIndex = session->frameIndex;
-    outSnapshot->requestRevision = session->backgroundVersion;
+    outSnapshot->requestRevision = session->acceptedBackground.version;
     outSnapshot->environmentRevision = 1u;
     outSnapshot->observationRevision = session->frameIndex;
-    outSnapshot->requestedMode = session->backgroundMode;
+    outSnapshot->requestedMode = session->acceptedBackground.mode;
     outSnapshot->backend = 0u;                 // 无 appkit_behind_window 等价物
     outSnapshot->actualMode = 2u;              // opaque_fallback
-    outSnapshot->fallbackReason = session->backgroundStaged ? 1u : 0u;
+    outSnapshot->fallbackReason = session->acceptedBackground.valid ? 1u : 0u;
     outSnapshot->completion = 1u;              // 同步完成，不是异步承诺
     outSnapshot->reduceTransparency = 0u;
     outSnapshot->windowActive = (uint32_t)(session->windowAppActive ? 1u : 0u);
-    outSnapshot->colorScheme = session->backgroundColorScheme
-        ? session->backgroundColorScheme : CJGUI_INTERNAL_WINDOW_COLOR_SCHEME_LIGHT;
+    outSnapshot->colorScheme = session->acceptedBackground.colorScheme
+        ? session->acceptedBackground.colorScheme : CJGUI_INTERNAL_WINDOW_COLOR_SCHEME_LIGHT;
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -792,7 +841,10 @@ uint32_t cjgui_internal_renderer_selection_background_version(void) {
 }
 
 // 定义在场景暂存段，present 的提交点要用到，先声明。
-static int cjgui_linux_commit_candidate(CjguiLinuxSession *session);
+static void cjgui_linux_commit_candidate(CjguiLinuxSession *session, CjguiLinuxSceneTextPaint *text);
+static void cjgui_linux_retire_candidate(CjguiLinuxSession *session);
+static CjguiLinuxNodeSlot *cjgui_linux_scene_focused_slot(CjguiLinuxSession *session,
+                                                        const CjguiLinuxScene *scene);
 static CjguiLinuxNodeSlot *cjgui_linux_focused_slot(CjguiLinuxSession *session);
 static CjguiInternalRendererStatus cjgui_linux_hit_test_text_body(CjguiLinuxSession *session,
                                                                   const CjguiLinuxNodeSlot *slot,
@@ -838,87 +890,82 @@ CjguiInternalRendererStatus cjgui_internal_renderer_present_clear(uint64_t sessi
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
-// Shared paint path for the public present and the composition-only repaint.
-// The latter must not turn a styled menu or a pending scene candidate into an
-// accepted state just because a preedit update needs a frame.
-static CjguiInternalRendererStatus cjgui_linux_present_scene(
-    CjguiLinuxSession *session, CjguiInternalRendererFrameObservation *outObservation,
-    int promotePending) {
-    if (!session) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    // 提交点。共同层有两条场景路径：
-    //   * 私有准备：begin → prepare×N → advance → configure → **promote**（promote 里已提交，
-    //     提交后 candidate 被移走、invalid，所以这里不会再提交一次）；
-    //   * 直接路径：**configure → set_node×N → present**，没有 promote。
-    // 直接路径的提交点就是 present。漏掉它时 accepted 永远为空——实测症状：
-    // 通知阈值窗口 configure_scene nodes=24、measure 3185 次，但
-    // `CJGUI_LINUX_PRESENT frame=0 nodes=0 vertices=6 accepted=0 candidate=1`，
-    // 窗口只画出背景。任何不走私有准备的消费者都会这样。
-    // 命令菜单在本代场景提交时一起提升。此前只有语义接受路径会 commit，
-    // 普通 present 只把菜单留在 staging：首帧后、下一次刷新前的真实快捷键
-    // 会被误判为未声明。先提升菜单再接受场景；两者在这里是同一接受点，
-    // 菜单失败时场景尚未接受，仍可整体拒绝。
-    if (promotePending) {
-        if (cjgui_linux_aux_command_menu_staged(session->token)) {
-            CjguiInternalRendererStatus menuStatus =
-                cjgui_internal_renderer_commit_composable_command_menu(session->token);
-            if (menuStatus != CJGUI_INTERNAL_RENDERER_OK) return menuStatus;
-        }
-        if (session->candidate.valid && !session->preparationActive) {
-            (void)cjgui_linux_commit_candidate(session);
-        }
-    }
-    unsigned long traceWindow = 0;
-    if (cjgui_linux_trace_flag("CJGUI_LINUX_PRESENT_TRACE")) {
-        void *traceDisplay = NULL, *traceConnection = NULL;
-        int traceScreen = 0;
-        (void)cjgui_linux_window_native(session->window, &traceDisplay, &traceWindow,
-                                        &traceScreen, &traceConnection);
+static CjguiInternalRendererStatus cjgui_linux_draw_scene(CjguiLinuxSession *session,
+    CjguiLinuxScene *scene, const CjguiLinuxSceneBackground *background,
+    CjguiLinuxSceneTextPaint *text, CjguiLinuxPaintImeSpot *imeSpot, int submitCandidate) {
+    const int trace = cjgui_linux_trace_flag("CJGUI_LINUX_PRESENT_TRACE");
+    unsigned long window = 0;
+    if (trace) {
+        (void)cjgui_linux_window_native(session->window, NULL, &window, NULL, NULL);
         fprintf(stderr, "CJGUI_LINUX_PRESENT_ENTER frame=%llu window=0x%lx nodes=%u\n",
-                (unsigned long long)session->frameIndex, traceWindow, session->accepted.nodeCount);
+                (unsigned long long)session->frameIndex, window, scene->nodeCount);
     }
-    // A minimized/unmapped window is not a destroyed one. The candidate is
-    // committed above, but no frame is submitted and no completion is faked;
-    // the restore path repaints the accepted scene.
     if (!cjgui_linux_window_is_mapped(session->window)) {
-        if (cjgui_linux_trace_flag("CJGUI_LINUX_PRESENT_TRACE")) {
-            fprintf(stderr, "CJGUI_LINUX_PRESENT_SKIP reason=unmapped window=0x%lx\n", traceWindow);
-        }
-        cjgui_linux_fill_observation(session, outObservation);
+        if (trace) fprintf(stderr, "CJGUI_LINUX_PRESENT_SKIP reason=unmapped window=0x%lx\n", window);
         return CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE;
     }
+    if (submitCandidate && !cjgui_linux_scene_prepare_text_paint(text, scene, g_atspi != NULL))
+        return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
 
-    // 先把 worker 已完成的结果上传为纹理；上传发生在 begin_frame 之外，
-    // 不与在途帧争用命令缓冲。
+    // Upload completed image work before a frame acquires the command buffer.
     cjgui_linux_image_pump(session->image);
-
+    const CjguiLinuxNodeSlot *focus = cjgui_linux_scene_focused_slot(session, scene);
     CjguiLinuxScenePaintFrame paint = {
         .window = session->window,
         .gpu = session->gpu,
         .text = session->text,
         .image = session->image,
-        .accepted = &session->accepted,
-        .proxy = &session->proxy,
-        .composition = &session->compositionPaint,
+        .scene = scene,
+        .proxy = &text->proxy,
+        .composition = text->composition,
         .caret = &session->caretPaint,
         .stats = &session->paintStats,
         .clear = session->clear,
-        .background = {
-            session->backgroundStaged ? session->backgroundRed : session->clear[0],
-            session->backgroundStaged ? session->backgroundGreen : session->clear[1],
-            session->backgroundStaged ? session->backgroundBlue : session->clear[2],
-            session->backgroundStaged ? session->backgroundAlpha : session->clear[3],
-        },
         .frameIndex = session->frameIndex,
-        .focusNodeId = session->focusNodeId,
-        .focusNodeKind = session->focusNodeKind,
+        .focusNodeId = focus ? focus->node.nodeId : 0u,
+        .focusNodeKind = focus ? focus->node.nodeKind : 0u,
         .windowKey = session->windowKey,
         .candidateValid = session->candidate.valid,
+        .imeSpot = imeSpot,
     };
-    CjguiInternalRendererStatus status = cjgui_linux_scene_paint_frame(&paint);
+    memcpy(paint.background, background->valid ? background->rgba : session->clear, sizeof(paint.background));
+    return cjgui_linux_scene_paint_frame(&paint);
+}
+
+static CjguiInternalRendererStatus cjgui_linux_present_scene(
+    CjguiLinuxSession *session, CjguiInternalRendererFrameObservation *outObservation,
+    int publishPending) {
+    if (!session) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
+    // Direct configuration and a preparation admitted by promote both draw
+    // from the candidate. Until WSI succeeds, every live input lookup sees A.
+    const int submitCandidate = publishPending && session->candidate.valid && !session->preparationActive;
+    CjguiLinuxScene *scene = submitCandidate ? &session->candidate : &session->accepted;
+    const uint64_t version = scene->projectionVersion;
+    const int publishBackground = publishPending && session->stagedBackground.valid &&
+        session->stagedBackground.version == version;
+    const CjguiLinuxSceneBackground *background = publishBackground
+        ? &session->stagedBackground : &session->acceptedBackground;
+    CjguiLinuxSceneTextPaint text = {.proxy = session->proxy, .composition = &session->compositionPaint};
+    CjguiLinuxPaintImeSpot imeSpot = {0};
+    CjguiInternalRendererStatus status = publishPending
+        ? cjgui_linux_aux_validate_scene_menu(session->token, version) : CJGUI_INTERNAL_RENDERER_OK;
+    if (status == CJGUI_INTERNAL_RENDERER_OK)
+        status = cjgui_linux_draw_scene(session, scene, background, &text, &imeSpot, submitCandidate);
     if (status == CJGUI_INTERNAL_RENDERER_OK) {
+        if (publishPending) cjgui_linux_aux_publish_scene_menu(session->token, version);
+        if (publishBackground) {
+            session->acceptedBackground = session->stagedBackground;
+            session->stagedBackground.valid = 0;
+        }
+        if (submitCandidate) cjgui_linux_commit_candidate(session, &text);
+        if (session->proxy.active && text.proxy.active) session->proxy.scrollLeft = text.proxy.scrollLeft;
+        if (imeSpot.valid) cjgui_linux_window_set_ime_spot(session->window, imeSpot.x, imeSpot.y, imeSpot.height);
         session->frameIndex += 1u;
         session->singleLinePaintDirty = 0;
+    } else if (submitCandidate) {
+        cjgui_linux_retire_candidate(session);
     }
+    free(text.replacement);
     cjgui_linux_fill_observation(session, outObservation);
     return status;
 }
@@ -1130,6 +1177,9 @@ static void cjgui_linux_proxy_release(CjguiLinuxSession *session) {
     cjgui_linux_composition_discard(session);
     cjgui_linux_strfree(&session->proxy.value);
     memset(&session->proxy, 0, sizeof(session->proxy));
+    // 两个建代理的入口都先经过这里，所以当前代理的代就是这里的计数值。
+    session->proxyGeneration += 1u;
+    if (session->proxyGeneration == 0u) session->proxyGeneration = 1u;
 }
 
 // A binding declaration can change without the proxy being released. End a
@@ -1146,11 +1196,9 @@ static int cjgui_linux_composition_revalidate(CjguiLinuxSession *session) {
 // Identity and body come from the accepted scene; edits still flow through the
 // existing TEXT_CHANGED / RANGE_CHANGED channel. A retired, disabled, read-only
 // or identity-changed node clears the proxy so keys never reach a dead target.
-static void cjgui_linux_sync_ordinary_proxy(CjguiLinuxSession *session) {
-    if (!session || !session->proxy.active || !session->proxy.ordinary) return;
-    CjguiLinuxNodeSlot *slot = cjgui_linux_accepted_slot(session, session->proxy.nodeId);
-    if (!slot || !cjgui_linux_text_proxy_at(&session->proxy, &slot->node) || !slot->node.isInteractive ||
-        slot->node.isReadOnly || !cjgui_linux_is_editable_text_kind(slot->node.nodeKind)) {
+static void cjgui_linux_sync_ordinary_proxy(CjguiLinuxSession *session, CjguiLinuxSceneTextPaint *text) {
+    if (!session->proxy.active || !session->proxy.ordinary) return;
+    if (!text->proxy.active) {
         uint64_t nodeId = session->proxy.nodeId;
         int64_t resourceId = session->proxy.resourceId;
         uint32_t nodeKind = session->proxy.nodeKind;
@@ -1161,20 +1209,13 @@ static void cjgui_linux_sync_ordinary_proxy(CjguiLinuxSession *session) {
         }
         return;
     }
-    if (slot->node.preservesActiveLocalText) {
-        // The owner just accepted this proxy's edit and intentionally did not
-        // echo the complete body; the proxy's newer text stays authoritative.
-        session->proxy.sceneVersion = session->accepted.projectionVersion;
-        return;
-    }
-    const char *accepted = slot->value ? slot->value : "";
-    if (!session->proxy.value || strcmp(session->proxy.value, accepted) != 0) {
-        int discarded = cjgui_linux_composition_discard(session);
-        cjgui_linux_replace(&session->proxy.value, accepted);
-        uint32_t units = cjgui_linux_utf16_length(accepted, strlen(accepted));
-        if (discarded || session->proxy.selectionStart16 > units) session->proxy.selectionStart16 = units;
-        if (discarded || session->proxy.selectionEnd16 > units) session->proxy.selectionEnd16 = units;
-        if (cjgui_linux_single_line_kind(slot->node.nodeKind)) session->singleLinePaintDirty = 1;
+    if (text->replacement) {
+        (void)cjgui_linux_composition_discard(session);
+        free(session->proxy.value);
+        session->proxy.value = text->replacement;
+        text->replacement = NULL;
+        session->proxy.selectionStart16 = text->proxy.selectionStart16;
+        session->proxy.selectionEnd16 = text->proxy.selectionEnd16;
     }
     session->proxy.sceneVersion = session->accepted.projectionVersion;
 }
@@ -1190,6 +1231,22 @@ static void cjgui_linux_check_owned_proxy_preedit(CjguiLinuxSession *session) {
                                                       slot->value ? slot->value : "") != 0) {
         (void)cjgui_linux_composition_discard(session);
     }
+}
+
+// An owned proxy outlives an accepted scene that keeps its node identity and
+// body: only its scene version moves on, exactly like an ordinary proxy. The
+// shared layer restores an owned proxy by request and does not re-focus it
+// for a paint-only re-projection (a context-menu layer closing). Without this
+// the live proxy kept the version of the scene it was installed in and read
+// back as scene-stale, so the shared layer lost the selection evidence it
+// needs to hand the keyboard back to the text when a menu closes.
+static void cjgui_linux_sync_owned_proxy_scene(CjguiLinuxSession *session) {
+    if (!session || !session->proxy.active || session->proxy.ordinary) return;
+    CjguiLinuxNodeSlot *slot = cjgui_linux_accepted_slot(session, session->proxy.nodeId);
+    if (!slot || !cjgui_linux_text_proxy_at(&session->proxy, &slot->node) || !session->proxy.value) return;
+    const char *accepted = slot->value ? slot->value : "";
+    if (strcmp(session->proxy.value, accepted) != 0) return;
+    session->proxy.sceneVersion = session->accepted.projectionVersion;
 }
 
 static void cjgui_linux_request_slot_image(CjguiLinuxSession *session, const CjguiLinuxNodeSlot *slot) {
@@ -1218,19 +1275,10 @@ static void cjgui_linux_refresh_image_references(CjguiLinuxSession *session) {
 static int cjgui_linux_drop_format_at(void *user, double x, double y, uint32_t format,
                                       CjguiLinuxDropTarget *target);
 
-static int cjgui_linux_commit_candidate(CjguiLinuxSession *session) {
-    if (!session->candidate.valid) return 0;
+static void cjgui_linux_commit_candidate(CjguiLinuxSession *session, CjguiLinuxSceneTextPaint *text) {
     cjgui_linux_scene_move(&session->accepted, &session->candidate);
     session->accepted.valid = 1;
     session->atspiDirty = 1;
-    if (g_atspi && session->proxy.active) {
-        CjguiLinuxNodeSlot *slot = cjgui_linux_accepted_slot(session, session->proxy.nodeId);
-        // The accepted owner can acknowledge the exact live text without
-        // resending it. Snapshot that body at promotion for read-only consumers.
-        if (slot && slot->node.preservesActiveLocalText && cjgui_linux_text_proxy_at(&session->proxy, &slot->node)) {
-            cjgui_linux_replace(&slot->value, session->proxy.value ? session->proxy.value : "");
-        }
-    }
     // 声明与场景同代发布：失败候选不会走到这里，已接受声明不受影响。
     cjgui_linux_aux_commit_transfer(session->token, session->accepted.projectionVersion);
     if (cjgui_linux_trace_flag("CJGUI_LINUX_SCENE_TRACE")) {
@@ -1261,13 +1309,13 @@ static int cjgui_linux_commit_candidate(CjguiLinuxSession *session) {
     session->preparationActive = 0;
     session->preparationId = 0u;
     cjgui_linux_refresh_image_references(session);
-    cjgui_linux_sync_ordinary_proxy(session);
+    cjgui_linux_sync_ordinary_proxy(session, text);
+    cjgui_linux_sync_owned_proxy_scene(session);
     cjgui_linux_check_owned_proxy_preedit(session);
     if (session->focusActive) {
         CjguiLinuxNodeSlot *focus = cjgui_linux_focused_slot(session);
         if (!focus) cjgui_linux_focus_clear(session);
     }
-    return 1;
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_configure_composable_scene(uint64_t sessionToken,
@@ -1304,13 +1352,13 @@ CjguiInternalRendererStatus cjgui_internal_renderer_prepare_composable_node(
     const char *parentRowKey, const char *semanticLabel, const char *encodedRuns) {
     CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
     if (!session) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
+    if (preparationId != (session->preparationActive ? session->preparationId : 0u)) {
+        if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) fprintf(stderr, "CJGUI_LINUX_ABI prepare idx=%u STALE prep=%llu have=%llu\n", index, (unsigned long long)preparationId, (unsigned long long)session->preparationId);
+        return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+    }
     if (!session->candidate.valid || !node) {
         if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) fprintf(stderr, "CJGUI_LINUX_ABI prepare idx=%u NOT_STAGED\n", index);
         return CJGUI_INTERNAL_RENDERER_SCENE_NOT_STAGED;
-    }
-    if (session->preparationActive && preparationId != session->preparationId) {
-        if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) fprintf(stderr, "CJGUI_LINUX_ABI prepare idx=%u STALE prep=%llu have=%llu\n", index, (unsigned long long)preparationId, (unsigned long long)session->preparationId);
-        return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
     }
     if (index >= session->candidate.nodeCount) {
         if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) fprintf(stderr, "CJGUI_LINUX_ABI prepare idx=%u NOT_FOUND count=%u\n", index, session->candidate.nodeCount);
@@ -1354,11 +1402,26 @@ CjguiInternalRendererStatus cjgui_internal_renderer_promote_composable_preparati
     if (!session->preparationActive || preparationId != session->preparationId) {
         return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
     }
-    if (!cjgui_linux_commit_candidate(session)) {
+    if (!session->candidate.valid) {
         if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) fprintf(stderr, "CJGUI_LINUX_ABI promote NOT_STAGED\n");
         return CJGUI_INTERNAL_RENDERER_SCENE_NOT_STAGED;
     }
+    // Consume this preparation ticket without changing the accepted scene.
+    // present_composable_scene now owns the admitted candidate.
+    session->preparationActive = 0;
+    session->preparationId = 0;
     return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+static void cjgui_linux_retire_candidate(CjguiLinuxSession *session) {
+    const uint64_t version = session->candidate.projectionVersion;
+    if (session->stagedBackground.version == version) session->stagedBackground.valid = 0;
+    cjgui_linux_aux_discard_command_menu(session->token, version);
+    cjgui_linux_scene_reset(&session->candidate);
+    cjgui_linux_aux_discard_transfer(session->token);
+    cjgui_linux_prune_run_declarations(&session->runDeclarations, &session->accepted);
+    session->preparationActive = 0;
+    session->preparationId = 0u;
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_cancel_composable_preparation(uint64_t sessionToken,
@@ -1369,11 +1432,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_cancel_composable_preparatio
     if (!session->preparationActive || preparationId != session->preparationId) {
         return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
     }
-    cjgui_linux_scene_reset(&session->candidate);
-    cjgui_linux_aux_discard_transfer(session->token);
-    cjgui_linux_prune_run_declarations(&session->runDeclarations, &session->accepted);
-    session->preparationActive = 0;
-    session->preparationId = 0u;
+    cjgui_linux_retire_candidate(session);
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -1381,11 +1440,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_discard_composable_scene_can
     if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) fprintf(stderr, "CJGUI_LINUX_ABI discard_candidate\n");
     CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
     if (!session) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    cjgui_linux_scene_reset(&session->candidate);
-    cjgui_linux_aux_discard_transfer(session->token);
-    cjgui_linux_prune_run_declarations(&session->runDeclarations, &session->accepted);
-    session->preparationActive = 0;
-    session->preparationId = 0u;
+    cjgui_linux_retire_candidate(session);
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -1869,12 +1924,15 @@ static int cjgui_linux_pending_push_with_epoch(CjguiLinuxSession *session, uint3
     // 租约、46 结束，27/29 按该代找回原控件。代次必须**逐次单调递增**
     // （Windows 的 mouseGestureEpoch 同样如此）：共同层把它当成按下序列。
     event->bindingEpoch = sourceGestureEpoch;
+    // 坐标来源随事件一起捕获：入队时记下当时的坐标空间纪元，出队时原样读回。
+    session->pending[index].coordinateEpoch = session->coordinateEpoch;
     if (slot) {
         event->nodeId = slot->node.nodeId;
         event->resourceId = slot->node.resourceId;
         event->nodeKind = slot->node.nodeKind;
         event->acceptedBindingEpoch = slot->node.acceptedBindingEpoch;
     }
+    session->pending[index].visualCross = 0;
     session->pending[index].hasText = (text && text[0]) ? 1 : 0;
     session->pending[index].text[0] = '\0';
     if (session->pending[index].hasText) {
@@ -1996,6 +2054,7 @@ static int cjgui_linux_pending_push_transfer(CjguiLinuxSession *session, uint32_
         event->nodeKind = slot->node.nodeKind;
         event->acceptedBindingEpoch = slot->node.acceptedBindingEpoch;
     }
+    session->pending[index].visualCross = 0;
     session->pending[index].hasText = (text && text[0]) ? 1 : 0;
     session->pending[index].text[0] = '\0';
     if (session->pending[index].hasText) {
@@ -2535,15 +2594,20 @@ static void cjgui_linux_clipboard_poll(CjguiLinuxSession *session) {
     free(buffer);
 }
 
-static CjguiLinuxNodeSlot *cjgui_linux_focused_slot(CjguiLinuxSession *session) {
-    if (!session->focusActive || !session->accepted.valid) return NULL;
-    for (uint32_t i = 0u; i < session->accepted.nodeCount; i += 1u) {
-        CjguiLinuxNodeSlot *slot = &session->accepted.slots[i];
+static CjguiLinuxNodeSlot *cjgui_linux_scene_focused_slot(CjguiLinuxSession *session,
+                                                        const CjguiLinuxScene *scene) {
+    if (!session->focusActive || !scene->valid) return NULL;
+    for (uint32_t i = 0u; i < scene->nodeCount; i += 1u) {
+        CjguiLinuxNodeSlot *slot = &scene->slots[i];
         if (slot->node.nodeId == session->focusNodeId &&
             slot->node.resourceId == session->focusResourceId &&
             slot->node.nodeKind == session->focusNodeKind) return slot;
     }
     return NULL;
+}
+
+static CjguiLinuxNodeSlot *cjgui_linux_focused_slot(CjguiLinuxSession *session) {
+    return cjgui_linux_scene_focused_slot(session, &session->accepted);
 }
 
 // ---------------------------------------------------------------- 数据交换
@@ -3705,6 +3769,68 @@ static void cjgui_linux_handle_key(CjguiLinuxSession *session, const CjguiLinuxW
     // text proxy so the same paste/copy is never written twice; with no
     // declaration the ordinary proxy path below remains unchanged.
     if (!composing && cjgui_linux_try_declared_transfer_key(session, event)) return;
+    // Ctrl+A 在只读呈现文本代理上是同一类文档语义：代理的全选只会选中它自己那一段。
+    // 与下面 Ctrl+Home/End 的做法相同，交给共同层的 NAVIGATE（与 macOS 的 Cmd+A 同一意图
+    // select_all），由产品按自己的 SourceMap 建立整篇选区；修饰位用 macOS 的编码，
+    // Command 标记全选。输入框的全选仍留在文本服务里（上面的快捷键匹配处）。
+    if (!composing && session->proxy.active &&
+        session->proxy.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+        (event->modifiers & CJGUI_LINUX_MOD_CONTROL) != 0u &&
+        (event->modifiers & (CJGUI_LINUX_MOD_SHIFT | CJGUI_LINUX_MOD_ALT | CJGUI_LINUX_MOD_SUPER)) == 0u &&
+        event->keySym == 0x0061u /* a */) {
+        CjguiLinuxNodeSlot *focused = cjgui_linux_focused_slot(session);
+        if (focused &&
+            cjgui_linux_pending_push(session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_NAVIGATE,
+                                     focused, 0, 0, 0x100000, "select_all")) {
+            if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) {
+                fprintf(stderr, "CJGUI_LINUX_DOC_BOUNDARY node=%llu key=select_all\n",
+                        (unsigned long long)focused->node.nodeId);
+            }
+            return;
+        }
+    }
+    // An owned presentation fragment contains only the visible intersection.
+    // Extend through the source owner's existing navigation path, which keeps
+    // the directed document anchor even when it lies in a different fragment.
+    if (!composing && event->modifiers == CJGUI_LINUX_MOD_SHIFT &&
+        (event->keySym == CJGUI_LINUX_XK_LEFT || event->keySym == CJGUI_LINUX_XK_RIGHT) &&
+        session->proxy.active && !session->proxy.ordinary && session->rangeEditDeltaEnabled &&
+        session->proxy.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+        cjgui_linux_composition_uses_owned_session(session) &&
+        session->proxy.bindingEpoch == session->ownedTextSessionBindingEpoch) {
+        CjguiLinuxNodeSlot *slot = cjgui_linux_focused_slot(session);
+        if (slot && cjgui_linux_text_proxy_at(&session->proxy, &slot->node) &&
+            cjgui_linux_pending_push(session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_NAVIGATE,
+                slot, 0, 0, 0x020000, event->keySym == CJGUI_LINUX_XK_LEFT ? "left" : "right")) {
+            return;
+        }
+    }
+    // Ctrl+Home/End 在只读呈现文本代理上是文档边界语义。代理只认识自己那一段
+    // 正文，这里把它交给共同层的 NAVIGATE（与 macOS 同一意图），由产品按
+    // 自己的 SourceMap 选择文档首/尾；修饰位用 macOS 的编码。
+    if (!composing && session->proxy.active &&
+        session->proxy.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+        (event->modifiers & CJGUI_LINUX_MOD_CONTROL) != 0u &&
+        (event->keySym == CJGUI_LINUX_XK_HOME || event->keySym == CJGUI_LINUX_XK_END)) {
+        CjguiLinuxNodeSlot *focused = cjgui_linux_focused_slot(session);
+        if (focused) {
+            int64_t macFlags = 0;
+            if (event->modifiers & CJGUI_LINUX_MOD_SHIFT) macFlags |= 0x020000;
+            if (event->modifiers & CJGUI_LINUX_MOD_CONTROL) macFlags |= 0x040000;
+            if (event->modifiers & CJGUI_LINUX_MOD_ALT) macFlags |= 0x080000;
+            if (event->modifiers & CJGUI_LINUX_MOD_SUPER) macFlags |= 0x100000;
+            if (cjgui_linux_pending_push(session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_NAVIGATE,
+                                         focused, 0, 0, macFlags,
+                                         event->keySym == CJGUI_LINUX_XK_HOME ? "home" : "end")) {
+                if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) {
+                    fprintf(stderr, "CJGUI_LINUX_DOC_BOUNDARY node=%llu key=%s\n",
+                            (unsigned long long)focused->node.nodeId,
+                            event->keySym == CJGUI_LINUX_XK_HOME ? "home" : "end");
+                }
+                return;
+            }
+        }
+    }
     const char *nav = cjgui_linux_nav_text(event->keySym);
     if (!composing && !commandModifier && !session->proxy.active && nav != NULL) {
         CjguiLinuxNodeSlot *focused = cjgui_linux_focused_slot(session);
@@ -4030,10 +4156,14 @@ static int cjgui_linux_pointer_right_press_text(CjguiLinuxSession *session, Cjgu
 // 这里，它们仍需共同层收 BEGIN/MOVE/END。
 static CjguiLinuxNodeSlot *cjgui_linux_pointer_text_slot(CjguiLinuxSession *session) {
     if (!session->pointerTextTarget || !session->proxy.active || !session->accepted.valid) return NULL;
+    // A presentation TEXT node is re-installed under the owned binding by the framework
+    // as a result of this same gesture's first report. That is not a re-binding to
+    // another owner: the node identity below still decides.
+    const int presentationText = session->pointerTextNodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT;
     if (session->proxy.nodeId != session->pointerTextNodeId ||
         session->proxy.resourceId != session->pointerTextResourceId ||
         session->proxy.nodeKind != session->pointerTextNodeKind ||
-        session->proxy.bindingEpoch != session->pointerTextBindingEpoch) return NULL;
+        (!presentationText && session->proxy.bindingEpoch != session->pointerTextBindingEpoch)) return NULL;
     for (uint32_t i = 0u; i < session->accepted.nodeCount; i += 1u) {
         CjguiLinuxNodeSlot *slot = &session->accepted.slots[i];
         if (slot->node.nodeId == session->pointerTextNodeId &&
@@ -4047,7 +4177,57 @@ static void cjgui_linux_pointer_drag_text(CjguiLinuxSession *session, const Cjgu
     // 拖出期间指针移动属于 XDND 源协议，不再改选区。
     if (cjgui_linux_window_text_drag_armed(session->window) ||
         cjgui_linux_window_text_drag_active(session->window)) return;
-    CjguiLinuxNodeSlot *slot = cjgui_linux_pointer_text_slot(session);
+    CjguiLinuxNodeSlot *slot = NULL;
+    if (session->pointerTextNodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT) {
+        if (!cjgui_linux_pointer_text_slot(session)) {
+            session->pointerTextTarget = 0;
+            session->pointerTextAborted = 1;
+            if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) {
+                fprintf(stderr, "CJGUI_LINUX_ABI text_drag_aborted node=%llu focus=%llu proxy=%d\n",
+                        (unsigned long long)session->pointerTextNodeId,
+                        (unsigned long long)session->focusNodeId, session->proxy.active);
+            }
+            return;
+        }
+        slot = cjgui_linux_hit_test(session, event->x, event->y);
+        if (slot && !cjgui_linux_is_editable_text_kind(slot->node.nodeKind)) slot = NULL;
+        if (slot && cjgui_linux_is_editable_text_kind(slot->node.nodeKind) &&
+            slot->node.nodeId != session->pointerTextNodeId) {
+            session->pointerTextCrossFragment = 1;
+        }
+        if (session->pointerTextCrossFragment && slot &&
+            cjgui_linux_is_editable_text_kind(slot->node.nodeKind) &&
+            slot->node.nodeId != session->pointerTextNodeId) {
+            const uint64_t nodeId = slot->node.nodeId;
+            const int64_t resourceId = slot->node.resourceId;
+            const uint32_t nodeKind = slot->node.nodeKind;
+            if (cjgui_internal_renderer_focus_composable_node(session->token, nodeId) !=
+                CJGUI_INTERNAL_RENDERER_OK) return;
+            session->pointerTextNodeId = nodeId;
+            session->pointerTextResourceId = resourceId;
+            session->pointerTextNodeKind = nodeKind;
+            session->pointerTextBindingEpoch = session->proxy.bindingEpoch;
+            session->pointerNodeId = nodeId;
+            session->pointerResourceId = resourceId;
+            session->pointerNodeKind = nodeKind;
+            CjguiInternalRendererPointerEventGeometry focusGeometry;
+            cjgui_linux_capture_pointer_geometry(session, slot, event->x, event->y, &focusGeometry);
+            if (!cjgui_linux_pending_push_geometry(session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_FOCUS,
+                    slot, (int64_t)event->x, (int64_t)event->y, (int64_t)event->modifiers,
+                    session->proxy.value, &focusGeometry)) return;
+            uint32_t focusIndex = (session->pendingHead + session->pendingCount - 1u) %
+                CJGUI_LINUX_PENDING_EVENTS;
+            session->pending[focusIndex].event.selectionStart = 0;
+            session->pending[focusIndex].event.selectionEnd = 0;
+            session->pending[focusIndex].event.bindingEpoch = session->proxy.bindingEpoch;
+            slot = cjgui_linux_accepted_slot(session, nodeId);
+            if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) {
+                fprintf(stderr, "CJGUI_LINUX_ABI text_drag_cross node=%llu\n",
+                        (unsigned long long)nodeId);
+            }
+        }
+    }
+    if (!slot) slot = cjgui_linux_pointer_text_slot(session);
     if (!slot) {
         // Focus switched, the binding epoch advanced, or the node left the
         // accepted scene. End the old gesture instead of applying A's anchor
@@ -4078,7 +4258,7 @@ static void cjgui_linux_pointer_drag_text(CjguiLinuxSession *session, const Cjgu
     uint32_t units = cjgui_linux_utf16_length(value, length);
     uint32_t caret = cjgui_linux_utf16_for_byte_offset(value, length, byteOffset);
     if (caret > units) caret = units;
-    uint32_t anchor = session->textSelectionAnchor16;
+    uint32_t anchor = session->pointerTextCrossFragment ? caret : session->textSelectionAnchor16;
     if (anchor > units) anchor = units;
     uint32_t start = anchor < caret ? anchor : caret;
     uint32_t end = anchor < caret ? caret : anchor;
@@ -4090,6 +4270,10 @@ static void cjgui_linux_pointer_drag_text(CjguiLinuxSession *session, const Cjgu
     uint32_t nextAnchor = singleLine ? anchor : start;
     uint32_t nextFocus = singleLine ? caret : end;
     if (nextAnchor == session->proxy.selectionStart16 && nextFocus == session->proxy.selectionEnd16) return;
+    if (session->pointerTextCrossFragment && session->pointerTextDragged &&
+        start == session->pointerCrossStart16 && end == session->pointerCrossEnd16 &&
+        slot->node.nodeId == session->pointerCrossNodeId) return;
+    session->pointerTextDragged = 1;
     session->proxy.selectionStart16 = nextAnchor;
     session->proxy.selectionEnd16 = nextFocus;
     if (singleLine) {
@@ -4107,6 +4291,41 @@ static void cjgui_linux_pointer_drag_text(CjguiLinuxSession *session, const Cjgu
     session->pending[index].event.selectionStart = (int64_t)start;
     session->pending[index].event.selectionEnd = (int64_t)end;
     session->pending[index].event.bindingEpoch = session->proxy.bindingEpoch;
+    session->pending[index].visualCross = session->pointerTextCrossFragment;
+    if (session->pointerTextCrossFragment) {
+        session->pointerCrossStart16 = start;
+        session->pointerCrossEnd16 = end;
+        session->pointerCrossNodeId = slot->node.nodeId;
+    }
+}
+
+// 呈现类 TEXT 的左键手势全程走原生代理（按下、拖选、抬起收口都已各报选区变化）。纯点击
+// 没有拖动过选区：按下与抬起之间产品收不到任何指针事件，而激活链接、勾选任务框等点击
+// 行为靠这些事件。这里在抬起时按普通指针路径的顺序补送一次点击。拖选过的手势不补：
+// 产品的指针路径会在它自己提交第一笔光标时被取消指针捕获，补送只会把拖出的选区折回光标。
+static void cjgui_linux_report_presentation_text_click(CjguiLinuxSession *session,
+                                                       const CjguiLinuxWindowEvent *event) {
+    if (session->pointerTextDragged || event->button != CJGUI_LINUX_BUTTON_LEFT ||
+        session->pointerTextNodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT) return;
+    CjguiLinuxNodeSlot *slot = cjgui_linux_accepted_slot(session, session->pointerTextNodeId);
+    if (!slot || slot->node.resourceId != session->pointerTextResourceId ||
+        slot->node.nodeKind != session->pointerTextNodeKind) return;
+    CjguiInternalRendererPointerEventGeometry geometry;
+    cjgui_linux_capture_pointer_geometry(session, slot, event->x, event->y, &geometry);
+    const uint32_t kinds[5] = {CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN,
+                               CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_PRESS_BEGIN,
+                               CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_END,
+                               CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_PRESS_END,
+                               CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_ACTIVATE};
+    for (size_t i = 0u; i < 5u; i += 1u) {
+        if (!cjgui_linux_pending_push_geometry_pointer(session, kinds[i], slot, (int64_t)event->x,
+                                                       (int64_t)event->y, (int64_t)event->modifiers, NULL,
+                                                       &geometry)) return;
+    }
+    if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) {
+        fprintf(stderr, "CJGUI_LINUX_ABI presentation_click node=%llu x=%.1f y=%.1f\n",
+                (unsigned long long)slot->node.nodeId, event->x, event->y);
+    }
 }
 
 // 预编辑是 Linux 本地的可见态，不改变已接受场景；共同层对组字相位发起的
@@ -4134,6 +4353,14 @@ static CjguiLinuxNodeSlot *cjgui_linux_captured_pointer_slot(CjguiLinuxSession *
     return slot;
 }
 
+// 坐标空间换代时的一行追踪（CJGUI_POINTER_ORIGIN_TRACE）。
+static void cjgui_linux_trace_coordinate_space(const CjguiLinuxSession *session, const char *reason) {
+    if (!cjgui_linux_trace_flag("CJGUI_POINTER_ORIGIN_TRACE")) return;
+    fprintf(stderr, "CJGUI_POINTER_SPACE epoch=%llu reason=%s size=%ux%u\n",
+            (unsigned long long)session->coordinateEpoch, reason, session->requestedWidth,
+            session->requestedHeight);
+}
+
 static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const CjguiLinuxWindowEvent *event) {
     switch (event->kind) {
         case CJGUI_LINUX_WINDOW_EVENT_CLOSE_REQUEST:
@@ -4147,9 +4374,30 @@ static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const Cj
         case CJGUI_LINUX_WINDOW_EVENT_RESIZE: {
             uint32_t width = (uint32_t)(event->x > 0.0 ? event->x : 0.0);
             uint32_t height = (uint32_t)(event->y > 0.0 ? event->y : 0.0);
+            // 窗口层对第一条 ConfigureNotify 无条件上报，最小化后恢复也报同尺寸的
+            // RESIZE 重建交换链：尺寸与上次确认相同，坐标系没有变。
+            const int coordinateSpaceChanged =
+                (width != session->requestedWidth || height != session->requestedHeight);
             session->requestedWidth = width;
             session->requestedHeight = height;
             session->resizeVersion += 1u;
+            // 客户区尺寸变了，坐标系随之换代：第一条真实几何把它从 0 变成 1，
+            // 之后每次真实变化加一。窗口层不重复上报尺寸未变的 ConfigureNotify，
+            // 所以只移动位置不会到这里。已在 pending 里的事件保留入队时的旧纪元。
+            if (coordinateSpaceChanged || session->coordinateEpoch == 0u) {
+                session->coordinateEpoch += 1u;
+                cjgui_linux_trace_coordinate_space(session, "configure");
+            }
+            if (coordinateSpaceChanged && session->pointerDown && session->pointerTextTarget) {
+                // A text press captured the old geometry. Keep its last
+                // selection and consume the stale release without a new hit.
+                session->pointerTextTarget = 0;
+                session->pointerTextAborted = 1;
+                session->dragOutArmed = 0;
+                if (cjgui_linux_window_text_drag_armed(session->window)) {
+                    cjgui_linux_window_cancel_text_drag(session->window);
+                }
+            }
             (void)cjgui_linux_gpu_resize(session->gpu, width, height);
             cjgui_linux_pending_push(session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_RESIZED, NULL,
                                      (int64_t)width, (int64_t)height, 0, NULL);
@@ -4162,6 +4410,12 @@ static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const Cj
             cjgui_linux_handle_drop_event(session, event);
             break;
         case CJGUI_LINUX_WINDOW_EVENT_EXPOSE: {
+            // 没有窗口管理器的显示上，映射窗口不会带来 ConfigureNotify：窗口第一次
+            // 上屏时它的客户区就是真实几何，坐标系从这时起已知。
+            if (session->coordinateEpoch == 0u) {
+                session->coordinateEpoch = 1u;
+                cjgui_linux_trace_coordinate_space(session, "first-expose");
+            }
             // Reveal/restore repaints the latest accepted frame. Expose is not
             // an owner change and must not promote an uncommitted candidate.
             if (session->accepted.valid && session->gpu != NULL) {
@@ -4185,7 +4439,13 @@ static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const Cj
             session->pointerCaptureCancelled = 0u;
             session->pointerDown = 1;
             session->pointerTextTarget = 0;
+
             session->pointerTextAborted = 0;
+            session->pointerTextDragged = 0;
+            session->pointerTextCrossFragment = 0;
+            session->pointerCrossStart16 = UINT32_MAX;
+            session->pointerCrossEnd16 = UINT32_MAX;
+            session->pointerCrossNodeId = 0u;
             session->pointerTextNodeId = 0u;
             session->pointerTextResourceId = -1;
             session->pointerTextNodeKind = 0u;
@@ -4222,15 +4482,19 @@ static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const Cj
             CjguiInternalRendererPointerEventGeometry geometry;
             cjgui_linux_capture_pointer_geometry(session, slot, event->x, event->y, &geometry);
             if (slot) {
-                cjgui_linux_pending_push_geometry_pointer(
-                    session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN,
-                                                  slot, (int64_t)event->x, (int64_t)event->y,
-                                                  (int64_t)event->modifiers, NULL, &geometry);
                 if (event->button == CJGUI_LINUX_BUTTON_RIGHT) {
+                    // 右键不是文本拖拽的开始：平台只送菜单请求（与 macOS 的
+                    // rightMouseDown 同一语义）。若这里再送普通 POINTER_BEGIN，
+                    // 产品会先给同一命中点排一笔选区安装，等菜单请求到达时
+                    // 绑定纪元已被推进，安装后的菜单随即被判 target 过期。
                     cjgui_linux_pending_push_geometry(
                         session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_CONTEXT_MENU_REQUEST, slot,
                         (int64_t)event->x, (int64_t)event->y, (int64_t)event->modifiers, NULL, &geometry);
                 } else {
+                    cjgui_linux_pending_push_geometry_pointer(
+                        session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_BEGIN,
+                                                      slot, (int64_t)event->x, (int64_t)event->y,
+                                                      (int64_t)event->modifiers, NULL, &geometry);
                     cjgui_linux_pending_push_geometry_pointer(
                         session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_PRESS_BEGIN, slot,
                                                       (int64_t)event->x, (int64_t)event->y,
@@ -4287,6 +4551,7 @@ static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const Cj
                 // 抬起位置可能是拖选的终点：先按同一点收口，再结束声明；
                 // 纯点击时锚点/焦点相同，不会重复发布。
                 cjgui_linux_pointer_drag_text(session, event);
+                cjgui_linux_report_presentation_text_click(session, event);
                 session->pointerDown = 0;
                 session->pointerTextTarget = 0;
                 session->pointerGestureOpen = 0u;
@@ -4362,16 +4627,17 @@ static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const Cj
             break;
         }
         case CJGUI_LINUX_WINDOW_EVENT_POINTER_LEAVE:
-            if (session->pointerDown) {
+            if (session->pointerDown && !session->pointerTextAborted) {
                 cjgui_linux_pending_push_pointer(
                     session, CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_POINTER_CANCEL, NULL,
                     (int64_t)event->x, (int64_t)event->y, (int64_t)event->modifiers, NULL);
-                session->pointerDown = 0;
             }
+            session->pointerDown = 0;
             session->pointerGestureOpen = 0u;
             session->pointerCaptureCancelled = 0u;
             session->pointerTextTarget = 0;
-            session->pointerTextAborted = 0;
+            // A leave can precede the release of an aborted text press.
+            // Keep that release out of the generic pointer route.
             break;
         case CJGUI_LINUX_WINDOW_EVENT_WHEEL: {
             CjguiLinuxNodeSlot *slot = cjgui_linux_wheel_target(session, event->x, event->y);
@@ -4444,6 +4710,9 @@ static void cjgui_linux_handle_window_event(CjguiLinuxSession *session, const Cj
 static CjguiInternalRendererStatus cjgui_linux_pump_translated(CjguiLinuxSession *session, uint32_t timeoutMs,
                                                               CjguiInternalRendererEvent *outEvent,
                                                               uint64_t *outIdleWaitNs) {
+    // 每次泵入口先清 owner 已消费坐标：只有本泵真正交出一条带坐标的事件才写入，
+    // 因而 idle、等待中或本次只交出非坐标事件时都读回 (0,0)。
+    cjgui_linux_publish_consumed_pointer_coordinates(session, 0u, 0u);
     cjgui_linux_atspi_owner_pump(0);
     // 每轮泵都先结算已完成的图片准备；worker 的窗口唤醒只负责把阻塞的
     // window_pump 叫醒，真正的纹理上传/状态发布仍在主线程发生。
@@ -4458,6 +4727,15 @@ static CjguiInternalRendererStatus cjgui_linux_pump_translated(CjguiLinuxSession
         // 有界承载：每个 X11 事件最多产生 PER_EVENT 条意图，先按上界预留槽位
         // 再读事件；没有空位就停在这里，事件仍留在 X11 队列里，不清队列、不丢。
         if (cjgui_linux_pending_free(session) < CJGUI_LINUX_PENDING_PER_EVENT) break;
+        // 保持一解除，先翻译被保持的按键：它们早于之后读到的任何事件。
+        if (session->heldKeyCount > 0u && !session->keyboardHold) {
+            CjguiLinuxWindowEvent held = session->heldKeys[session->heldKeyHead];
+            session->heldKeyHead = (session->heldKeyHead + 1u) % CJGUI_LINUX_HELD_KEYS_CAPACITY;
+            session->heldKeyCount -= 1u;
+            cjgui_linux_handle_window_event(session, &held);
+            timeoutMs = 0u;
+            continue;
+        }
         CjguiLinuxWindowEvent event;
         uint32_t count = 0u;
         uint64_t waitStart = cjgui_linux_now_ns();
@@ -4494,6 +4772,17 @@ static CjguiInternalRendererStatus cjgui_linux_pump_translated(CjguiLinuxSession
             if (outEvent) memset(outEvent, 0, sizeof(*outEvent));
             return CJGUI_INTERNAL_RENDERER_OK;   // READY NONE：超时，无事件
         }
+        if (session->keyboardHold && (event.kind == CJGUI_LINUX_WINDOW_EVENT_KEY_DOWN ||
+                                      event.kind == CJGUI_LINUX_WINDOW_EVENT_KEY_UP) &&
+            session->heldKeyCount < CJGUI_LINUX_HELD_KEYS_CAPACITY) {
+            // 这一键属于下一场景：留到保持解除再按那时的代理与版本翻译。
+            // 保持区满时不再截留，按原路径立即翻译（顺序不变）。
+            uint32_t slot = session->heldKeyHead + session->heldKeyCount;
+            session->heldKeys[slot % CJGUI_LINUX_HELD_KEYS_CAPACITY] = event;
+            session->heldKeyCount += 1u;
+            timeoutMs = 0u;   // 已经拿到过事件，后续不再阻塞
+            continue;
+        }
         cjgui_linux_handle_window_event(session, &event);
         timeoutMs = 0u;   // 已经拿到过事件，后续不再阻塞
     }
@@ -4508,6 +4797,16 @@ static CjguiInternalRendererStatus cjgui_linux_pump_translated(CjguiLinuxSession
         // 之后的 getter 交出的就是这条事件自己的捕获，而不是"最近一次生产"。
         if (session->pending[index].hasGeometry) {
             session->lastGeometry = session->pending[index].geometry;
+            // 交付的是这条事件入队时捕获的坐标来源，不在出队时新建纪元：同一客户区里
+            // 的按下、移动、松开读回同一个纪元，跨事件捕获得以共用；入队之后发生过
+            // resize 的，这里读回的仍是旧坐标系，共同层拿它和当前纪元比较后作废。
+            const uint64_t deliveredEpoch = session->pending[index].coordinateEpoch;
+            cjgui_linux_publish_consumed_pointer_coordinates(session, session->token, deliveredEpoch);
+            if (cjgui_linux_trace_flag("CJGUI_POINTER_ORIGIN_TRACE")) {
+                fprintf(stderr, "CJGUI_POINTER_ORIGIN delivered gen=%llu epoch=%llu space=%llu kind=%u\n",
+                        (unsigned long long)session->token, (unsigned long long)deliveredEpoch,
+                        (unsigned long long)session->coordinateEpoch, session->pending[index].event.kind);
+            }
         } else {
             memset(&session->lastGeometry, 0, sizeof(session->lastGeometry));
         }
@@ -4570,6 +4869,7 @@ static CjguiInternalRendererStatus cjgui_linux_pump_translated(CjguiLinuxSession
                     (unsigned long long)outEvent->projectionVersion);
         }
         session->formText[0] = '\0';
+        session->lastPumpedVisualCross = session->pending[index].visualCross;
         if (session->pending[index].hasText) {
             snprintf(session->formText, sizeof(session->formText), "%s", session->pending[index].text);
         }
@@ -4618,6 +4918,11 @@ const char *cjgui_internal_renderer_form_event_text(uint64_t sessionToken) {
     CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
     if (!session) return "";
     return session->formText;
+}
+
+int32_t cjgui_internal_renderer_visual_text_drag_cross_fragment(uint64_t sessionToken) {
+    CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
+    return session && session->lastPumpedVisualCross ? 1 : 0;
 }
 
 static int cjgui_linux_declared_owned_target(CjguiLinuxSession *session, uint64_t nodeId, int64_t resourceId,
@@ -4886,6 +5191,8 @@ CjguiInternalRendererStatus cjgui_internal_renderer_restore_composable_selection
     if (selectionEnd < selectionStart) selectionEnd = selectionStart;
     session->proxy.selectionStart16 = selectionStart;
     session->proxy.selectionEnd16 = selectionEnd;
+    session->selectionInstallSequence += 1u;
+    if (session->selectionInstallSequence == 0u) session->selectionInstallSequence = 1u;
     session->proxy.preferredColumnValid = 0;
     session->proxy.lineAffinityPrevious = 0;
     if (cjgui_linux_single_line_kind(effectiveKind)) session->singleLinePaintDirty = 1;
@@ -4921,6 +5228,37 @@ CjguiInternalRendererStatus cjgui_internal_renderer_read_composable_selection(
                                                 ? session->proxy.selectionEnd16
                                                 : session->proxy.selectionStart16;
     return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+void cjgui_linux_session_selection_install_view(uint64_t token, CjguiLinuxSelectionInstallView *outView) {
+    if (!outView) return;
+    memset(outView, 0, sizeof(*outView));
+    CjguiLinuxSession *session = cjgui_linux_lookup(token);
+    if (!session) return;
+    const CjguiLinuxActiveTextProxy *proxy = &session->proxy;
+    outView->sessionLive = 1;
+    outView->proxyActive = proxy->active ? 1 : 0;
+    outView->owned = proxy->active && !proxy->ordinary ? 1 : 0;
+    outView->nodeId = proxy->nodeId;
+    outView->resourceId = proxy->resourceId;
+    outView->nodeKind = proxy->nodeKind;
+    outView->bindingEpoch = proxy->bindingEpoch;
+    outView->declaredBindingEpoch = session->ownedTextSessionEnabled ? session->ownedTextSessionBindingEpoch : 0u;
+    outView->sceneVersion = proxy->sceneVersion;
+    outView->value = proxy->value;
+    outView->selectionStart16 = proxy->selectionStart16 < proxy->selectionEnd16
+                                    ? proxy->selectionStart16
+                                    : proxy->selectionEnd16;
+    outView->selectionEnd16 = proxy->selectionStart16 < proxy->selectionEnd16
+                                  ? proxy->selectionEnd16
+                                  : proxy->selectionStart16;
+    outView->focused = session->focusActive && session->focusNodeId == proxy->nodeId &&
+                           session->focusResourceId == proxy->resourceId &&
+                           session->focusNodeKind == proxy->nodeKind
+                       ? 1
+                       : 0;
+    outView->installSequence = session->selectionInstallSequence;
+    outView->proxyGeneration = session->proxyGeneration;
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_recover_active_text_proxy(
@@ -4972,6 +5310,19 @@ CjguiInternalRendererStatus cjgui_internal_renderer_set_source_install_gate(uint
     session->sourceGatePending = pending ? 1 : 0;
     session->sourceGateEpoch = bindingEpoch;
     session->sourceGateRequest = requestId;
+    return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+CjguiInternalRendererStatus cjgui_internal_renderer_linux_hold_keyboard(uint64_t sessionToken, uint8_t hold) {
+    CjguiLinuxSession *session = cjgui_linux_lookup(sessionToken);
+    if (!session) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
+    int wanted = hold ? 1 : 0;
+    // 每轮 drain 开头都会重申当前状态；只在状态变化时留痕。
+    if (session->keyboardHold == wanted) return CJGUI_INTERNAL_RENDERER_OK;
+    session->keyboardHold = wanted;
+    if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) {
+        fprintf(stderr, "CJGUI_LINUX_ABI hold_keyboard hold=%d held=%u\n", wanted, session->heldKeyCount);
+    }
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
@@ -5427,14 +5778,11 @@ static int cjgui_linux_pointer_focus_text(CjguiLinuxSession *session, CjguiLinux
     if (!session || !slot || event->button != CJGUI_LINUX_BUTTON_LEFT) return 0;
     const CjguiInternalRendererComposableNode *node = &slot->node;
     if (!node->isInteractive || node->isReadOnly || !cjgui_linux_is_editable_text_kind(node->nodeKind)) return 0;
-    // 预览类 TEXT 的 owned 目标由共同层收 BEGIN/MOVE/END（应用自己做源范围映射）；
+    // 呈现类 TEXT 的左键手势一律走原生焦点 + 代理选区，选区变化由共同层转给产品做源范围映射。
+    // 已声明为 owned 时也不让路：让路后走产品自己的指针路径，而它在 Linux 上会在提交第一笔
+    // 光标时被取消指针捕获（场景随提交而变），拖选随之中断。纯点击在抬起时补送指针事件，
+    // 保住激活等点击行为（见 POINTER_UP 分支）。
     // 输入类节点与 Windows 一致走原生焦点+选区，owned 与非 owned 同一条路径。
-    if (node->nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
-        (cjgui_linux_declared_owned_target(session, node->nodeId, node->resourceId, node->nodeKind) ||
-         (session->proxy.active && !session->proxy.ordinary && session->proxy.nodeId == node->nodeId &&
-          session->proxy.resourceId == node->resourceId && session->proxy.nodeKind == node->nodeKind))) {
-        return 0;
-    }
     if (cjgui_internal_renderer_focus_composable_node(session->token, node->nodeId) !=
         CJGUI_INTERNAL_RENDERER_OK) return 0;
     const char *value = session->proxy.value ? session->proxy.value : "";
@@ -5520,8 +5868,14 @@ static int cjgui_linux_pointer_right_press_text(CjguiLinuxSession *session, Cjgu
     if (!node->isInteractive || node->isReadOnly || !cjgui_linux_is_editable_text_kind(node->nodeKind)) return 0;
     if (node->nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
         (cjgui_linux_declared_owned_target(session, node->nodeId, node->resourceId, node->nodeKind) ||
-         (session->proxy.active && !session->proxy.ordinary && session->proxy.nodeId == node->nodeId &&
-          session->proxy.resourceId == node->resourceId && session->proxy.nodeKind == node->nodeKind))) {
+         (session->proxy.active && !session->proxy.ordinary &&
+          session->proxy.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT &&
+          ((session->proxy.nodeId == node->nodeId && session->proxy.resourceId == node->resourceId) ||
+           cjgui_linux_declared_owned_target(session, session->proxy.nodeId,
+                                             session->proxy.resourceId, session->proxy.nodeKind))))) {
+        // The editor maps this hit and decides whether to keep its current
+        // source selection or install the hit. Keep the owned input proxy
+        // until that decision, including when the hit is on another fragment.
         return 0;
     }
     const int sameTarget = session->proxy.active && session->proxy.nodeId == node->nodeId &&
@@ -5575,6 +5929,17 @@ static int cjgui_linux_pointer_right_press_text(CjguiLinuxSession *session, Cjgu
     session->pending[index].event.selectionStart = (int64_t)caret;
     session->pending[index].event.selectionEnd = (int64_t)caret;
     session->pending[index].event.bindingEpoch = session->proxy.bindingEpoch;
+    // 呈现类 TEXT 的选区变化现在会由共同层转给产品。右键不报它：随后的菜单请求带着同一
+    // 命中点，由产品自己安装这一笔（同上面对 POINTER_BEGIN 的说明）；这里再报一份，产品
+    // 会先为同一命中点排一笔恢复，菜单请求到达时绑定纪元已被推进，声明的菜单命令随即被拒。
+    // 输入类文本照旧报告，它们的选区由共同层直接采纳。
+    if (node->nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_TEXT) {
+        if (cjgui_linux_trace_flag("CJGUI_LINUX_ABI_TRACE")) {
+            fprintf(stderr, "CJGUI_LINUX_ABI right_press_hit node=%llu kind=%u caret=%u proxy=%d selection_report=0\n",
+                    (unsigned long long)node->nodeId, node->nodeKind, caret, session->proxy.active);
+        }
+        return 1;
+    }
     if (!cjgui_linux_pending_push_geometry(session,
                                            CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_SELECTION_CHANGED,
                                            slot, (int64_t)event->x, (int64_t)event->y,

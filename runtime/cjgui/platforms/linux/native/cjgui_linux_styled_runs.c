@@ -9,10 +9,8 @@
 //
 // The common layer already validated ranges, budget and UTF-8 boundaries.
 // This parser is the platform's bounded transport onto the SAME declaration:
-// 14 colon fields per run, later items overriding earlier ones. A 15/16-field
-// item is a selection decoration and is skipped here (Linux paints the native
-// editor selection itself). Malformed input never reaches the accepted scene,
-// so the safe reaction is the plain single-style path.
+// Ordinary runs affect shaping and foreground. Explicit selection runs are
+// validated here, then painted over that layout without entering its cache key.
 static int lx_field_u32(const char *s, size_t n, uint32_t *out) {
     if (n == 0u) return 0;
     char *end = NULL;
@@ -38,42 +36,83 @@ static int lx_field_color(const char *s, size_t n, float *out) {
     return 1;
 }
 
+typedef struct {
+    const char *value[16];
+    size_t length[16];
+    unsigned count;
+} LxRunFields;
+
+static LxRunFields lx_next_run(const char **cursor) {
+    LxRunFields fields = {0};
+    const char *p = *cursor;
+    const char *end = strchr(p, ';');
+    if (!end) end = p + strlen(p);
+    while (p < end && fields.count < 16u) {
+        const char *separator = memchr(p, ':', (size_t)(end - p));
+        if (!separator) separator = end;
+        fields.value[fields.count] = p;
+        fields.length[fields.count++] = (size_t)(separator - p);
+        p = separator + 1;
+    }
+    if (p < end) fields.count = 0;
+    *cursor = *end == ';' ? end + 1 : end;
+    return fields;
+}
+
+static int lx_run_kind(const LxRunFields *fields) {
+    unsigned count = fields->count;
+    if (count == 14u) return 0;
+    if ((count == 15u || count == 16u) && fields->length[count - 1u] == 1u) {
+        char tag = fields->value[count - 1u][0];
+        if (tag == '1' || tag == '2') return tag - '0';
+    }
+    return -1;
+}
+
+static int lx_selection_background(const LxRunFields *f, CjguiLinuxSelectionBackground *out) {
+    return lx_field_u32(f->value[0], f->length[0], &out->start) &&
+        lx_field_u32(f->value[1], f->length[1], &out->end) &&
+        lx_field_color(f->value[10], f->length[10], &out->red) &&
+        lx_field_color(f->value[11], f->length[11], &out->green) &&
+        lx_field_color(f->value[12], f->length[12], &out->blue) &&
+        lx_field_color(f->value[13], f->length[13], &out->alpha);
+}
+
+static int lx_valid_range(const char *value, size_t length, uint32_t start, uint32_t end) {
+    const unsigned char *bytes = (const unsigned char *)value;
+    return start < end && end <= length && (bytes[start] & 0xC0u) != 0x80u &&
+        (end == length || (bytes[end] & 0xC0u) != 0x80u);
+}
+
+// The caller iterates an encoded body that already passed cjgui_linux_parse_runs.
+int cjgui_linux_next_selection_background(const char **cursor, CjguiLinuxSelectionBackground *out) {
+    while (**cursor) {
+        LxRunFields fields = lx_next_run(cursor);
+        if (lx_run_kind(&fields) == 1 && lx_selection_background(&fields, out) && out->alpha > 0.0f) return 1;
+    }
+    return 0;
+}
+
 int cjgui_linux_parse_runs(const char *encoded, const char *value, size_t textLength,
-                                  CjguiLinuxParsedRuns *out) {
+                           CjguiLinuxParsedRuns *out) {
     out->count = 0u;
-    if (!encoded || !encoded[0]) return 1;
+    out->selectionCount = 0u;
+    if (!encoded) return 1;
     const char *p = encoded;
     while (*p) {
-        const char *itemEnd = strchr(p, ';');
-        if (!itemEnd) itemEnd = p + strlen(p);
-        const char *fields[16];
-        size_t lengths[16];
-        uint32_t fieldCount = 0u;
-        const char *q = p;
-        int overflow = 0;
-        while (q < itemEnd) {
-            const char *c = (const char *)memchr(q, ':', (size_t)(itemEnd - q));
-            if (!c) c = itemEnd;
-            if (fieldCount < 16u) {
-                fields[fieldCount] = q;
-                lengths[fieldCount] = (size_t)(c - q);
-            } else {
-                overflow = 1;
-            }
-            fieldCount++;
-            q = c + 1;
+        LxRunFields row = lx_next_run(&p);
+        int kind = lx_run_kind(&row);
+        if (kind == 2) continue; // Platform selection colors are version 2.
+        if (kind == 1) {
+            CjguiLinuxSelectionBackground selection;
+            if (!lx_selection_background(&row, &selection) ||
+                !lx_valid_range(value, textLength, selection.start, selection.end)) return 0;
+            if (selection.alpha > 0.0f) out->selectionCount += 1u;
+            continue;
         }
-        if (overflow) return 0;
-        if (fieldCount == 15u || fieldCount == 16u) {
-            const char *last = fields[fieldCount - 1u];
-            size_t lastLen = lengths[fieldCount - 1u];
-            if ((lastLen == 1u && (last[0] == '1' || last[0] == '2'))) {
-                p = (*itemEnd == ';') ? itemEnd + 1 : itemEnd;
-                continue;
-            }
-            return 0;
-        }
-        if (fieldCount != 14u) return 0;
+        if (kind != 0) return 0;
+        const char *const *fields = row.value;
+        const size_t *lengths = row.length;
         if (out->count >= CJGUI_LINUX_RUN_PARSE_CAP) return 0;
 
         CjguiLinuxTextStyleRun run;
@@ -97,18 +136,12 @@ int cjgui_linux_parse_runs(const char *encoded, const char *value, size_t textLe
             return 0;
         }
         if (!(size > 0.0) || size > 144.0 || weight > 1000u) return 0;
-        if (run.end <= run.start || run.end > textLength) return 0;
-        const unsigned char *bytes = (const unsigned char *)value;
-        if ((run.start < textLength && (bytes[run.start] & 0xC0u) == 0x80u) ||
-            (run.end < textLength && (bytes[run.end] & 0xC0u) == 0x80u)) {
-            return 0;
-        }
+        if (!lx_valid_range(value, textLength, run.start, run.end)) return 0;
         run.fontSize = size;
         run.fontWeight = weight;
         run.fontFamily = family;
         run.hasBackground = (uint8_t)(background != 0u ? 1u : 0u);
         out->runs[out->count++] = run;
-        p = (*itemEnd == ';') ? itemEnd + 1 : itemEnd;
     }
     return 1;
 }

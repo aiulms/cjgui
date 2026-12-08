@@ -40,7 +40,15 @@ int cjgui_linux_aux_shortcut_declared(uint64_t token, const char *shortcut, uint
 
 // 是否存在等待与场景一起提交的完整菜单 staging。present 在真正接受场景时
 // 用它决定是否提升菜单；没有 staging 的普通帧不触碰已接受菜单。
-int cjgui_linux_aux_command_menu_staged(uint64_t token);
+int cjgui_linux_aux_command_menu_staged(uint64_t token, uint64_t version);
+void cjgui_linux_aux_discard_command_menu(uint64_t token, uint64_t version);
+
+// A frame checks the matching menu before WSI, then transfers its already
+// owned strings on success. No allocation or owner callback is needed to publish.
+__attribute__((visibility("hidden")))
+CjguiInternalRendererStatus cjgui_linux_aux_validate_scene_menu(uint64_t token, uint64_t version);
+__attribute__((visibility("hidden")))
+void cjgui_linux_aux_publish_scene_menu(uint64_t token, uint64_t version);
 
 // 提升 staging 为已接受菜单（定义在 aux.c，同时是 Cangjie FFI 入口）。
 CjguiInternalRendererStatus cjgui_internal_renderer_commit_composable_command_menu(uint64_t session);

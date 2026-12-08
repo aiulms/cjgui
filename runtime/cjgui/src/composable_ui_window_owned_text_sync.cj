@@ -59,12 +59,31 @@ class CjguiWindowTextBinding {
     private var sourceIdentity = CjguiOwnedTextSurface(-1, -1, -1)
     private var rendererBindingEpoch: UInt64 = 0u64
     private var presentationValue = CjguiPresentationTextSurface.absent()
+    private var installedChoice: ?CjguiInstalledPresentationChoice = None
+    // The presentation an accepted scene released while the window focus named
+    // it. Only the empty-source restore at that same scene reads this record.
+    private var releasedFocusNode: Int64 = -1
+    private var releasedFocusResource: Int64 = -1
+    private var releasedFocusScene: Int64 = -1
 
     prop nativeEpoch: UInt64 { get() { return rendererBindingEpoch } }
     prop presentation: CjguiPresentationTextSurface { get() { return presentationValue } }
     prop session: ?CjguiTextSession { get() { return sourceSession } }
     prop sourceEpoch: UInt64 { get() { return sourceGeneration } }
     prop surface: CjguiOwnedTextSurface { get() { return sourceIdentity } }
+
+    func notePresentationReleasedWithFocus(nodeId: Int64, resourceId: Int64, sceneVersion: Int64): Unit {
+        releasedFocusNode = nodeId
+        releasedFocusResource = resourceId
+        releasedFocusScene = sceneVersion
+    }
+
+    func presentationReleasedWithFocus(nodeId: Int64, resourceId: Int64, sceneVersion: Int64): Bool {
+        return releasedFocusScene >= 0 && releasedFocusScene == sceneVersion &&
+            releasedFocusNode == nodeId && releasedFocusResource == resourceId
+    }
+
+    private func forgetPresentationReleasedWithFocus(): Unit { releasedFocusScene = -1 }
 
     prop rangeDeltaDeliveryEnabled: Bool { get() { return rangeDeltaEnabled } }
 
@@ -78,18 +97,28 @@ class CjguiWindowTextBinding {
         // A sealed installed-range input names the actual presentation
         // proxy, which need not be the source mirror node. Its complete
         // receipt is settled below before legacy scene/binding routing.
-        if (!nativeEvent.installedRangeOwned &&
-            nativeEvent.bindingEpoch != 0u64 &&
-            (nativeEvent.bindingEpoch != this.nativeEpoch || this.session.isNone() ||
-            Int64(nativeEvent.nodeId) != this.surface.nodeId ||
-            nativeEvent.resourceId != this.surface.resourceId ||
-            Int64(nativeEvent.nodeKind) != this.surface.nodeKind)) {
-            if (getVariable("CJGUI_RANGE_ROUTE_TRACE").isSome()) {
-                println("CJGUI_EVENT51_IDENTITY_DROP evEpoch=${nativeEvent.bindingEpoch} " +
-                    "ownedEpoch=${this.nativeEpoch} node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
-                    "owned=${this.surface.nodeId}:${this.surface.resourceId}:${this.surface.nodeKind}")
+        if (!nativeEvent.installedRangeOwned && nativeEvent.bindingEpoch != 0u64) {
+            // Linux 本阶段没有 installed-range 家族：呈现面（presentation）的旧式
+            // 范围事件带同一个已声明绑定纪元，并指向呈现节点。它属于本绑定的呈现
+            // 消费者，不是借用来源镜像坐标的外来事件；routeRangeEdit 的呈现分支
+            // 用 continuation 再核对一次，这里只为它放行准入。
+            let presentationIdentity = this.presentation.nodeId >= 0 &&
+                Int64(nativeEvent.nodeId) == this.presentation.nodeId &&
+                nativeEvent.resourceId == this.presentation.resourceId &&
+                Int64(nativeEvent.nodeKind) == CJGUI_COMPOSABLE_UI_TEXT
+            let sourceIdentity = Int64(nativeEvent.nodeId) == this.surface.nodeId &&
+                nativeEvent.resourceId == this.surface.resourceId &&
+                Int64(nativeEvent.nodeKind) == this.surface.nodeKind
+            if (nativeEvent.bindingEpoch != this.nativeEpoch || this.session.isNone() ||
+                (!sourceIdentity && !presentationIdentity)) {
+                if (getVariable("CJGUI_RANGE_ROUTE_TRACE").isSome()) {
+                    println("CJGUI_EVENT51_IDENTITY_DROP evEpoch=${nativeEvent.bindingEpoch} " +
+                        "ownedEpoch=${this.nativeEpoch} node=${nativeEvent.nodeId}:${nativeEvent.resourceId}:${nativeEvent.nodeKind} " +
+                        "owned=${this.surface.nodeId}:${this.surface.resourceId}:${this.surface.nodeKind} " +
+                        "presented=${this.presentation.nodeId}:${this.presentation.resourceId}")
+                }
+                return true
             }
-            return true
         }
         return false
     }
@@ -131,6 +160,8 @@ class CjguiWindowTextBinding {
     func retireSession(): Unit {
         sourceSession = None
         sourceGeneration += 1u64
+        installedChoice = None
+        forgetPresentationReleasedWithFocus()
     }
 
     // The window clears its accepted geometry between the two retire steps.
@@ -155,6 +186,8 @@ class CjguiWindowTextBinding {
         if (presentationValue.nodeId == nodeId && presentationValue.resourceId == resourceId) { return false }
         presentationValue = CjguiPresentationTextSurface(nodeId, resourceId, presentationValue.sceneVersion)
         advanceNativeEpoch()
+        // A successor presentation takes the focus handoff from here.
+        forgetPresentationReleasedWithFocus()
         return true
     }
 
@@ -170,7 +203,10 @@ class CjguiWindowTextBinding {
     }
 
     func recordPresentationSurface(surface: CjguiPresentationTextSurface): Unit { presentationValue = surface }
-    func clearPresentation(): Unit { presentationValue = CjguiPresentationTextSurface.absent() }
+    func clearPresentation(): Unit {
+        presentationValue = CjguiPresentationTextSurface.absent()
+        installedChoice = None
+    }
 
     func adoptSelectionReceipt(bindingEpoch: UInt64, surface: CjguiPresentationTextSurface): Unit {
         rendererBindingEpoch = bindingEpoch
@@ -180,7 +216,39 @@ class CjguiWindowTextBinding {
     func beginSourceHandoff(bindingEpoch: UInt64): (UInt64, CjguiPresentationTextSurface) {
         let prior = (rendererBindingEpoch, presentationValue)
         adoptSelectionReceipt(bindingEpoch, CjguiPresentationTextSurface.absent())
+        installedChoice = None
         return prior
+    }
+
+    /// Remember the owner choice a presentation TEXT proxy shows selected, with
+    /// the node-local range the window installed for it. A platform that
+    /// captures installed-range input proves the same choice natively, so only
+    /// the others keep this record. A collapsed install is an ordinary caret.
+    func recordInstalledPresentationChoice(nodeId: Int64, resourceId: Int64, nodeKind: Int64,
+        value: String, start16: Int64, end16: Int64, session: CjguiTextSession): Unit {
+        if (internalRendererInstalledRangeSupported() || start16 >= end16) {
+            installedChoice = None
+            return
+        }
+        installedChoice = Some(CjguiInstalledPresentationChoice(nodeId, resourceId, nodeKind, value,
+            start16, end16, session.freezeSelectionTicket()))
+    }
+
+    /// The installed owner choice one node-local range event replaces, or None
+    /// for any other presentation edit: a caret insertion, a range inside the
+    /// fragment, or a choice the owner has since changed.
+    func installedChoiceReplacedBy(continuation: CjguiComposableUiLayoutNode,
+        nativeEvent: InternalRendererPumpResult, session: CjguiTextSession): ?CjguiInstalledPresentationChoice {
+        if (internalRendererInstalledRangeSupported() || nativeEvent.installedRangeOwned) { return None }
+        let choice = match (installedChoice) {
+            case Some(value) => value
+            case None => return None
+        }
+        if (choice.replacedBy(session, continuation.nodeId, continuation.resourceId, continuation.nodeKind,
+            continuation.value, Int64(nativeEvent.selectionStart), Int64(nativeEvent.selectionEnd))) {
+            return Some(choice)
+        }
+        return None
     }
 
     func restoreSourceHandoff(prior: (UInt64, CjguiPresentationTextSurface)): Unit {
@@ -296,7 +364,11 @@ class CjguiWindowTextBinding {
                 }
                 return None
         }
-        if (nativeEvent.bindingEpoch != 0u64 &&
+        let presentationIdentity = this.presentation.nodeId >= 0 &&
+            Int64(nativeEvent.nodeId) == this.presentation.nodeId &&
+            nativeEvent.resourceId == this.presentation.resourceId &&
+            Int64(nativeEvent.nodeKind) == CJGUI_COMPOSABLE_UI_TEXT
+        if (nativeEvent.bindingEpoch != 0u64 && !presentationIdentity &&
             (Int64(nativeEvent.nodeId) != this.surface.nodeId ||
             nativeEvent.resourceId != this.surface.resourceId ||
             Int64(nativeEvent.nodeKind) != this.surface.nodeKind)) {
@@ -319,9 +391,17 @@ class CjguiWindowTextBinding {
         // 组字期间直接输入让位给 marked 提交路径：会话返回具名 `composition_busy`，
         // 不产生第二个正文写入者，也不吞掉用户已经看到的 preedit。
         let decision = if (presentationSurface) {
-            cjguiPresentationRangeEditDecision(session, continuation, nativeEvent, eventText,
-                composition.hasActivePresentation(),
-                (controller as CjguiComposableUiCompositionRangeProvider))
+            if (let Some(choice) <- this.installedChoiceReplacedBy(continuation, nativeEvent, session)) {
+                if (rangeTrace) {
+                    println("CJGUI_RANGE_CHOICE node=${choice.nodeId} proxy=${choice.start16}:${choice.end16} " +
+                        "selection=${choice.ticket.selectionRevision} content_version=${choice.ticket.contentVersion}")
+                }
+                cjguiInstalledChoiceReplacement(session, choice, eventText)
+            } else {
+                cjguiPresentationRangeEditDecision(session, continuation, nativeEvent, eventText,
+                    composition.hasActivePresentation(),
+                    (controller as CjguiComposableUiCompositionRangeProvider))
+            }
         } else if (internalRendererInstalledRangeSupported() && rangeDeltaDeliveryEnabled &&
             continuation.nodeKind == CJGUI_COMPOSABLE_UI_MULTILINE_TEXT_INPUT) {
             // Every macOS owned source range must be captured before mutation.

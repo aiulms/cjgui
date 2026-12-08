@@ -451,6 +451,94 @@ func internalRendererSelectionTransferSupported(): Bool { false }
 @When[os != "macOS" && os != "Linux"]
 func internalRendererSelectionTransferSupported(): Bool { false }
 
+// Linux 的文本代理把点击、拖选、方向键扩选和全选报成 kind 33。呈现类 TEXT 节点的这类事件
+// 以前在共同层被整块丢弃；现在经原生读回守卫后转给产品（见 route）。macOS 的呈现选区走
+// 指针事件，Windows 不报，保持原样。
+@When[os == "Linux"]
+func internalRendererReportsProxySelectionChanges(): Bool { true }
+
+@When[os != "Linux"]
+func internalRendererReportsProxySelectionChanges(): Bool { false }
+
+@When[os == "Linux"]
+func internalRendererVisualTextDragCrossFragment(session: UInt64): Bool {
+    return unsafe { cjgui_internal_renderer_visual_text_drag_cross_fragment(session) } != 0
+}
+
+@When[os != "Linux"]
+func internalRendererVisualTextDragCrossFragment(_: UInt64): Bool { false }
+
+// Linux 的已安装选区回执读回（platforms/linux/native/cjgui_linux_selection_receipt.c）。
+// 答案只来自活动代理此刻的事实：身份、正文、owned 绑定、场景版本、键盘焦点和选区
+// 范围都与预期一致才 OK，并带回这次安装的原生序号。安装函数的返回值是请求的回显，
+// 不能证明代理真的持有这份选区。登记时钉住安装到的场景并要求键盘焦点；之后每次读取都
+// 不钉这两项（产品发布新场景会推进代理的场景版本，窗口失活会清键盘焦点）。其它平台没有
+// 这个入口，调用点由能力门排除。
+@When[os == "Linux"]
+func internalRendererInstalledSelectionReadbackSupported(): Bool { true }
+
+@When[os != "Linux"]
+func internalRendererInstalledSelectionReadbackSupported(): Bool { false }
+
+struct InternalRendererInstalledSelectionReadback {
+    let status: Int32
+    let installSequence: UInt64
+    let proxyGeneration: UInt64
+    let selectionStart16: Int64
+    let selectionEnd16: Int64
+    init(status: Int32, installSequence: UInt64, proxyGeneration: UInt64, selectionStart16: Int64,
+        selectionEnd16: Int64) {
+        this.status = status
+        this.installSequence = installSequence
+        this.proxyGeneration = proxyGeneration
+        this.selectionStart16 = selectionStart16
+        this.selectionEnd16 = selectionEnd16
+    }
+}
+
+@When[os == "Linux"]
+func internalRendererReadInstalledSelection(session: UInt64, nodeId: Int64, resourceId: Int64, nodeKind: Int64,
+    bindingEpoch: UInt64, sceneVersion: Int64, value: String, start16: Int64, end16: Int64,
+    requireFocus: Bool): InternalRendererInstalledSelectionReadback {
+    if (nodeId < 0 || nodeKind < 0 || sceneVersion < 0 || start16 < 0 || end16 < start16 ||
+        start16 > 4294967295 || end16 > 4294967295) {
+        return InternalRendererInstalledSelectionReadback(CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID, 0u64, 0u64, 0, 0)
+    }
+    let cValue = unsafe { LibC.mallocCString(value) }
+    var installSequence: UInt64 = 0u64
+    var proxyGeneration: UInt64 = 0u64
+    var currentStart: UInt32 = 0
+    var currentEnd: UInt32 = 0
+    var status: Int32 = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR
+    try (valueResource = cValue.asResource()) {
+        unsafe {
+            status = cjgui_internal_renderer_read_installed_selection(session, UInt64(nodeId), resourceId,
+                UInt32(nodeKind), bindingEpoch, UInt64(sceneVersion), valueResource.value,
+                UInt32(start16), UInt32(end16), if (requireFocus) { 1u8 } else { 0u8 }, inout installSequence,
+                inout proxyGeneration, inout currentStart, inout currentEnd)
+        }
+    }
+    return InternalRendererInstalledSelectionReadback(status, installSequence, proxyGeneration,
+        Int64(currentStart), Int64(currentEnd))
+}
+
+@When[os != "Linux"]
+func internalRendererReadInstalledSelection(session: UInt64, nodeId: Int64, resourceId: Int64, nodeKind: Int64,
+    bindingEpoch: UInt64, sceneVersion: Int64, value: String, start16: Int64, end16: Int64,
+    requireFocus: Bool): InternalRendererInstalledSelectionReadback {
+    let _ = requireFocus
+    let _ = session
+    let _ = nodeId
+    let _ = resourceId
+    let _ = nodeKind
+    let _ = bindingEpoch
+    let _ = sceneVersion
+    let _ = value
+    let _ = start16
+    let _ = end16
+    return InternalRendererInstalledSelectionReadback(CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED, 0u64, 0u64, 0, 0)
+}
+
 // Windows 安装结局结算：finish_source_install 区分成功/取消/取代/冲突/关闭，
 // 替代 Bool 清门；仅 Windows 原生实现，其它平台恒 false 且不声明 foreign。
 @When[os == "Windows"]

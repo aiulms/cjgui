@@ -465,6 +465,7 @@ static void cjgui_linux_builder_text(CjguiLinuxVertexBuilder *builder, CjguiLinu
 
 static void cjgui_linux_builder_styled_text(CjguiLinuxVertexBuilder *builder, CjguiLinuxText *text,
                                             const char *value, const char *encodedRuns,
+                                            const CjguiLinuxParsedRuns *parsed,
                                             double fontSize, uint32_t fontWeight,
                                             uint32_t fontFamily, double maxWidth, double originX,
                                             double originY, double clipX, double clipY,
@@ -474,14 +475,7 @@ static void cjgui_linux_builder_styled_text(CjguiLinuxVertexBuilder *builder, Cj
                                             const CjguiLinuxPaintTransform *transform,
                                             uint32_t maxLines, int ellipsis) {
     if (!text || !value || !value[0] || builder->failed) return;
-    CjguiLinuxParsedRuns parsed;
     size_t textLength = strlen(value);
-    if (!cjgui_linux_parse_runs(encodedRuns, value, textLength, &parsed) || parsed.count == 0u) {
-        cjgui_linux_builder_text(builder, text, value, fontSize, fontWeight, fontFamily, maxWidth,
-                                 originX, originY, clipX, clipY, clipRight, clipBottom, aperture,
-                                 r, g, b, a, transform, maxLines, ellipsis, 0);
-        return;
-    }
     if (builder->styledQuads == NULL) {
         builder->styledQuads = (CjguiLinuxStyledQuad *)malloc(
             sizeof(CjguiLinuxStyledQuad) * 2048u);
@@ -502,7 +496,7 @@ static void cjgui_linux_builder_styled_text(CjguiLinuxVertexBuilder *builder, Cj
     double width = 0.0, height = 0.0, ascent = 0.0, lineHeight = 0.0;
     int status = cjgui_linux_text_styled_layout(
         text, value, textLength, fontSize, fontWeight, fontFamily, maxWidth, maxLines, ellipsis,
-        parsed.runs, parsed.count, 0.0, 0.0, 0, NULL, 0u, NULL, 0u, &quadCount, &spanCount,
+        parsed->runs, parsed->count, 0.0, 0.0, 0, NULL, 0u, NULL, 0u, &quadCount, &spanCount,
         &width, &height, &ascent, &lineHeight);
     if (status != CJGUI_LINUX_TEXT_OK) {
         cjgui_linux_builder_text(builder, text, value, fontSize, fontWeight, fontFamily, maxWidth,
@@ -514,7 +508,7 @@ static void cjgui_linux_builder_styled_text(CjguiLinuxVertexBuilder *builder, Cj
     // below applies originX/originY exactly once, matching the plain path.
     status = cjgui_linux_text_styled_layout(
         text, value, textLength, fontSize, fontWeight, fontFamily, maxWidth, maxLines, ellipsis,
-        parsed.runs, parsed.count, 0.0, 0.0, 1, builder->styledQuads, 2048u,
+        parsed->runs, parsed->count, 0.0, 0.0, 1, builder->styledQuads, 2048u,
         builder->styledSpans, 512u, &quadCount, &spanCount, &width, &height, &ascent,
         &lineHeight);
     if (status != CJGUI_LINUX_TEXT_OK && status != CJGUI_LINUX_TEXT_BUDGET_EXCEEDED) {
@@ -526,8 +520,8 @@ static void cjgui_linux_builder_styled_text(CjguiLinuxVertexBuilder *builder, Cj
     if (spanCount > 512u) spanCount = 512u;
     for (uint32_t i = 0u; i < spanCount; i += 1u) {
         const CjguiLinuxStyledSpan *span = &builder->styledSpans[i];
-        if (span->runIndex >= parsed.count) continue;
-        const CjguiLinuxTextStyleRun *run = &parsed.runs[span->runIndex];
+        if (span->runIndex >= parsed->count) continue;
+        const CjguiLinuxTextStyleRun *run = &parsed->runs[span->runIndex];
         if (!run->hasBackground || run->backgroundAlpha <= 0.0f) continue;
         if (span->x1 <= span->x0 || span->height <= 0.0) continue;
         cjgui_linux_builder_rect_painted(builder, transform, originX + span->x0,
@@ -537,6 +531,21 @@ static void cjgui_linux_builder_styled_text(CjguiLinuxVertexBuilder *builder, Cj
                                          run->backgroundRed, run->backgroundGreen,
                                          run->backgroundBlue,
                                          run->backgroundAlpha * a);
+    }
+    if (parsed->selectionCount != 0u) {
+        const char *cursor = encodedRuns;
+        CjguiLinuxSelectionBackground selection;
+        while (cjgui_linux_next_selection_background(&cursor, &selection)) {
+            uint32_t count = cjgui_linux_text_prepared_selection_spans(text, selection.start,
+                selection.end, builder->styledSpans, 512u);
+            for (uint32_t i = 0u; i < count; ++i) {
+                const CjguiLinuxStyledSpan *span = &builder->styledSpans[i];
+                cjgui_linux_builder_rect_painted(builder, transform, originX + span->x0,
+                    originY + span->top, span->x1 - span->x0, span->height,
+                    clipX, clipY, clipRight, clipBottom, aperture,
+                    selection.red, selection.green, selection.blue, selection.alpha * a);
+            }
+        }
     }
     if (quadCount > 2048u) quadCount = 2048u;
     for (uint32_t i = 0u; i < quadCount; i += 1u) {
@@ -548,8 +557,8 @@ static void cjgui_linux_builder_styled_text(CjguiLinuxVertexBuilder *builder, Cj
         double qh = quad->height;
         if (qw <= 0.0 || qh <= 0.0) continue;
         double cr = r, cg = g, cb = b, ca = a;
-        if (sq->runIndex < parsed.count) {
-            const CjguiLinuxTextStyleRun *run = &parsed.runs[sq->runIndex];
+        if (sq->runIndex < parsed->count) {
+            const CjguiLinuxTextStyleRun *run = &parsed->runs[sq->runIndex];
             cr = run->red;
             cg = run->green;
             cb = run->blue;
@@ -1276,7 +1285,7 @@ static void cjgui_linux_paint_single_line(const CjguiLinuxScenePaintFrame *frame
                 clipLeft, clipTop, clipRight, clipBottom, aperture,
                 node->textRed, node->textGreen, node->textBlue, node->textAlpha);
         }
-        cjgui_linux_window_set_ime_spot(frame->window, caretX / scale, originY / scale, lineHeight / scale);
+        *frame->imeSpot = (CjguiLinuxPaintImeSpot){1, caretX / scale, originY / scale, lineHeight / scale};
         if (cjgui_linux_trace_flag("CJGUI_LINUX_CARET_TRACE")) {
             fprintf(stderr, "CJGUI_LINUX_SINGLELINE node=%llu caret16=%u anchor16=%u x=%.2f y=%.2f h=%.2f "
                             "viewport=%.2f:%.2f offset=%.2f bytes=%zu\n",
@@ -1342,7 +1351,7 @@ static void cjgui_linux_append_scene(const CjguiLinuxScenePaintFrame *frame, Cjg
     if (scale <= 0.0) scale = 1.0;
     double drawableWidth = (double)cjgui_linux_gpu_drawable_width(frame->gpu);
     double drawableHeight = (double)cjgui_linux_gpu_drawable_height(frame->gpu);
-    const CjguiLinuxScene *scene = frame->accepted;
+    const CjguiLinuxScene *scene = frame->scene;
     if (!scene->valid) return;
     // effectGroup 有效组不透明度：按已接受的先序区间开关隔离层。组区间必须落
     // 在父组区间内；只有 normal 混合、无 mask/backdrop、opacity<1 且嵌套未超限
@@ -1605,9 +1614,12 @@ static void cjgui_linux_append_scene(const CjguiLinuxScenePaintFrame *frame, Cjg
         int clipTextToNode = multiline || labelText;
         double textClipTop = clipTextToNode && clipY < boxTop ? boxTop : clipY;
         double textClipBottom = clipTextToNode && clipBottom > boxBottom ? boxBottom : clipBottom;
-        // 选区底色：本阶段画的是"native 自己拥有的那份选区"（正在编辑的文本代理）。
-        // 消费者经 encodedRuns 声明的预览选区本阶段不解析（见文件头"刻意不做的事"），
-        // 所以这里不冒充"所有选区都画了"。
+        CjguiLinuxParsedRuns parsed;
+        int styled = slot->encodedRuns && slot->encodedRuns[0] &&
+            cjgui_linux_parse_runs(slot->encodedRuns, body, strlen(body), &parsed) &&
+            (parsed.count != 0u || parsed.selectionCount != 0u);
+        // An accepted explicit decoration already paints this fragment's
+        // intersection. The native proxy remains the fallback for inputs.
         CjguiLinuxActiveTextProxy *proxy = frame->proxy;
         // The proxy keeps directional anchor/focus; painting and offsets use
         // the ordered span so a reverse selection is drawn as well.
@@ -1618,7 +1630,7 @@ static void cjgui_linux_append_scene(const CjguiLinuxScenePaintFrame *frame, Cjg
                                        ? proxy->selectionEnd16
                                        : proxy->selectionStart16;
         if (proxy->active && proxy->nodeId == node->nodeId && proxy->value &&
-            selectionHigh16 > selectionLow16) {
+            selectionHigh16 > selectionLow16 && !(styled && parsed.selectionCount != 0u)) {
             double x0 = 0.0, x1 = 0.0, top0 = 0.0, top1 = 0.0, lineHeight = 0.0;
             size_t lineStart = 0u, lineEnd = 0u;
             uint32_t lineIndex = 0u;
@@ -1703,8 +1715,8 @@ static void cjgui_linux_append_scene(const CjguiLinuxScenePaintFrame *frame, Cjg
                 }
             }
         }
-        if (composed == NULL && slot->encodedRuns != NULL && slot->encodedRuns[0] != '\0') {
-            cjgui_linux_builder_styled_text(builder, frame->text, drawBody, slot->encodedRuns,
+        if (composed == NULL && styled) {
+            cjgui_linux_builder_styled_text(builder, frame->text, drawBody, slot->encodedRuns, &parsed,
                                             fontSizeDevice, node->fontWeight, node->fontFamily,
                                             textRight - textLeft, textLeft, drawOriginY, clipX,
                                             textClipTop, clipRight, textClipBottom, &aperture,
@@ -1792,7 +1804,7 @@ static void cjgui_linux_append_scene(const CjguiLinuxScenePaintFrame *frame, Cjg
                 if (scale > 0.0) {
                     double spotX = textLeft / scale + xc;
                     double spotY = (drawOriginY + topc * scale + lineHeightC * scale) / scale;
-                    cjgui_linux_window_set_ime_spot(frame->window, spotX, spotY, lineHeightC);
+                    *frame->imeSpot = (CjguiLinuxPaintImeSpot){1, spotX, spotY, lineHeightC};
                 }
             }
             free(composed);
@@ -1816,6 +1828,61 @@ static void cjgui_linux_append_scene(const CjguiLinuxScenePaintFrame *frame, Cjg
     }
 }
 
+int cjgui_linux_scene_prepare_text_paint(CjguiLinuxSceneTextPaint *paint,
+                                        CjguiLinuxScene *scene, int snapshotLiveValue) {
+    static const CjguiLinuxCompositionPaint emptyComposition;
+    CjguiLinuxActiveTextProxy *proxy = &paint->proxy;
+    if (!proxy->active) return 1;
+
+    CjguiLinuxNodeSlot *slot = NULL;
+    for (uint32_t i = 0; i < scene->nodeCount; ++i) {
+        if (cjgui_linux_text_proxy_at(proxy, &scene->slots[i].node)) {
+            slot = &scene->slots[i];
+            break;
+        }
+    }
+    if (!slot || (proxy->ordinary && (!slot->node.isInteractive || slot->node.isReadOnly))) {
+        proxy->active = 0;
+        paint->composition = &emptyComposition;
+        return 1;
+    }
+
+    if (slot->node.preservesActiveLocalText) {
+        if (snapshotLiveValue) {
+            char *body = cjgui_linux_strdup(proxy->value ? proxy->value : "");
+            if (!body) return 0;
+            free(slot->value);
+            slot->value = body;
+        }
+        return 1;
+    }
+
+    const char *body = slot->value ? slot->value : "";
+    if (proxy->value && strcmp(proxy->value, body) == 0) return 1;
+    if (proxy->ordinary) {
+        paint->replacement = cjgui_linux_strdup(body);
+        if (!paint->replacement) return 0;
+        proxy->value = paint->replacement;
+        const uint32_t units = cjgui_linux_utf16_length(body, strlen(body));
+        if (paint->composition->compositionActive || proxy->selectionStart16 > units)
+            proxy->selectionStart16 = units;
+        if (paint->composition->compositionActive || proxy->selectionEnd16 > units)
+            proxy->selectionEnd16 = units;
+    } else {
+        // The owner installs its new proxy from the accepted binding. The
+        // candidate body already carries the declared styled selection.
+        proxy->active = 0;
+    }
+    paint->composition = &emptyComposition;
+    return 1;
+}
+
+static void cjgui_linux_scene_rebuild_drawable(const CjguiLinuxScenePaintFrame *frame) {
+    uint32_t width = 0, height = 0;
+    (void)cjgui_linux_window_size(frame->window, &width, &height, NULL);
+    (void)cjgui_linux_gpu_resize(frame->gpu, width, height);
+}
+
 CjguiInternalRendererStatus cjgui_linux_scene_paint_frame(const CjguiLinuxScenePaintFrame *frame) {
     CjguiLinuxVertexBuilder builder;
     memset(&builder, 0, sizeof(builder));
@@ -1829,16 +1896,14 @@ CjguiInternalRendererStatus cjgui_linux_scene_paint_frame(const CjguiLinuxSceneP
     cjgui_linux_upload_atlas(frame);
     if (builder.failed) {
         cjgui_linux_builder_release(&builder);
-        return CJGUI_INTERNAL_RENDERER_READBACK_FAILED;
+        return CJGUI_INTERNAL_RENDERER_METAL_ENCODER_UNAVAILABLE;
     }
 
     float clear[4] = { (float)frame->clear[0], (float)frame->clear[1], (float)frame->clear[2],
                        (float)frame->clear[3] };
     int status = cjgui_linux_gpu_begin_frame(frame->gpu, clear);
     if (status == CJGUI_LINUX_GPU_OUT_OF_DATE) {
-        uint32_t width = 0u, height = 0u; int resized = 0;
-        (void)cjgui_linux_window_size(frame->window, &width, &height, &resized);
-        (void)cjgui_linux_gpu_resize(frame->gpu, width, height);
+        cjgui_linux_scene_rebuild_drawable(frame);
         cjgui_linux_builder_release(&builder);
         return CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE;
     }
@@ -1848,8 +1913,8 @@ CjguiInternalRendererStatus cjgui_linux_scene_paint_frame(const CjguiLinuxSceneP
     }
     if (cjgui_linux_trace_flag("CJGUI_LINUX_PRESENT_TRACE") && (frame->frameIndex % 600u) == 0u) {
         fprintf(stderr, "CJGUI_LINUX_PRESENT frame=%llu nodes=%u vertices=%u accepted=%d candidate=%d\n",
-                (unsigned long long)frame->frameIndex, frame->accepted->nodeCount, builder.count,
-                frame->accepted->valid, frame->candidateValid);
+                (unsigned long long)frame->frameIndex, frame->scene->nodeCount, builder.count,
+                frame->scene->valid, frame->candidateValid);
     }
     if (builder.count > 0u) {
         // 一次提交整帧：段表/组结构按同布局交给 GPU，分层绘制由后端完成。
@@ -1865,7 +1930,9 @@ CjguiInternalRendererStatus cjgui_linux_scene_paint_frame(const CjguiLinuxSceneP
     cjgui_linux_builder_release(&builder);
     int endStatus = cjgui_linux_gpu_end_frame(frame->gpu);
     if (endStatus == CJGUI_LINUX_GPU_OUT_OF_DATE) {
+        cjgui_linux_scene_rebuild_drawable(frame);
         return CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE;
     }
-    return CJGUI_INTERNAL_RENDERER_OK;
+    return endStatus == CJGUI_LINUX_GPU_OK || endStatus == CJGUI_LINUX_GPU_SUBOPTIMAL
+        ? CJGUI_INTERNAL_RENDERER_OK : CJGUI_INTERNAL_RENDERER_METAL_ENCODER_UNAVAILABLE;
 }

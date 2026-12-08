@@ -193,6 +193,11 @@ class CjguiWindowInputDrain {
                         let accepted = inputReceipts.dispatchCapturedRange(nativeEvent)
                         didApply = didApply || accepted
                         requiresProjection = true
+                        // A refused capture changed nothing owed to a later scene.
+                        if (accepted && cjguiKeyboardWorkEndsDrain(51u32)) {
+                            eventSchedule.noteKeyboardOwnerWork()
+                            break
+                        }
                         continue
                     }
                     if (nativeEvent.eventKind == 35u32) {
@@ -202,7 +207,9 @@ class CjguiWindowInputDrain {
                         requiresProjection = requiresProjection || routed.requiresProjection
                         match (routed.action) {
                             case CjguiKeyPumpAction.NextEvent => ()
-                            case CjguiKeyPumpAction.BreakDrain => break
+                            case CjguiKeyPumpAction.BreakDrain =>
+                                if (cjguiKeyboardWorkEndsDrain(35u32)) { eventSchedule.noteKeyboardOwnerWork() }
+                                break
                             case CjguiKeyPumpAction.StopPump => return this.returned(lifetime.isOpen, didApply, wheelBatch, inputLinkBatch)
                             case CjguiKeyPumpAction.CloseWindow =>
                                 surface.close()
@@ -247,6 +254,10 @@ class CjguiWindowInputDrain {
                         requiresInteractionPaint = requiresInteractionPaint || routed.requiresInteractionPaint
                         ownerTraceTargetApplied = ownerTraceTargetApplied || routed.ownerTraceTargetApplied
                         if (routed.shouldClose) { surface.close(); return this.returned(lifetime.isOpen, didApply, wheelBatch, inputLinkBatch) }
+                        if (routed.didApply && nativeEvent.eventKind == 51u32 && cjguiKeyboardWorkEndsDrain(51u32)) {
+                            eventSchedule.noteKeyboardOwnerWork()
+                            break
+                        }
                     } else {
                         let effect = nativeEvents.dispatch(nativeEvent, inputLinkOrdinal, deferOwnerDisplayRetirement, requiresProjection)
                         didApply = didApply || effect.didApply
@@ -255,6 +266,16 @@ class CjguiWindowInputDrain {
                         if (effect.shouldClose) {
                             surface.close()
                             return this.returned(lifetime.isOpen, didApply, wheelBatch, inputLinkBatch)
+                        }
+                        // A command may change the owner without reporting an applied
+                        // edit; the next drain releases the hold at once when nothing is owed.
+                        if (nativeEvent.eventKind == 34u32 && cjguiKeyboardWorkEndsDrain(34u32)) {
+                            eventSchedule.noteKeyboardOwnerWork()
+                            break
+                        }
+                        if (effect.didApply && cjguiKeyboardWorkEndsDrain(nativeEvent.eventKind)) {
+                            eventSchedule.noteKeyboardOwnerWork()
+                            break
                         }
                     }
                 } catch (error: Exception) {

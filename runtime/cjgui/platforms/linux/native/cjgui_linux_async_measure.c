@@ -137,7 +137,13 @@ static void *cjgui_linux_async_worker(void *argument) {
                 memset(job, 0, sizeof(*job));
             } else if (ok) {
                 g_jobs[jobIndex].state = CJGUI_ASYNC_MEASURE_READY;
-                g_jobs[jobIndex].height = (uint32_t)(measuredHeight + 0.5);
+                // 同步入口 measure_composable_multiline_natural_height 对量得 0 的文本（空稿）
+                // 给字体行高。这里逐项对齐：返回 0 会被共同层判为 worker 失败，该失败
+                // 在候选存续期内粘滞，空稿场景此后一直被拒绝。
+                uint32_t naturalHeight = (uint32_t)(measuredHeight + 0.5);
+                if (naturalHeight == 0u) naturalHeight = (uint32_t)(lineHeight + 0.5);
+                if (naturalHeight == 0u) naturalHeight = 1u;
+                g_jobs[jobIndex].height = naturalHeight;
                 memset(&g_jobs[jobIndex].metrics, 0, sizeof(g_jobs[jobIndex].metrics));
                 g_jobs[jobIndex].metrics.width = (uint32_t)(measuredWidth + 0.5);
                 g_jobs[jobIndex].metrics.height = (uint32_t)(measuredHeight + 0.5);

@@ -2105,6 +2105,36 @@ static void lt_emit_styled_spans(CjguiLinuxText *t, const CjguiLinuxTextStyleRun
     *out_needed = n;
 }
 
+uint32_t cjgui_linux_text_prepared_selection_spans(const CjguiLinuxText *text,
+    uint32_t start, uint32_t end, CjguiLinuxStyledSpan *out, uint32_t capacity) {
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < text->line_count && count < capacity; ++i) {
+        const LtLine *line = &text->lines[i];
+        uint32_t limit = line->cluster_start + line->cluster_count;
+        if (limit > text->cluster_count) limit = text->cluster_count;
+        double pen = 0.0;
+        double left = 0.0, right = 0.0;
+        int found = 0;
+        for (uint32_t j = line->cluster_start; j < limit; ++j) {
+            const LtCluster *cluster = &text->clusters[j];
+            if (cluster->hard_break || cluster->byte_start >= end) break;
+            double next = pen + cluster->advance;
+            if (cluster->byte_start + cluster->byte_len > start && cluster->byte_len != 0u) {
+                if (!found) left = pen;
+                right = next;
+                found = 1;
+            }
+            pen = next;
+        }
+        if (right > line->width) right = line->width;
+        if (found && right > left && line->height > 0.0) {
+            out[count++] = (CjguiLinuxStyledSpan){.x0 = left, .x1 = right,
+                .top = line->top, .height = line->height};
+        }
+    }
+    return count;
+}
+
 static void lt_styled_metrics(CjguiLinuxText *t, double *width, double *height, double *ascent,
                               double *line_height) {
     double w = 0.0;

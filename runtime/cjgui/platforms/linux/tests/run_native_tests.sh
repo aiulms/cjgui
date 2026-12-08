@@ -17,7 +17,7 @@ shift
 if [[ $# -eq 0 ]]; then
     set -- linux_session_harness_test linux_scene_paint_harness_test \
         composition_caret_mapping_probe linux_image_harness_test linux_image_gpu_lifecycle_test \
-        preparation_ticket_invalidation_probe
+        preparation_ticket_invalidation_probe linux_command_menu_rollback_test
 fi
 
 "$linux_dir/scripts/build_sidecar.sh" --output-dir "$output/native"
@@ -33,11 +33,17 @@ failed=0
 for name in "$@"; do
     case "$name" in
         linux_session_harness_test|linux_scene_paint_harness_test|composition_caret_mapping_probe|\
-        linux_image_harness_test|linux_image_gpu_lifecycle_test|preparation_ticket_invalidation_probe) ;;
+        linux_image_harness_test|linux_image_gpu_lifecycle_test|preparation_ticket_invalidation_probe|\
+        linux_command_menu_rollback_test) ;;
         *) echo "unknown Linux native test: $name" >&2; exit 2 ;;
     esac
+    extra_flags=()
+    if [[ "$name" == linux_command_menu_rollback_test ]]; then
+        # The shortcut test sends real keys through XTest; it needs the XTest development package.
+        read -r -a extra_flags <<< "$(pkg-config --cflags --libs xtst)"
+    fi
     "$cc" -O2 -g -std=c11 -D_DEFAULT_SOURCE -I"$framework/native" -I"$linux_dir/native" \
-        "${cflags[@]}" "$tests_dir/$name.c" "$archive" "${libflags[@]}" -lm -pthread -o "$output/$name"
+        "${cflags[@]}" "$tests_dir/$name.c" "$archive" "${libflags[@]}" "${extra_flags[@]}" -lm -pthread -o "$output/$name"
     if timeout 60s "$output/$name" > "$output/$name.log" 2>&1; then
         echo "$name exit=0"
     else

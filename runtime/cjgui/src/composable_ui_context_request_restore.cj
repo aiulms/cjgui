@@ -126,7 +126,8 @@ func cjguiAdoptContextTextHitTicket(origin: String, requestId: Int64,
     requestNodeKind: Int64, requestIdentityKey: String, requestValue: String,
     acceptedNode: CjguiComposableUiLayoutNode, requestSession: ?CjguiTextSession,
     boundSession: ?CjguiTextSession, currentBindingEpoch: UInt64,
-    proxyStart16: Int64, proxyEnd16: Int64): CjguiContextTextHitAdoption {
+    proxyStart16: Int64, proxyEnd16: Int64,
+    expectedSelection!: ?CjguiTextSelectionTicket = None): CjguiContextTextHitAdoption {
     // A keyboard-invoked menu keeps using keyboard focus; only the captured
     // pointer path may adopt a hit against another fragment.
     if (origin != "pointer") { return cjguiContextTextHitRefusal(CjguiContextTextHitOutcome.NotPointerOrigin) }
@@ -161,11 +162,11 @@ func cjguiAdoptContextTextHitTicket(origin: String, requestId: Int64,
     if (session.contextEpochValue() != requestContextEpoch) {
         return cjguiContextTextHitRefusal(CjguiContextTextHitOutcome.DocumentChanged)
     }
-    let ticket = session.freezeSelectionTicket()
-    if (!session.selectionTicketMatches(ticket)) {
+    let ticket = expectedSelection ?? session.freezeSelectionTicket()
+    let range = session.selection16()
+    if (!session.selectionTicketMatches(ticket) || (expectedSelection.isSome() && range[0] == range[1])) {
         return cjguiContextTextHitRefusal(CjguiContextTextHitOutcome.SelectionUnavailable)
     }
-    let range = session.selection16()
     return CjguiContextTextHitAdoption(CjguiContextTextHitOutcome.Adopted,
         Some(CjguiContextTextHitTicket(requestId, acceptedSceneVersion, currentBindingEpoch,
             ticket.contextEpoch, ticket, range[0], range[1], proxyStart16, proxyEnd16,

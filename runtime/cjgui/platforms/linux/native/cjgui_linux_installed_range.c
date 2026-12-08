@@ -334,6 +334,10 @@ CjguiInternalRendererStatus cjgui_internal_renderer_claim_last_pumped_range(
     if (view.sequence <= range->armSequence) return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND;
     // 一次性身份：同一 seq 认领过就不再认领（ack 之后同样不复活）。
     if (view.sequence == range->lastClaimedSeq) return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND;
+    // 链只拥有武装时那个节点上的编辑。声明的文本目标此后换到别的节点（例如空稿首字母
+    // 写入后来源面交给呈现片段），这一笔交回普通呈现路由，按新节点的身份消费一次；
+    // 带着武装时的旧节点与旧纪元去认领，会在共同层按纪元不符被拒而丢掉。
+    if (view.nodeId != range->nodeId) return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND;
     if (view.nodeId != nodeId || view.resourceId != resourceId ||
         view.bindingEpoch != bindingEpoch || view.sceneVersion != sceneVersion) {
         return CJGUI_INTERNAL_RENDERER_NODE_NOT_FOUND;

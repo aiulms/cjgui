@@ -9,7 +9,16 @@
 typedef struct CjguiLinuxParsedRuns {
     CjguiLinuxTextStyleRun runs[CJGUI_LINUX_RUN_PARSE_CAP];
     uint32_t count;
+    uint32_t selectionCount;
 } CjguiLinuxParsedRuns;
+
+typedef struct {
+    uint32_t start, end;
+    float red, green, blue, alpha;
+} CjguiLinuxSelectionBackground;
+
+__attribute__((visibility("hidden")))
+int cjgui_linux_next_selection_background(const char **cursor, CjguiLinuxSelectionBackground *out);
 
 __attribute__((visibility("hidden")))
 int cjgui_linux_parse_runs(const char *encoded, const char *value, size_t textLength,

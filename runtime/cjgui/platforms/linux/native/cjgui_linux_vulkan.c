@@ -2298,6 +2298,11 @@ int cjgui_linux_gpu_end_frame(CjguiLinuxGpu *gpu)
     }
     if (pr == VK_ERROR_OUT_OF_DATE_KHR) {
         gpu->swapchainUsable = 0;
+        // Even when no image can be shown, WSI can enqueue the semaphore wait.
+        // Complete it before rebuilding and destroying this chain's semaphores.
+        VkResult idle = vkQueueWaitIdle(gpu->queue);
+        if (idle != VK_SUCCESS)
+            return cjgui_vk_fail("vkQueueWaitIdle(refused present)", idle, CJGUI_LINUX_GPU_DEVICE_FAILED);
         return CJGUI_LINUX_GPU_OUT_OF_DATE;
     }
     gpu->swapchainUsable = 0;

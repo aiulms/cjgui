@@ -37,11 +37,32 @@ typedef struct {
 } CjguiLinuxPaintStats;
 
 typedef struct {
+    int valid;
+    uint64_t version;
+    uint32_t mode;
+    uint32_t colorScheme;
+    double rgba[4];
+} CjguiLinuxSceneBackground;
+
+typedef struct {
+    CjguiLinuxActiveTextProxy proxy;
+    const CjguiLinuxCompositionPaint *composition;
+    char *replacement;
+} CjguiLinuxSceneTextPaint;
+
+typedef struct {
+    int valid;
+    double x;
+    double y;
+    double height;
+} CjguiLinuxPaintImeSpot;
+
+typedef struct {
     CjguiLinuxWindow *window;
     CjguiLinuxGpu *gpu;
     CjguiLinuxText *text;
     CjguiLinuxImageDomain *image;
-    const CjguiLinuxScene *accepted;
+    const CjguiLinuxScene *scene;
     CjguiLinuxActiveTextProxy *proxy;
     const CjguiLinuxCompositionPaint *composition;
     const CjguiLinuxCaretPaint *caret;
@@ -53,10 +74,18 @@ typedef struct {
     uint32_t focusNodeKind;
     int windowKey;
     int candidateValid;
+    CjguiLinuxPaintImeSpot *imeSpot;
 } CjguiLinuxScenePaintFrame;
 
-// Called synchronously once the session has settled menu/scene acceptance and
-// pumped image uploads. This call does not perform owner event dispatch.
+// Build a candidate-only projection of the live editor. The caller transfers
+// replacement on success or frees it on rejection. The live proxy stays valid
+// throughout the draw and can still service input for the accepted scene.
+__attribute__((visibility("hidden")))
+int cjgui_linux_scene_prepare_text_paint(CjguiLinuxSceneTextPaint *paint,
+    CjguiLinuxScene *scene, int snapshotLiveValue);
+
+// Called synchronously after pumping image uploads. Only the owner publishes
+// the scene and the resulting IME spot after a successful WSI result.
 __attribute__((visibility("hidden")))
 CjguiInternalRendererStatus cjgui_linux_scene_paint_frame(const CjguiLinuxScenePaintFrame *frame);
 

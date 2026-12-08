@@ -734,44 +734,58 @@ cjgui_internal_renderer_set_composable_command_menu_item(
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
+static void aux_publish_command_menu(CjguiLinuxAuxSlot *state) {
+    aux_clear_command_menu(state->menuAccepted, AUX_MAX_MENU_ITEMS);
+    memcpy(state->menuAccepted, state->menuStaged, sizeof(state->menuAccepted));
+    state->menuAcceptedActive = 1;
+    state->menuAcceptedVersion = state->menuStagedVersion;
+    state->menuAcceptedCount = state->menuStagedCount;
+    memset(state->menuStaged, 0, sizeof(state->menuStaged));
+    state->menuStagedActive = 0;
+    state->menuStagedVersion = 0u;
+    state->menuStagedCount = 0u;
+}
+
 CjguiInternalRendererStatus
 cjgui_internal_renderer_commit_composable_command_menu(uint64_t session) {
     CjguiLinuxAuxSlot *state = aux_acquire(session);
     if (!state) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    // 与 macOS 的 CjguiCommitComposableCommandMenuWithInstallationOnMain 同门：
-    // staging 不存在、或任一条目的 commandId/title 仍为空 -> INTERNAL_ERROR，不提升。
-    // （macOS 还要求 staged version == 已接受场景版本；aux 看不到场景版本，(b) 差异见文件头。）
     if (getenv("CJGUI_LINUX_AUX_TRACE")) {
         fprintf(stderr, "CJGUI_LINUX_AUX menu_commit active=%d count=%u complete=%d\n", state->menuStagedActive,
                 state->menuStagedCount, aux_menu_staging_complete(state));
     }
     if (!aux_menu_staging_complete(state)) return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    CjguiLinuxAuxCommandMenuItem promoted[AUX_MAX_MENU_ITEMS];
-    memset(promoted, 0, sizeof(promoted));
-    for (uint32_t index = 0u; index < state->menuStagedCount; index += 1u) {
-        const CjguiLinuxAuxCommandMenuItem *source = &state->menuStaged[index];
-        if (!aux_menu_item_assign(&promoted[index], source->commandId, source->title,
-                                  source->menuGroup, source->shortcut, source->menuSection,
-                                  source->focusScope, source->enabled, source->checked)) {
-            aux_clear_command_menu(promoted, state->menuStagedCount);
-            return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;   // 旧 accepted 保持原样
-        }
-    }
-    aux_clear_command_menu(state->menuAccepted, AUX_MAX_MENU_ITEMS);
-    memcpy(state->menuAccepted, promoted, sizeof(promoted));
-    state->menuAcceptedActive = 1;
-    state->menuAcceptedVersion = state->menuStagedVersion;
-    state->menuAcceptedCount = state->menuStagedCount;
-    // 这份 staging 已被本代接受；后续普通 present 不得重复提升它。
-    state->menuStagedActive = 0;
-    state->menuStagedVersion = 0u;
+    aux_publish_command_menu(state);
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
-int cjgui_linux_aux_command_menu_staged(uint64_t token) {
+void cjgui_linux_aux_discard_command_menu(uint64_t token, uint64_t version) {
+    CjguiLinuxAuxSlot *state = aux_acquire(token);
+    if (!state || !state->menuStagedActive || state->menuStagedVersion != version) return;
+    aux_clear_command_menu(state->menuStaged, state->menuStagedCount);
+    state->menuStagedCount = 0u;
+    state->menuStagedVersion = 0u;
+    state->menuStagedActive = 0;
+}
+
+int cjgui_linux_aux_command_menu_staged(uint64_t token, uint64_t version) {
     CjguiLinuxAuxSlot *state = aux_acquire(token);
     if (!state) return 0;
-    return aux_menu_staging_complete(state);
+    return state->menuStagedVersion == version && aux_menu_staging_complete(state);
+}
+
+CjguiInternalRendererStatus cjgui_linux_aux_validate_scene_menu(uint64_t token, uint64_t version) {
+    CjguiLinuxAuxSlot *state = aux_acquire(token);
+    if (!state) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
+    if (state->menuStagedActive && state->menuStagedVersion == version && !aux_menu_staging_complete(state))
+        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+void cjgui_linux_aux_publish_scene_menu(uint64_t token, uint64_t version) {
+    CjguiLinuxAuxSlot *state = aux_acquire(token);
+    if (state && state->menuStagedActive && state->menuStagedVersion == version)
+        aux_publish_command_menu(state);
 }
 
 uint64_t cjgui_linux_aux_context_menu_request(uint64_t token) {
@@ -869,25 +883,28 @@ cjgui_internal_renderer_set_composable_data_transfer_item(
     if (getenv("CJGUI_LINUX_AUX_TRACE")) fprintf(stderr, "CJGUI_LINUX_AUX set_composable_data_transfer_item\n");
     CjguiLinuxAuxSlot *state = aux_acquire(session);
     if (!state) return CJGUI_INTERNAL_RENDERER_INVALID_SESSION;
-    // 本地图片批与 macOS 同边界：仅 TARGET、有 owner 版本、上限 16 MiB；
-    // 其余条目维持 512 KiB。localPngFileAllowed 只随 image/png TARGET 出现。
-    const int imageBatch = format != NULL &&
-        strcmp(format, "application/vnd.cjgui.local-image-batch") == 0;
+    // 先校验格式再判断 PNG：format 为空或非法时不进入任何 strcmp，
+    // 由既有格式校验具名拒绝。图片批与 PNG 的角色、owner 版本和容量门不变。
     if (!item || !state->transferStaging || itemIndex >= state->transferStagedCount ||
         item->projectionVersion == 0u || item->projectionVersion != state->transferStagedVersion ||
         (item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_SOURCE &&
          item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET) ||
-        item->maximumPayloadBytes == 0u ||
+        !aux_transfer_format_is_valid(format) || !payload || !sourceKind || !sourceIdentity ||
+        item->localPngFileAllowed > 1u) {
+        return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
+    }
+    // 本地图片批与 macOS 同边界：仅 TARGET、有 owner 版本、上限 16 MiB；
+    // 其余条目维持 512 KiB。localPngFileAllowed 只随 image/png TARGET 出现。
+    const int imageBatch = strcmp(format, "application/vnd.cjgui.local-image-batch") == 0;
+    if (item->maximumPayloadBytes == 0u ||
         (imageBatch ?
             (item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET ||
              item->expectedOwnerVersion < 0 ||
              item->maximumPayloadBytes > AUX_MAX_IMAGE_BATCH_BYTES) :
             item->maximumPayloadBytes > AUX_MAX_PAYLOAD_BYTES) ||
-        item->localPngFileAllowed > 1u ||
         (item->localPngFileAllowed != 0u &&
             (item->role != CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_TARGET ||
-             strcmp(format, "image/png") != 0 || item->expectedOwnerVersion < 0)) ||
-        !aux_transfer_format_is_valid(format) || !payload || !sourceKind || !sourceIdentity) {
+             strcmp(format, "image/png") != 0 || item->expectedOwnerVersion < 0))) {
         return CJGUI_INTERNAL_RENDERER_DATA_TRANSFER_REJECTED;
     }
     // (c)：不校验 nodeId/resourceId/nodeKind 是否在已 staged 场景里（aux 看不到场景）。

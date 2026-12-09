@@ -34,6 +34,32 @@ static CjguiInternalRendererStatus cjgui_windows_pump_entry(uint64_t token,
 static INIT_ONCE g_windowClassOnce = INIT_ONCE_STATIC_INIT;
 static BOOL g_windowClassReady = FALSE;
 
+/* Keep key/IME/button boundaries intact while compressing adjacent geometry. */
+static int raw_coalesce_geometry(CjguiWindowsRendererSession *s, uint32_t message,
+    uint64_t wParam, int64_t lParam, int64_t modifiers, UINT lines) {
+    if (s->rawTail == s->rawHead) return 0;
+    CjguiWindowsRawRecord *last = &s->rawRing[
+        (s->rawHead + CJGUI_WINDOWS_RAW_RING_CAPACITY - 1u) % CJGUI_WINDOWS_RAW_RING_CAPACITY];
+    if (last->message != message || last->modifiers != modifiers) return 0;
+    if (message == WM_MOUSEWHEEL) {
+        if (last->lParam != lParam || last->wheelLines != lines ||
+            last->wheelSceneVersion != s->acceptedScene.version ||
+            last->wheelCoordinateEpoch != s->coordinateEpoch ||
+            LOWORD(last->wParam) != LOWORD(wParam)) return 0;
+        int before = (SHORT)HIWORD(last->wParam);
+        int delta = (SHORT)HIWORD(wParam);
+        int combined = before + delta;
+        if ((before < 0) != (delta < 0) || combined < SHRT_MIN || combined > SHRT_MAX) return 0;
+        last->wParam = MAKEWPARAM(LOWORD(wParam), (SHORT)combined);
+        return 1;
+    }
+    if (message != WM_MOUSEMOVE && message != WM_SIZE) return 0;
+    if (message == WM_SIZE && (last->wParam == SIZE_MINIMIZED || wParam == SIZE_MINIMIZED)) return 0;
+    last->wParam = wParam;
+    last->lParam = lParam;
+    return 1;
+}
+
 static void raw_ring_push_slot(CjguiWindowsRendererSession *s, uint32_t message,
     uint64_t wParam, int64_t lParam, int64_t modifiers, int64_t imeSlot) {
     if (!s) return;
@@ -43,7 +69,9 @@ static void raw_ring_push_slot(CjguiWindowsRendererSession *s, uint32_t message,
     s->dbgRawLog[s->dbgRawCount % 8u] = message;
     s->dbgRawCount += 1u;
     uint32_t next = (s->rawHead + 1u) % CJGUI_WINDOWS_RAW_RING_CAPACITY;
-    if (next != s->rawTail) {
+    if (raw_coalesce_geometry(s, message, wParam, lParam, modifiers, wheelLines)) {
+        SetEvent(s->rawWakeEvent);
+    } else if (next != s->rawTail) {
         s->rawRing[s->rawHead].message = message;
         s->rawRing[s->rawHead].wParam = wParam;
         s->rawRing[s->rawHead].lParam = lParam;
@@ -65,14 +93,42 @@ static void raw_ring_push(CjguiWindowsRendererSession *s, uint32_t message,
     raw_ring_push_slot(s, message, wParam, lParam, modifiers, -1);
 }
 
+static int windows_source_install_blocks_edit(const CjguiWindowsRendererSession *s) {
+    return s->rangeArmed && s->ownedTextSessionEnabled && s->sourceInstallPending &&
+        s->sourceInstallBindingEpoch == s->ownedTextSessionBindingEpoch &&
+        GetFocus() == s->hwnd && GetTickCount64() - s->sourceInstallStartedTick < 1000u;
+}
+
 /* 驱动线程专用：取一条原始输入；空返回 0。 */
 static int raw_ring_pop(CjguiWindowsRendererSession *s, uint32_t *message,
     uint64_t *wParam, int64_t *lParam, int64_t *modifiers, int64_t *imeSlot) {
     int got = 0;
     EnterCriticalSection(&s->rawLock);
     if (s->rawHead != s->rawTail) {
-        int wheel = s->rawRing[s->rawTail].message == WM_MOUSEWHEEL;
-        if (wheel && !cjgui_win_transfer_windows_wheel(s, &s->rawRing[s->rawTail])) {
+        CjguiWindowsRawRecord *front = &s->rawRing[s->rawTail];
+        /* Once an installed range is being replaced, keep later keyboard
+           records in the raw FIFO until its owner confirms a range. This
+           avoids attaching the next burst to an install that may be superseded. */
+        const uint32_t kind = front->message;
+        const int editing = kind == WM_CHAR || kind == WM_UNICHAR ||
+            (kind == WM_KEYDOWN && (front->wParam == VK_BACK || front->wParam == VK_DELETE));
+        /* A navigation barrier can legally hold 16 edits while its owner
+           installs the new caret. Preserve later ones in the raw FIFO. */
+        const int navigationFull = editing && s->navBarrierArmed && s->ownedTextSessionEnabled &&
+            (s->navHoldCount >= CJGUI_WINDOWS_NAV_HOLD_CAPACITY ||
+             s->navHoldBytes > CJGUI_WINDOWS_NAV_HOLD_BYTES - 16u);
+        if (navigationFull)
+            cjgui_win_trace(s, "raw_wait_navigation", kind, front->wParam,
+                s->navHoldCount, s->navBarrierEpoch, s->rawHead, s->rawTail);
+        if (editing && (navigationFull || windows_source_install_blocks_edit(s) ||
+            (s->rangeArmed && !s->rangeClosed &&
+             s->rangeClaimTail - s->rangeClaimHead >= CJGUI_WINDOWS_RANGE_CLAIM_CAPACITY))) {
+            LeaveCriticalSection(&s->rawLock);
+            return 0;
+        }
+        int wheel = kind == WM_MOUSEWHEEL;
+        int transferred = wheel ? cjgui_win_transfer_windows_wheel(s, front) : 1;
+        if (!transferred) {
             LeaveCriticalSection(&s->rawLock);
             return 0;
         }
@@ -86,7 +142,7 @@ static int raw_ring_pop(CjguiWindowsRendererSession *s, uint32_t *message,
         if (raw->message==WM_KEYDOWN || raw->message==WM_CHAR || raw->message==WM_UNICHAR)
             cjgui_win_trace(s,"raw_pop",raw->message,raw->wParam,(uint64_t)raw->lParam,
                 (uint64_t)raw->modifiers,s->rawHead,s->rawTail);
-        s->rawTail = (s->rawTail + 1u) % CJGUI_WINDOWS_RAW_RING_CAPACITY;
+        if (transferred == 1) s->rawTail = (s->rawTail + 1u) % CJGUI_WINDOWS_RAW_RING_CAPACITY;
         // All contiguous wheel records were frozen against one geometry.
         // Retire that batch before changing its coordinate epoch; later
         // pointer/navigation records then consume the resulting viewport.
@@ -202,6 +258,7 @@ static LRESULT CALLBACK cjgui_window_proc(HWND hwnd, UINT message,
         case WM_PAINT: {
             PAINTSTRUCT paint;
             BeginPaint(hwnd, &paint);
+            cjgui_win_trace_startup_paint(s, "WM_PAINT", s->sceneVersion, s->width, s->height, 0u);
             EndPaint(hwnd, &paint);
             return 0;
         }
@@ -340,10 +397,20 @@ static CjguiInternalRendererStatus pump_windows_messages(
         int64_t lParam = 0;
         int64_t frozenModifiers = 0;
         int64_t imeSlot = -1;
-        while (raw_ring_pop(s, &message, &wParam, &lParam, &frozenModifiers,
-            &imeSlot)) {
+        /* Keep room for a raw message that emits multiple events and IME/pointer
+           terminals. Stop promptly even if the producer keeps filling the FIFO. */
+        uint32_t rawBudget = CJGUI_WINDOWS_EVENT_CAPACITY;
+        while (rawBudget-- > 0u &&
+            s->eventCount < CJGUI_WINDOWS_EVENT_CAPACITY - 8u - s->pointerTerminalReservedSlots &&
+            s->eventTextBytes <= CJGUI_WINDOWS_EVENT_TEXT_BUDGET - 2u * CJGUI_WINDOWS_ONE_STRING_BYTE_CAPACITY &&
+            raw_ring_pop(s, &message, &wParam, &lParam, &frozenModifiers, &imeSlot)) {
             cjgui_win_dispatch_raw_message(s, message, wParam, lParam, frozenModifiers,
                 imeSlot);
+            /* Scroll has already updated the accepted pixels. Present before
+               preparing another set of bands under a continuous wheel burst. */
+            if (s->multilineViewportPaintPending &&
+                (message == 0u || (message == WM_KEYDOWN && (wParam == VK_NEXT || wParam == VK_PRIOR))))
+                break;
         }
         /* ResizeBuffers can lose the device before the app begins staging its
            next scene. Resolve that obligation on this same UI thread before
@@ -351,10 +418,20 @@ static CjguiInternalRendererStatus pump_windows_messages(
            an invalid device. Recovery itself retains the accepted authority. */
         if (s->graphicsRecoveryPending) (void)cjgui_win_recover_graphics(s, 0);
         cjgui_win_retry_kept_ime_frozen(s);
-        CjguiInternalRendererStatus paint=cjgui_win_refresh_windows_selection_paint(s);
-        if (paint!=CJGUI_INTERNAL_RENDERER_OK && paint!=CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) return cjgui_win_finish_pump_work(s, busyStarted, paint);
+        if (s->traceEnabled && s->textFlightCount) (void)cjgui_win_reap_text_flights(s);
+        /* A ready owner event can settle a replacement ahead of a caretaker
+           repaint. Resize still owes an immediate same-size snapshot. */
+        CjguiInternalRendererStatus paint = CJGUI_INTERNAL_RENDERER_OK;
+        if (s->resizePaintPending || s->pendingResizeWidth ||
+            (!s->renderTarget && s->swapChain && s->device && !s->graphicsRecoveryPending) ||
+            !s->eventCount || !windows_source_install_blocks_edit(s)) {
+            paint = cjgui_win_refresh_windows_selection_paint(s);
+        }
         CjguiInternalRendererStatus popped = cjgui_win_pop_event(s, outEvent);
-        if (popped == CJGUI_INTERNAL_RENDERER_OK) return cjgui_win_finish_pump_work(s, busyStarted, popped);
+        if (popped == CJGUI_INTERNAL_RENDERER_OK)
+            return cjgui_win_finish_pump_work(s, busyStarted, popped);
+        if (paint != CJGUI_INTERNAL_RENDERER_OK && paint != CJGUI_INTERNAL_RENDERER_PRESENT_PENDING)
+            return cjgui_win_finish_pump_work(s, busyStarted, paint);
         if (remaining == 0u) return cjgui_win_finish_pump_work(s, busyStarted, CJGUI_INTERNAL_RENDERER_OK);
         HANDLE waitHandles[2] = { s->rawWakeEvent, s->cmdWakeEvent };
         (void)cjgui_win_finish_pump_work(s, busyStarted, CJGUI_INTERNAL_RENDERER_OK);
@@ -390,20 +467,7 @@ static CjguiInternalRendererStatus pump_windows_messages(
         uint64_t spentMs = now >= started ? (now - started) / 1000000ull : 0ull;
         uint32_t nextRemaining = spentMs >= (uint64_t)timeoutMs ? 0u
             : (uint32_t)((uint64_t)timeoutMs - spentMs);
-        if (nextRemaining == 0u) {
-            /* 截止前再看一次，避免唤醒与排空间隙丢事件。 */
-            int64_t deadlineFrozen = 0;
-            int64_t deadlineIme = -1;
-            while (raw_ring_pop(s, &message, &wParam, &lParam, &deadlineFrozen,
-                &deadlineIme)) {
-                cjgui_win_dispatch_raw_message(s, message, wParam, lParam,
-                    deadlineFrozen, deadlineIme);
-            }
-            cjgui_win_retry_kept_ime_frozen(s);
-            popped = cjgui_win_pop_event(s, outEvent);
-            if (popped == CJGUI_INTERNAL_RENDERER_OK) return cjgui_win_finish_pump_work(s, busyStarted, popped);
-            return cjgui_win_finish_pump_work(s, busyStarted, CJGUI_INTERNAL_RENDERER_OK);
-        }
+        /* The last pass uses the same input and paint ordering with no wait. */
         remaining = nextRemaining;
     }
 }
@@ -429,6 +493,7 @@ CjguiInternalRendererStatus cjgui_internal_renderer_pump_event(
 
 static void destroy_ui_phase_a(CjguiWindowsRendererSession *s) {
     s->retiring = 1;
+    cjgui_win_release_prepared_layout_job(s);
     /* The destroy command preflights every recovery transfer and ACK before
        setting retiring. Phase A never discards a held input record. */
     EnterCriticalSection(&s->cmdLock);
@@ -799,6 +864,8 @@ uint64_t cjgui_internal_renderer_create(const CjguiInternalRendererConfig *confi
         s->occupied = 1;
         const char *trace=getenv("CJGUI_WINDOWS_TRACE_TIMING");
         s->traceEnabled=trace && !strcmp(trace,"1");
+        const char *paintTrace = getenv("CJGUI_WINDOWS_STARTUP_PAINT_TRACE");
+        s->startupPaintTrace = paintTrace && !strcmp(paintTrace, "1");
     }
     LeaveCriticalSection(&cjgui_win_g_sessionLock);
     if (!s) {

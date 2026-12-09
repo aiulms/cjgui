@@ -1242,7 +1242,7 @@ CJGUI_WIN_WHITEBOX_LOCAL CjguiInternalRendererStatus cjgui_win_stage_preview_dec
     next.key = cjgui_win_preview_batch_key(&next);
     if (!next.key) return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
     if (!s->previewPaintBatch.active || s->previewPaintBatch.key != next.key) {
-        s->selectionPaintServiceTurns = 0u;
+        s->previewPaintServiceTurns = 0u;
         s->previewPaintDrawnKey = 0u;
         s->previewPaintDrawnScene = 0u;
         s->previewPaintDrawnVisible = 0u;
@@ -1294,7 +1294,7 @@ CJGUI_WIN_WHITEBOX_LOCAL CjguiInternalRendererStatus cjgui_win_clear_preview_dec
         s->previewPaintBatch.key = cjgui_win_preview_batch_key(&s->previewPaintBatch);
         s->previewPaintDrawnKey = 0u;
         s->previewPaintHasPresentation = 0u;
-        s->selectionPaintServiceTurns = 0u;
+        s->previewPaintServiceTurns = 0u;
         cjgui_win_request_selection_paint_service(s);
     }
     return CJGUI_INTERNAL_RENDERER_OK;

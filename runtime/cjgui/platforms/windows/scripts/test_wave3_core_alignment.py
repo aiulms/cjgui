@@ -12,7 +12,7 @@ The gate has four groups:
    production view (``__APPLE__ || _WIN32``), the Cangjie foreign block and
    wrapper must carry the same gate, ``CjguiOwnedMultilineViewport`` must
    publish ``contentVersion``, and a C probe must compile the production
-   struct layouts and close the 18-unit MinGW archive.
+   struct layouts and close the 19-unit MinGW archive.
 3. ABI delta snapshot: exactly the accepted 21 Cangjie foreign prototypes are
    absent from the production header, exactly 7 equal-width signedness
    differences remain, and exactly the accepted 14 silent non-macOS OK/true
@@ -151,9 +151,7 @@ EXPECTED_SILENT_FALLBACKS = {
 EXPECTED_EXTRA_FALLBACKS = {"cjguiMultilineLocateBoundary": "true"}
 EXPECTED_ALL_FALLBACKS = {**EXPECTED_SILENT_FALLBACKS, **EXPECTED_EXTRA_FALLBACKS}
 
-# The exact SDK native closure: the fifteen split renderer units plus the WIC,
-# platform-answer and system-service siblings.  POSIX shim and Pharos support
-# stay out of the development-preview SDK.
+# The exact SDK native closure: sixteen renderer units plus three siblings (19 C units); Pharos stays out.
 SDK_NATIVE_UNITS = frozenset({
     "cjgui_windows_platform_answers.c",
     "cjgui_windows_renderer_api_scene_diagnostics.c",
@@ -170,6 +168,7 @@ SDK_NATIVE_UNITS = frozenset({
     "cjgui_windows_renderer_present.c",
     "cjgui_windows_renderer_probes_and_answers.c",
     "cjgui_windows_renderer_scene.c",
+    "cjgui_windows_renderer_scroll_bands.c",
     "cjgui_windows_renderer_textraster.c",
     "cjgui_windows_system_services.c",
     "cjgui_windows_wic.c",
@@ -178,6 +177,8 @@ EXCLUDED_NATIVE_UNITS = frozenset({
     "cjgui_windows_posix_compat.c",
     "pharos_windows_app_support.c",
 })
+# Private ABI header of the excluded Pharos units; never exported.
+EXCLUDED_NATIVE_HEADERS = frozenset({"pharos_windows_abi.h"})
 SDK_NATIVE_HEADERS = frozenset({
     "native/include/cjgui_internal_renderer.h",
     "native/src/cjgui_windows_renderer_internal.h",
@@ -1019,7 +1020,7 @@ def check_native_closure(
     )
     if expect_exact_units:
         gate.check(
-            f"{label}: native closure is exactly the 18 SDK units",
+            f"{label}: native closure is exactly the {len(units)} SDK units",
             disk_units == units,
             f"extra {sorted(disk_units - units)}; missing {sorted(units - disk_units)}",
         )
@@ -1050,7 +1051,7 @@ def check_native_closure(
                 objects.append(obj)
 
         gate.check(
-            f"{label}: 18 native units compile with 0 errors / 0 warnings",
+            f"{label}: {len(units)} native units compile with 0 errors / 0 warnings",
             not compile_errors
             and not compile_warnings
             and len(objects) == len(units),
@@ -1139,13 +1140,17 @@ def check_native_contract(repo: Path, gate: Gate) -> None:
     native_dir = repo / "runtime/cjgui/platforms/windows/native"
     disk_units = {path.name for path in native_dir.glob("*.c")} if native_dir.is_dir() else set()
     gate.check(
-        "native: POSIX shim and Pharos support stay outside the 18-unit SDK closure",
+        "native: POSIX shim and Pharos support stay outside the 19-unit SDK closure",
         disk_units - set(SDK_NATIVE_UNITS) == set(EXCLUDED_NATIVE_UNITS),
         f"unregistered native units: "
         f"{sorted(disk_units - set(SDK_NATIVE_UNITS) - set(EXCLUDED_NATIVE_UNITS))}; "
         f"missing excluded units: "
         f"{sorted(set(EXCLUDED_NATIVE_UNITS) - disk_units)}",
     )
+    missing_headers = [h for h in EXCLUDED_NATIVE_HEADERS
+                       if not (native_dir / h).is_file()]
+    gate.check("native: Pharos ABI header stays beside its excluded POSIX/Pharos units",
+               not missing_headers, f"missing excluded headers: {missing_headers}")
     include_dirs = [repo / "runtime/cjgui/native", native_dir]
     check_native_closure(
         gate,
@@ -1567,11 +1572,18 @@ def check_sdk_native(sdk: Path, gate: Gate) -> None:
         path.name for path in native_src.glob("*.c") if path.is_file()
     } if native_src.is_dir() else set()
     gate.check(
-        "sdk: native/src is exactly the 18 certified C units",
+        "sdk: native/src is exactly the 19 certified C units",
         disk_units == set(SDK_NATIVE_UNITS),
         f"extra={sorted(disk_units - set(SDK_NATIVE_UNITS))} "
         f"missing={sorted(set(SDK_NATIVE_UNITS) - disk_units)}",
     )
+    excluded_names = set(EXCLUDED_NATIVE_UNITS) | set(EXCLUDED_NATIVE_HEADERS)
+    leaked = sorted(path.relative_to(sdk).as_posix()
+                    for path in (sdk / "native").rglob("*")
+                    if path.is_file() and path.name in excluded_names) \
+        if (sdk / "native").is_dir() else []
+    gate.check("sdk: POSIX shim, Pharos support and ABI header are never exported",
+               not leaked, f"leaked {leaked}")
     missing_headers = [
         relative for relative in sorted(SDK_NATIVE_HEADERS)
         if not (sdk / relative).is_file()

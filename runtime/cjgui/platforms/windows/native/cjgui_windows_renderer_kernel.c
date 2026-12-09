@@ -89,6 +89,17 @@ void cjgui_win_trace_dump(CjguiWindowsRendererSession *s,FILE *out) {
     }
 }
 
+void cjgui_win_trace_startup_paint(CjguiWindowsRendererSession *s, const char *event,
+    uint64_t scene, uint32_t width, uint32_t height, uint32_t result) {
+    if (!s->startupPaintTrace) return;
+    fprintf(stderr, "CJGUI_WIN_PAINT event=%s clock_ns=%llu hwnd=%p dpi=%u width=%u height=%u "
+        "resize=%llu scene=%llu frame=%llu result=0x%08lx\n", event,
+        (unsigned long long)cjgui_internal_renderer_owner_clock_ns(), (void *)s->hwnd,
+        s->dpi, width, height, (unsigned long long)s->resizeVersion,
+        (unsigned long long)scene, (unsigned long long)s->frameIndex, (unsigned long)result);
+    fflush(stderr);
+}
+
 CjguiInternalRendererStatus cjgui_win_finish_pump_work(
     CjguiWindowsRendererSession *s, uint64_t started,
     CjguiInternalRendererStatus status) {

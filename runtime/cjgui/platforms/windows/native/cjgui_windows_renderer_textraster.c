@@ -7,7 +7,7 @@
 #include <windowsx.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
-#include <dwrite.h>
+#include <dwrite_2.h>
 #include <dxgi.h>
 #include <imm.h>
 #include <errno.h>
@@ -20,6 +20,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include "cjgui_windows_renderer_internal.h"
 
 typedef struct CjguiWindowsTextColorEffect {
@@ -52,13 +55,24 @@ struct CjguiWindowsTextRenderer {
     uint8_t *pixels;
     CjguiWindowsRendererSession *session;
     IDWriteFactory *factory;
+    IDWriteFactory2 *grayFactory;
     UINT width;
     UINT height;
+    uint64_t nonzero[CJGUI_WINDOWS_TEXT_RASTER_MAX_SLICES];
+    uint8_t sliced;
     FLOAT pixelsPerDip;
     FLOAT rasterOriginX, rasterOriginY;
     FLOAT defaultRed, defaultGreen, defaultBlue, defaultAlpha;
     HRESULT failure;
-    uint8_t budgetRejected;
+    int budgetRejected;
+    uint8_t clipGlyphRuns;
+    uint8_t stopBelowBand;
+    uint8_t stoppedBelowBand;
+    struct {
+        IDWriteFontFace *face;
+        DWRITE_FONT_METRICS1 metrics;
+    } fontBounds[8];
+    UINT fontBoundsCount;
 #ifdef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
     CjguiWindowsSceneContractTextDiagnostic diagnostic;
 #endif
@@ -80,6 +94,40 @@ void cjgui_win_text_budget_release_scratch(CjguiWindowsRendererSession *s, uint6
     if (!s) return;
     s->textScratchBytesInUse = s->textScratchBytesInUse >= bytes
         ? s->textScratchBytesInUse - bytes : 0u;
+}
+
+/* Only the render owner borrows these buffers. They are distinct so a
+   synchronous DWrite glyph callback can run while the raster is borrowed. */
+static uint8_t *grow_text_scratch(CjguiWindowsRendererSession *s, uint8_t **buffer,
+    size_t *capacity, size_t bytes, int *outBudgetRejected) {
+    if (bytes <= *capacity) return *buffer;
+    uint64_t delta = (uint64_t)(bytes - *capacity);
+    if (!cjgui_win_text_budget_reserve_scratch(s, delta)) {
+        *outBudgetRejected = 1;
+        return NULL;
+    }
+    uint8_t *grown = (uint8_t *)realloc(*buffer, bytes);
+    if (!grown) {
+        cjgui_win_text_budget_release_scratch(s, delta);
+        return NULL;
+    }
+    *buffer = grown;
+    *capacity = bytes;
+    return grown;
+}
+
+void cjgui_win_release_text_raster_scratch(CjguiWindowsRendererSession *s) {
+    if (s->grayTextFactory) IDWriteFactory2_Release(s->grayTextFactory);
+    s->grayTextFactory = NULL;
+    s->grayTextFactoryQueried = 0u;
+    cjgui_win_text_budget_release_scratch(s, (uint64_t)s->textRasterScratchCapacity);
+    cjgui_win_text_budget_release_scratch(s, (uint64_t)s->textGlyphScratchCapacity);
+    free(s->textRasterScratch);
+    s->textRasterScratch = NULL;
+    s->textRasterScratchCapacity = 0u;
+    free(s->textGlyphScratch);
+    s->textGlyphScratch = NULL;
+    s->textGlyphScratchCapacity = 0u;
 }
 
 static int text_budget_reserve_texture(CjguiWindowsRendererSession *s, uint64_t bytes) {
@@ -146,6 +194,7 @@ void cjgui_win_release_text_flight_leases(CjguiWindowsRendererSession *s,
     }
     flight->leaseCount = 0u;
     flight->recording = 0u;
+    flight->selectionDrawEndNs = 0u;
     if (flight->pending && s->textFlightCount) --s->textFlightCount;
     flight->pending = 0u;
 }
@@ -163,6 +212,12 @@ CjguiInternalRendererStatus cjgui_win_reap_text_flights(CjguiWindowsRendererSess
             (ID3D11Asynchronous *)flight->query, &complete, sizeof(complete),
             D3D11_ASYNC_GETDATA_DONOTFLUSH);
         if (hr == S_OK && complete) {
+            if (flight->selectionDrawEndNs) {
+                uint64_t now = cjgui_internal_renderer_owner_clock_ns();
+                cjgui_win_trace(s, "selection_gpu_observed", flight->selectionScene,
+                    flight->selectionVersion, now - flight->selectionDrawEndNs,
+                    flight->selectionFrame, s->deviceGeneration, 0u);
+            }
             cjgui_win_release_text_flight_leases(s, flight);
             continue;
         }
@@ -208,10 +263,12 @@ CjguiInternalRendererStatus cjgui_win_begin_text_flight(CjguiWindowsRendererSess
     CjguiWindowsTextTextureLease *seen[CJGUI_WINDOWS_TEXT_FLIGHT_HASH_CAPACITY];
     memset(seen, 0, sizeof(seen));
     for (uint32_t i = 0; i < scene->count; ++i) {
-        CjguiWindowsTextTextureLease *leases[3] = {
-            scene->nodes[i].textLease, scene->nodes[i].labelTextLease, scene->nodes[i].imageLease};
-        for (uint32_t which = 0; which < 3u; ++which) {
-            CjguiWindowsTextTextureLease *lease = leases[which];
+        const CjguiWindowsSceneNode *node = &scene->nodes[i];
+        CjguiWindowsTextTextureLease *leases[3] = {node->textLease, node->labelTextLease, node->imageLease};
+        uint32_t count = node->textBands ? node->textBands->count : 0u;
+        for (uint32_t which = 0; which < 3u + count; ++which) {
+            CjguiWindowsTextTextureLease *lease = which < 3u ? leases[which] :
+                node->textBands->bands[which - 3u].lease;
             if (!lease) continue;
             uintptr_t key = (uintptr_t)lease;
             uint32_t slot = (uint32_t)((key >> 4u) & (CJGUI_WINDOWS_TEXT_FLIGHT_HASH_CAPACITY - 1u));
@@ -415,6 +472,13 @@ uint64_t cjgui_win_scene_unique_text_texture_bytes(const CjguiWindowsScene *scen
     uint64_t total = 0u;
     for (uint32_t i = 0; i < scene->count; ++i) {
         if (i == excludedNodeIndex) continue;
+        CjguiWindowsTextBands *bands = scene->nodes[i].textBands;
+        if (bands) for (uint32_t j = 0; j < bands->count; ++j) {
+            /* Bands are shared across snapshots of one node, never across nodes. */
+            uint64_t bytes = bands->bands[j].lease->bytes;
+            if (UINT64_MAX - total < bytes) return UINT64_MAX;
+            total += bytes;
+        }
         CjguiWindowsTextTextureLease *leases[2] = {
             scene->nodes[i].textLease, scene->nodes[i].labelTextLease};
         for (uint32_t which = 0; which < 2u; ++which) {
@@ -507,6 +571,117 @@ CjguiInternalRendererStatus cjgui_win_create_measured_text_layout(
     return result;
 }
 
+/* A long plain multiline layout can monopolize the dispatcher for more
+   than one owner turn. The existing Windows measurement worker has the same
+   DirectWrite boundary: shape immutable UTF-8 off-thread, then let the scene
+   owner alone install the result and create its GPU resources. */
+struct CjguiWindowsPreparedLayoutJob {
+    LONG refs, complete;
+    uint64_t preparationId, layoutKey, elapsedNs, completedNs;
+    uint32_t nodeIndex, fontWeight, fontFamily;
+    FLOAT maxWidth, maxHeight;
+    double fontSize;
+    IDWriteFactory *factory;
+    IDWriteTextLayout *layout;
+    HANDLE wake;
+    HRESULT failure;
+    CjguiInternalRendererStatus status;
+    char *body;
+};
+
+static volatile LONG g_preparedLayoutWorkers;
+
+static void prepared_layout_job_release(CjguiWindowsPreparedLayoutJob *job) {
+    if (!job || InterlockedDecrement(&job->refs)) return;
+    if (job->layout) IDWriteTextLayout_Release(job->layout);
+    if (job->factory) IDWriteFactory_Release(job->factory);
+    if (job->wake) CloseHandle(job->wake);
+    free(job->body);
+    free(job);
+}
+
+void cjgui_win_release_prepared_layout_job(CjguiWindowsRendererSession *s) {
+    CjguiWindowsPreparedLayoutJob *job = s->preparedLayoutJob;
+    s->preparedLayoutJob = NULL;
+    prepared_layout_job_release(job);
+}
+
+static void CALLBACK prepared_layout_worker(PTP_CALLBACK_INSTANCE instance, void *raw) {
+    (void)instance;
+    CjguiWindowsPreparedLayoutJob *job = raw;
+    DWRITE_TEXT_METRICS metrics;
+    uint64_t started = cjgui_internal_renderer_owner_clock_ns();
+    job->status = cjgui_win_create_measured_text_layout_for_factory(job->factory,
+        &job->failure, job->body, job->fontSize, job->fontWeight, job->fontFamily,
+        job->maxWidth, job->maxHeight, &job->layout, &metrics, NULL);
+    job->completedNs = cjgui_internal_renderer_owner_clock_ns();
+    job->elapsedNs = job->completedNs - started;
+    InterlockedDecrement(&g_preparedLayoutWorkers);
+    InterlockedExchange(&job->complete, 1);
+    SetEvent(job->wake);
+    prepared_layout_job_release(job);
+}
+
+CjguiInternalRendererStatus cjgui_win_poll_prepared_multiline_layout(
+    CjguiWindowsRendererSession *s, uint32_t nodeIndex, uint64_t layoutKey,
+    const CjguiWindowsSceneNode *node, const char *body, FLOAT maxWidth, FLOAT maxHeight,
+    IDWriteTextLayout **outLayout) {
+    *outLayout = NULL;
+    CjguiWindowsPreparedLayoutJob *job = s->preparedLayoutJob;
+    if (job) {
+        if (!InterlockedCompareExchange(&job->complete, 0, 0))
+            return CJGUI_INTERNAL_RENDERER_PRESENT_PENDING;
+        if (job->preparationId == s->preparationId && job->nodeIndex == nodeIndex &&
+            job->layoutKey == layoutKey && strcmp(body, job->body) == 0) {
+            CjguiInternalRendererStatus status = job->status;
+            if (status == CJGUI_INTERNAL_RENDERER_OK) {
+                *outLayout = job->layout;
+                job->layout = NULL;
+                ++s->textLayoutPreparationCount;
+            } else if (FAILED(job->failure)) {
+                s->lastGraphicsFailure = job->failure;
+            }
+            cjgui_win_trace(s, "layout_worker", s->preparationId, nodeIndex,
+                job->elapsedNs, status, job->completedNs, 0);
+            cjgui_win_release_prepared_layout_job(s);
+            return status;
+        }
+        cjgui_win_release_prepared_layout_job(s);
+    }
+    if (InterlockedIncrement(&g_preparedLayoutWorkers) > CJGUI_WINDOWS_SESSION_CAPACITY) {
+        InterlockedDecrement(&g_preparedLayoutWorkers);
+        return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED;
+    }
+    job = calloc(1, sizeof(*job));
+    if (!job) goto cannot_submit;
+    job->refs = 1;
+    job->body = cjgui_win_duplicate_utf8_bytes(body, strlen(body));
+    if (!job->body || !DuplicateHandle(GetCurrentProcess(), s->rawWakeEvent,
+        GetCurrentProcess(), &job->wake, EVENT_MODIFY_STATE, FALSE, 0)) goto cannot_submit;
+    job->preparationId = s->preparationId;
+    job->nodeIndex = nodeIndex;
+    job->layoutKey = layoutKey;
+    job->fontSize = node->node.fontSize > 0.0 ? node->node.fontSize : 14.0;
+    job->fontWeight = node->node.fontWeight;
+    job->fontFamily = node->node.fontFamily;
+    job->maxWidth = maxWidth;
+    job->maxHeight = maxHeight;
+    job->factory = s->writeFactory;
+    IDWriteFactory_AddRef(job->factory);
+    job->refs = 2;
+    if (!TrySubmitThreadpoolCallback(prepared_layout_worker, job, NULL)) {
+        job->refs = 1;
+        goto cannot_submit;
+    }
+    s->preparedLayoutJob = job;
+    return CJGUI_INTERNAL_RENDERER_PRESENT_PENDING;
+
+cannot_submit:
+    prepared_layout_job_release(job);
+    InterlockedDecrement(&g_preparedLayoutWorkers);
+    return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED;
+}
+
 CjguiInternalRendererStatus cjgui_win_create_styled_text_layout(
     CjguiWindowsRendererSession *s, CjguiWindowsSceneNode *node, const char *text,
     float maxWidth, float maxHeight, IDWriteTextLayout **outLayout,
@@ -566,15 +741,73 @@ CjguiInternalRendererStatus cjgui_win_create_styled_text_layout(
 
 static void text_renderer_composite(CjguiWindowsTextRenderer *r, RECT bounds,
     const uint8_t *mask, UINT maskWidth, UINT maskHeight, const FLOAT color[4]) {
-    for (UINT row = 0; row < maskHeight; ++row) {
-        LONG y = bounds.top + (LONG)row;
-        if (y < 0 || (UINT)y >= r->height) continue;
-        for (UINT column = 0; column < maskWidth; ++column) {
-            LONG x = bounds.left + (LONG)column;
-            if (x < 0 || (UINT)x >= r->width) continue;
-            uint8_t *target = &r->pixels[((size_t)y * r->width + (UINT)x) * 4u];
-            FLOAT sourceAlpha = ((FLOAT)mask[(size_t)row * maskWidth + column] / 255.0f) * color[3];
-            if (sourceAlpha <= 0.0f) continue;
+    const uint8_t red = (uint8_t)lroundf(fminf(1.0f, fmaxf(0.0f, color[0])) * 255.0f);
+    const uint8_t green = (uint8_t)lroundf(fminf(1.0f, fmaxf(0.0f, color[1])) * 255.0f);
+    const uint8_t blue = (uint8_t)lroundf(fminf(1.0f, fmaxf(0.0f, color[2])) * 255.0f);
+    if (color[3] <= 0.0f) return;
+    const int opaque = color[3] == 1.0f;
+    const LONG left = max(0, bounds.left);
+    const LONG right = min((LONG)r->width, bounds.left + (LONG)maskWidth);
+    const LONG top = max(0, bounds.top);
+    const LONG bottom = min((LONG)r->height, bounds.top + (LONG)maskHeight);
+    if (right <= left || bottom <= top) return;
+#if defined(__SSE2__) && !defined(CJGUI_WINDOWS_SCENE_CONTRACT_TEST)
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i rgb = _mm_set1_epi32((int)red | ((int)green << 8) | ((int)blue << 16));
+#endif
+    for (LONG y = top; y < bottom; ++y) {
+        const uint8_t *source = mask + (size_t)(y - bounds.top) * maskWidth + (left - bounds.left);
+        uint8_t *target = r->pixels + ((size_t)y * r->width + (UINT)left) * 4u;
+        uint64_t rowInk = 0u;
+#if defined(__SSE2__) && !defined(CJGUI_WINDOWS_SCENE_CONTRACT_TEST)
+        LONG scalarUntil = left;
+#endif
+        for (LONG x = left; x < right; ++x, ++source, target += 4u) {
+#if defined(__SSE2__) && !defined(CJGUI_WINDOWS_SCENE_CONTRACT_TEST)
+            if (opaque && x >= scalarUntil && right - x >= 4) {
+                int coverageBytes;
+                memcpy(&coverageBytes, source, sizeof coverageBytes);
+                if (coverageBytes) {
+                    const __m128i bytes = _mm_cvtsi32_si128(coverageBytes);
+                    const __m128i coverage32 = _mm_unpacklo_epi16(_mm_unpacklo_epi8(bytes, zero), zero);
+                    const __m128i absent = _mm_cmpeq_epi32(coverage32, zero);
+                    const __m128i old = _mm_loadu_si128((const __m128i *)target);
+                    const __m128i empty = _mm_cmpeq_epi32(_mm_srli_epi32(old, 24), zero);
+                    if (_mm_movemask_epi8(_mm_or_si128(absent, empty)) != 0xffff) {
+                        /* Overlap keeps the exact scalar straight-alpha calculation. */
+                        scalarUntil = x + 4;
+                    } else {
+                        const __m128i rgba = _mm_or_si128(rgb, _mm_slli_epi32(coverage32, 24));
+                        _mm_storeu_si128((__m128i *)target,
+                            _mm_or_si128(_mm_and_si128(absent, old), _mm_andnot_si128(absent, rgba)));
+                        const unsigned blank = (unsigned)_mm_movemask_ps(_mm_castsi128_ps(absent));
+                        rowInk += 4u - ((blank & 1u) + ((blank >> 1) & 1u) +
+                            ((blank >> 2) & 1u) + (blank >> 3));
+                    }
+                }
+                if (x >= scalarUntil) {
+                    x += 3;
+                    source += 3;
+                    target += 12u;
+                    continue;
+                }
+            }
+#endif
+            const uint8_t coverage = *source;
+            if (!coverage) continue;
+            /* A glyph normally lands on a transparent texel. Its straight RGB
+               is already known there. Only overlapping coverage needs blending. */
+            if (!target[3]) {
+                target[0] = red; target[1] = green; target[2] = blue;
+                target[3] = opaque ? coverage :
+                    (uint8_t)lroundf(fminf(1.0f, ((FLOAT)coverage / 255.0f) * color[3]) * 255.0f);
+                rowInk += target[3] != 0u;
+#ifdef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
+                if (target[3]) ++r->diagnostic.compositeWrites;
+#endif
+                continue;
+            }
+            FLOAT sourceAlpha = ((FLOAT)coverage / 255.0f) * color[3];
             FLOAT targetAlpha = (FLOAT)target[3] / 255.0f;
             FLOAT resultAlpha = sourceAlpha + targetAlpha * (1.0f - sourceAlpha);
             if (resultAlpha <= 0.0f) continue;
@@ -593,6 +826,7 @@ static void text_renderer_composite(CjguiWindowsTextRenderer *r, RECT bounds,
 #endif
             }
         }
+        r->nonzero[r->sliced ? (UINT)y / CJGUI_WINDOWS_TEXT_BAND_ROWS : 0u] += rowInk;
     }
 }
 
@@ -609,14 +843,20 @@ static void text_renderer_fill_rectangle(CjguiWindowsTextRenderer *r, FLOAT x, F
     if (top < 0) top = 0;
     if (right > (LONG)r->width) right = (LONG)r->width;
     if (bottom > (LONG)r->height) bottom = (LONG)r->height;
+    if (right <= left || bottom <= top) return;
+    const uint8_t rgba[4] = {(uint8_t)lroundf(color[0] * 255.0f),
+        (uint8_t)lroundf(color[1] * 255.0f), (uint8_t)lroundf(color[2] * 255.0f),
+        (uint8_t)lroundf(color[3] * 255.0f)};
+    const uint64_t replacementInk = rgba[3] ? (uint64_t)(right - left) : 0u;
     for (LONG py = top; py < bottom; ++py) {
+        uint64_t oldInk = 0u;
         for (LONG px = left; px < right; ++px) {
             uint8_t *pixel = &r->pixels[((size_t)py * r->width + (UINT)px) * 4u];
-            pixel[0] = (uint8_t)lroundf(color[0] * 255.0f);
-            pixel[1] = (uint8_t)lroundf(color[1] * 255.0f);
-            pixel[2] = (uint8_t)lroundf(color[2] * 255.0f);
-            pixel[3] = (uint8_t)lroundf(color[3] * 255.0f);
+            oldInk += pixel[3] != 0u;
+            memcpy(pixel, rgba, sizeof rgba);
         }
+        uint64_t *ink = &r->nonzero[r->sliced ? (UINT)py / CJGUI_WINDOWS_TEXT_BAND_ROWS : 0u];
+        *ink = *ink - oldInk + replacementInk;
     }
 }
 
@@ -712,12 +952,70 @@ static CjguiWindowsTextColorEffect *create_text_color_effect(const FLOAT color[4
     return effect;
 }
 
+static void read_font_bounds(IDWriteFontFace *font, DWRITE_FONT_METRICS1 *bounds) {
+    memset(bounds, 0, sizeof(*bounds));
+    const GUID iid = {0xa71efdb4, 0x9fdb, 0x4838, {0xad,0x90,0xcf,0xc3,0xbe,0x8c,0x3d,0xaf}};
+    IDWriteFontFace1 *face = NULL;
+    if (SUCCEEDED(IDWriteFontFace_QueryInterface(font, &iid, (void **)&face))) {
+        IDWriteFontFace1_GetMetrics(face, bounds);
+        IDWriteFontFace1_Release(face);
+    }
+}
+
+static const DWRITE_FONT_METRICS1 *glyph_font_bounds(CjguiWindowsTextRenderer *r,
+    IDWriteFontFace *face, DWRITE_FONT_METRICS1 *scratch) {
+    for (UINT i = 0; i < r->fontBoundsCount; ++i)
+        if (r->fontBounds[i].face == face) return &r->fontBounds[i].metrics;
+    if (r->fontBoundsCount == sizeof(r->fontBounds) / sizeof(r->fontBounds[0])) {
+        read_font_bounds(face, scratch);
+        return scratch;
+    }
+    UINT i = r->fontBoundsCount++;
+    r->fontBounds[i].face = face;
+    IDWriteFontFace_AddRef(face);
+    read_font_bounds(face, &r->fontBounds[i].metrics);
+    return &r->fontBounds[i].metrics;
+}
+
+/* Skip offscreen runs before DirectWrite builds their alpha masks. The font
+   glyph box includes character overhang; per-glyph offsets move that box.
+   Sideways runs and fonts without this metric take the original raster path. */
+static HRESULT glyph_run_raster_visibility(CjguiWindowsTextRenderer *r,
+    const DWRITE_GLYPH_RUN *run, FLOAT baseline) {
+    if (!r->clipGlyphRuns || run->isSideways || !run->fontFace) return S_OK;
+    DWRITE_FONT_METRICS1 scratch;
+    const DWRITE_FONT_METRICS1 *bounds = glyph_font_bounds(r, run->fontFace, &scratch);
+    if (!bounds->designUnitsPerEm || bounds->glyphBoxTop <= bounds->glyphBoxBottom)
+        return S_OK;
+    FLOAT low = 0.0f, high = 0.0f;
+    const DWRITE_GLYPH_OFFSET *offsets = run->glyphOffsets;
+    if (offsets) {
+        for (uint32_t i = 0; i < run->glyphCount; ++i) {
+            FLOAT shift = offsets[i].ascenderOffset;
+            if (shift < low) low = shift;
+            if (shift > high) high = shift;
+        }
+    }
+    FLOAT em = run->fontEmSize / bounds->designUnitsPerEm;
+    FLOAT top = (baseline - high - bounds->glyphBoxTop * em) * r->pixelsPerDip;
+    FLOAT bottom = (baseline - low - bounds->glyphBoxBottom * em) * r->pixelsPerDip;
+    if (r->stopBelowBand && top >= (FLOAT)r->height + 64.0f) {
+        r->stoppedBelowBand = 1u;
+        return E_ABORT;
+    }
+    return top >= (FLOAT)r->height + 4.0f || bottom <= -4.0f ? S_FALSE : S_OK;
+}
+
 static HRESULT STDMETHODCALLTYPE text_renderer_draw_glyph_run(CjguiWindowsTextRenderer *r,
     void *context, FLOAT originX, FLOAT originY, DWRITE_MEASURING_MODE measuringMode,
     const DWRITE_GLYPH_RUN *glyphRun, const DWRITE_GLYPH_RUN_DESCRIPTION *description,
     IUnknown *drawingEffect) {
     (void)context; (void)description;
     if (!r || !glyphRun) return E_POINTER;
+    /* Some DirectWrite versions keep dispatching after a callback failure. */
+    if (r->stoppedBelowBand) return E_ABORT;
+    HRESULT visibility = glyph_run_raster_visibility(r, glyphRun, originY);
+    if (visibility != S_OK) return FAILED(visibility) ? visibility : S_OK;
     FLOAT color[4] = {r->defaultRed, r->defaultGreen, r->defaultBlue, r->defaultAlpha};
     if (drawingEffect) {
         void *rawEffect = NULL;
@@ -740,7 +1038,16 @@ static HRESULT STDMETHODCALLTYPE text_renderer_draw_glyph_run(CjguiWindowsTextRe
     IDWriteFactory *factory = r->factory;
     if (!factory) return E_FAIL;
     IDWriteGlyphRunAnalysis *analysis = NULL;
-    HRESULT hr = IDWriteFactory_CreateGlyphRunAnalysis(factory, glyphRun, r->pixelsPerDip, NULL,
+    DWRITE_TEXTURE_TYPE textureType = DWRITE_TEXTURE_CLEARTYPE_3x1;
+    HRESULT hr = E_NOTIMPL;
+    if (r->grayFactory) {
+        const DWRITE_MATRIX transform = {r->pixelsPerDip, 0, 0, r->pixelsPerDip, 0, 0};
+        hr = IDWriteFactory2_CreateGlyphRunAnalysis(r->grayFactory, glyphRun, &transform,
+            DWRITE_RENDERING_MODE_NATURAL, measuringMode, DWRITE_GRID_FIT_MODE_ENABLED,
+            DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, originX, originY, &analysis);
+        if (SUCCEEDED(hr) && analysis) textureType = DWRITE_TEXTURE_ALIASED_1x1;
+    }
+    if (!analysis) hr = IDWriteFactory_CreateGlyphRunAnalysis(factory, glyphRun, r->pixelsPerDip, NULL,
         DWRITE_RENDERING_MODE_NATURAL, measuringMode, originX, originY, &analysis);
 #ifdef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
     r->diagnostic.analysisHr = (int32_t)hr;
@@ -755,14 +1062,19 @@ static HRESULT STDMETHODCALLTYPE text_renderer_draw_glyph_run(CjguiWindowsTextRe
     r->diagnostic.aliasLeft = aliasBounds.left; r->diagnostic.aliasTop = aliasBounds.top;
     r->diagnostic.aliasRight = aliasBounds.right; r->diagnostic.aliasBottom = aliasBounds.bottom;
 #endif
-    hr = IDWriteGlyphRunAnalysis_GetAlphaTextureBounds(analysis,
-        DWRITE_TEXTURE_CLEARTYPE_3x1, &bounds);
+    hr = IDWriteGlyphRunAnalysis_GetAlphaTextureBounds(analysis, textureType, &bounds);
 #ifdef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
     r->diagnostic.boundsClearTypeHr = (int32_t)hr;
     r->diagnostic.clearTypeLeft = bounds.left; r->diagnostic.clearTypeTop = bounds.top;
     r->diagnostic.clearTypeRight = bounds.right; r->diagnostic.clearTypeBottom = bounds.bottom;
 #endif
     if (FAILED(hr)) { IDWriteGlyphRunAnalysis_Release(analysis); return hr; }
+    if (r->clipGlyphRuns) {
+        bounds.left = max(0, bounds.left);
+        bounds.top = max(0, bounds.top);
+        bounds.right = min((LONG)r->width, bounds.right);
+        bounds.bottom = min((LONG)r->height, bounds.bottom);
+    }
     LONG width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
     if (width <= 0 || height <= 0) { IDWriteGlyphRunAnalysis_Release(analysis); return S_OK; }
     if (width > 8192 || height > 8192 || (uint64_t)width * (uint64_t)height > 4u * 1024u * 1024u) {
@@ -774,27 +1086,23 @@ static HRESULT STDMETHODCALLTYPE text_renderer_draw_glyph_run(CjguiWindowsTextRe
         IDWriteGlyphRunAnalysis_Release(analysis);
         return E_OUTOFMEMORY;
     }
-    size_t alphaBytes = pixelCount * 3u;
-    size_t maskBytes = pixelCount;
+    int singleCoverage = textureType == DWRITE_TEXTURE_ALIASED_1x1;
+    size_t alphaBytes = pixelCount * (singleCoverage ? 1u : 3u);
+    size_t maskBytes = singleCoverage ? 0u : pixelCount;
     size_t callbackScratchBytes = alphaBytes + maskBytes;
-    if (!cjgui_win_text_budget_reserve_scratch(r->session, (uint64_t)callbackScratchBytes)) {
-        IDWriteGlyphRunAnalysis_Release(analysis);
-        r->budgetRejected = 1u;
-        return E_OUTOFMEMORY;
-    }
-    uint8_t *alpha = (uint8_t *)malloc(alphaBytes);
-    uint8_t *mask = (uint8_t *)malloc(maskBytes);
-    if (!alpha || !mask) {
-        free(alpha); free(mask);
-        cjgui_win_text_budget_release_scratch(r->session, (uint64_t)callbackScratchBytes);
+    CjguiWindowsRendererSession *s = r->session;
+    uint8_t *alpha = grow_text_scratch(s, &s->textGlyphScratch,
+        &s->textGlyphScratchCapacity, callbackScratchBytes, &r->budgetRejected);
+    if (!alpha) {
         IDWriteGlyphRunAnalysis_Release(analysis);
         return E_OUTOFMEMORY;
     }
-    hr = IDWriteGlyphRunAnalysis_CreateAlphaTexture(analysis, DWRITE_TEXTURE_CLEARTYPE_3x1,
+    uint8_t *mask = singleCoverage ? alpha : alpha + alphaBytes;
+    hr = IDWriteGlyphRunAnalysis_CreateAlphaTexture(analysis, textureType,
         &bounds, alpha, (UINT32)alphaBytes);
     IDWriteGlyphRunAnalysis_Release(analysis);
     if (SUCCEEDED(hr)) {
-        for (size_t i = 0; i < pixelCount; ++i) {
+        for (size_t i = 0; !singleCoverage && i < pixelCount; ++i) {
             unsigned int red = alpha[i * 3u];
             unsigned int green = alpha[i * 3u + 1u];
             unsigned int blue = alpha[i * 3u + 2u];
@@ -810,8 +1118,6 @@ static HRESULT STDMETHODCALLTYPE text_renderer_draw_glyph_run(CjguiWindowsTextRe
 #ifdef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
     r->diagnostic.alphaTextureHr = (int32_t)hr;
 #endif
-    free(alpha); free(mask);
-    cjgui_win_text_budget_release_scratch(r->session, (uint64_t)callbackScratchBytes);
     return hr;
 }
 
@@ -860,6 +1166,10 @@ int cjgui_win_selection_paint_disabled(void) {
     return disabled;
 }
 
+/* Leave at least 1.5 em of headroom in the 64-pixel cutoff margin.
+   Larger styled glyphs can overhang a later line across that margin. */
+#define CJGUI_WINDOWS_TEXT_EARLY_STOP_MAX_EM_PIXELS 42.0f
+
 static CjguiInternalRendererStatus apply_text_run_backgrounds(CjguiWindowsRendererSession *s,
     CjguiWindowsSceneNode *node, const char *runText, IDWriteTextLayout *layout,
     CjguiWindowsTextRenderer *renderer, uint32_t *outDecorStart16, uint32_t *outDecorEnd16) {
@@ -875,6 +1185,8 @@ static CjguiInternalRendererStatus apply_text_run_backgrounds(CjguiWindowsRender
         /* Selection is a paint-time decoration over the accepted layout. It is
            never baked into the body bitmap or allowed to invalidate geometry. */
         if (run->selectionBackgroundOnly) continue;
+        if (run->fontSize * renderer->pixelsPerDip > CJGUI_WINDOWS_TEXT_EARLY_STOP_MAX_EM_PIXELS)
+            renderer->stopBelowBand = 0u;
         if (!run->hasBackground) continue;
         UINT32 metricCount = 0u;
         DWRITE_TEXT_RANGE range = {run->start16, run->end16 - run->start16};
@@ -926,102 +1238,9 @@ static CjguiInternalRendererStatus apply_text_run_backgrounds(CjguiWindowsRender
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
-CjguiInternalRendererStatus cjgui_win_rasterize_text_layout(CjguiWindowsRendererSession *s,
-    CjguiWindowsSceneNode *node, const char *runText, IDWriteTextLayout *layout,
-    double logicalWidth, double logicalHeight, double originX, double originY, int applyRuns,
-    CjguiWindowsTextTextureLease **outLease,
-    uint32_t *outWidth, uint32_t *outHeight, uint64_t *outNonzero) {
-    if (outLease) *outLease = NULL;
-    if (outWidth) *outWidth = 0u;
-    if (outHeight) *outHeight = 0u;
-    if (outNonzero) *outNonzero = 0u;
-    if (!s || !node || !layout || !outLease || !outWidth || !outHeight || !outNonzero)
-        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    FLOAT scale = (FLOAT)(s->dpi ? s->dpi : 96u) / 96.0f;
-    double pixelWidth = ceil(logicalWidth * scale);
-    double pixelHeight = ceil(logicalHeight * scale);
-    if (!isfinite(pixelWidth) || !isfinite(pixelHeight) || pixelWidth < 1.0 || pixelHeight < 1.0 ||
-        pixelWidth > 8192.0 || pixelHeight > 8192.0 || pixelWidth * pixelHeight > 4.0 * 1024.0 * 1024.0)
-        return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-    UINT width = (UINT)pixelWidth, height = (UINT)pixelHeight;
-    uint64_t pixels = (uint64_t)width * (uint64_t)height;
-    if (pixels > UINT64_MAX / 4u) return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-    uint64_t textureBytes = pixels * 4u;
-    uint64_t rasterStarted = cjgui_internal_renderer_owner_clock_ns();
-    if (pixels > UINT64_MAX / 4u || !cjgui_win_text_budget_reserve_scratch(s, textureBytes))
-        return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-    uint8_t *rgba = (uint8_t *)calloc((size_t)textureBytes, 1u);
-    if (!rgba) {
-        cjgui_win_text_budget_release_scratch(s, textureBytes);
-        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    }
-    CjguiWindowsTextRenderer renderer;
-    memset(&renderer, 0, sizeof(renderer));
-    renderer.lpVtbl = &g_textRendererVtbl; renderer.refs = 1u;
-    renderer.pixels = rgba; renderer.width = width; renderer.height = height;
-    renderer.session = s; renderer.factory = s->writeFactory;
-    renderer.pixelsPerDip = scale; renderer.failure = S_OK;
-    renderer.rasterOriginX = (FLOAT)originX;
-    renderer.rasterOriginY = (FLOAT)originY;
-    renderer.defaultRed = (FLOAT)node->node.textRed;
-    renderer.defaultGreen = (FLOAT)node->node.textGreen;
-    renderer.defaultBlue = (FLOAT)node->node.textBlue;
-    renderer.defaultAlpha = (FLOAT)node->node.textAlpha;
-#ifdef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
-    DWRITE_TEXT_METRICS diagnosticMetrics; memset(&diagnosticMetrics, 0, sizeof(diagnosticMetrics));
-    HRESULT metricsHr = IDWriteTextLayout_GetMetrics(layout, &diagnosticMetrics);
-    renderer.diagnostic.layoutMetricsHr = (int32_t)metricsHr;
-    renderer.diagnostic.layoutWidthIncludingTrailingWhitespace = diagnosticMetrics.widthIncludingTrailingWhitespace;
-    renderer.diagnostic.layoutHeight = diagnosticMetrics.height;
-    renderer.diagnostic.layoutLineCount = diagnosticMetrics.lineCount;
-#endif
-    CjguiInternalRendererStatus status = CJGUI_INTERNAL_RENDERER_OK;
-    uint32_t decorStart = 0u, decorEnd = 0u;
-    if (applyRuns)
-        status = apply_text_run_backgrounds(s, node, runText, layout, &renderer,
-            &decorStart, &decorEnd);
-    HRESULT hr = status == CJGUI_INTERNAL_RENDERER_OK
-        ? IDWriteTextLayout_Draw(layout, NULL, (IDWriteTextRenderer *)&renderer,
-            -(FLOAT)originX, -(FLOAT)originY) : E_FAIL;
-#ifdef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
-    renderer.diagnostic.drawHr = (int32_t)hr;
-    renderer.diagnostic.rendererFailureHr = (int32_t)renderer.failure;
-    s->sceneTextDiagnostic = renderer.diagnostic;
-#endif
-    if (status != CJGUI_INTERNAL_RENDERER_OK || FAILED(hr) || FAILED(renderer.failure)) {
-        /* This bitmap is discarded, so it carries no decoration: an older record must
-           not survive the failure and credit a frame that never painted the range. */
-        if (layout == node->textLayout) {
-            node->rasterSelectionStart16 = 0u; node->rasterSelectionEnd16 = 0u;
-            node->rasterSelectionValid = 0u;
-        }
-        free(rgba);
-        cjgui_win_text_budget_release_scratch(s, textureBytes);
-        if (renderer.budgetRejected) return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-        if (status != CJGUI_INTERNAL_RENDERER_OK) return status;
-        s->lastGraphicsFailure = FAILED(renderer.failure) ? renderer.failure : hr;
-        if (getenv("PHAROS_WINDOWS_TEST_PROBE_FILE"))
-            fprintf(stderr,"CJGUI_WINDOWS_RASTER_FAIL node=%llu draw=%08lx renderer=%08lx runs=%d size=%ux%u\n",
-                (unsigned long long)node->node.nodeId,(unsigned long)hr,(unsigned long)renderer.failure,applyRuns,width,height);
-        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    }
-    if (layout == node->textLayout) {
-        node->rasterSelectionStart16 = decorStart;
-        node->rasterSelectionEnd16 = decorEnd;
-        node->rasterSelectionValid = decorEnd > decorStart ? 1u : 0u;
-    }
-    uint64_t maskNonzero = 0u;
-    for (uint64_t i = 0; i < pixels; ++i)
-        if (rgba[i * 4u + 3u] != 0u) ++maskNonzero;
-    uint64_t rasterFinished = cjgui_internal_renderer_owner_clock_ns();
-    ++s->textRasterCount;
-    s->textRasterBytes += textureBytes;
-    if (rasterStarted && rasterFinished >= rasterStarted)
-        s->textRasterMicros += (rasterFinished - rasterStarted) / 1000u;
-#ifdef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
-    renderer.diagnostic.maskNonzero = maskNonzero;
-    s->sceneTextDiagnostic = renderer.diagnostic;
-#endif
+static CjguiInternalRendererStatus upload_text_texture(CjguiWindowsRendererSession *s,
+    const uint8_t *rgba, UINT width, UINT height, CjguiWindowsTextTextureLease **outLease) {
+    uint64_t textureBytes = (uint64_t)width * height * 4u;
     D3D11_TEXTURE2D_DESC desc; memset(&desc, 0, sizeof(desc));
     desc.Width = width; desc.Height = height; desc.MipLevels = 1; desc.ArraySize = 1;
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.SampleDesc.Count = 1;
@@ -1029,21 +1248,16 @@ CjguiInternalRendererStatus cjgui_win_rasterize_text_layout(CjguiWindowsRenderer
     D3D11_SUBRESOURCE_DATA initial; memset(&initial, 0, sizeof(initial));
     initial.pSysMem = rgba; initial.SysMemPitch = width * 4u;
     initial.SysMemSlicePitch = (UINT)textureBytes;
-    if (!text_budget_reserve_texture(s, textureBytes)) {
-        free(rgba);
-        cjgui_win_text_budget_release_scratch(s, textureBytes);
+    if (!text_budget_reserve_texture(s, textureBytes))
         return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
-    }
     ID3D11Texture2D *texture = NULL;
     ID3D11ShaderResourceView *view = NULL;
     uint64_t uploadStarted = cjgui_internal_renderer_owner_clock_ns();
-    hr = ID3D11Device_CreateTexture2D(s->device, &desc, &initial, &texture);
+    HRESULT hr = ID3D11Device_CreateTexture2D(s->device, &desc, &initial, &texture);
     if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(s->device,
         (ID3D11Resource *)texture, NULL, &view);
     CjguiWindowsTextTextureLease *lease = SUCCEEDED(hr)
         ? (CjguiWindowsTextTextureLease *)calloc(1u, sizeof(*lease)) : NULL;
-    free(rgba);
-    cjgui_win_text_budget_release_scratch(s, textureBytes);
     if (FAILED(hr) || !texture || !view || !lease) {
         if (lease) free(lease);
         if (view) ID3D11ShaderResourceView_Release(view);
@@ -1070,6 +1284,159 @@ CjguiInternalRendererStatus cjgui_win_rasterize_text_layout(CjguiWindowsRenderer
     (void)InterlockedIncrement(&cjgui_win_g_contractLiveTextTextureResources);
 #endif
     *outLease = lease;
-    *outWidth = width; *outHeight = height; *outNonzero = maskNonzero;
     return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+CjguiInternalRendererStatus cjgui_win_rasterize_text_layout(CjguiWindowsRendererSession *s,
+    CjguiWindowsSceneNode *node, const char *runText, IDWriteTextLayout *layout,
+    double logicalWidth, double logicalHeight, double originX, double originY, int applyRuns,
+    int scrollBand, uint32_t extraSliceCount, CjguiWindowsTextBand *extraSlices,
+    CjguiWindowsTextTextureLease **outLease,
+    uint32_t *outWidth, uint32_t *outHeight, uint64_t *outNonzero) {
+    if (outLease) *outLease = NULL;
+    if (outWidth) *outWidth = 0u;
+    if (outHeight) *outHeight = 0u;
+    if (outNonzero) *outNonzero = 0u;
+    if (!s || !node || !layout || !outLease || !outWidth || !outHeight || !outNonzero)
+        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    if (extraSliceCount >= CJGUI_WINDOWS_TEXT_RASTER_MAX_SLICES ||
+        (extraSliceCount && (!scrollBand || !extraSlices)))
+        return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
+    for (uint32_t i = 0; i < extraSliceCount; ++i)
+        extraSlices[i] = (CjguiWindowsTextBand){0};
+    FLOAT scale = (FLOAT)(s->dpi ? s->dpi : 96u) / 96.0f;
+    double pixelWidth = ceil(logicalWidth * scale);
+    double pixelHeight = ceil(logicalHeight * scale);
+    if (!isfinite(pixelWidth) || !isfinite(pixelHeight) || pixelWidth < 1.0 || pixelHeight < 1.0 ||
+        pixelWidth > 8192.0 || pixelHeight > 8192.0 || pixelWidth * pixelHeight > CJGUI_WINDOWS_TEXT_RASTER_MAX_PIXELS)
+        return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
+    UINT width = (UINT)pixelWidth, height = (UINT)pixelHeight;
+    const uint32_t bandRows = CJGUI_WINDOWS_TEXT_BAND_ROWS;
+    if (extraSliceCount && (height <= extraSliceCount * bandRows ||
+        height > (extraSliceCount + 1u) * bandRows))
+        return CJGUI_INTERNAL_RENDERER_TEXT_RANGE_INVALID;
+    uint32_t firstHeight = extraSliceCount ? bandRows : height;
+    uint64_t pixels = (uint64_t)width * (uint64_t)height;
+    if (pixels > UINT64_MAX / 4u) return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
+    uint64_t textureBytes = pixels * 4u;
+    uint64_t rasterStarted = cjgui_internal_renderer_owner_clock_ns();
+    int budgetRejected = 0;
+    uint8_t *rgba = grow_text_scratch(s, &s->textRasterScratch,
+        &s->textRasterScratchCapacity, (size_t)textureBytes, &budgetRejected);
+    if (!rgba)
+        return budgetRejected ? CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED
+            : CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    memset(rgba, 0, (size_t)textureBytes);
+    CjguiWindowsTextRenderer renderer;
+    memset(&renderer, 0, sizeof(renderer));
+    renderer.lpVtbl = &g_textRendererVtbl; renderer.refs = 1u;
+    renderer.pixels = rgba; renderer.width = width; renderer.height = height;
+    renderer.sliced = extraSliceCount != 0u;
+    renderer.session = s; renderer.factory = s->writeFactory;
+    renderer.pixelsPerDip = scale; renderer.failure = S_OK;
+#ifndef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
+    renderer.clipGlyphRuns = node->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT;
+    if (scrollBand) {
+        double fontSize = node->node.fontSize > 0.0 ? node->node.fontSize : 14.0;
+        /* Only this renderer's normal top-to-bottom multiline body layouts
+           use the stop. Large base or styled em sizes keep full traversal. */
+        renderer.stopBelowBand = renderer.clipGlyphRuns && layout == node->textLayout &&
+            fontSize * scale <= CJGUI_WINDOWS_TEXT_EARLY_STOP_MAX_EM_PIXELS;
+        /* A band is a transparent intermediate: request one actual alpha
+           coverage per texel instead of averaging three ClearType channels. */
+        if (!s->grayTextFactoryQueried) {
+            const GUID iid = {0x0439fc60,0xca44,0x4994,{0x8d,0xee,0x3a,0x9a,0xf7,0xb7,0x32,0xec}};
+            (void)IDWriteFactory_QueryInterface(s->writeFactory, &iid, (void **)&s->grayTextFactory);
+            s->grayTextFactoryQueried = 1u;
+        }
+        renderer.grayFactory = s->grayTextFactory;
+    }
+#else
+    (void)scrollBand;
+#endif
+    renderer.rasterOriginX = (FLOAT)originX;
+    renderer.rasterOriginY = (FLOAT)originY;
+    renderer.defaultRed = (FLOAT)node->node.textRed;
+    renderer.defaultGreen = (FLOAT)node->node.textGreen;
+    renderer.defaultBlue = (FLOAT)node->node.textBlue;
+    renderer.defaultAlpha = (FLOAT)node->node.textAlpha;
+#ifdef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
+    DWRITE_TEXT_METRICS diagnosticMetrics; memset(&diagnosticMetrics, 0, sizeof(diagnosticMetrics));
+    HRESULT metricsHr = IDWriteTextLayout_GetMetrics(layout, &diagnosticMetrics);
+    renderer.diagnostic.layoutMetricsHr = (int32_t)metricsHr;
+    renderer.diagnostic.layoutWidthIncludingTrailingWhitespace = diagnosticMetrics.widthIncludingTrailingWhitespace;
+    renderer.diagnostic.layoutHeight = diagnosticMetrics.height;
+    renderer.diagnostic.layoutLineCount = diagnosticMetrics.lineCount;
+#endif
+    CjguiInternalRendererStatus status = CJGUI_INTERNAL_RENDERER_OK;
+    uint32_t decorStart = 0u, decorEnd = 0u;
+    if (applyRuns && node->textRuns && node->textRuns[0])
+        status = apply_text_run_backgrounds(s, node, runText, layout, &renderer,
+            &decorStart, &decorEnd);
+    HRESULT hr = status == CJGUI_INTERNAL_RENDERER_OK
+        ? IDWriteTextLayout_Draw(layout, NULL, (IDWriteTextRenderer *)&renderer,
+            -(FLOAT)originX, -(FLOAT)originY) : E_FAIL;
+    if (hr == E_ABORT && renderer.stoppedBelowBand && SUCCEEDED(renderer.failure)) hr = S_OK;
+    for (UINT i = 0; i < renderer.fontBoundsCount; ++i)
+        IDWriteFontFace_Release(renderer.fontBounds[i].face);
+#ifdef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
+    renderer.diagnostic.drawHr = (int32_t)hr;
+    renderer.diagnostic.rendererFailureHr = (int32_t)renderer.failure;
+    s->sceneTextDiagnostic = renderer.diagnostic;
+#endif
+    if (status != CJGUI_INTERNAL_RENDERER_OK || FAILED(hr) || FAILED(renderer.failure)) {
+        /* This bitmap is discarded, so it carries no decoration: an older record must
+           not survive the failure and credit a frame that never painted the range. */
+        if (layout == node->textLayout) {
+            node->rasterSelectionStart16 = 0u; node->rasterSelectionEnd16 = 0u;
+            node->rasterSelectionValid = 0u;
+        }
+        if (renderer.budgetRejected) return CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED;
+        if (status != CJGUI_INTERNAL_RENDERER_OK) return status;
+        s->lastGraphicsFailure = FAILED(renderer.failure) ? renderer.failure : hr;
+        if (getenv("PHAROS_WINDOWS_TEST_PROBE_FILE"))
+            fprintf(stderr,"CJGUI_WINDOWS_RASTER_FAIL node=%llu draw=%08lx renderer=%08lx runs=%d size=%ux%u\n",
+                (unsigned long long)node->node.nodeId,(unsigned long)hr,(unsigned long)renderer.failure,applyRuns,width,height);
+        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    }
+    if (layout == node->textLayout) {
+        node->rasterSelectionStart16 = decorStart;
+        node->rasterSelectionEnd16 = decorEnd;
+        node->rasterSelectionValid = decorEnd > decorStart ? 1u : 0u;
+    }
+    uint64_t maskNonzero = renderer.nonzero[0];
+    uint64_t rasterFinished = cjgui_internal_renderer_owner_clock_ns();
+    ++s->textRasterCount;
+    s->textRasterBytes += textureBytes;
+    if (rasterStarted && rasterFinished >= rasterStarted)
+        s->textRasterMicros += (rasterFinished - rasterStarted) / 1000u;
+#ifdef CJGUI_WINDOWS_SCENE_CONTRACT_TEST
+    renderer.diagnostic.maskNonzero = maskNonzero;
+    s->sceneTextDiagnostic = renderer.diagnostic;
+#endif
+    status = upload_text_texture(s, rgba, width, firstHeight, outLease);
+    for (uint32_t i = 0; status == CJGUI_INTERNAL_RENDERER_OK && i < extraSliceCount; ++i) {
+        CjguiWindowsTextBand *slice = &extraSlices[i];
+        uint32_t row = (i + 1u) * bandRows;
+        uint32_t sliceHeight = min(bandRows, height - row);
+        status = upload_text_texture(s, rgba + (size_t)row * width * 4u,
+            width, sliceHeight, &slice->lease);
+        if (status == CJGUI_INTERNAL_RENDERER_OK) {
+            slice->height = sliceHeight;
+            slice->ink = renderer.nonzero[i + 1u];
+        }
+    }
+    if (status != CJGUI_INTERNAL_RENDERER_OK) {
+        cjgui_win_release_text_texture_lease(outLease);
+        for (uint32_t i = 0; i < extraSliceCount; ++i) {
+            cjgui_win_release_text_texture_lease(&extraSlices[i].lease);
+            extraSlices[i] = (CjguiWindowsTextBand){0};
+        }
+    }
+    if (status == CJGUI_INTERNAL_RENDERER_OK) {
+        *outWidth = width;
+        *outHeight = firstHeight;
+        *outNonzero = maskNonzero;
+    }
+    return status;
 }

@@ -10,7 +10,7 @@ from the same pinned inputs on the target machine.
 
 Selection is one Git revision (the repository HEAD by default, or a full
 commit SHA for a release). The common framework, the shared-operation core and
-its Python clients, the rule-set application and the 21-file split native
+its Python clients, the rule-set application and the 22-file split native
 bridge are all read from that same revision. Framework sources are selected
 recursively from `runtime/cjgui/src` (production `.cj` only, subdirectories
 preserved), and `framework/framework-sources.txt` is generated from the files
@@ -64,11 +64,14 @@ SHARED_PUBLIC_FILES = (
     "GENERATED_EDITING.md",
 )
 
-# The accepted Wave 2 renderer split: exactly these fifteen translation units
+# The accepted Wave 2/5 renderer split: exactly these sixteen translation units
 # plus one private header form the split_v1 whitelist. The closure is
 # all-or-nothing: a stale monolith, a missing unit/header or any unregistered
 # renderer-prefixed file refuses the export. The private header travels in
 # `native/src/` beside the units, never in the public `native/include/`.
+# `cjgui_windows_posix_compat.c`, `pharos_windows_app_support.c` and their
+# private `pharos_windows_abi.h` belong to the Pharos application line and are
+# never part of this development-preview SDK closure.
 RENDERER_UNITS = (
     "cjgui_windows_renderer_api_scene_diagnostics.c",
     "cjgui_windows_renderer_api_services.c",
@@ -84,6 +87,7 @@ RENDERER_UNITS = (
     "cjgui_windows_renderer_present.c",
     "cjgui_windows_renderer_probes_and_answers.c",
     "cjgui_windows_renderer_scene.c",
+    "cjgui_windows_renderer_scroll_bands.c",
     "cjgui_windows_renderer_textraster.c",
 )
 RENDERER_PRIVATE_HEADER = "cjgui_windows_renderer_internal.h"
@@ -483,7 +487,7 @@ NATIVE_SIBLING_FILES = (
 
 
 def collect_native_bridge(source, native_dir):
-    """Collect the 21-file split_v1 native closure from the same revision.
+    """Collect the 22-file split_v1 native closure from the same revision.
 
     The live tree remains the whitelist authority: the legacy monolith, a
     missing unit or private header and any unregistered renderer-prefixed file
@@ -574,10 +578,11 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None):
     _add_export_file(files, "framework/rule_set_application/cjpm.toml", domain_bytes,
                      f"{RULE_SET}/cjpm.toml")
 
-    # Windows native bridge: the 21-file split_v1 closure read from the same
+    # Windows native bridge: the 22-file split_v1 closure read from the same
     # revision, with the live whitelist and (in git_revision mode) byte
     # identity against the live tree. The adjacent Pharos application support
-    # files are a different line and stay out.
+    # files (posix shim, app support, pharos_windows_abi.h) are a different
+    # line and stay out.
     for dest, (data, origin) in collect_native_bridge(source, REPO / NATIVE).items():
         _add_export_file(files, dest, data, origin)
 
@@ -635,7 +640,7 @@ def collect(sdk_version, package_version, revision, extra_skill_source=None):
         "framework_source_count": len(framework_names),
         "framework_filename_max_chars": MAX_EXPORT_CJ_FILENAME,
         "framework_shortened_source_count": shortened_count,
-        "native_source": "21-file split_v1 closure from the exported revision; live tree whitelist checked and, in git_revision mode, byte-identical to the revision",
+        "native_source": "22-file split_v1 closure from the exported revision; live tree whitelist checked and, in git_revision mode, byte-identical to the revision",
         "shared_operation_core_source": f"production sources, Python clients and guides from commit {source.commit}",
         "rule_set_application_source": f"commit {source.commit}",
         "shared_public_client": "framework/shared_operation_core/client.py from the same revision; Windows owner/private-DACL descriptor verification retained in that client",

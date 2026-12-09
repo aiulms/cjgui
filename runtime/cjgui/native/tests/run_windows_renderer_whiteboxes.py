@@ -3,7 +3,7 @@
 
 The six test translation units include the private header
 ``cjgui_windows_renderer_internal.h`` and link one static archive built from the
-15 split renderer units plus the three sibling units.  Three archives are
+16 split renderer units plus the three sibling units.  Three archives are
 produced, each from its own object directory:
 
 * ``whitebox``  -- every unit compiled with ``CJGUI_WIN_WHITEBOX``.
@@ -57,6 +57,7 @@ RENDERER_UNITS = (
     'cjgui_windows_renderer_textraster.c',
     'cjgui_windows_renderer_geometry.c',
     'cjgui_windows_renderer_scene.c',
+    'cjgui_windows_renderer_scroll_bands.c',
     'cjgui_windows_renderer_present.c',
     'cjgui_windows_renderer_pointer_input.c',
     'cjgui_windows_renderer_plain_engine.c',
@@ -451,7 +452,7 @@ def main(argv=None):
     parser.add_argument('--native-include', required=True,
                         help='directory containing cjgui_internal_renderer.h')
     parser.add_argument('--native-src', required=True,
-                        help='directory containing the 15 renderer .c units')
+                        help='directory containing the 16 renderer .c units')
     parser.add_argument('--tests-dir', required=True,
                         help='runtime/cjgui/native/tests')
     parser.add_argument('--gcc', required=True, help='x86_64 Windows GCC')

@@ -30,16 +30,7 @@ void cjgui_win_release_scene_node(CjguiWindowsSceneNode *node) {
     free(node->semanticId); free(node->bindingKey); free(node->rowKey);
     free(node->parentRowKey); free(node->semanticLabel); free(node->textRuns);
     cjgui_win_release_text_texture_lease(&node->imageLease);
-    if (node->textLease) cjgui_win_release_text_texture_lease(&node->textLease);
-    else {
-        if (node->textView) ID3D11ShaderResourceView_Release(node->textView);
-        if (node->textTexture) ID3D11Texture2D_Release(node->textTexture);
-    }
-    if (node->labelTextLease) cjgui_win_release_text_texture_lease(&node->labelTextLease);
-    else {
-        if (node->labelTextView) ID3D11ShaderResourceView_Release(node->labelTextView);
-        if (node->labelTextTexture) ID3D11Texture2D_Release(node->labelTextTexture);
-    }
+    cjgui_win_release_node_textures_only(node);
     if (node->textLayout) IDWriteTextLayout_Release(node->textLayout);
     if (node->labelTextLayout) IDWriteTextLayout_Release(node->labelTextLayout);
     memset(node, 0, sizeof(*node));
@@ -115,8 +106,12 @@ CjguiInternalRendererStatus cjgui_win_clone_scene_node(CjguiWindowsSceneNode *ou
     if (out->textLayout) IDWriteTextLayout_AddRef(out->textLayout);
     out->labelTextLayout = source->labelTextLayout;
     if (out->labelTextLayout) IDWriteTextLayout_AddRef(out->labelTextLayout);
+    if (source->textBands) {
+        if (!cjgui_win_retain_text_bands(source->textBands)) { status = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR; goto failed; }
+        out->textBands = source->textBands;
+    }
     if (source->textLease) {
-        if (!cjgui_win_retain_text_texture_lease(source->textLease)) goto failed;
+        if (!cjgui_win_retain_text_texture_lease(source->textLease)) { status = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR; goto failed; }
         out->textLease = source->textLease;
         out->textTexture = source->textLease->texture;
         out->textView = source->textLease->view;
@@ -127,7 +122,7 @@ CjguiInternalRendererStatus cjgui_win_clone_scene_node(CjguiWindowsSceneNode *ou
         if (out->textView) ID3D11ShaderResourceView_AddRef(out->textView);
     }
     if (source->labelTextLease) {
-        if (!cjgui_win_retain_text_texture_lease(source->labelTextLease)) goto failed;
+        if (!cjgui_win_retain_text_texture_lease(source->labelTextLease)) { status = CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR; goto failed; }
         out->labelTextLease = source->labelTextLease;
         out->labelTextTexture = source->labelTextLease->texture;
         out->labelTextView = source->labelTextLease->view;
@@ -276,21 +271,9 @@ static uint64_t windows_text_layout_input_key(CjguiWindowsRendererSession *s,
     return key;
 }
 
-/* 光栅输入 = 排版输入＋节点级文字颜色（烘焙进纹理）。排版相同仅颜色变化
-   时复用排版与租约、只重画纹理：命中/caret 连续性不受影响，pressed/focus
-   变色仍能显示。 */
-static uint64_t windows_text_raster_input_key(uint64_t layoutKey,
-    double textRed, double textGreen, double textBlue, double textAlpha) {
-    uint64_t key = cjgui_win_fnv1a64(layoutKey, &textRed, sizeof(textRed));
-    key = cjgui_win_fnv1a64(key, &textGreen, sizeof(textGreen));
-    key = cjgui_win_fnv1a64(key, &textBlue, sizeof(textBlue));
-    key = cjgui_win_fnv1a64(key, &textAlpha, sizeof(textAlpha));
-    if (!key) key = 1u;
-    return key;
-}
-
 void cjgui_win_release_node_textures_only(CjguiWindowsSceneNode *node) {
     if (!node) return;
+    cjgui_win_release_text_bands(&node->textBands);
     if (node->textLease) cjgui_win_release_text_texture_lease(&node->textLease);
     else {
         if (node->textView) ID3D11ShaderResourceView_Release(node->textView);
@@ -319,42 +302,36 @@ void cjgui_win_release_node_textures_only(CjguiWindowsSceneNode *node) {
 }
 
 static int adopt_old_text_layout(CjguiWindowsSceneNode *next,
-    CjguiWindowsSceneNode *old) {
+    const CjguiWindowsSceneNode *old) {
     if (!next || !old || !old->textLayout) return 0;
-    if (next->textLayout != old->textLayout) {
-        next->textLayout = old->textLayout;
-        IDWriteTextLayout_AddRef(next->textLayout);
-    }
-    if (next->labelTextLayout != old->labelTextLayout) {
-        next->labelTextLayout = old->labelTextLayout;
-        if (next->labelTextLayout) IDWriteTextLayout_AddRef(next->labelTextLayout);
-    }
-    if (next->textLease != old->textLease) {
-        if (old->textLease && !cjgui_win_retain_text_texture_lease(old->textLease)) return 0;
-        next->textLease = old->textLease;
-        if (next->textLease) {
-            next->textTexture = next->textLease->texture;
-            next->textView = next->textLease->view;
-        } else {
-            next->textTexture = old->textTexture;
-            if (next->textTexture) ID3D11Texture2D_AddRef(next->textTexture);
-            next->textView = old->textView;
-            if (next->textView) ID3D11ShaderResourceView_AddRef(next->textView);
-        }
-    }
-    if (next->labelTextLease != old->labelTextLease) {
-        if (old->labelTextLease && !cjgui_win_retain_text_texture_lease(old->labelTextLease)) return 0;
-        next->labelTextLease = old->labelTextLease;
-        if (next->labelTextLease) {
-            next->labelTextTexture = next->labelTextLease->texture;
-            next->labelTextView = next->labelTextLease->view;
-        } else {
-            next->labelTextTexture = old->labelTextTexture;
-            if (next->labelTextTexture) ID3D11Texture2D_AddRef(next->labelTextTexture);
-            next->labelTextView = old->labelTextView;
-            if (next->labelTextView) ID3D11ShaderResourceView_AddRef(next->labelTextView);
-        }
-    }
+    if (next == old) return 1;
+    CjguiWindowsTextBands *bands = NULL;
+    CjguiWindowsTextTextureLease *body = NULL, *label = NULL;
+    if (old->textBands && !cjgui_win_retain_text_bands(old->textBands)) return 0;
+    bands = old->textBands;
+    if (old->textLease && !cjgui_win_retain_text_texture_lease(old->textLease)) goto failed;
+    body = old->textLease;
+    if (old->labelTextLease && !cjgui_win_retain_text_texture_lease(old->labelTextLease)) goto failed;
+    label = old->labelTextLease;
+
+    IDWriteTextLayout_AddRef(old->textLayout);
+    if (old->labelTextLayout) IDWriteTextLayout_AddRef(old->labelTextLayout);
+    if (!body && old->textTexture) ID3D11Texture2D_AddRef(old->textTexture);
+    if (!body && old->textView) ID3D11ShaderResourceView_AddRef(old->textView);
+    if (!label && old->labelTextTexture) ID3D11Texture2D_AddRef(old->labelTextTexture);
+    if (!label && old->labelTextView) ID3D11ShaderResourceView_AddRef(old->labelTextView);
+    if (next->textLayout) IDWriteTextLayout_Release(next->textLayout);
+    if (next->labelTextLayout) IDWriteTextLayout_Release(next->labelTextLayout);
+    cjgui_win_release_node_textures_only(next);
+    next->textLayout = old->textLayout;
+    next->labelTextLayout = old->labelTextLayout;
+    next->textBands = bands;
+    next->textLease = body;
+    next->labelTextLease = label;
+    next->textTexture = old->textTexture;
+    next->textView = old->textView;
+    next->labelTextTexture = old->labelTextTexture;
+    next->labelTextView = old->labelTextView;
     next->textTextureWidth = old->textTextureWidth;
     next->textTextureHeight = old->textTextureHeight;
     next->labelTextureWidth = old->labelTextureWidth;
@@ -374,6 +351,10 @@ static int adopt_old_text_layout(CjguiWindowsSceneNode *next,
     next->rasterSelectionEnd16 = old->rasterSelectionEnd16;
     next->rasterSelectionValid = old->rasterSelectionValid;
     return 1;
+failed:
+    cjgui_win_release_text_texture_lease(&body);
+    cjgui_win_release_text_bands(&bands);
+    return 0;
 }
 
 
@@ -435,10 +416,12 @@ CjguiInternalRendererStatus cjgui_win_prepare_scene_node_raster(CjguiWindowsRend
     if (!cjgui_win_text_node_kind(node->node.nodeKind) || !node->hasGeometry)
         return CJGUI_INTERNAL_RENDERER_OK;
     if (!node->textLayout || node->textDpi != s->dpi) return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+    double contentHeight = node->node.height;
     if (node->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT) {
         DWRITE_TEXT_METRICS metrics = {0};
         HRESULT hr = IDWriteTextLayout_GetMetrics(node->textLayout, &metrics);
         if (FAILED(hr)) { s->lastGraphicsFailure = hr; return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR; }
+        contentHeight = fmax(contentHeight, metrics.height);
         node->multilineScrollY = fmin(fmax(0.0, node->multilineScrollY),
             fmax(0.0, (double)metrics.height - node->node.height));
     }
@@ -449,6 +432,12 @@ CjguiInternalRendererStatus cjgui_win_prepare_scene_node_raster(CjguiWindowsRend
     if (body[0]) bodyRect = windows_text_raster_rect(s, node, node->textLogicalOffsetX, node->textLogicalWidth);
     if (node->labelTextLayout && node->label && node->label[0])
         labelRect = windows_text_raster_rect(s, node, 0.0, node->labelLogicalWidth);
+    int banded = 0;
+    CjguiInternalRendererStatus bandStatus = cjgui_win_prepare_text_bands(
+        s, scene, index, node, bodyRect, contentHeight, &banded);
+    if (banded || (bandStatus != CJGUI_INTERNAL_RENDERER_OK &&
+        bandStatus != CJGUI_INTERNAL_RENDERER_TEXT_RESOURCE_BUDGET_EXCEEDED))
+        return bandStatus;
     int bodyVisible = bodyRect.width > 0.0 && bodyRect.height > 0.0;
     int labelVisible = labelRect.width > 0.0 && labelRect.height > 0.0;
     if (!bodyVisible && !labelVisible) {
@@ -473,10 +462,10 @@ CjguiInternalRendererStatus cjgui_win_prepare_scene_node_raster(CjguiWindowsRend
     CjguiInternalRendererStatus status = CJGUI_INTERNAL_RENDERER_OK;
     if (labelVisible)
         status = cjgui_win_rasterize_text_layout(s, node, node->label, node->labelTextLayout,
-            labelRect.width, labelRect.height, labelRect.x, labelRect.y, 0, &labelLease, &lw, &lh, &li);
+            labelRect.width, labelRect.height, labelRect.x, labelRect.y, 0, 0, 0, NULL, &labelLease, &lw, &lh, &li);
     if (status == CJGUI_INTERNAL_RENDERER_OK && bodyVisible)
         status = cjgui_win_rasterize_text_layout(s, node, body, node->textLayout,
-            bodyRect.width, bodyRect.height, bodyRect.x, bodyRect.y, 1, &bodyLease, &bw, &bh, &bi);
+            bodyRect.width, bodyRect.height, bodyRect.x, bodyRect.y, 1, 0, 0, NULL, &bodyLease, &bw, &bh, &bi);
     if (status != CJGUI_INTERNAL_RENDERER_OK) {
         if (labelLease) cjgui_win_release_text_texture_lease(&labelLease);
         if (bodyLease) cjgui_win_release_text_texture_lease(&bodyLease);
@@ -495,6 +484,28 @@ CjguiInternalRendererStatus cjgui_win_prepare_scene_node_raster(CjguiWindowsRend
     node->textRasterRect = bodyRect; node->labelRasterRect = labelRect;
     node->textMaskNonzeroPixels = bi + li;
     return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+static CjguiWindowsSceneNode *windows_accepted_multiline_match(
+    CjguiWindowsRendererSession *s, const CjguiWindowsSceneNode *node, uint64_t layoutKey) {
+    if (node->node.nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT)
+        return NULL;
+    CjguiWindowsSceneNode *live = cjgui_win_scene_node_by_id(&s->acceptedScene, node->node.nodeId);
+    if (!live || live->node.nodeKind != node->node.nodeKind ||
+        live->node.resourceId != node->node.resourceId ||
+        live->node.acceptedBindingEpoch != node->node.acceptedBindingEpoch ||
+        !live->textLayout || live->textDpi != s->dpi || live->textLayoutInputKey != layoutKey ||
+        strcmp(live->value ? live->value : "", node->value ? node->value : "") ||
+        strcmp(live->semanticId ? live->semanticId : "", node->semanticId ? node->semanticId : "") ||
+        strcmp(live->bindingKey ? live->bindingKey : "", node->bindingKey ? node->bindingKey : ""))
+        return NULL;
+    return live;
+}
+
+static int windows_node_text_color_matches(const CjguiWindowsSceneNode *a,
+    const CjguiWindowsSceneNode *b) {
+    return a->node.textRed == b->node.textRed && a->node.textGreen == b->node.textGreen &&
+        a->node.textBlue == b->node.textBlue && a->node.textAlpha == b->node.textAlpha;
 }
 
 // ABI 5 adds letterSpacing / lineHeightPoints / maxLines / ellipsisEnabled /
@@ -520,22 +531,19 @@ CjguiInternalRendererStatus cjgui_win_prepare_scene_node_text(CjguiWindowsRender
         body = node->label;
     uint64_t prepareAt=s->traceEnabled?cjgui_internal_renderer_owner_clock_ns():0;
     uint64_t layoutKey = windows_text_layout_input_key(s, node, body);
-    if (nodeIndex < scene->count) {
-        CjguiWindowsSceneNode *old = &scene->nodes[nodeIndex];
-        if (old->hasNode && old->node.nodeId == node->node.nodeId &&
-            old->textLayoutInputKey == layoutKey && old->textLayout && adopt_old_text_layout(node, old)) {
-            ++s->textLayoutReuseCount;
-            uint64_t rasterKey = windows_text_raster_input_key(layoutKey,
-                node->node.textRed, node->node.textGreen, node->node.textBlue, node->node.textAlpha);
-            uint64_t oldRasterKey = windows_text_raster_input_key(old->textLayoutInputKey,
-                old->node.textRed, old->node.textGreen, old->node.textBlue, old->node.textAlpha);
-            if (rasterKey != oldRasterKey) cjgui_win_release_node_textures_only(node);
-            CjguiInternalRendererStatus reused=cjgui_win_prepare_scene_node_raster(s, scene, nodeIndex, node);
-            if (s->traceEnabled && strlen(body)>8192u)
-                cjgui_win_trace(s,"layout_reuse",node->node.nodeId,strlen(body),
-                    cjgui_internal_renderer_owner_clock_ns()-prepareAt,0,0,reused);
-            return reused;
-        }
+    CjguiWindowsSceneNode *live = windows_accepted_multiline_match(s, node, layoutKey);
+    if (live) node->multilineScrollY = live->multilineScrollY;
+    CjguiWindowsSceneNode *old = live ? live :
+        (nodeIndex < scene->count ? &scene->nodes[nodeIndex] : NULL);
+    if (old && old->hasNode && old->node.nodeId == node->node.nodeId &&
+        old->textLayoutInputKey == layoutKey && old->textLayout && adopt_old_text_layout(node, old)) {
+        ++s->textLayoutReuseCount;
+        if (!windows_node_text_color_matches(node, old)) cjgui_win_release_node_textures_only(node);
+        CjguiInternalRendererStatus reused = cjgui_win_prepare_scene_node_raster(s, scene, nodeIndex, node);
+        if (s->traceEnabled && node->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT)
+            cjgui_win_trace(s, "layout_reuse", node->node.nodeId, strlen(body),
+                cjgui_internal_renderer_owner_clock_ns() - prepareAt, 0, 0, reused);
+        return reused;
     }
     IDWriteTextLayout *labelLayout = NULL, *bodyLayout = NULL;
     DWRITE_TEXT_METRICS labelMetrics = {0}, bodyMetrics = {0};
@@ -554,8 +562,18 @@ CjguiInternalRendererStatus cjgui_win_prepare_scene_node_text(CjguiWindowsRender
         bodyWidth = fmax(1.0, nodeWidth - bodyOffset);
     }
     uint64_t layoutAt=s->traceEnabled?cjgui_internal_renderer_owner_clock_ns():0;
-    status = cjgui_win_create_styled_text_layout(s, node, body, (FLOAT)bodyWidth, (FLOAT)nodeHeight,
-        &bodyLayout, &bodyMetrics);
+    if (scene == &s->preparationScene && s->writeFactory &&
+        node->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT &&
+        (!node->textRuns || !node->textRuns[0]) && strlen(body) >= 8192u) {
+        status = cjgui_win_poll_prepared_multiline_layout(s, nodeIndex, layoutKey, node,
+            body, (FLOAT)bodyWidth, (FLOAT)nodeHeight, &bodyLayout);
+        if (status == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING) return status;
+        if (status != CJGUI_INTERNAL_RENDERER_OK &&
+            status != CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED) goto failed;
+    }
+    if (!bodyLayout)
+        status = cjgui_win_create_styled_text_layout(s, node, body, (FLOAT)bodyWidth,
+            (FLOAT)nodeHeight, &bodyLayout, &bodyMetrics);
     uint64_t layoutNs=s->traceEnabled?cjgui_internal_renderer_owner_clock_ns()-layoutAt:0;
     if (status != CJGUI_INTERNAL_RENDERER_OK) goto failed;
     cjgui_win_release_node_textures_only(node);
@@ -567,7 +585,7 @@ CjguiInternalRendererStatus cjgui_win_prepare_scene_node_text(CjguiWindowsRender
     node->layoutLease = next_text_layout_lease(s); node->textLayoutInputKey = layoutKey;
     uint64_t rasterAt=s->traceEnabled?cjgui_internal_renderer_owner_clock_ns():0;
     status=cjgui_win_prepare_scene_node_raster(s, scene, nodeIndex, node);
-    if (s->traceEnabled && strlen(body)>8192u)
+    if (s->traceEnabled && node->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT)
         cjgui_win_trace(s,"layout_new",node->node.nodeId,strlen(body),layoutNs,
             cjgui_internal_renderer_owner_clock_ns()-rasterAt,
             cjgui_internal_renderer_owner_clock_ns()-prepareAt,status);
@@ -580,8 +598,8 @@ failed:
 
 /* Build replacement raster coverage before changing the accepted viewport.
    Allocation/GPU refusal preserves the entire raw wheel and old pixels. */
-CjguiInternalRendererStatus cjgui_win_replace_windows_multiline_viewport(
-    CjguiWindowsRendererSession *s, uint32_t index, double offset) {
+static CjguiInternalRendererStatus replace_windows_multiline_viewport(
+    CjguiWindowsRendererSession *s, uint32_t index, double offset, int wheel) {
     CjguiWindowsSceneNode *node = &s->acceptedScene.nodes[index];
     if (!isfinite(offset) || offset < 0.0 || !node->textLayout || !node->layoutLease ||
         node->textDpi != s->dpi || node->node.height <= 0 || s->graphicsRecoveryPending)
@@ -592,13 +610,35 @@ CjguiInternalRendererStatus cjgui_win_replace_windows_multiline_viewport(
     if (st != CJGUI_INTERNAL_RENDERER_OK) return st;
     next.hasGeometry = node->hasGeometry;
     next.multilineScrollY = offset;
+    next.scrollRasterRequested = wheel != 0;
+    HRESULT priorFailure = s->lastGraphicsFailure;
+    s->lastGraphicsFailure = S_OK;
     st = cjgui_win_prepare_scene_node_raster(s, &s->acceptedScene, index, &next);
-    if (st != CJGUI_INTERNAL_RENDERER_OK) { cjgui_win_release_scene_node(&next); return st; }
+    if (st != CJGUI_INTERNAL_RENDERER_OK) {
+        HRESULT freshHr = s->lastGraphicsFailure;
+        if (freshHr == S_OK) s->lastGraphicsFailure = priorFailure;
+        cjgui_win_release_scene_node(&next);
+        if (cjgui_win_hresult_is_device_lost(freshHr) && !s->graphicsRecoveryPending) {
+            s->graphicsRecoveryPending = 1u;
+            if (s->rawWakeEvent) SetEvent(s->rawWakeEvent);
+            return CJGUI_INTERNAL_RENDERER_METAL_DEVICE_UNAVAILABLE;
+        }
+        return st;
+    }
+    s->lastGraphicsFailure = priorFailure;
     cjgui_win_release_scene_node(node);
     *node = next;
+    node->scrollRasterRequested = 0u;
     s->multilineViewportEpochPending = 1u;
     s->multilineViewportPaintPending = 1u;
+    /* A newly installed viewport can make progress after an earlier retry cap. */
+    s->viewportPaintServiceTurns = 0u;
     return CJGUI_INTERNAL_RENDERER_OK;
+}
+
+CjguiInternalRendererStatus cjgui_win_replace_windows_multiline_viewport(
+    CjguiWindowsRendererSession *s, uint32_t index, double offset) {
+    return replace_windows_multiline_viewport(s, index, offset, 0);
 }
 
 int cjgui_win_scroll_windows_multiline_viewport(CjguiWindowsRendererSession *s,
@@ -611,9 +651,17 @@ int cjgui_win_scroll_windows_multiline_viewport(CjguiWindowsRendererSession *s,
     if (FAILED(hr) || !isfinite(metrics.height)) { s->lastGraphicsFailure = hr; return 0; }
     double lineHeight = metrics.lineCount ? (double)metrics.height / metrics.lineCount : node->node.fontSize * 1.25;
     double step = wheelLines == WHEEL_PAGESCROLL ? node->node.height : wheelLines * lineHeight;
-    double offset = fmin(fmax(0.0, node->multilineScrollY - (double)delta / WHEEL_DELTA * step),
+    double previous = node->multilineScrollY;
+    double offset = fmin(fmax(0.0, previous - (double)delta / WHEEL_DELTA * step),
         fmax(0.0, (double)metrics.height - node->node.height));
-    return cjgui_win_replace_windows_multiline_viewport(s, index, offset) == CJGUI_INTERNAL_RENDERER_OK;
+    uint64_t started = s->traceEnabled ? cjgui_internal_renderer_owner_clock_ns() : 0u;
+    uint64_t rasterCount = s->textRasterCount;
+    CjguiInternalRendererStatus result = replace_windows_multiline_viewport(s, index, offset, 1);
+    if (started && result == CJGUI_INTERNAL_RENDERER_OK)
+        cjgui_win_trace(s, "viewport_work", s->acceptedScene.version, index,
+            cjgui_internal_renderer_owner_clock_ns() - started, s->textRasterCount - rasterCount,
+            (uint64_t)llround(previous * 1000.0), (uint64_t)llround(offset * 1000.0));
+    return result == CJGUI_INTERNAL_RENDERER_OK;
 }
 
 /* A pending candidate may have copied the viewport before a selection reveal
@@ -621,16 +669,15 @@ int cjgui_win_scroll_windows_multiline_viewport(CjguiWindowsRendererSession *s,
    only for the identical body, owner, layout and binding. */
 void cjgui_win_preserve_accepted_multiline_viewport(CjguiWindowsRendererSession *s,
     CjguiWindowsSceneNode *candidate) {
-    CjguiWindowsSceneNode *live = cjgui_win_scene_node_by_id(&s->acceptedScene,candidate->node.nodeId);
-    if (candidate->node.nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT ||
-        !live || live->node.nodeKind != candidate->node.nodeKind ||
-        live->node.resourceId != candidate->node.resourceId ||
-        live->node.acceptedBindingEpoch != candidate->node.acceptedBindingEpoch ||
-        live->textLayoutInputKey != candidate->textLayoutInputKey ||
-        strcmp(live->value ? live->value : "",candidate->value ? candidate->value : "") ||
-        strcmp(live->semanticId ? live->semanticId : "",candidate->semanticId ? candidate->semanticId : "") ||
-        strcmp(live->bindingKey ? live->bindingKey : "",candidate->bindingKey ? candidate->bindingKey : "")) return;
+    CjguiWindowsSceneNode *live = windows_accepted_multiline_match(s, candidate,
+        candidate->textLayoutInputKey);
+    if (!live || live->multilineScrollY == candidate->multilineScrollY) return;
     candidate->multilineScrollY = live->multilineScrollY;
+    /* Pixels may have advanced since preparation cloned the old viewport.
+       Keep the existing layout identity and recheck coverage at raster time. */
+    if (live->layoutLease == candidate->layoutLease &&
+        windows_node_text_color_matches(live, candidate))
+        (void)adopt_old_text_layout(candidate, live);
 }
 
 static CjguiInternalRendererStatus validate_composable_node(
@@ -1131,6 +1178,47 @@ CjguiInternalRendererStatus cjgui_win_begin_composable_preparation_impl(
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 
+static int windows_preparation_geometry_valid(const CjguiInternalRendererComposableNode *node,
+    const CjguiInternalRendererComposableGeometry *geometry) {
+    if (geometry->nodeId != node->nodeId || geometry->clipCount != node->clipConstraintCount ||
+        geometry->reserved != 0u || geometry->clipCount > 4u)
+        return 0;
+    const double values[] = {geometry->translateX, geometry->translateY, geometry->clip0X,
+        geometry->clip0Y, geometry->clip1X, geometry->clip1Y, geometry->clip2X, geometry->clip2Y,
+        geometry->clip3X, geometry->clip3Y};
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i)
+        if (!isfinite(values[i]) || values[i] < -1000000.0 || values[i] > 1000000.0)
+            return 0;
+    return 1;
+}
+
+int cjgui_win_reuse_prepared_node(CjguiWindowsRendererSession *s, uint32_t index,
+    const CjguiInternalRendererComposableNode *node,
+    const CjguiInternalRendererComposableGeometry *geometry) {
+    CjguiWindowsSceneNode *entry = &s->preparationScene.nodes[index];
+    const CjguiInternalRendererComposableNode *old = &entry->node;
+    if (!entry->hasNode || old->nodeId != node->nodeId || old->nodeKind != node->nodeKind ||
+        old->resourceId != node->resourceId || old->width != node->width || old->height != node->height ||
+        old->fontFamily != node->fontFamily || old->fontSize != node->fontSize ||
+        old->fontWeight != node->fontWeight || old->textRed != node->textRed ||
+        old->textGreen != node->textGreen || old->textBlue != node->textBlue ||
+        old->textAlpha != node->textAlpha ||
+        validate_composable_node(node, s->preparationProjectionVersion) != CJGUI_INTERNAL_RENDERER_OK ||
+        !windows_preparation_geometry_valid(node, geometry))
+        return 0;
+    if (cjgui_win_text_node_kind(node->nodeKind) && (!entry->textLayout || entry->textDpi != s->dpi))
+        return 0;
+    if (node->nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_IMAGE &&
+        (!entry->imageLease || !entry->imageLease->view)) return 0;
+    entry->node = *node;
+    entry->geometry = *geometry;
+    entry->hasGeometry = 1u;
+    entry->candidateValueStaged = 1u;
+    s->preparationState[index] = 3u; /* retained declaration, new geometry */
+    ++s->preparationStagedCount;
+    return 1;
+}
+
 CjguiInternalRendererStatus cjgui_win_prepare_composable_node_impl(
     uint64_t token, uint64_t preparationId, uint32_t index,
     const CjguiInternalRendererComposableNode *node,
@@ -1148,15 +1236,8 @@ CjguiInternalRendererStatus cjgui_win_prepare_composable_node_impl(
         return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
     CjguiInternalRendererStatus status = validate_composable_node(node, s->preparationProjectionVersion);
     if (status != CJGUI_INTERNAL_RENDERER_OK) return status;
-    if (geometry->nodeId != node->nodeId || geometry->clipCount != node->clipConstraintCount ||
-        geometry->reserved != 0u || geometry->clipCount > 4u)
+    if (!windows_preparation_geometry_valid(node, geometry))
         return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
-    const double values[] = {geometry->translateX, geometry->translateY, geometry->clip0X,
-        geometry->clip0Y, geometry->clip1X, geometry->clip1Y, geometry->clip2X, geometry->clip2Y,
-        geometry->clip3X, geometry->clip3Y};
-    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i)
-        if (!isfinite(values[i]) || values[i] < -1000000.0 || values[i] > 1000000.0)
-            return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
     /* 图像候选不进私有准备：声明在本平台不明，退回具名完整声明回退。 */
     if (node->nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_IMAGE)
         return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED;
@@ -1212,10 +1293,22 @@ static CjguiInternalRendererStatus windows_prep_advance_unit(CjguiWindowsRendere
     for (uint32_t i = s->preparationCursor; i < s->preparationNodeCount; ++i) {
         if (s->preparationState[i] == 2u) continue;
         /* 0 = 该笔声明尚未收到：让出，不在一次 advance 里轮询等待。 */
-        if (s->preparationState[i] == 1u) index = i;
+        if (s->preparationState[i] != 0u) index = i;
         break;
     }
     if (index >= s->preparationNodeCount) return CJGUI_INTERNAL_RENDERER_OK;
+    if (s->preparationState[index] == 3u) {
+        cjgui_win_preserve_accepted_multiline_viewport(s, &s->preparationScene.nodes[index]);
+        CjguiInternalRendererStatus status = cjgui_win_prepare_scene_node_raster(
+            s, &s->preparationScene, index, &s->preparationScene.nodes[index]);
+        if (status != CJGUI_INTERNAL_RENDERER_OK) return status;
+        s->preparationState[index] = 2u;
+        ++s->preparationPreparedCount;
+        s->preparationCursor = index + 1u;
+        ++s->preparationUnitCount;
+        s->preparationReady = s->preparationPreparedCount == s->preparationNodeCount;
+        return CJGUI_INTERNAL_RENDERER_OK;
+    }
     CjguiWindowsSceneNode next = s->preparationIncoming[index];
     memset(&s->preparationIncoming[index], 0, sizeof(CjguiWindowsSceneNode));
     uint64_t incomingBytes = next.ownedBytes;
@@ -1230,7 +1323,7 @@ static CjguiInternalRendererStatus windows_prep_advance_unit(CjguiWindowsRendere
         if (status == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING ||
             status == CJGUI_INTERNAL_RENDERER_METAL_DEVICE_UNAVAILABLE) {
             /* 设备丢失/恢复中：本笔声明不消费，旧 accepted 继续服务，下一轮重试。 */
-            cjgui_win_release_scene_node(&next);
+            s->preparationIncoming[index] = next;
             return CJGUI_INTERNAL_RENDERER_OK;
         }
         /* 本单元失败即整票失败（调用者会取消）；在途声明已释放，不重放同一票。 */

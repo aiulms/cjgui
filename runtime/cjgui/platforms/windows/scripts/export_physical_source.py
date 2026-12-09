@@ -227,17 +227,17 @@ def load_native_sdk(root, expected_manifest_sha256):
     if source.get("layout") != NATIVE_SDK_LAYOUT:
         raise ValueError(f"unexpected Windows renderer layout: {source.get('layout')!r}")
     units = source.get("units")
-    if (not isinstance(units, list) or len(units) != 15
+    if (not isinstance(units, list) or len(units) != 16
             or any(not isinstance(name, str) for name in units)
-            or len(set(units)) != 15 or units != sorted(units)
+            or len(set(units)) != 16 or units != sorted(units)
             or any(not NATIVE_SDK_RENDERER_UNIT.fullmatch(name) for name in units)):
-        raise ValueError("native SDK windows_renderer_source must list 15 sorted unique renderer basenames")
+        raise ValueError("native SDK windows_renderer_source must list 16 sorted unique renderer basenames")
 
     expected_paths = {f"native/src/{name}" for name in units}
     expected_paths.update(f"native/src/{name}" for name in NATIVE_SDK_SIBLING_SOURCES)
     expected_paths.update(NATIVE_SDK_NATIVE_HEADERS)
-    if len(expected_paths) != 21:
-        raise ValueError("the split native SDK closure must contain exactly 21 files")
+    if len(expected_paths) != 22:
+        raise ValueError("the split native SDK closure must contain exactly 22 files")
     native_rows = {path: row for path, row in rows.items() if path.startswith("native/")}
     monolith = root / NATIVE_SDK_MONOLITH
     if NATIVE_SDK_MONOLITH in native_rows or monolith.is_symlink() or monolith.exists():

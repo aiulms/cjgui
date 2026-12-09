@@ -51,6 +51,7 @@ static void release_scene_pipeline(CjguiWindowsRendererSession *s) {
     if (s->sceneSampler) { ID3D11SamplerState_Release(s->sceneSampler); s->sceneSampler = NULL; }
     if (s->sceneRasterizer) { ID3D11RasterizerState_Release(s->sceneRasterizer); s->sceneRasterizer = NULL; }
     if (s->sceneBlendState) { ID3D11BlendState_Release(s->sceneBlendState); s->sceneBlendState = NULL; }
+    s->quadColorValid = 0u;
     if (s->sceneColorBuffer) { ID3D11Buffer_Release(s->sceneColorBuffer); s->sceneColorBuffer = NULL; }
     if (s->sceneVertexBuffer) { ID3D11Buffer_Release(s->sceneVertexBuffer); s->sceneVertexBuffer = NULL; }
     if (s->sceneInputLayout) { ID3D11InputLayout_Release(s->sceneInputLayout); s->sceneInputLayout = NULL; }
@@ -66,21 +67,47 @@ void cjgui_win_release_graphics(CjguiWindowsRendererSession *s) {
     if (s->receiptStaging) { ID3D11Texture2D_Release(s->receiptStaging); s->receiptStaging = NULL; }
     s->receiptStagingWidth = s->receiptStagingHeight = 0u;
     if (s->swapChain) { IDXGISwapChain_Release(s->swapChain); s->swapChain = NULL; }
+    if (s->context) {
+        /* D3D11 defers flip-chain destruction. Release it before device
+           recovery creates another chain for this same HWND. */
+        ID3D11DeviceContext_ClearState(s->context);
+        ID3D11DeviceContext_Flush(s->context);
+    }
     if (s->context) { ID3D11DeviceContext_Release(s->context); s->context = NULL; }
     if (s->device) { ID3D11Device_Release(s->device); s->device = NULL; }
+    cjgui_win_release_text_raster_scratch(s);
     if (s->writeFactory) { IDWriteFactory_Release(s->writeFactory); s->writeFactory = NULL; }
 }
 
-static CjguiInternalRendererStatus create_render_target(CjguiWindowsRendererSession *s) {
+CjguiInternalRendererStatus cjgui_win_create_render_target(CjguiWindowsRendererSession *s) {
+    if (!s || !s->device || !s->swapChain) return CJGUI_INTERNAL_RENDERER_METAL_LAYER_UNAVAILABLE;
+    if (s->renderTarget) return CJGUI_INTERNAL_RENDERER_OK;
     ID3D11Texture2D *backBuffer = NULL;
     HRESULT hr = IDXGISwapChain_GetBuffer(s->swapChain, 0, &IID_ID3D11Texture2D,
         (void **)&backBuffer);
-    if (FAILED(hr)) { s->lastGraphicsFailure = hr; return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR; }
+    if (FAILED(hr)) {
+        s->lastGraphicsFailure = hr;
+        if (cjgui_win_hresult_is_device_lost(hr)) {
+            if (!s->graphicsRecoveryPending) {
+                s->graphicsRecoveryPending = 1u;
+                if (s->rawWakeEvent) SetEvent(s->rawWakeEvent);
+            }
+            return CJGUI_INTERNAL_RENDERER_PRESENT_PENDING;
+        }
+        return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
+    }
     hr = ID3D11Device_CreateRenderTargetView(s->device, (ID3D11Resource *)backBuffer,
         NULL, &s->renderTarget);
     ID3D11Texture2D_Release(backBuffer);
     if (FAILED(hr) || !s->renderTarget) {
-        s->lastGraphicsFailure = hr;
+        if (FAILED(hr)) s->lastGraphicsFailure = hr;
+        if (cjgui_win_hresult_is_device_lost(hr)) {
+            if (!s->graphicsRecoveryPending) {
+                s->graphicsRecoveryPending = 1u;
+                if (s->rawWakeEvent) SetEvent(s->rawWakeEvent);
+            }
+            return CJGUI_INTERNAL_RENDERER_PRESENT_PENDING;
+        }
         return CJGUI_INTERNAL_RENDERER_METAL_LAYER_UNAVAILABLE;
     }
     return CJGUI_INTERNAL_RENDERER_OK;
@@ -273,6 +300,7 @@ failed:
 }
 
 void cjgui_win_bind_scene_pipeline(CjguiWindowsRendererSession *s) {
+    s->quadColorValid = 0u;
     UINT stride = sizeof(CjguiWindowsVertex), offset = 0;
     FLOAT factors[4] = {0, 0, 0, 0};
     ID3D11DeviceContext_IASetInputLayout(s->context, s->sceneInputLayout);
@@ -282,6 +310,22 @@ void cjgui_win_bind_scene_pipeline(CjguiWindowsRendererSession *s) {
     ID3D11DeviceContext_RSSetState(s->context, s->sceneRasterizer);
     ID3D11DeviceContext_OMSetBlendState(s->context, s->sceneBlendState, factors, 0xffffffffu);
     ID3D11DeviceContext_PSSetSamplers(s->context, 0, 1, &s->sceneSampler);
+}
+
+static CjguiInternalRendererStatus bind_quad_color(CjguiWindowsRendererSession *s,
+    const FLOAT color[4]) {
+    if (s->quadColorValid && memcmp(s->lastQuadColor, color, sizeof(s->lastQuadColor)) == 0)
+        return CJGUI_INTERNAL_RENDERER_OK;
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    HRESULT hr = ID3D11DeviceContext_Map(s->context, (ID3D11Resource *)s->sceneColorBuffer,
+        0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+    if (FAILED(hr)) { s->lastGraphicsFailure = hr; return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR; }
+    memcpy(mapped.pData, color, sizeof(s->lastQuadColor));
+    ID3D11DeviceContext_Unmap(s->context, (ID3D11Resource *)s->sceneColorBuffer, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(s->context, 0, 1, &s->sceneColorBuffer);
+    memcpy(s->lastQuadColor, color, sizeof(s->lastQuadColor));
+    s->quadColorValid = 1u;
+    return CJGUI_INTERNAL_RENDERER_OK;
 }
 
 static CjguiInternalRendererStatus draw_scene_quad(CjguiWindowsRendererSession *s,
@@ -303,12 +347,8 @@ static CjguiInternalRendererStatus draw_scene_quad(CjguiWindowsRendererSession *
     if (FAILED(hr)) { s->lastGraphicsFailure = hr; return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR; }
     memcpy(mapped.pData, vertices, sizeof(vertices));
     ID3D11DeviceContext_Unmap(s->context, (ID3D11Resource *)s->sceneVertexBuffer, 0);
-    hr = ID3D11DeviceContext_Map(s->context, (ID3D11Resource *)s->sceneColorBuffer,
-        0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
-    if (FAILED(hr)) { s->lastGraphicsFailure = hr; return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR; }
-    memcpy(mapped.pData, color, 16u);
-    ID3D11DeviceContext_Unmap(s->context, (ID3D11Resource *)s->sceneColorBuffer, 0);
-    ID3D11DeviceContext_PSSetConstantBuffers(s->context, 0, 1, &s->sceneColorBuffer);
+    CjguiInternalRendererStatus colorStatus = bind_quad_color(s, color);
+    if (colorStatus != CJGUI_INTERNAL_RENDERER_OK) return colorStatus;
     ID3D11DeviceContext_PSSetShader(s->context,
         maskView ? s->sceneMaskPixelShader : s->sceneSolidPixelShader, NULL, 0);
     ID3D11DeviceContext_PSSetShaderResources(s->context, 0, 1, &maskView);
@@ -382,12 +422,8 @@ CjguiInternalRendererStatus cjgui_win_draw_scene_quad_rotated(CjguiWindowsRender
     if (FAILED(hr)) { s->lastGraphicsFailure = hr; return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR; }
     memcpy(mapped.pData, vertices, sizeof(vertices));
     ID3D11DeviceContext_Unmap(s->context, (ID3D11Resource *)s->sceneVertexBuffer, 0);
-    hr = ID3D11DeviceContext_Map(s->context, (ID3D11Resource *)s->sceneColorBuffer,
-        0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
-    if (FAILED(hr)) { s->lastGraphicsFailure = hr; return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR; }
-    memcpy(mapped.pData, color, 16u);
-    ID3D11DeviceContext_Unmap(s->context, (ID3D11Resource *)s->sceneColorBuffer, 0);
-    ID3D11DeviceContext_PSSetConstantBuffers(s->context, 0, 1, &s->sceneColorBuffer);
+    CjguiInternalRendererStatus colorStatus = bind_quad_color(s, color);
+    if (colorStatus != CJGUI_INTERNAL_RENDERER_OK) return colorStatus;
     ID3D11DeviceContext_PSSetShader(s->context,
         maskView ? s->sceneMaskPixelShader : s->sceneSolidPixelShader, NULL, 0);
     ID3D11DeviceContext_PSSetShaderResources(s->context, 0, 1, &maskView);
@@ -438,6 +474,7 @@ static CjguiInternalRendererStatus draw_windows_blur_pass(CjguiWindowsRendererSe
     hr = ID3D11DeviceContext_Map(s->context, (ID3D11Resource *)s->sceneColorBuffer,
         0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
     if (FAILED(hr)) { s->lastGraphicsFailure = hr; return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR; }
+    s->quadColorValid = 0u;
     memcpy(mapped.pData, constants, sizeof(constants));
     ID3D11DeviceContext_Unmap(s->context, (ID3D11Resource *)s->sceneColorBuffer, 0);
     ID3D11DeviceContext_PSSetConstantBuffers(s->context, 0, 1, &s->sceneColorBuffer);
@@ -874,23 +911,54 @@ int cjgui_windows_contract_readback_node_text_alpha(uint64_t token, uint64_t nod
 CjguiInternalRendererStatus cjgui_win_resize_swap_chain(CjguiWindowsRendererSession *s,
     uint32_t width, uint32_t height) {
     if (!s || !s->swapChain || width == 0 || height == 0) return CJGUI_INTERNAL_RENDERER_OK;
-    if (width == s->width && height == s->height) return CJGUI_INTERNAL_RENDERER_OK;
+    if (width == s->width && height == s->height) {
+        s->pendingResizeWidth = 0u;
+        s->pendingResizeHeight = 0u;
+        s->pendingResizeNotifyNeeded = 0u;
+        return s->renderTarget ? CJGUI_INTERNAL_RENDERER_OK : cjgui_win_create_render_target(s);
+    }
+    s->pendingResizeWidth = width;
+    s->pendingResizeHeight = height;
     ID3D11DeviceContext_OMSetRenderTargets(s->context, 0u, NULL, NULL);
     release_render_target(s);
+    /* A zero count retains the three buffers from chain creation. */
     HRESULT hr = IDXGISwapChain_ResizeBuffers(s->swapChain, 0, width, height,
         DXGI_FORMAT_UNKNOWN, 0);
+    cjgui_win_trace_startup_paint(s, "ResizeBuffers", s->sceneVersion, width, height, (uint32_t)hr);
     if (FAILED(hr)) {
         s->lastGraphicsFailure = hr;
         if (cjgui_win_hresult_is_device_lost(hr)) {
-            s->graphicsRecoveryPending = 1u;
+            if (!s->graphicsRecoveryPending) {
+                s->graphicsRecoveryPending = 1u;
+                if (s->rawWakeEvent) SetEvent(s->rawWakeEvent);
+            }
             return CJGUI_INTERNAL_RENDERER_PRESENT_PENDING;
         }
         return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
     }
     s->width = width;
     s->height = height;
+    s->pendingResizeWidth = 0u;
+    s->pendingResizeHeight = 0u;
     s->resizeVersion += 1;
-    return create_render_target(s);
+    if (s->acceptedScene.configured) s->resizePaintPending = 1u;
+    return cjgui_win_create_render_target(s);
+}
+
+CjguiInternalRendererStatus cjgui_win_ensure_swap_chain_ready(CjguiWindowsRendererSession *s) {
+    if (!s || !s->device || !s->swapChain) return CJGUI_INTERNAL_RENDERER_METAL_LAYER_UNAVAILABLE;
+    if (s->pendingResizeWidth && s->pendingResizeHeight) {
+        uint32_t reqW = s->pendingResizeWidth, reqH = s->pendingResizeHeight;
+        CjguiInternalRendererStatus status = cjgui_win_resize_swap_chain(s, reqW, reqH);
+        /* The buffer extent commits even if allocating its view fails. */
+        if (s->pendingResizeNotifyNeeded && s->width == reqW && s->height == reqH) {
+            s->pendingResizeNotifyNeeded = 0u;
+            cjgui_win_enqueue_resize_event(s, reqW, reqH);
+        }
+        return status;
+    }
+    if (!s->renderTarget) return cjgui_win_create_render_target(s);
+    return CJGUI_INTERNAL_RENDERER_OK;
 }
 
 /* Diagnostic only: query the actual device's adapter, never select a backend.
@@ -954,10 +1022,13 @@ CjguiInternalRendererStatus cjgui_win_create_device_for_window(CjguiWindowsRende
     scd.BufferDesc.RefreshRate.Denominator = 1;
     scd.SampleDesc.Count = 1;
     scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    scd.BufferCount = 2;
+    scd.BufferCount = 3;
     scd.OutputWindow = s->hwnd;
     scd.Windowed = TRUE;
-    scd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    /* The legacy blt chain can keep returning DXGI_STATUS_OCCLUDED after the
+       startup HWND becomes foreground. Use the Win10+ compositor flip path;
+       all draws already fully clear and rebind buffer 0 before Present. */
+    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     D3D_FEATURE_LEVEL requested[] = {
         D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
         D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0
@@ -987,7 +1058,7 @@ CjguiInternalRendererStatus cjgui_win_create_device_for_window(CjguiWindowsRende
     }
     s->width = clientWidth;
     s->height = clientHeight;
-    CjguiInternalRendererStatus status = create_render_target(s);
+    CjguiInternalRendererStatus status = cjgui_win_create_render_target(s);
     if (status != CJGUI_INTERNAL_RENDERER_OK) {
         cjgui_win_release_graphics(s);
         return status;
@@ -998,6 +1069,8 @@ CjguiInternalRendererStatus cjgui_win_create_device_for_window(CjguiWindowsRende
         return status;
     }
     ++s->deviceGeneration;
+    cjgui_win_trace_startup_paint(s, "swap_chain_created", s->sceneVersion,
+        clientWidth, clientHeight, (uint32_t)scd.SwapEffect);
     if (s->traceEnabled) windows_trace_device_identity(s, actual);
     return CJGUI_INTERNAL_RENDERER_OK;
 }

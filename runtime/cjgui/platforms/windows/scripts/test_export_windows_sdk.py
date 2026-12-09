@@ -219,11 +219,11 @@ class SameSourceCollectTest(unittest.TestCase):
         self.assertTrue(any(path.startswith("framework/shared_operation_core/")
                             for path in self.files))
 
-    def test_native_closure_is_the_21_file_split_v1(self):
+    def test_native_closure_is_the_22_file_split_v1(self):
         native = {path for path in self.files if path.startswith("native/")}
-        self.assertEqual(sum(1 for path in native if path.endswith(".c")), 18)
+        self.assertEqual(sum(1 for path in native if path.endswith(".c")), 19)
         self.assertEqual(sum(1 for path in native if path.endswith(".h")), 3)
-        self.assertEqual(len(native), 21)
+        self.assertEqual(len(native), 22)
         self.assertNotIn("native/src/cjgui_windows_renderer.c", native)
         self.assertIn("native/src/cjgui_windows_renderer_internal.h", native)
         self.assertIn("native/include/cjgui_internal_renderer.h", native)
@@ -231,6 +231,8 @@ class SameSourceCollectTest(unittest.TestCase):
             self.assertIn(f"native/src/{name}", native)
         self.assertNotIn("native/src/cjgui_windows_posix_compat.c", native)
         self.assertNotIn("native/src/pharos_windows_app_support.c", native)
+        self.assertNotIn("native/src/pharos_windows_abi.h", native)
+        self.assertFalse(any("pharos_" in path for path in native))
 
     def test_exported_wic_keeps_the_jpeg_dimension_detector(self):
         wic = self.files["native/src/cjgui_windows_wic.c"][0]
@@ -265,7 +267,7 @@ class SameSourceCollectTest(unittest.TestCase):
         renderer = self.version["windows_renderer_source"]
         self.assertEqual(renderer["layout"], "split_v1")
         self.assertEqual(renderer["units"], sorted(exporter.RENDERER_UNITS))
-        self.assertEqual(len(renderer["units"]), 15)
+        self.assertEqual(len(renderer["units"]), 16)
         for retired in ("shared_source", "shared_source_selected_files",
                         "native_backports_sha256", "shared_core_backports_sha256",
                         "shared_core_backports", "common_overlay_sha256",
@@ -401,7 +403,7 @@ class NativeClosureCollectionTest(unittest.TestCase):
         expected.add("native/include/cjgui_internal_renderer.h")
         self.assertEqual(set(files), expected)
         self.assertEqual(sum(1 for path in files
-                             if path.startswith("native/src/") and path.endswith(".c")), 18)
+                             if path.startswith("native/src/") and path.endswith(".c")), 19)
         self.assertEqual(sum(1 for path in files if path.endswith(".h")), 3)
         for name in exporter.RENDERER_UNITS:
             origin = f"{exporter.NATIVE}/{name}"
@@ -415,7 +417,8 @@ class NativeClosureCollectionTest(unittest.TestCase):
         _, files = self.collect()
         for path in files:
             lowered = path.lower()
-            for fragment in ("pharos_windows_app_support", "posix_compat", "tests/",
+            for fragment in ("pharos_windows_app_support", "pharos_windows_abi",
+                             "posix_compat", "tests/",
                              "fixture", "hook", "manifest", ".rc"):
                 self.assertNotIn(fragment, lowered, path)
             self.assertFalse(path.endswith((".o", ".a")), path)
@@ -462,7 +465,7 @@ class RendererLiveClosureTest(unittest.TestCase):
     def test_complete_split_closure_is_the_exact_whitelist(self):
         units, header = exporter.renderer_live_closure(self.native)
         self.assertEqual(tuple(units), exporter.RENDERER_UNITS)
-        self.assertEqual(len(units), 15)
+        self.assertEqual(len(units), 16)
         self.assertEqual(header, exporter.RENDERER_PRIVATE_HEADER)
         self.assertEqual(list(units), sorted(units))
 
@@ -519,7 +522,7 @@ class RendererSourceRecordTest(unittest.TestCase):
         self.assertEqual(record["mode"], "git_revision")
         self.assertEqual(record["layout"], "split_v1")
         self.assertEqual(record["units"], sorted(exporter.RENDERER_UNITS))
-        self.assertEqual(len(record["units"]), 15)
+        self.assertEqual(len(record["units"]), 16)
         self.assertTrue(all(name.endswith(".c") for name in record["units"]))
         self.assertEqual(exporter.renderer_source_record("working_tree")["mode"],
                          "working_tree")

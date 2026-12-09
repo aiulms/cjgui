@@ -67,6 +67,7 @@
 #define CJGUI_WINDOWS_RETIREMENT_ALLOWANCE_NS 1000000ull
 
 typedef struct CjguiWindowsRendererSession CjguiWindowsRendererSession;
+typedef struct CjguiWindowsPreparedLayoutJob CjguiWindowsPreparedLayoutJob;
 
 typedef struct CjguiWindowsTextTextureLease {
     uint32_t refs;
@@ -97,6 +98,7 @@ typedef struct CjguiWindowsTextFlight {
     ID3D11Query *query;
     CjguiWindowsTextTextureLease *leases[CJGUI_WINDOWS_TEXT_FLIGHT_LEASE_CAPACITY];
     uint32_t leaseCount;
+    uint64_t selectionFrame, selectionScene, selectionVersion, selectionDrawEndNs;
     uint8_t pending;
     uint8_t recording;
 } CjguiWindowsTextFlight;
@@ -104,6 +106,23 @@ typedef struct CjguiWindowsTextFlight {
 typedef struct CjguiWindowsTextRasterRect {
     double x, y, width, height;
 } CjguiWindowsTextRasterRect;
+
+#define CJGUI_WINDOWS_TEXT_BANDS_CAPACITY 36u
+#define CJGUI_WINDOWS_TEXT_BAND_ROWS 128u
+#define CJGUI_WINDOWS_TEXT_RASTER_MAX_SLICES 4u
+#define CJGUI_WINDOWS_TEXT_RASTER_MAX_PIXELS (4u * 1024u * 1024u)
+typedef struct CjguiWindowsTextBand {
+    CjguiWindowsTextTextureLease *lease;
+    uint64_t ink;
+    uint32_t height;
+} CjguiWindowsTextBand;
+
+typedef struct CjguiWindowsTextBands {
+    uint32_t refs, width, first, count;
+    double x;
+    uint64_t layout;
+    CjguiWindowsTextBand bands[CJGUI_WINDOWS_TEXT_BANDS_CAPACITY];
+} CjguiWindowsTextBands;
 
 typedef struct CjguiWindowsSceneNode {
     CjguiInternalRendererComposableNode node;
@@ -123,6 +142,8 @@ typedef struct CjguiWindowsSceneNode {
     IDWriteTextLayout *textLayout;
     IDWriteTextLayout *labelTextLayout;
     CjguiWindowsTextTextureLease *textLease;
+    CjguiWindowsTextBands *textBands;
+    uint8_t scrollRasterRequested;
     CjguiWindowsTextTextureLease *labelTextLease;
     ID3D11Texture2D *textTexture;
     ID3D11ShaderResourceView *textView;
@@ -387,7 +408,7 @@ typedef struct CjguiWindowsDeferredInput {
 #define CJGUI_WINDOWS_FINISH_CONFLICT 4u
 #define CJGUI_WINDOWS_FINISH_CLOSED 5u
 
-/* Frozen pre-Present frame evidence. The swap chain is DXGI_SWAP_EFFECT_DISCARD,
+/* Frozen pre-Present frame evidence. The swap chain uses discard semantics,
    so a buffer read AFTER Present no longer guarantees the presented pixels; the
    freeze happens before Present and the emitter correlates it with the actual
    Present result. valid: 0 = no attempt, 1 = frozen, 2 = unsupported format. */
@@ -436,7 +457,7 @@ typedef struct CjguiWindowsFrameEvidence {
 #define CJGUI_WINDOWS_RECOVERY_GATE_OUTCOME 1u
 #define CJGUI_WINDOWS_RECOVERY_OVERFLOW 2u
 
-#define CJGUI_WINDOWS_TRACE_CAPACITY 256u
+#define CJGUI_WINDOWS_TRACE_CAPACITY 4096u
 typedef struct CjguiWindowsTraceRow {
     const char *stage;
     uint64_t clockNs,scene,seq,ownerVersion,a,b,c,d,e,f;
@@ -467,6 +488,8 @@ struct CjguiWindowsRendererSession {
     ID3D11InputLayout *sceneInputLayout;
     ID3D11Buffer *sceneVertexBuffer;
     ID3D11Buffer *sceneColorBuffer;
+    FLOAT lastQuadColor[4];
+    uint8_t quadColorValid;
     ID3D11BlendState *sceneBlendState;
     ID3D11RasterizerState *sceneRasterizer;
     ID3D11SamplerState *sceneSampler;
@@ -486,6 +509,12 @@ struct CjguiWindowsRendererSession {
     uint32_t backdropHeight;
     DXGI_FORMAT backdropFormat;
     IDWriteFactory *writeFactory;
+    struct IDWriteFactory2 *grayTextFactory;
+    uint8_t grayTextFactoryQueried;
+    uint8_t *textRasterScratch;
+    size_t textRasterScratchCapacity;
+    uint8_t *textGlyphScratch;
+    size_t textGlyphScratchCapacity;
     /* 线程模型（完整 UI dispatcher，phase 1 覆盖 pump/destroy）：
        每个 session 由自持 UI（泵）线程拥有窗口、消息队列与全部会话逻辑；
        C ABI 入口把 pump/destroy 封送为命令并等待完成，其余导出函数按批
@@ -558,6 +587,7 @@ struct CjguiWindowsRendererSession {
     uint32_t minimized;
     uint32_t sourceInstallPending;
     uint64_t sourceInstallBindingEpoch;
+    uint64_t sourceInstallStartedTick;
     uint64_t sourceInstallRequestId;
     uint64_t sourceInstallGatedInputs;
     uint32_t sourceInstallProvisional;
@@ -631,10 +661,16 @@ struct CjguiWindowsRendererSession {
     uint64_t dataTransferProjectionVersion;
     uint32_t dataTransferPendingCount;
     uint64_t frameIndex;
+    uint32_t startupPaintTrace;
     uint64_t sceneVersion;
     uint64_t resizeVersion;
+    uint32_t resizePaintPending;
+    uint32_t pendingResizeWidth;
+    uint32_t pendingResizeHeight;
+    uint8_t pendingResizeNotifyNeeded;
     uint64_t textLayoutPreparationCount;
     uint64_t textLayoutReuseCount;
+    CjguiWindowsPreparedLayoutJob *preparedLayoutJob;
     uint64_t textRasterCount, textRasterBytes, textRasterMicros;
     uint64_t textUploadCount, textUploadBytes, textUploadMicros;
     uint64_t textTextureLeaseAllocationCount, textTextureLeaseReleaseCount;
@@ -700,6 +736,14 @@ struct CjguiWindowsRendererSession {
        double Present; any real change of the wanted decoration resets it. */
 #define CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS 3u
     uint32_t selectionPaintServiceTurns;
+    /* The multiline viewport is an independent bounded service track. A pending
+       unrelated viewport must neither spend nor mask the native caret's retry
+       budget, and installing a viewport must never uncap an unpaintable caret. */
+    uint32_t viewportPaintServiceTurns;
+    /* The preview batch is a separate obligation with its own bounded service.
+       Sharing the native caret's counter let an undrawn preview starve the next
+       caret show, and let caret staging clear the preview's spent budget. */
+    uint32_t previewPaintServiceTurns;
     /* Accepted-source selection paint is a bounded immutable batch. Each row
        is pinned to the accepted scene's body/layout lease and text key; new
        selections replace the whole desired batch atomically. */
@@ -711,6 +755,14 @@ struct CjguiWindowsRendererSession {
     uint8_t previewPaintDrawnVisible;
     uint8_t previewPaintPresentedVisible;
     uint8_t previewPaintHasPresentation;
+    /* A visible caret whose frame returned OK without carrying it keeps this
+       exhaustion across blink phases and unrelated hidden full-scene accepts.
+       Only a frame that actually painted the wanted caret clears the history. */
+    uint64_t selectionPaintUnpaintableKey;
+    uint32_t selectionPaintUnpaintableTurns;
+    /* The caret blink phase last observed by update_windows_selection_paint.
+       A transiently rejected show retries when the phase next changes. */
+    uint64_t selectionPaintBlinkPhase;
 
     uint32_t ownedTextSessionEnabled;
     uint64_t ownedTextSessionNodeId;
@@ -1104,6 +1156,8 @@ void cjgui_win_input_trace(const char *fmt, ...);
 int cjgui_win_owner_trace_enabled(void);
 void cjgui_win_trace(CjguiWindowsRendererSession *s,const char *stage,
     uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,uint64_t f);
+void cjgui_win_trace_startup_paint(CjguiWindowsRendererSession *s, const char *event,
+    uint64_t scene, uint32_t width, uint32_t height, uint32_t result);
 void cjgui_win_trace_dump(CjguiWindowsRendererSession *s,FILE *out);
 CjguiInternalRendererStatus cjgui_win_finish_pump_work(
     CjguiWindowsRendererSession *s, uint64_t started,
@@ -1166,6 +1220,9 @@ void cjgui_win_draw_windows_backdrop_blur(CjguiWindowsRendererSession *s,
     const D3D11_RECT *clip);
 CjguiInternalRendererStatus cjgui_win_readback_scene_pixel_counts(CjguiWindowsRendererSession *s,
     uint64_t *outNonClear, uint64_t *outDark);
+CjguiInternalRendererStatus cjgui_win_create_render_target(CjguiWindowsRendererSession *s);
+void cjgui_win_enqueue_resize_event(CjguiWindowsRendererSession *s, uint32_t width, uint32_t height);
+CjguiInternalRendererStatus cjgui_win_ensure_swap_chain_ready(CjguiWindowsRendererSession *s);
 CjguiInternalRendererStatus cjgui_win_resize_swap_chain(CjguiWindowsRendererSession *s,
     uint32_t width, uint32_t height);
 CjguiInternalRendererStatus cjgui_win_create_device_for_window(CjguiWindowsRendererSession *s,
@@ -1174,6 +1231,7 @@ CjguiInternalRendererStatus cjgui_win_create_device_for_window(CjguiWindowsRende
 /* ---- defined in cjgui_windows_renderer_textraster.c ---- */
 int cjgui_win_text_budget_reserve_scratch(CjguiWindowsRendererSession *s, uint64_t bytes);
 void cjgui_win_text_budget_release_scratch(CjguiWindowsRendererSession *s, uint64_t bytes);
+void cjgui_win_release_text_raster_scratch(CjguiWindowsRendererSession *s);
 int cjgui_win_retain_text_texture_lease(CjguiWindowsTextTextureLease *lease);
 void cjgui_win_release_text_texture_lease(CjguiWindowsTextTextureLease **slot);
 int cjgui_win_hresult_is_device_lost(HRESULT hr);
@@ -1192,6 +1250,11 @@ CjguiInternalRendererStatus cjgui_win_parse_style_run_list(const char *encoded,
     const char *value, CjguiWindowsTextStyleRun **outRuns, uint32_t *outCount);
 uint64_t cjgui_win_scene_unique_text_texture_bytes(const CjguiWindowsScene *scene,
     uint32_t excludedNodeIndex);
+CjguiInternalRendererStatus cjgui_win_poll_prepared_multiline_layout(
+    CjguiWindowsRendererSession *s, uint32_t nodeIndex, uint64_t layoutKey,
+    const CjguiWindowsSceneNode *node, const char *body, FLOAT maxWidth, FLOAT maxHeight,
+    IDWriteTextLayout **outLayout);
+void cjgui_win_release_prepared_layout_job(CjguiWindowsRendererSession *s);
 CjguiInternalRendererStatus cjgui_win_create_measured_text_layout_for_factory(
     IDWriteFactory *factory, HRESULT *outFailure, const char *utf8, double fontSize,
     uint32_t fontWeight, uint32_t fontFamily, float maxWidth, float maxHeight,
@@ -1208,6 +1271,7 @@ int cjgui_win_selection_paint_disabled(void);
 CjguiInternalRendererStatus cjgui_win_rasterize_text_layout(CjguiWindowsRendererSession *s,
     CjguiWindowsSceneNode *node, const char *runText, IDWriteTextLayout *layout,
     double logicalWidth, double logicalHeight, double originX, double originY, int applyRuns,
+    int scrollBand, uint32_t extraSliceCount, CjguiWindowsTextBand *extraSlices,
     CjguiWindowsTextTextureLease **outLease,
     uint32_t *outWidth, uint32_t *outHeight, uint64_t *outNonzero);
 
@@ -1260,8 +1324,21 @@ CjguiInternalRendererStatus cjgui_win_diagnostic_node_geometry_impl(uint64_t tok
 int cjgui_win_utf16_length(const char *utf8, uint32_t *outLength);
 int cjgui_win_utf8_offset_for_utf16(const char *utf8, uint32_t target,
     uint64_t *outByteOffset);
+CjguiInternalRendererStatus cjgui_internal_renderer_grapheme_cluster_range(
+    const char *utf8, uint64_t declaredLength, uint64_t offsetByte,
+    uint64_t *outStartByte, uint64_t *outEndByte);
 int cjgui_win_utf8_grapheme_boundary(const char *utf8, uint64_t length,
     uint64_t offset);
+
+/* ---- defined in cjgui_windows_renderer_scroll_bands.c ---- */
+int cjgui_win_retain_text_bands(CjguiWindowsTextBands *bands);
+void cjgui_win_release_text_bands(CjguiWindowsTextBands **slot);
+CjguiInternalRendererStatus cjgui_win_prepare_text_bands(CjguiWindowsRendererSession *s,
+    const CjguiWindowsScene *scene, uint32_t index, CjguiWindowsSceneNode *node,
+    CjguiWindowsTextRasterRect rect, double contentHeight, int *handled);
+CjguiInternalRendererStatus cjgui_win_draw_text_bands(CjguiWindowsRendererSession *s,
+    const CjguiWindowsSceneNode *node, FLOAT x, FLOAT y, FLOAT scale, FLOAT opacity,
+    const CjguiWindowsRotation *rotation, const D3D11_RECT *scissor);
 
 /* ---- defined in cjgui_windows_renderer_scene.c ---- */
 void cjgui_win_release_scene_node(CjguiWindowsSceneNode *node);
@@ -1294,6 +1371,8 @@ int cjgui_win_prep_drain(CjguiWindowsRendererSession *s, uint64_t ownerDeadline)
 CjguiInternalRendererStatus cjgui_win_begin_composable_preparation_impl(
     uint64_t token, uint64_t preparationId, uint64_t baseSceneVersion,
     uint64_t projectionVersion, uint32_t nodeCount);
+int cjgui_win_reuse_prepared_node(CjguiWindowsRendererSession *s, uint32_t index,
+    const CjguiInternalRendererComposableNode *node, const CjguiInternalRendererComposableGeometry *geometry);
 CjguiInternalRendererStatus cjgui_win_prepare_composable_node_impl(
     uint64_t token, uint64_t preparationId, uint32_t index,
     const CjguiInternalRendererComposableNode *node,
@@ -1370,7 +1449,7 @@ void cjgui_win_free_mouse_target(CjguiWindowsRendererSession *s);
 void cjgui_win_cancel_mouse_gesture(CjguiWindowsRendererSession *s);
 void cjgui_win_cancel_mouse_on_coordinate_change(CjguiWindowsRendererSession *s);
 int cjgui_win_transfer_windows_wheel(CjguiWindowsRendererSession *s,
-    const CjguiWindowsRawRecord *raw);
+    CjguiWindowsRawRecord *raw);
 void cjgui_win_dispatch_raw_message(CjguiWindowsRendererSession *s, uint32_t message,
     uint64_t wParam, int64_t lParam, int64_t frozenModifiers, int64_t imeSlot);
 int64_t cjgui_win_keyboard_modifiers(void);

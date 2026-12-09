@@ -35,6 +35,7 @@ RENDERER_UNITS = (
     "cjgui_windows_renderer_present.c",
     "cjgui_windows_renderer_probes_and_answers.c",
     "cjgui_windows_renderer_scene.c",
+    "cjgui_windows_renderer_scroll_bands.c",
     "cjgui_windows_renderer_textraster.c",
 )
 SIBLING_SOURCES = (
@@ -249,7 +250,7 @@ class ExportPhysicalSourceTest(unittest.TestCase):
                              hashlib.sha256((sdk / "VERSION.json").read_bytes()).hexdigest())
             rows = {row["path"]: row for row in lock["files"] if row["path"].startswith("native/")}
             self.assertEqual(set(rows), sdk_native_paths())
-            self.assertEqual(sum(1 for path in rows if path.endswith(".c")), 18)
+            self.assertEqual(sum(1 for path in rows if path.endswith(".c")), 19)
             self.assertEqual(sum(1 for path in rows if path.endswith(".h")), 3)
             self.assertNotIn("native/src/cjgui_windows_renderer.c", rows)
             for path, data in native.items():

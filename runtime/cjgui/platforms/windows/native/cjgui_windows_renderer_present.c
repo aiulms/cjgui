@@ -42,7 +42,18 @@ static CjguiInternalRendererStatus windows_unsubmitted_present_status(
     return s->graphicsRecoveryPending ? CJGUI_INTERNAL_RENDERER_METAL_DEVICE_UNAVAILABLE :
         CJGUI_INTERNAL_RENDERER_METAL_COMMAND_BUFFER_UNAVAILABLE;
 }
-
+static CjguiInternalRendererStatus windows_finish_unsubmitted_gpu_failure(
+    CjguiWindowsRendererSession *s, HRESULT priorFailure,
+    CjguiInternalRendererStatus status, int forRefresh) {
+    HRESULT freshHr = s->lastGraphicsFailure;
+    if (freshHr == S_OK) s->lastGraphicsFailure = priorFailure;
+    if (cjgui_win_hresult_is_device_lost(freshHr) && !s->graphicsRecoveryPending) {
+        request_windows_graphics_recovery(s, 0);
+        return forRefresh ? CJGUI_INTERNAL_RENDERER_PRESENT_PENDING :
+            CJGUI_INTERNAL_RENDERER_METAL_DEVICE_UNAVAILABLE;
+    }
+    return forRefresh ? status : windows_unsubmitted_present_status(s, status);
+}
 static CjguiInternalRendererStatus present_clear_color(
     CjguiWindowsRendererSession *s, double red, double green, double blue, double alpha) {
     if (!s || !s->device || !s->context || !s->swapChain || !s->renderTarget)
@@ -56,7 +67,9 @@ static CjguiInternalRendererStatus present_clear_color(
     FLOAT color[4] = {(FLOAT)red, (FLOAT)green, (FLOAT)blue, (FLOAT)alpha};
     ID3D11DeviceContext_ClearRenderTargetView(s->context, s->renderTarget, color);
     HRESULT hr = IDXGISwapChain_Present(s->swapChain, 1, 0);
-    if (FAILED(hr)) {
+    cjgui_win_trace_startup_paint(s, "present_clear", s->sceneVersion, s->width, s->height, (uint32_t)hr);
+    if (hr != S_OK) {
+        if (!FAILED(hr)) return CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE;
         s->lastGraphicsFailure = hr;
         if (cjgui_win_hresult_is_device_lost(hr)) {
             request_windows_graphics_recovery(s,0);
@@ -198,8 +211,19 @@ CjguiInternalRendererStatus cjgui_win_recover_graphics(CjguiWindowsRendererSessi
         lease->view=NULL; lease->texture=NULL;
     }
     /* GPU resources and prior presentation state belong to the retired device.
-       The accepted-source batch is revalidated against the new generation below. */
+       The accepted-source batch is revalidated against the new generation below.
+       No receipt from the old swap chain may settle a native or auxiliary
+       presentation on the new one, and no spent retry budget survives it. */
+    s->selectionPaintDrawnKey=0u;
+    s->selectionPaintDrawnVisible=0u;
+    s->selectionPaintPresentedKey=0u;
+    s->selectionPaintPresentedVisible=0u;
     s->selectionPaintHasPresentation=0u;
+    s->selectionPaintServiceTurns=0u;
+    s->selectionPaintUnpaintableKey=0u;
+    s->selectionPaintUnpaintableTurns=0u;
+    s->viewportPaintServiceTurns=0u;
+    s->previewPaintServiceTurns=0u;
     s->previewPaintDrawnKey=0u;
     s->previewPaintDrawnScene=0u;
     s->previewPaintDrawnVisible=0u;
@@ -220,13 +244,22 @@ CjguiInternalRendererStatus cjgui_win_recover_graphics(CjguiWindowsRendererSessi
     }
     for (uint32_t a=0;a<2;++a) for (uint32_t i=0;i<scenes[a]->count;++i) {
         CjguiWindowsSceneNode *node=&scenes[a]->nodes[i];
-        if (!cjgui_win_text_node_kind(node->node.nodeKind) || !node->textLayout) continue;
-        const char *body=node->value ? node->value : "";
-        if (node->node.nodeKind==CJGUI_INTERNAL_RENDERER_COMPOSABLE_BUTTON && node->label && node->label[0]) body=node->label;
+        if (!cjgui_win_text_node_kind(node->node.nodeKind) || !node->textLayout || node->textDpi != s->dpi) continue;
         status=cjgui_win_prepare_scene_node_raster(s,scenes[a],i,node);
         if (status!=CJGUI_INTERNAL_RENDERER_OK) return CJGUI_INTERNAL_RENDERER_PRESENT_PENDING;
     }
     s->graphicsRecoveryPending=0u;s->graphicsRecoveryAttempts=0u;s->graphicsRecoveryControlled=0u;++s->deviceRecoveryCount;
+    s->selectionPaintServiceTurns = 0u;
+    s->previewPaintServiceTurns = 0u;
+    if (s->acceptedScene.configured) s->resizePaintPending = 1u;
+    if (s->pendingResizeWidth || s->pendingResizeHeight) {
+        s->pendingResizeWidth = 0u;
+        s->pendingResizeHeight = 0u;
+        if (s->pendingResizeNotifyNeeded) {
+            s->pendingResizeNotifyNeeded = 0u;
+            cjgui_win_enqueue_resize_event(s, s->width, s->height);
+        }
+    }
     (void)cjgui_win_revalidate_preview_batch(s);
     cjgui_win_request_selection_paint_service(s);
     fprintf(stderr,"CJGUI_WINDOWS_DEVICE_RECOVERED token=%llu generation=%llu count=%llu hwnd=%p images=%llu\n",
@@ -369,7 +402,7 @@ int cjgui_win_revalidate_preview_batch(CjguiWindowsRendererSession *s) {
     if (s->previewPaintBatch.deviceGeneration != s->deviceGeneration) {
         s->previewPaintBatch.deviceGeneration = s->deviceGeneration;
         s->previewPaintBatch.key = cjgui_win_preview_batch_key(&s->previewPaintBatch);
-        s->selectionPaintServiceTurns = 0u;
+        s->previewPaintServiceTurns = 0u;
         s->previewPaintDrawnKey = 0u;
         s->previewPaintDrawnScene = 0u;
         s->previewPaintDrawnVisible = 0u;
@@ -427,19 +460,68 @@ static uint64_t windows_selection_paint_key(CjguiWindowsRendererSession *s,
     if (strcmp((const char*)s->proxyValueUtf8,n->value?n->value:"")!=0) return 0;
     return key;
 }
+/* True once three completed draws failed to carry this exact wanted caret.
+   Deliberately independent of selectionPaintVisible: the history must cap an
+   unpaintable key through both blink phases instead of re-arming it on the
+   first hidden phase. */
+static int windows_native_overlay_key_is_unpaintable_capped(const CjguiWindowsRendererSession *s) {
+    return s && s->selectionPaintDesiredKey &&
+        s->selectionPaintUnpaintableKey == s->selectionPaintDesiredKey &&
+        s->selectionPaintUnpaintableTurns >= CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS;
+}
 static void update_windows_selection_paint(CjguiWindowsRendererSession *s,
     CjguiWindowsScene *scene) {
     uint64_t key=windows_selection_paint_key(s,scene);
     uint64_t now=cjgui_internal_renderer_owner_clock_ns();
+    UINT blink=GetCaretBlinkTime();
+    int finiteBlink=key && s->selectionStart16==s->selectionEnd16 &&
+        blink && blink!=INFINITE;
     if (key!=s->selectionPaintDesiredKey) {
         s->selectionPaintDesiredKey=key;s->selectionPaintStartedNs=now;
+        s->selectionPaintBlinkPhase=(finiteBlink || key==0u)?0u:UINT64_MAX;
         s->selectionPaintServiceTurns=0u;
+        s->selectionPaintUnpaintableKey=0u;
+        s->selectionPaintUnpaintableTurns=0u;
     }
     s->selectionPaintVisible=key!=0;
-    UINT blink=GetCaretBlinkTime();
-    if (key && s->selectionStart16==s->selectionEnd16 && blink && blink!=INFINITE) {
+    if (finiteBlink) {
         uint64_t elapsed=now>=s->selectionPaintStartedNs?now-s->selectionPaintStartedNs:0;
-        s->selectionPaintVisible=((elapsed/((uint64_t)blink*1000000ull))&1u)==0u;
+        uint64_t phase=elapsed/((uint64_t)blink*1000000ull);
+        s->selectionPaintVisible=(phase&1u)==0u;
+        /* R10/R14/R15: every blink edge re-arms a caret whose earlier service
+           was refused transiently (draw errors, busy text flights, rejected
+           Presents, skipped odd phases). A caret the draw never carried keeps
+           its independent unpaintable history; that history alone caps it. */
+        if (phase!=s->selectionPaintBlinkPhase) {
+            s->selectionPaintBlinkPhase=phase;
+            /* Only an exhausted budget needs re-arming; retracting a partly
+               spent one would refund work already charged inside this blink. */
+            if (s->selectionPaintServiceTurns>=CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS &&
+                !windows_native_overlay_key_is_unpaintable_capped(s))
+                s->selectionPaintServiceTurns=0u;
+        }
+    } else if (key!=0) {
+        /* R18: zero/INFINITE blink or a non-empty range means continuous
+           visibility. Leaving finite blink is itself a phase change, so one
+           refused show may retry; staying continuous keeps the cap latched. */
+        if (s->selectionPaintBlinkPhase!=UINT64_MAX) {
+            s->selectionPaintBlinkPhase=UINT64_MAX;
+            if (s->selectionPaintServiceTurns>=CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS &&
+                !windows_native_overlay_key_is_unpaintable_capped(s))
+                s->selectionPaintServiceTurns=0u;
+        }
+    } else if (s->selectionPaintHasPresentation && s->selectionPaintPresentedVisible) {
+        /* R19: a focus-loss hide only fails on transient draw/Present errors.
+           Re-arm once per blink cadence (default 500 ms) so a stale visible
+           caret cannot stick forever without spinning inside one cadence. */
+        uint64_t intervalMs = (blink && blink != INFINITE) ? (uint64_t)blink : 500ull;
+        uint64_t elapsed = now >= s->selectionPaintStartedNs ? now - s->selectionPaintStartedNs : 0u;
+        uint64_t phase = elapsed / (intervalMs * 1000000ull);
+        if (phase != s->selectionPaintBlinkPhase) {
+            s->selectionPaintBlinkPhase = phase;
+            if (s->selectionPaintServiceTurns >= CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS)
+                s->selectionPaintServiceTurns = 0u;
+        }
     }
 }
 /* Record what a successfully submitted frame actually contained. Called only on a
@@ -476,17 +558,69 @@ static void windows_record_selection_paint_drawn(CjguiWindowsRendererSession *s,
     s->selectionPaintDrawnVisible = drawn ? s->selectionPaintVisible : 0u;
 }
 
-static int windows_selection_paint_pending(CjguiWindowsRendererSession *s) {
+/* Consult what the completed draw actually carried. Called once per successful
+   draw scene: a visible, wanted caret that is absent is unpaintable work; a
+   frame that carried it proves the caret is paintable again. Hidden frames and
+   resize snapshots never change this history. */
+static void windows_record_selection_paint_unpaintable(CjguiWindowsRendererSession *s) {
+    if (!s || !s->selectionPaintVisible || !s->selectionPaintDesiredKey) return;
+    if (s->selectionPaintDrawnVisible &&
+        s->selectionPaintDrawnKey == s->selectionPaintDesiredKey) {
+        s->selectionPaintUnpaintableKey = 0u;
+        s->selectionPaintUnpaintableTurns = 0u;
+        return;
+    }
+    s->selectionPaintUnpaintableKey = s->selectionPaintDesiredKey;
+    if (s->selectionPaintUnpaintableTurns < CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS)
+        ++s->selectionPaintUnpaintableTurns;
+}
+
+static int windows_native_overlay_paint_pending(CjguiWindowsRendererSession *s) {
     if (!s) return 0;
-    int nativePending = s->multilineViewportPaintPending ||
-        s->selectionPaintDesiredKey != s->selectionPaintPresentedKey ||
-        s->selectionPaintVisible != s->selectionPaintPresentedVisible;
-    int previewPending = cjgui_win_preview_batch_matches(s, &s->acceptedScene) &&
+    if (s->selectionPaintVisible)
+        return !s->selectionPaintHasPresentation || !s->selectionPaintPresentedVisible ||
+            s->selectionPaintDesiredKey != s->selectionPaintPresentedKey;
+    return s->selectionPaintHasPresentation && s->selectionPaintPresentedVisible != 0u;
+}
+
+static int windows_viewport_paint_pending(CjguiWindowsRendererSession *s) {
+    return s && s->multilineViewportPaintPending != 0u;
+}
+
+static int windows_native_selection_paint_pending(CjguiWindowsRendererSession *s) {
+    return windows_viewport_paint_pending(s) || windows_native_overlay_paint_pending(s);
+}
+
+static int windows_preview_selection_paint_pending(CjguiWindowsRendererSession *s) {
+    if (!s) return 0;
+    return cjgui_win_preview_batch_matches(s, &s->acceptedScene) &&
         (!s->previewPaintHasPresentation ||
          s->previewPaintPresentedKey != s->previewPaintBatch.key ||
          s->previewPaintPresentedScene != s->previewPaintBatch.sceneVersion ||
          !s->previewPaintPresentedVisible);
-    return nativePending || previewPending;
+}
+
+static int windows_selection_paint_pending(CjguiWindowsRendererSession *s) {
+    return windows_native_selection_paint_pending(s) ||
+        windows_preview_selection_paint_pending(s);
+}
+
+/* An unchanged visible caret that three OK draws never carried is exhausted.
+   The history is per desired key and survives blink phases and unrelated
+   hidden full-scene accepts; only a frame that carried the caret clears it. */
+static int windows_native_overlay_is_unpaintable_capped(const CjguiWindowsRendererSession *s) {
+    return s && s->selectionPaintVisible && windows_native_overlay_key_is_unpaintable_capped(s);
+}
+
+static int windows_selection_paint_has_service_budget(CjguiWindowsRendererSession *s) {
+    if (!s) return 0;
+    return (windows_native_overlay_paint_pending(s) &&
+            !windows_native_overlay_is_unpaintable_capped(s) &&
+            s->selectionPaintServiceTurns < CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS) ||
+        (windows_viewport_paint_pending(s) &&
+         s->viewportPaintServiceTurns < CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS) ||
+        (windows_preview_selection_paint_pending(s) &&
+         s->previewPaintServiceTurns < CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS);
 }
 
 /* Hand an unmet selection-paint obligation to the pump wake the renderer already
@@ -502,7 +636,7 @@ void cjgui_win_request_selection_paint_service(CjguiWindowsRendererSession *s) {
     /* Arm only while another draw turn could still change the picture. Once the
        bounded service is spent, re-signalling would keep the pump spinning on work
        that cannot produce the decoration. */
-    if (s->selectionPaintServiceTurns >= CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS) return;
+    if (!windows_selection_paint_has_service_budget(s)) return;
     SetEvent(s->rawWakeEvent);
 }
 
@@ -544,7 +678,7 @@ static void windows_observation_present(CjguiWindowsRendererSession *s, uint64_t
     }
     if (!n || !windows_observation_identity_matches(o, s->acceptedScene.version,
         s->sessionGeneration, s->rangeWindowToken, n->node.nodeId,
-        (uint64_t)n->node.resourceId, s->ownedTextSessionBindingEpoch, n->value) || !n->textLayout || !n->textView ||
+        (uint64_t)n->node.resourceId, s->ownedTextSessionBindingEpoch, n->value) || !n->textLayout || (!n->textView && !n->textBands) ||
         n->node.textAlpha <= 0.0 || n->textMaskNonzeroPixels == 0 ||
         o->editStart < o->mirrorStart || o->editEnd < o->editStart ||
         o->editEnd - o->mirrorStart > o->bodyBytes) return;
@@ -601,7 +735,7 @@ static CjguiInternalRendererStatus draw_windows_selection_paint(CjguiWindowsRend
     CjguiWindowsSceneNode *n,FLOAT scale,FLOAT opacity,int caret,
     const CjguiWindowsRotation *rotation) {
     if (cjgui_win_selection_paint_disabled() || !s->selectionPaintDesiredKey || !s->selectionPaintVisible ||
-        n->node.nodeId!=s->focusedNodeId || !n->textLayout) return CJGUI_INTERNAL_RENDERER_OK;
+        n->node.nodeId!=s->focusedNodeId || !n->textLayout || n->textDpi!=s->dpi) return CJGUI_INTERNAL_RENDERER_OK;
     uint32_t a=s->selectionStart16,z=s->selectionEnd16;
     if (z<a) { uint32_t t=a;a=z;z=t; }
     if ((a==z)!=!!caret) return CJGUI_INTERNAL_RENDERER_OK;
@@ -744,7 +878,7 @@ static CjguiInternalRendererStatus draw_windows_selection_decoration(
     FLOAT opacity, int batchEligible, int *outBatchPainted,
     const CjguiWindowsRotation *rotation) {
     if (outBatchPainted) *outBatchPainted = 0;
-    if (!s || !node || cjgui_win_selection_paint_disabled() || !node->textLayout)
+    if (!s || !node || cjgui_win_selection_paint_disabled() || !node->textLayout || node->textDpi != s->dpi)
         return CJGUI_INTERNAL_RENDERER_OK;
     const CjguiWindowsPreviewPaintFragment *fragment = batchEligible
         ? windows_preview_fragment_for_node(&s->previewPaintBatch, node->node.nodeId) : NULL;
@@ -804,7 +938,14 @@ static void windows_record_preview_paint_drawn(CjguiWindowsRendererSession *s,
 }
 
 static CjguiInternalRendererStatus draw_windows_scene(CjguiWindowsRendererSession *s,
-    CjguiWindowsScene *scene) {
+    CjguiWindowsScene *scene, CjguiWindowsTextFlight **outFlight) {
+    if (((s->pendingResizeWidth && s->pendingResizeHeight) || !s->renderTarget) &&
+        s->swapChain && s->device && !s->graphicsRecoveryPending) {
+        CjguiInternalRendererStatus status = cjgui_win_ensure_swap_chain_ready(s);
+        if (status != CJGUI_INTERNAL_RENDERER_OK) return status;
+    }
+    if (!s->sceneVertexShader || !s->sceneInputLayout || !s->renderTarget)
+        return CJGUI_INTERNAL_RENDERER_METAL_LAYER_UNAVAILABLE;
     if (scene == &s->acceptedScene) (void)cjgui_win_revalidate_preview_batch(s);
     update_windows_selection_paint(s,scene);
     int batchEligible = cjgui_win_preview_batch_matches(s, scene);
@@ -818,8 +959,6 @@ static CjguiInternalRendererStatus draw_windows_scene(CjguiWindowsRendererSessio
     s->previewPaintDrawnKey = 0u;
     s->previewPaintDrawnScene = 0u;
     s->previewPaintDrawnVisible = 0u;
-    if (!s->sceneVertexShader || !s->sceneInputLayout || !s->renderTarget)
-        return CJGUI_INTERNAL_RENDERER_METAL_LAYER_UNAVAILABLE;
     CjguiWindowsTextFlight *flight = NULL;
     CjguiInternalRendererStatus status = cjgui_win_begin_text_flight(s, scene, &flight);
     if (status != CJGUI_INTERNAL_RENDERER_OK) return status;
@@ -896,7 +1035,9 @@ static CjguiInternalRendererStatus draw_windows_scene(CjguiWindowsRendererSessio
             scissor.right = (LONG)fmin(scissor.right, ceil(x + width));
             scissor.bottom = (LONG)fmin(scissor.bottom, ceil(y + height));
             if (scissor.right <= scissor.left || scissor.bottom <= scissor.top) continue;
-            ID3D11DeviceContext_RSSetScissorRects(s->context, 1, &scissor);
+            if (scissor.left != clipLeft || scissor.top != clipTop ||
+                scissor.right != clipRight || scissor.bottom != clipBottom)
+                ID3D11DeviceContext_RSSetScissorRects(s->context, 1, &scissor);
         }
         if (status == CJGUI_INTERNAL_RENDERER_OK) {
             status=draw_windows_selection_paint(s,entry,scale,opacity,0,&rotation);
@@ -915,6 +1056,9 @@ static CjguiInternalRendererStatus draw_windows_scene(CjguiWindowsRendererSessio
                 (FLOAT)entry->labelTextureWidth, (FLOAT)entry->labelTextureHeight, ink, entry->labelTextView,
                 &rotation);
         }
+        if (status == CJGUI_INTERNAL_RENDERER_OK && entry->textBands && node->textAlpha > 0.0) {
+            status = cjgui_win_draw_text_bands(s, entry, x, y, scale, opacity, &rotation, &scissor);
+        }
         if (status == CJGUI_INTERNAL_RENDERER_OK && entry->textView &&
             node->textAlpha > 0.0 && entry->textTextureWidth && entry->textTextureHeight) {
             FLOAT ink[4] = {1.0f, 1.0f, 1.0f, opacity};
@@ -928,11 +1072,53 @@ static CjguiInternalRendererStatus draw_windows_scene(CjguiWindowsRendererSessio
         }
     }
     cjgui_win_end_text_flight(s, flight);
+    if (outFlight) *outFlight = flight;
     if (status != CJGUI_INTERNAL_RENDERER_OK) return status;
     windows_record_selection_paint_drawn(s, scene);
     windows_record_preview_paint_drawn(s, scene, batchEligible, batchPainted);
     if(windows_selection_draw_observation_enabled())s->selectionDrawFacts.drawnKey=s->previewPaintDrawnKey;
     return CJGUI_INTERNAL_RENDERER_OK;
+}
+/* R17: drawing a speculative candidate feeds its key through the same paint
+   bookkeeping as the accepted scene. Until Present accepts the candidate that
+   bookkeeping is tentative, so every pre-acceptance exit must put the accepted
+   scene's retry, history and last-draw evidence back exactly as it was. */
+typedef struct CjguiWindowsSelectionPaintSnapshot {
+    uint64_t selectionPaintDesiredKey, selectionPaintStartedNs, selectionPaintBlinkPhase;
+    uint64_t selectionPaintUnpaintableKey, selectionPaintDrawnKey;
+    uint64_t previewPaintDrawnKey, previewPaintDrawnScene;
+    uint32_t selectionPaintServiceTurns, selectionPaintUnpaintableTurns;
+    uint8_t selectionPaintVisible, selectionPaintDrawnVisible, previewPaintDrawnVisible;
+} CjguiWindowsSelectionPaintSnapshot;
+static void windows_save_selection_paint_snapshot(const CjguiWindowsRendererSession *s,
+    CjguiWindowsSelectionPaintSnapshot *snap) {
+    snap->selectionPaintDesiredKey=s->selectionPaintDesiredKey;
+    snap->selectionPaintStartedNs=s->selectionPaintStartedNs;
+    snap->selectionPaintBlinkPhase=s->selectionPaintBlinkPhase;
+    snap->selectionPaintUnpaintableKey=s->selectionPaintUnpaintableKey;
+    snap->selectionPaintDrawnKey=s->selectionPaintDrawnKey;
+    snap->previewPaintDrawnKey=s->previewPaintDrawnKey;
+    snap->previewPaintDrawnScene=s->previewPaintDrawnScene;
+    snap->selectionPaintServiceTurns=s->selectionPaintServiceTurns;
+    snap->selectionPaintUnpaintableTurns=s->selectionPaintUnpaintableTurns;
+    snap->selectionPaintVisible=s->selectionPaintVisible;
+    snap->selectionPaintDrawnVisible=s->selectionPaintDrawnVisible;
+    snap->previewPaintDrawnVisible=s->previewPaintDrawnVisible;
+}
+static void windows_restore_selection_paint_snapshot(CjguiWindowsRendererSession *s,
+    const CjguiWindowsSelectionPaintSnapshot *snap) {
+    s->selectionPaintDesiredKey=snap->selectionPaintDesiredKey;
+    s->selectionPaintStartedNs=snap->selectionPaintStartedNs;
+    s->selectionPaintBlinkPhase=snap->selectionPaintBlinkPhase;
+    s->selectionPaintUnpaintableKey=snap->selectionPaintUnpaintableKey;
+    s->selectionPaintDrawnKey=snap->selectionPaintDrawnKey;
+    s->previewPaintDrawnKey=snap->previewPaintDrawnKey;
+    s->previewPaintDrawnScene=snap->previewPaintDrawnScene;
+    s->selectionPaintServiceTurns=snap->selectionPaintServiceTurns;
+    s->selectionPaintUnpaintableTurns=snap->selectionPaintUnpaintableTurns;
+    s->selectionPaintVisible=snap->selectionPaintVisible;
+    s->selectionPaintDrawnVisible=snap->selectionPaintDrawnVisible;
+    s->previewPaintDrawnVisible=snap->previewPaintDrawnVisible;
 }
 CJGUI_WIN_WHITEBOX_LOCAL CjguiInternalRendererStatus cjgui_win_present_composable_scene_impl(
     uint64_t token, CjguiInternalRendererFrameObservation *outObservation) {
@@ -946,32 +1132,52 @@ CJGUI_WIN_WHITEBOX_LOCAL CjguiInternalRendererStatus cjgui_win_present_composabl
         return CJGUI_INTERNAL_RENDERER_METAL_DEVICE_UNAVAILABLE;
     }
     memset(outObservation, 0, sizeof(*outObservation));
+    HRESULT priorFailure = s->lastGraphicsFailure;
+    s->lastGraphicsFailure = S_OK;
+    uint64_t rasterAt = s->traceEnabled ? cjgui_internal_renderer_owner_clock_ns() : 0u;
     for (uint32_t i = 0; i < s->candidateScene.count; ++i) {
         CjguiWindowsSceneNode *node = &s->candidateScene.nodes[i];
+        s->lastGraphicsFailure = S_OK;
         if (!node->hasNode || !node->hasGeometry ||
             node->node.projectionVersion != s->candidateScene.version ||
             node->geometry.nodeId != node->node.nodeId ||
-            node->geometry.clipCount != node->node.clipConstraintCount)
-            return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+            node->geometry.clipCount != node->node.clipConstraintCount) {
+            if (s->lastGraphicsFailure == S_OK) s->lastGraphicsFailure = priorFailure;
+            return CJGUI_INTERNAL_RENDERER_SCENE_STALE; }
         CjguiInternalRendererStatus prepared = prepare_candidate_pending_runs(s, i);
-        if (prepared != CJGUI_INTERNAL_RENDERER_OK) return windows_unsubmitted_present_status(s,prepared);
+        if (prepared != CJGUI_INTERNAL_RENDERER_OK) return windows_finish_unsubmitted_gpu_failure(s, priorFailure, prepared, 0);
         cjgui_win_preserve_accepted_multiline_viewport(s, node);
+        s->lastGraphicsFailure = S_OK;
         prepared = cjgui_win_prepare_scene_node_raster(s, &s->candidateScene, i, node);
-        if (prepared != CJGUI_INTERNAL_RENDERER_OK) return windows_unsubmitted_present_status(s,prepared);
+        if (prepared != CJGUI_INTERNAL_RENDERER_OK) return windows_finish_unsubmitted_gpu_failure(s, priorFailure, prepared, 0);
         if (cjgui_win_text_node_kind(node->node.nodeKind) &&
-            (!node->textLayout || node->textDpi != s->dpi))
-            return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+            (!node->textLayout || node->textDpi != s->dpi)) {
+            if (s->lastGraphicsFailure == S_OK) s->lastGraphicsFailure = priorFailure;
+            return CJGUI_INTERNAL_RENDERER_SCENE_STALE; }
     }
+    if (rasterAt)
+        cjgui_win_trace(s, "scene_raster", s->candidateScene.version, 0u,
+            cjgui_internal_renderer_owner_clock_ns() - rasterAt, 0, 0, 0);
     uint64_t drawAt=s->traceEnabled?cjgui_internal_renderer_owner_clock_ns():0;
-    CjguiInternalRendererStatus status=draw_windows_scene(s,&s->candidateScene);
+    s->lastGraphicsFailure = S_OK;
+    CjguiWindowsSelectionPaintSnapshot snap;
+    windows_save_selection_paint_snapshot(s,&snap);
+    CjguiInternalRendererStatus status=draw_windows_scene(s, &s->candidateScene, NULL);
     cjgui_win_trace(s,"draw",s->candidateScene.count,s->candidateScene.ownedBytes,
         s->traceEnabled?cjgui_internal_renderer_owner_clock_ns()-drawAt:0,status,0,0);
-    if (status!=CJGUI_INTERNAL_RENDERER_OK) return windows_unsubmitted_present_status(s,status);
+    if (status!=CJGUI_INTERNAL_RENDERER_OK) {
+        windows_restore_selection_paint_snapshot(s,&snap);
+        return windows_finish_unsubmitted_gpu_failure(s, priorFailure, status, 0);
+    }
     FLOAT scale=(FLOAT)(s->dpi?s->dpi:96u)/96.0f;
     if (s->frameIndex == 0u) {
         uint64_t nonClearPixels = 0u, darkPixels = 0u;
+        s->lastGraphicsFailure = S_OK;
         status = cjgui_win_readback_scene_pixel_counts(s, &nonClearPixels, &darkPixels);
-        if (status != CJGUI_INTERNAL_RENDERER_OK) return status;
+        if (status != CJGUI_INTERNAL_RENDERER_OK) {
+            windows_restore_selection_paint_snapshot(s,&snap);
+            return windows_finish_unsubmitted_gpu_failure(s, priorFailure, status, 0);
+        }
         s->sceneReadbackNonClearPixelCount = nonClearPixels;
         s->sceneReadbackDarkPixelCount = darkPixels;
     }
@@ -979,14 +1185,18 @@ CJGUI_WIN_WHITEBOX_LOCAL CjguiInternalRendererStatus cjgui_win_present_composabl
     s->controlledDeviceFault=0u;
     cjgui_win_freeze_frame_evidence(s,&s->candidateScene);
     uint64_t presentAt=s->traceEnabled?cjgui_internal_renderer_owner_clock_ns():0;
+    s->lastGraphicsFailure = priorFailure;
     HRESULT hr = controlled ? DXGI_ERROR_DEVICE_RESET : IDXGISwapChain_Present(s->swapChain, 1, 0);
+    cjgui_win_trace_startup_paint(s, "present_scene", s->candidateScene.version, s->width, s->height, (uint32_t)hr);
     windows_emit_frame_receipt(s,"scene",hr);
     cjgui_win_trace(s,"present",s->candidateScene.count,s->candidateScene.ownedBytes,
         s->traceEnabled?cjgui_internal_renderer_owner_clock_ns()-presentAt:0,(uint32_t)hr,
         s->deviceGeneration,controlled);
-    if (FAILED(hr)) {
-        s->lastGraphicsFailure = hr;
+    if (hr != S_OK) {
+        windows_restore_selection_paint_snapshot(s,&snap);
         ++s->presentationRejectedCount;
+        if (!FAILED(hr)) return CJGUI_INTERNAL_RENDERER_METAL_DRAWABLE_UNAVAILABLE;
+        s->lastGraphicsFailure = hr;
         if (cjgui_win_hresult_is_device_lost(hr)) {
             request_windows_graphics_recovery(s,controlled);
             return CJGUI_INTERNAL_RENDERER_METAL_DEVICE_UNAVAILABLE;
@@ -997,6 +1207,8 @@ CJGUI_WIN_WHITEBOX_LOCAL CjguiInternalRendererStatus cjgui_win_present_composabl
     s->acceptedScene = s->candidateScene;
     memset(&s->candidateScene, 0, sizeof(s->candidateScene));
     s->sceneVersion = s->acceptedScene.version;
+    s->resizePaintPending = 0u;
+    s->multilineViewportPaintPending = 0u;
     cjgui_win_plain_text_refresh(s);
     ++s->frameIndex;
     ++s->presentationAcceptedCount;
@@ -1010,7 +1222,12 @@ CJGUI_WIN_WHITEBOX_LOCAL CjguiInternalRendererStatus cjgui_win_present_composabl
        recorded for that exact candidate. */
     windows_settle_selection_paint_presentation(s);
     cjgui_win_settle_preview_paint_presentation(s);
+    windows_record_selection_paint_unpaintable(s);
     update_windows_selection_paint(s,&s->acceptedScene);
+    s->viewportPaintServiceTurns = 0u;
+    if (!windows_native_overlay_paint_pending(s) && s->selectionPaintHasPresentation)
+        s->selectionPaintServiceTurns = 0u;
+    if (!windows_preview_selection_paint_pending(s)) s->previewPaintServiceTurns = 0u;
     cjgui_win_request_selection_paint_service(s);
     cjgui_win_synchronize_owned_proxy_after_presentation(s);
     cjgui_win_finish_windows_composition_after_presentation(s);
@@ -1047,7 +1264,7 @@ CjguiInternalRendererStatus cjgui_win_composable_image_resource_state_impl(
 /* This guest cannot photograph its own display: an animated GDI overlay stays
    byte-identical under both CopyFromScreen and PrintWindow, so neither the
    desktop nor a window DC ever shows what this swapchain handed over. The
-   swap chain is also DXGI_SWAP_EFFECT_DISCARD, so a GetBuffer AFTER Present no
+   swap chain also discards its contents, so a GetBuffer AFTER Present no
    longer guarantees the presented pixels -- the previous post-Present receipt
    photographed an arbitrary buffer and is retired as an instrument. The honest
    order is reversed here: freeze this frame's pixels and identity BEFORE
@@ -1445,27 +1662,119 @@ static void windows_emit_frame_receipt(CjguiWindowsRendererSession *s, const cha
     fflush(stderr);
 }
 
+/* Credit a version only after proving which owner bytes the accepted layout
+   presented. An armed range can outlive a projection or have unacknowledged edits. */
+static uint64_t windows_selection_content_version(CjguiWindowsRendererSession *s) {
+    if (s->previewPaintDrawnKey) return s->previewPaintBatch.ownerVersion;
+    CjguiWindowsScene *scene = &s->acceptedScene;
+    const CjguiWindowsInputObservation *o = &scene->inputObservation;
+    if (o->valid && o->sceneVersion == scene->version && o->identity[8]) return o->identity[8];
+    if (!s->rangeArmed || s->rangeClosed || s->sourceInstallPending ||
+        !s->ownedTextSessionEnabled || !s->rangeBindingEpoch ||
+        s->rangeBindingEpoch != s->ownedTextSessionBindingEpoch ||
+        s->rangeGeneration != s->sessionGeneration ||
+        s->rangeNodeId != s->ownedTextSessionNodeId || s->rangeResourceId != s->ownedTextSessionResourceId)
+        return 0u;
+    CjguiWindowsSceneNode *node = cjgui_win_scene_node_by_id(scene, s->rangeNodeId);
+    if (!node || !node->hasGeometry || node->node.resourceId != s->rangeResourceId ||
+        node->node.nodeKind != s->ownedTextSessionNodeKind ||
+        node->node.acceptedBindingEpoch != s->rangeBindingEpoch || !node->value)
+        return 0u;
+    if (s->rangeAcceptedVersion > 0 && s->rangeAcceptedSeq == s->rangePrevSeq &&
+        s->rangeChainBody && strcmp(node->value, s->rangeChainBody) == 0)
+        return (uint64_t)s->rangeAcceptedVersion;
+    if (s->rangeOwnerVersion > 0 && s->rangeBasisText && strcmp(node->value, s->rangeBasisText) == 0)
+        return (uint64_t)s->rangeOwnerVersion;
+    return 0u;
+}
+
 CjguiInternalRendererStatus cjgui_win_refresh_windows_selection_paint(CjguiWindowsRendererSession *s) {
     if (!s || !s->acceptedScene.configured || s->retiring || s->minimized ||
-        s->graphicsRecoveryPending || !s->renderTarget) return CJGUI_INTERNAL_RENDERER_OK;
+        s->graphicsRecoveryPending) return CJGUI_INTERNAL_RENDERER_OK;
+    if ((s->pendingResizeWidth && s->pendingResizeHeight) || !s->renderTarget) {
+        if (!s->swapChain || !s->device) return CJGUI_INTERNAL_RENDERER_OK;
+        CjguiInternalRendererStatus readyStatus = cjgui_win_ensure_swap_chain_ready(s);
+        if (readyStatus != CJGUI_INTERNAL_RENDERER_OK) return readyStatus;
+    }
     (void)cjgui_win_revalidate_preview_batch(s);
     update_windows_selection_paint(s,&s->acceptedScene);
-    if (!windows_selection_paint_pending(s)) return CJGUI_INTERNAL_RENDERER_OK;
-    /* Bounded service: an obligation no available work can paint gets a few turns,
-       not a Present on every pump turn. A changed decoration resets the count. */
-    if (s->selectionPaintServiceTurns >= CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS)
-        return CJGUI_INTERNAL_RENDERER_OK;
-    ++s->selectionPaintServiceTurns;
-    CjguiInternalRendererStatus st=draw_windows_scene(s,&s->acceptedScene);
-    if (st!=CJGUI_INTERNAL_RENDERER_OK) {
-        cjgui_win_request_selection_paint_service(s);
-        return st;
+    const int resizeSnapshot = s->resizePaintPending != 0u;
+    const int nativePending = windows_native_selection_paint_pending(s);
+    const int overlayPending = windows_native_overlay_paint_pending(s);
+    const int viewportPending = windows_viewport_paint_pending(s);
+    const int previewPending = windows_preview_selection_paint_pending(s);
+    /* R8/R11: when a genuinely presented visible caret returns to its visible
+       phase, that state is already on screen so native turns reset cleanly even
+       while an unrelated viewport is still pending. An unpaintable visible caret
+       has selectionPaintPresentedVisible == 0 and stays capped across blink
+       phases; the phase-change reset in update_windows_selection_paint charges
+       only transiently rejected shows. */
+    if (!overlayPending && s->selectionPaintPresentedVisible &&
+        s->selectionPaintDesiredKey == s->selectionPaintPresentedKey) {
+        s->selectionPaintServiceTurns = 0u;
     }
+    if (!viewportPending) s->viewportPaintServiceTurns = 0u;
+    if (!previewPending) s->previewPaintServiceTurns = 0u;
+    if (!resizeSnapshot && !nativePending && !previewPending) return CJGUI_INTERNAL_RENDERER_OK;
+    /* Bounded service: an obligation no available work can paint gets a few turns,
+       not a Present on every pump turn. Each track owns its own budget. */
+    if (!resizeSnapshot && !windows_selection_paint_has_service_budget(s))
+        return CJGUI_INTERNAL_RENDERER_OK;
+    const int chargeOverlay = overlayPending &&
+        !windows_native_overlay_is_unpaintable_capped(s) &&
+        s->selectionPaintServiceTurns < CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS;
+    const int chargeViewport = viewportPending &&
+        s->viewportPaintServiceTurns < CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS;
+    const int chargePreview = previewPending &&
+        s->previewPaintServiceTurns < CJGUI_WINDOWS_SELECTION_PAINT_SERVICE_TURNS;
+    if (!resizeSnapshot) {
+        if (chargeOverlay) ++s->selectionPaintServiceTurns;
+        if (chargeViewport) ++s->viewportPaintServiceTurns;
+        if (chargePreview) ++s->previewPaintServiceTurns;
+    }
+    uint64_t drawAt = s->traceEnabled ? cjgui_internal_renderer_owner_clock_ns() : 0u;
+    HRESULT priorFailure = s->lastGraphicsFailure;
+    s->lastGraphicsFailure = S_OK;
+    CjguiWindowsTextFlight *flight = NULL;
+    CjguiInternalRendererStatus st = draw_windows_scene(s, &s->acceptedScene, &flight);
+    uint64_t drawEnd = s->traceEnabled ? cjgui_internal_renderer_owner_clock_ns() : 0u;
+    uint64_t version = s->traceEnabled ? windows_selection_content_version(s) : 0u;
+    cjgui_win_trace(s, resizeSnapshot ? "resize_draw" : "selection_draw", s->sceneVersion, version, drawEnd - drawAt,
+        st, s->frameIndex + 1u, s->deviceGeneration);
+    if (st!=CJGUI_INTERNAL_RENDERER_OK) {
+        if (resizeSnapshot && chargeOverlay) ++s->selectionPaintServiceTurns;
+        if (resizeSnapshot && chargeViewport) ++s->viewportPaintServiceTurns;
+        if (resizeSnapshot && chargePreview) ++s->previewPaintServiceTurns;
+        CjguiInternalRendererStatus outStatus = windows_finish_unsubmitted_gpu_failure(s, priorFailure, st, 1);
+        cjgui_win_request_selection_paint_service(s);
+        return outStatus;
+    }
+    s->lastGraphicsFailure = priorFailure;
+    if (!resizeSnapshot) windows_record_selection_paint_unpaintable(s);
     cjgui_win_freeze_frame_evidence(s,&s->acceptedScene);
-    HRESULT hr=IDXGISwapChain_Present(s->swapChain,1,0);
-    windows_emit_frame_receipt(s,"selection",hr);
-    if (FAILED(hr)) {
-        s->lastGraphicsFailure=hr;++s->presentationRejectedCount;
+    uint64_t presentAt = s->traceEnabled ? cjgui_internal_renderer_owner_clock_ns() : 0u;
+    /* A resize snapshot fills the new swap-chain extent with the last
+       accepted scene. Only the normal scene submit can publish reflow. */
+    HRESULT hr = IDXGISwapChain_Present(s->swapChain, 1, 0);
+    cjgui_win_trace(s, resizeSnapshot ? "resize_present" : "selection_present", s->sceneVersion, version,
+        s->traceEnabled ? cjgui_internal_renderer_owner_clock_ns() - presentAt : 0u,
+        (uint32_t)hr, s->frameIndex + 1u, s->deviceGeneration);
+    if (!resizeSnapshot && hr == S_OK && flight && flight->pending && drawEnd) {
+        flight->selectionFrame = s->frameIndex + 1u;
+        flight->selectionScene = s->sceneVersion;
+        flight->selectionVersion = version;
+        flight->selectionDrawEndNs = drawEnd;
+    }
+    cjgui_win_trace_startup_paint(s, resizeSnapshot ? "present_resize" : "present_selection",
+        s->sceneVersion, s->width, s->height, (uint32_t)hr);
+    windows_emit_frame_receipt(s, resizeSnapshot ? "resize" : "selection", hr);
+    if (hr != S_OK) {
+        ++s->presentationRejectedCount;
+        if (!FAILED(hr)) return CJGUI_INTERNAL_RENDERER_PRESENT_PENDING;
+        s->lastGraphicsFailure = hr;
+        if (resizeSnapshot && chargeOverlay) ++s->selectionPaintServiceTurns;
+        if (resizeSnapshot && chargeViewport) ++s->viewportPaintServiceTurns;
+        if (resizeSnapshot && chargePreview) ++s->previewPaintServiceTurns;
         if (cjgui_win_hresult_is_device_lost(hr)) {
             (void)cjgui_win_recover_graphics(s,0);
             cjgui_win_request_selection_paint_service(s);
@@ -1474,10 +1783,15 @@ CjguiInternalRendererStatus cjgui_win_refresh_windows_selection_paint(CjguiWindo
         cjgui_win_request_selection_paint_service(s);
         return CJGUI_INTERNAL_RENDERER_INTERNAL_ERROR;
     }
+    s->resizePaintPending = 0u;
     ++s->frameIndex;++s->presentationAcceptedCount;
     s->multilineViewportPaintPending=0u;
     windows_settle_selection_paint_presentation(s);
     cjgui_win_settle_preview_paint_presentation(s);
+    s->viewportPaintServiceTurns = 0u;
+    if (!windows_native_overlay_paint_pending(s) && s->selectionPaintHasPresentation)
+        s->selectionPaintServiceTurns = 0u;
+    if (!windows_preview_selection_paint_pending(s)) s->previewPaintServiceTurns = 0u;
     return CJGUI_INTERNAL_RENDERER_OK;
 }
 

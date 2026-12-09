@@ -670,29 +670,26 @@ typedef struct CjguiWindowsPrepReuseCtx {
     uint32_t firstIndex;
     uint32_t count;
     uint64_t deadlineNs;
-    uint32_t stale;
+    uint32_t reused;
+    CjguiInternalRendererComposableNode nodes[CJGUI_PRIVATE_PREPARATION_BATCH_CAPACITY];
+    CjguiInternalRendererComposableGeometry geometry[CJGUI_PRIVATE_PREPARATION_BATCH_CAPACITY];
 } CjguiWindowsPrepReuseCtx;
 
 static CjguiInternalRendererStatus cjgui_windows_prep_reuse_proc(
     CjguiWindowsRendererSession *s, void *raw) {
-    (void)s;
     CjguiWindowsPrepReuseCtx *c = (CjguiWindowsPrepReuseCtx *)raw;
-    c->stale = 0u;
     if (!s || !s->preparationActive || s->preparationId != c->preparationId ||
         s->preparationReady || c->count == 0u || c->firstIndex >= s->preparationNodeCount ||
-        c->count > s->preparationNodeCount - c->firstIndex) {
-        c->stale = 1u;
-        return CJGUI_INTERNAL_RENDERER_OK;
-    }
+        c->count > s->preparationNodeCount - c->firstIndex)
+        return CJGUI_INTERNAL_RENDERER_SCENE_STALE;
     for (uint32_t i = 0u; i < c->count; ++i) {
-        if (s->preparationState[c->firstIndex + i] != 0u) {
-            c->stale = 1u;
-            return CJGUI_INTERNAL_RENDERER_OK;
-        }
+        uint32_t index = c->firstIndex + i;
+        if ((c->deadlineNs && cjgui_internal_renderer_owner_clock_ns() >= c->deadlineNs) ||
+            s->preparationState[index] != 0u ||
+            !cjgui_win_reuse_prepared_node(s, index, &c->nodes[i], &c->geometry[i])) break;
+        ++c->reused;
     }
-    /* 具名、有界的完整声明回退：本后端不做声明级 COW 复用（不伪报复用，
-       outReused 恒为 0），调用者按既有路径对这有界节点做完整声明复制。 */
-    return CJGUI_INTERNAL_RENDERER_TEXT_SERVICE_UNSUPPORTED;
+    return CJGUI_INTERNAL_RENDERER_OK;
 }
 
 CjguiInternalRendererStatus cjgui_internal_renderer_reuse_composable_node_batch(
@@ -710,14 +707,15 @@ CjguiInternalRendererStatus cjgui_internal_renderer_reuse_composable_node_batch(
     ctx->preparationId = preparationId;
     ctx->firstIndex = firstIndex;
     ctx->count = count;
-    (void)geometry;
-    (void)deadlineNs;
+    ctx->deadlineNs = deadlineNs;
+    memcpy(ctx->nodes, nodes, count * sizeof(*nodes));
+    memcpy(ctx->geometry, geometry, count * sizeof(*geometry));
     uint64_t cmdId = 0u;
     CjguiInternalRendererStatus st = cjgui_win_dispatch_sync(token, "reuse_node_batch",
         CJGUI_WINDOWS_CMD_GENERIC, cjgui_windows_prep_reuse_proc, ctx,
         cjgui_win_free_ctx, CJGUI_WINDOWS_CMD_TIMEOUT_MS, &cmdId);
     if (st == CJGUI_INTERNAL_RENDERER_OK) {
-        if (ctx->stale) st = CJGUI_INTERNAL_RENDERER_SCENE_STALE;
+        if (outReused) *outReused = ctx->reused;
         free(ctx);
     } else if (st != CJGUI_INTERNAL_RENDERER_COMMAND_TIMEOUT &&
         st != CJGUI_INTERNAL_RENDERER_COMMAND_IN_FLIGHT) {

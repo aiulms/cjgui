@@ -145,6 +145,7 @@ static CjguiInternalRendererStatus set_source_install_gate_impl(
         }
         s->sourceInstallBindingEpoch = bindingEpoch;
         s->sourceInstallRequestId = requestId;
+        if (!s->sourceInstallPending) s->sourceInstallStartedTick = GetTickCount64();
         s->sourceInstallPending = 1u;
         s->sourceInstallProvisional = 0u;
         /* 新门 armed 不得重放导航屏障：屏障只由其导航裁决后的新安装确认
@@ -400,6 +401,8 @@ static void drain_deferred_inputs(CjguiWindowsRendererSession *s) {
             stashed = stash_recovery_entry(s, CJGUI_WINDOWS_RECOVERY_GATE_OUTCOME,
                 CJGUI_WINDOWS_INSTALL_OUTCOME_CONFLICT, slot);
         } else if (slot->kind == 0u) {
+            if (s->rangeArmed && s->rangeClaimTail - s->rangeClaimHead >= CJGUI_WINDOWS_RANGE_CLAIM_CAPACITY)
+                break;
             delivered = cjgui_win_queue_owned_range_replace(s,
                 slot->bytes ? slot->bytes : "", slot->length, slot->modifiers,
                 slot->repeatCount ? slot->repeatCount : 1u);

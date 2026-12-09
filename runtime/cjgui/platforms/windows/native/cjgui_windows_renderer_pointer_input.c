@@ -699,10 +699,11 @@ void cjgui_win_cancel_mouse_on_coordinate_change(CjguiWindowsRendererSession *s)
 /* UI 线程追加原始输入；wheel 同时冻结来源投影、坐标 epoch 与系统行单位。
    不修改 owner、选择或视口，所有 FIFO 转移仍由驱动消费边界完成。 */
 /* Transfer the front wheel using its frozen projection and client coordinate.
-   Capacity/allocation refusal retains the whole raw record in the same FIFO. */
+   Return 0 if the record must wait, 1 if fully transferred, and 2 when an
+   accepted native scroll leaves a remainder in the front record. */
 
 int cjgui_win_transfer_windows_wheel(CjguiWindowsRendererSession *s,
-    const CjguiWindowsRawRecord *raw) {
+    CjguiWindowsRawRecord *raw) {
     if (!s->acceptedScene.configured || raw->wheelSceneVersion != s->acceptedScene.version ||
         raw->wheelCoordinateEpoch != s->coordinateEpoch) return 1;
     int delta = (int)(SHORT)HIWORD((WPARAM)raw->wParam);
@@ -715,8 +716,21 @@ int cjgui_win_transfer_windows_wheel(CjguiWindowsRendererSession *s,
         CjguiWindowsSceneNode *entry = &s->acceptedScene.nodes[index];
         if (entry->hasNode && entry->hasGeometry &&
             entry->node.nodeKind == CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT &&
-            cjgui_win_entry_contains_point(s, entry, x, y))
-            return cjgui_win_scroll_windows_multiline_viewport(s, index, delta, raw->wheelLines);
+            cjgui_win_entry_contains_point(s, entry, x, y)) {
+            /* Do not turn a backed-up wheel burst into a succession of
+               synchronous whole-viewport jumps. Keep the remaining notches
+               in order for later accepted frames. */
+            int limit = raw->wheelLines == WHEEL_PAGESCROLL ? WHEEL_DELTA : 2 * WHEEL_DELTA;
+            int step = max(-limit, min(limit, delta));
+            double previous = entry->multilineScrollY;
+            if (!cjgui_win_scroll_windows_multiline_viewport(s, index, step, raw->wheelLines))
+                return 0;
+            if (step != delta && entry->multilineScrollY != previous) {
+                raw->wParam = MAKEWPARAM(LOWORD(raw->wParam), (SHORT)(delta - step));
+                return 2;
+            }
+            return 1;
+        }
         if (!entry->hasNode || !entry->hasGeometry ||
             (entry->node.nodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_SCROLL_AREA &&
                 !entry->node.wheelScrollable) || !cjgui_win_entry_contains_point(s, entry, x, y)) continue;
@@ -741,6 +755,21 @@ int cjgui_win_transfer_windows_wheel(CjguiWindowsRendererSession *s,
         return 1;
     }
     return 1;
+}
+
+void cjgui_win_enqueue_resize_event(CjguiWindowsRendererSession *s, uint32_t width, uint32_t height) {
+    double scale = (double)(s->dpi ? s->dpi : 96u) / 96.0;
+    CjguiInternalRendererEvent event;
+    memset(&event, 0, sizeof(event));
+    event.kind = CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_RESIZED;
+    event.resourceId = -1;
+    event.gesturePointerId = -1;
+    event.replacementStart16 = -1;
+    event.markedStart16 = -1;
+    event.selectionStart = (int32_t)floor((double)width / scale);
+    event.selectionEnd = (int32_t)floor((double)height / scale);
+    event.projectionVersion = s->sceneVersion;
+    (void)cjgui_win_push_event(s, &event);
 }
 
 /* 驱动线程：把一条原始输入还原成原 WndProc 分支的完整处理。
@@ -770,22 +799,22 @@ void cjgui_win_dispatch_raw_message(CjguiWindowsRendererSession *s, uint32_t mes
             uint32_t height = (uint32_t)(((uint64_t)lParam >> 16) & 0xffffu);
             s->minimized = ((uint32_t)wParam == SIZE_MINIMIZED);
             s->coordinateEpoch = cjgui_win_next_positive_counter(&cjgui_win_g_nextCoordinateEpoch);
+            if (width && height && width == s->width && height == s->height) {
+                s->pendingResizeWidth = 0u;
+                s->pendingResizeHeight = 0u;
+                s->pendingResizeNotifyNeeded = 0u;
+            }
             CjguiInternalRendererStatus resizeStatus = CJGUI_INTERNAL_RENDERER_OK;
-            if (width && height && s->swapChain) resizeStatus = cjgui_win_resize_swap_chain(s, width, height);
-            if (width && height && (resizeStatus == CJGUI_INTERNAL_RENDERER_OK ||
-                resizeStatus == CJGUI_INTERNAL_RENDERER_PRESENT_PENDING)) {
-                double scale = (double)(s->dpi ? s->dpi : 96u) / 96.0;
-                CjguiInternalRendererEvent event;
-                memset(&event, 0, sizeof(event));
-                event.kind = CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_RESIZED;
-                event.resourceId = -1;
-                event.gesturePointerId = -1;
-                event.replacementStart16 = -1;
-                event.markedStart16 = -1;
-                event.selectionStart = (int32_t)floor((double)width / scale);
-                event.selectionEnd = (int32_t)floor((double)height / scale);
-                event.projectionVersion = s->sceneVersion;
-                (void)cjgui_win_push_event(s, &event);
+            if (width && height && s->swapChain &&
+                (width != s->width || height != s->height || !s->renderTarget)) {
+                resizeStatus = cjgui_win_resize_swap_chain(s, width, height);
+            }
+            cjgui_win_trace_startup_paint(s, "WM_SIZE", s->sceneVersion, width, height, (uint32_t)resizeStatus);
+            if (width && height && (!s->swapChain || (width == s->width && height == s->height))) {
+                s->pendingResizeNotifyNeeded = 0u;
+                cjgui_win_enqueue_resize_event(s, width, height);
+            } else if (width && height && s->swapChain) {
+                s->pendingResizeNotifyNeeded = 1u;
             }
             break;
         }
@@ -804,20 +833,11 @@ void cjgui_win_dispatch_raw_message(CjguiWindowsRendererSession *s, uint32_t mes
             if (GetClientRect(hwnd, &client)) {
                 uint32_t width = (uint32_t)(client.right - client.left);
                 uint32_t height = (uint32_t)(client.bottom - client.top);
+                cjgui_win_trace_startup_paint(s, "WM_DPICHANGED", s->sceneVersion, width, height, 0u);
                 if (width && height && s->swapChain) (void)cjgui_win_resize_swap_chain(s, width, height);
                 if (width && height) {
-                    double scale = (double)s->dpi / 96.0;
-                    CjguiInternalRendererEvent event;
-                    memset(&event, 0, sizeof(event));
-                    event.kind = CJGUI_INTERNAL_RENDERER_EVENT_HUMAN_COMPOSABLE_RESIZED;
-                    event.resourceId = -1;
-                    event.gesturePointerId = -1;
-                    event.replacementStart16 = -1;
-                    event.markedStart16 = -1;
-                    event.selectionStart = (int32_t)floor((double)width / scale);
-                    event.selectionEnd = (int32_t)floor((double)height / scale);
-                    event.projectionVersion = s->sceneVersion;
-                    (void)cjgui_win_push_event(s, &event);
+                    s->pendingResizeNotifyNeeded = 0u;
+                    cjgui_win_enqueue_resize_event(s, width, height);
                 }
             }
             break;
@@ -1400,6 +1420,73 @@ static int enqueue_windows_window_command(CjguiWindowsRendererSession *s, const 
     return cjgui_win_push_event_payload(s, &event, command, (uint32_t)strlen(command));
 }
 
+/* The installed source range already has an ordered speculative caret. Use
+   it for an ordinary Backspace rather than starting a navigation/install
+   round trip for each deletion. At the slice boundary the owner still decides. */
+static int windows_delete_installed_range_backward(CjguiWindowsRendererSession *s) {
+    if (!s->rangeArmed || s->rangeClosed || s->sourceInstallPending || s->navBarrierArmed ||
+        s->ownedTextSessionNodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT ||
+        s->rangeNodeId != s->ownedTextSessionNodeId ||
+        s->rangeBindingEpoch != s->ownedTextSessionBindingEpoch ||
+        !s->rangeChainBody || s->rangeClaimTail - s->rangeClaimHead >= CJGUI_WINDOWS_RANGE_CLAIM_CAPACITY)
+        return 0;
+    uint32_t prior = s->selectionStart16;
+    uint32_t end = s->selectionEnd16;
+    if (prior == end) {
+        uint64_t byte = 0u;
+        if (!prior || !cjgui_win_utf8_offset_for_utf16(s->rangeChainBody, prior, &byte) || !byte)
+            return 0;
+        uint64_t clusterStart = 0u, clusterEnd = 0u;
+        CjguiInternalRendererStatus status = cjgui_internal_renderer_grapheme_cluster_range(
+            s->rangeChainBody, s->rangeChainBodyLength, byte - 1u, &clusterStart, &clusterEnd);
+        if (status != CJGUI_INTERNAL_RENDERER_OK || clusterEnd != byte || clusterStart >= byte)
+            return 0;
+        uint32_t start = 0u;
+        if (!cjgui_win_utf8_offset_to_utf16(s->rangeChainBody,
+            s->rangeChainBodyLength, clusterStart, &start) || start >= prior) return 0;
+        s->selectionStart16 = start;
+    }
+    uint32_t before = s->rangeClaimTail;
+    (void)cjgui_win_queue_owned_range_replace(s, "", 0u, 0, 1u);
+    if (s->rangeClaimTail != before) return 1;
+    s->selectionStart16 = prior;
+    s->selectionEnd16 = end;
+    return 0;
+}
+
+/* Page keys scroll the focused owned multiline viewport. Ctrl+Home can
+   reveal an already accepted document-origin caret without reinstalling it. */
+static int windows_scroll_focused_page(CjguiWindowsRendererSession *s, WPARAM key) {
+    if (s->sourceInstallPending || s->navBarrierArmed ||
+        s->focusedNodeId != s->ownedTextSessionNodeId ||
+        s->focusedResourceId != s->ownedTextSessionResourceId ||
+        s->focusedNodeKind != CJGUI_INTERNAL_RENDERER_COMPOSABLE_MULTILINE_TEXT_INPUT)
+        return 0;
+    CjguiWindowsSceneNode *node = cjgui_win_scene_node_by_id(&s->acceptedScene, s->focusedNodeId);
+    if (!node || !node->hasGeometry || !node->node.isInteractive || node->node.isReadOnly ||
+        node->node.nodeKind != s->focusedNodeKind || node->node.resourceId != s->focusedResourceId)
+        return 0;
+    uint32_t index = (uint32_t)(node - s->acceptedScene.nodes);
+    if (key == VK_HOME) {
+        if (s->rangeGeneration != s->sessionGeneration || !s->ownedTextSessionBindingEpoch ||
+            node->node.acceptedBindingEpoch != s->ownedTextSessionBindingEpoch ||
+            !node->value || !s->rangeChainBody || strcmp(node->value, s->rangeChainBody) != 0)
+            return 0;
+        if (cjgui_win_replace_windows_multiline_viewport(s, index, 0.0) != CJGUI_INTERNAL_RENDERER_OK)
+            return 0;
+    } else {
+        int delta = key == VK_NEXT ? -WHEEL_DELTA : WHEEL_DELTA;
+        if (!cjgui_win_scroll_windows_multiline_viewport(s, index, delta, WHEEL_PAGESCROLL))
+            return 0;
+    }
+    if (s->multilineViewportEpochPending) {
+        s->coordinateEpoch = cjgui_win_next_positive_counter(&cjgui_win_g_nextCoordinateEpoch);
+        s->multilineViewportEpochPending = 0u;
+        cjgui_win_cancel_mouse_on_coordinate_change(s);
+    }
+    return 1;
+}
+
 static int handle_windows_key_down(CjguiWindowsRendererSession *s, WPARAM key,
     int64_t frozenModifiers) {
     if (!s || GetFocus() != s->hwnd) return 0;
@@ -1455,6 +1542,17 @@ static int handle_windows_key_down(CjguiWindowsRendererSession *s, WPARAM key,
             (frozenModifiers & 0x020000) != 0 ? "shift+" : "", (char)(key - 'A' + 'a'));
         return cjgui_win_enqueue_windows_navigation(s, shortcut, frozenModifiers);
     }
+    if (frozenModifiers == 0 && (key == VK_NEXT || key == VK_PRIOR))
+        return windows_scroll_focused_page(s, key);
+    if (key == VK_HOME && frozenModifiers == 0x040000 && s->rangeArmed && !s->rangeClosed &&
+        s->rangeBindingEpoch == s->ownedTextSessionBindingEpoch &&
+        s->rangeNodeId == s->ownedTextSessionNodeId && s->rangeResourceId == s->ownedTextSessionResourceId &&
+        s->rangeAcceptedVersion > 0 && s->rangeSourceStart == 0u &&
+        s->rangeAcceptedSeq == s->rangePrevSeq && !s->pendingOwnedInputEventCount &&
+        s->selectionStart16 == 0u && s->selectionEnd16 == 0u &&
+        windows_scroll_focused_page(s, key))
+        return 1;
+    if (key == VK_BACK && frozenModifiers == 0 && windows_delete_installed_range_backward(s)) return 1;
     const char *intent = NULL;
     switch (key) {
         case VK_BACK: intent = "deleteBackward"; break;

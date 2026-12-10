@@ -15,11 +15,11 @@
 
 ---
 
-| 深色自绘工作区 · Metal | 浅色自绘工作区 · Metal |
+| 深色星尘首页 · Metal | 浅色星尘首页 · Metal |
 | :---: | :---: |
-| ![CJGUI 深色 macOS 工作区](docs/assets/demo/cjgui-macos-workspace-dark.png) | ![CJGUI 浅色 macOS 工作区](docs/assets/demo/cjgui-macos-workspace-light.png) |
+| ![CJGUI 驱动的深色星尘首页](docs/assets/demo/cjgui-home-particles-dark.png) | ![CJGUI 驱动的浅色星尘首页](docs/assets/demo/cjgui-home-particles-light.png) |
 
-<p align="center"><sub>真实 macOS Metal 自绘窗口——列表、表单、工具栏、弹层与主题全部由仓颉布局与 GPU 管线直接绘制，并与系统输入法、无障碍和外部操作共享同一业务 owner。</sub></p>
+<p align="center"><sub>Pharos Mark 新版首页实窗——CJGUI Metal 管线绘制星尘、光雾、实时搜索、笔记列表和代码卡片，亮暗主题共享同一套场景与业务状态。</sub></p>
 
 ## 纯自绘渲染管线
 

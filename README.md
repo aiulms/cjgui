@@ -9,6 +9,8 @@
 
 [官网 cjgui.com](https://www.cjgui.com) · [快速开始](#快速开始) · [渲染管线](#纯自绘渲染管线) · [开发文档](runtime/cjgui/README.md) · [实时进展](runtime/cjgui/ACTIVE_DIRECTION.md) · [GitHub](https://github.com/aiulms/cjgui) · `Apache-2.0`
 
+[![AtomGit](https://atomgit.com/aiulms/cjgui/star/new_badge.svg)](https://atomgit.com/aiulms/cjgui)
+
 <sub>当前阶段：macOS 首版已达成（2026-12-06 有条件封版收口 · 源码与独立 SDK 随仓库分发 · 公共 API 清单零漂移 · 尚无预编译二进制安装包）</sub>
 
 </div>
@@ -141,6 +143,8 @@ cd cjgui
 zsh runtime/cjgui/examples/rule_set_window_app/run.sh
 ```
 
+上面用的是 GitCode 镜像；国内也可从 AtomGit 托管克隆：`git clone https://atomgit.com/aiulms/cjgui.git`。
+
 ### 2. 创建自己的 macOS 应用
 
 ```sh
@@ -160,6 +164,7 @@ zsh runtime/cjgui/scripts/export_framework_preview.sh /tmp/cjgui-sdk --profile f
 ## 文档与生态
 
 - 官方网站：[https://www.cjgui.com](https://www.cjgui.com)
+- AtomGit 托管：[https://atomgit.com/aiulms/cjgui](https://atomgit.com/aiulms/cjgui)（国内镜像）
 - [macOS 开发者快速上手](runtime/cjgui/preview/MACOS_DEVELOPER_QUICKSTART.md) · [macOS 首版候选公共子集](runtime/cjgui/preview/MACOS_CANDIDATE_SUBSET.md)
 - [Runtime 与 API 文档](runtime/cjgui/README.md) · [macOS 应用宿主与打包](runtime/cjgui/MACOS_APPLICATION_HOST.md)
 - [AI 原生共同操作契约](docs/core/AI_NATIVE_UI_SEMANTICS.md) · [项目方向](docs/core/GUI_PROJECT_DIRECTION.md)
